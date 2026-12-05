@@ -48,9 +48,13 @@ impl Error {
         self
     }
 
-    pub fn unknown_outcome(mut self) -> Self {
-        self.recovery = Some(json!({"outcome": "unknown"}));
+    pub fn with_recovery(mut self, recovery: Value) -> Self {
+        self.recovery = Some(recovery);
         self
+    }
+
+    pub fn unknown_outcome(self) -> Self {
+        self.with_recovery(json!({"outcome": "unknown"}))
     }
 
     pub fn exit_code(&self) -> u8 {

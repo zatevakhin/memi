@@ -70,7 +70,27 @@ async fn key_is_redacted() {
     const CHILD: &str = "MEMI_TEST_EMBEDDING_REDACTION_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let home = TestHome::new();
-        std::fs::write(home.path().join("config.toml"), "[embedding]\npreset = 'plain'\nurl = 'http://127.0.0.1:8091/v1'\napi_key_env = 'MEMI_TEST_KEY'\n").unwrap();
+        let fake = FakeEmbedder::start();
+        home.embedding_config(&fake.url, "api_key_env = 'MEMI_TEST_KEY'");
+        let server = server::TestServer::start(home.clone(), &[], &[("MEMI_TEST_KEY", "s3cret")]);
+        fake.configure(|b| {
+            b.errors
+                .push_back((400, "invalid model for Bearer s3cret".into()))
+        });
+        let doctor = server.run(&["doctor"]);
+        server::fault(&doctor, 3, "doctor_failed");
+        assert!(!String::from_utf8_lossy(&doctor.stdout).contains("s3cret"));
+        assert!(!String::from_utf8_lossy(&doctor.stderr).contains("s3cret"));
+        assert!(
+            server::value(&doctor)["checks"]["endpoint"]["details"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("[redacted]")
+        );
+        assert_eq!(
+            fake.requests()[0].authorization.as_deref(),
+            Some("Bearer s3cret")
+        );
         let output = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             tokio::process::Command::from(home.command(&["config", "show"]))
@@ -481,6 +501,17 @@ fn model_swapped_behind_the_endpoint() {
     assert_eq!(
         embedding["error"]["message"],
         "expected 768 dimensions, received 1024"
+    );
+    let output = server.run(&["doctor"]);
+    server::fault(&output, 3, "doctor_failed");
+    let report = server::value(&output);
+    let dimension = &report["checks"]["dimension"];
+    assert_eq!(report["checks"]["endpoint"]["status"], "ok");
+    assert_eq!(dimension["status"], "fail");
+    assert_eq!(dimension["details"]["code"], "dimension_mismatch");
+    assert_eq!(
+        dimension["details"]["details"],
+        serde_json::json!({"expected":768,"received":1024})
     );
 }
 

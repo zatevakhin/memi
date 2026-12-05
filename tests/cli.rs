@@ -22,6 +22,206 @@ fn write_returns_before_background_work() {
     );
 }
 
+#[cfg(feature = "test-hooks")]
+#[test]
+fn default_wait_bound() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.errors = vec![(503, "down".into()); 10].into());
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[("MEMI_TEST_SCALE", "0.002")]);
+    let record = server.ok(&["remember", "default wait timeout"]);
+    let start = std::time::Instant::now();
+    let result = fault(
+        &server.run(&["wait", "--ids", record["memory"]["id"].as_str().unwrap()]),
+        4,
+        "timeout",
+    );
+    assert_eq!(result["details"]["pending"], 1);
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+}
+
+#[test]
+fn wait_times_out_after_a_committed_write() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.errors = vec![(503, "down".into()); 10].into());
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let result = fault(
+        &server.run(&["remember", "--wait", "2s", "write before timeout"]),
+        4,
+        "timeout",
+    );
+    let id = result["recovery"]["ids"][0].as_str().unwrap();
+    assert_eq!(
+        server.ok(&["get", id])["memories"][0]["text"],
+        "write before timeout"
+    );
+}
+
+#[test]
+fn wait_succeeds() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let result = server.ok(&["remember", "--wait", "30s", "original"]);
+    assert_eq!(result["memory"]["embedding"]["state"], "embedded");
+    let id = result["memory"]["id"].as_str().unwrap();
+    for result in [
+        server.ok(&["update", id, "--text", "updated", "--wait", "5s"]),
+        server.ok(&[
+            "consolidate",
+            "--source",
+            id,
+            "--summary",
+            "summary",
+            "--insight",
+            "insight",
+            "--wait",
+            "5s",
+        ]),
+        server.ok(&["supersede", id, "replacement", "--wait", "5s"]),
+    ] {
+        assert_eq!(result["memory"]["embedding"]["state"], "embedded");
+    }
+    let result = server.ok(&["wait", "--ids", id, "--timeout", "1s"]);
+    assert_eq!(result["memories"][0]["embedding"]["state"], "embedded");
+}
+
+#[test]
+fn wait_for_all_pending_embeddings() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.latency = std::time::Duration::from_millis(100));
+    home.embedding_config(&fake.url, "batch_size = 4");
+    let server = TestServer::start(home, &[], &[]);
+    for i in 0..20 {
+        server.ok(&["remember", &format!("queued document {i}")]);
+    }
+    let result = server.ok(&["wait", "--pending", "--timeout", "60s"]);
+    assert_eq!(result["embedded"], 20);
+    assert_eq!(result["failed"], 0);
+    assert_eq!(result["pending"], 0);
+}
+
+#[test]
+fn interrupted_wait_for_an_embedding() {
+    use std::{
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    use support::server::wait_bounded;
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.latency = Duration::from_secs(6));
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    for signal in ["-INT", "-TERM"] {
+        let mut child = server
+            .home
+            .command(&["remember", "--wait", "60s", signal.trim_start_matches('-')])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(3);
+        while server.ok(&[
+            "recall",
+            "--mode",
+            "keyword",
+            signal.trim_start_matches('-'),
+        ])["results"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+            && Instant::now() < until
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            Command::new("kill")
+                .args([signal, &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        if wait_bounded(&mut child, Duration::from_secs(3)).is_none() {
+            let _ = child.kill();
+            panic!("interrupted CLI did not exit");
+        }
+        let output = child.wait_with_output().unwrap();
+        let result = fault(&output, 4, "interrupted");
+        let id = result["recovery"]["ids"][0].as_str().unwrap();
+        assert_eq!(
+            server.ok(&["get", id])["memories"][0]["text"],
+            signal.trim_start_matches('-')
+        );
+    }
+}
+
+#[test]
+fn healthy_store() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let result = server.ok(&["doctor"]);
+    for key in [
+        "config",
+        "server",
+        "store",
+        "sqlite",
+        "fts5",
+        "sqlite_vec",
+        "endpoint",
+        "dimension",
+        "embeddings",
+    ] {
+        assert_eq!(result["checks"][key]["status"], "ok", "{result}");
+    }
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[test]
+fn unreachable_endpoint() {
+    use std::{
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+    let home = TestHome::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    home.embedding_config(&format!("http://{addr}/v1"), "");
+    let server = TestServer::start(home, &[], &[]);
+    drop(listener);
+    let start = Instant::now();
+    let output = server.run(&["doctor"]);
+    fault(&output, 3, "doctor_failed");
+    assert!(start.elapsed() < Duration::from_secs(6));
+    let result = support::server::value(&output);
+    assert_eq!(result["checks"]["endpoint"]["status"], "fail");
+    assert_eq!(
+        result["checks"]["endpoint"]["details"]["code"],
+        "endpoint_unavailable"
+    );
+}
+
+#[test]
+fn no_server() {
+    let home = TestHome::new();
+    let output = home.run(&["doctor"]);
+    fault(&output, 3, "doctor_failed");
+    let result = support::server::value(&output);
+    assert_eq!(result["checks"]["config"]["status"], "ok");
+    assert_eq!(result["checks"]["server"]["status"], "fail");
+    assert_eq!(
+        result["checks"]["server"]["details"]["code"],
+        "daemon_unavailable"
+    );
+    assert!(result["checks"]["store"].is_null());
+}
+
 #[test]
 fn version_in_an_empty_home() {
     let home = TestHome::new();

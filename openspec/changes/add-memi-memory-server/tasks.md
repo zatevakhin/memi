@@ -337,13 +337,14 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   latency, status sequences, wrong dimensions, out-of-order indexes and a "too large" threshold.
   Verify: its unit tests pass.
   `cargo test --features test-hooks --test embedding`: 14 passed, including 2 fake embedder tests; 0 failed.
-- [ ] 7.2 Implement the embeddings HTTP client: request shape, index mapping, bearer key from the
+- [x] 7.2 Implement the embeddings HTTP client: request shape, index mapping, bearer key from the
   environment, timeouts and redaction. Tests in `tests/embedding.rs`:
   - `embedding-pipeline / Request shape`
   - `embedding-pipeline / Out-of-order response`
   - `embedding-pipeline / Key is redacted`
   Component checks: `cargo test --features test-hooks --test embedding`: 14 passed, 0 failed.
-  Worker request and index mapping checks also pass end-to-end (`cargo test --features test-hooks --quiet`: 224 passed, 0 failed). Leave unticked for doctor redaction (DEV-12).
+  Worker request and index mapping checks also pass end-to-end (`cargo test --features test-hooks --quiet`: 224 passed, 0 failed).
+  `cargo test --features test-hooks --test embedding -- --test-threads=8`: 32 passed, 0 failed, including doctor key redaction (DEV-12 resolved).
 - [x] 7.3 Implement presets and templates, the `title`/`none` rule, MRL truncation with L2
   normalization, and the dimension probe. Tests in `tests/embedding.rs`:
   - `embedding-pipeline / EmbeddingGemma 2 document input`
@@ -383,14 +384,14 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-server / Embedding does not block requests`
   `cargo test --features test-hooks --test embedding`: 26 passed, 0 failed.
   `cargo test --features test-hooks --test server embedding`: 2 passed, 0 failed.
-- [ ] 8.3 Implement retries (backoff, jitter, `Retry-After`, permanent failures), `embeddings retry`,
+- [x] 8.3 Implement retries (backoff, jitter, `Retry-After`, permanent failures), `embeddings retry`,
   splitting of oversized inputs, and dimension-mismatch detection. Tests in `tests/embedding.rs`:
   - `embedding-pipeline / Two server errors, then success`
   - `embedding-pipeline / Client error is permanent`
   - `embedding-pipeline / Failed memories are retried on request`
   - `embedding-pipeline / llama.cpp batch limit`
   - `embedding-pipeline / Model swapped behind the endpoint`
-  `cargo test --features test-hooks --test embedding`: 26 passed, 0 failed; the model-swap test covers the worker failure, but the doctor assertion still depends on 10.2 (DEV-12).
+  `cargo test --features test-hooks --test embedding -- --test-threads=8`: 32 passed, 0 failed, including the worker failure and doctor dimension mismatch after a model swap (DEV-12 resolved).
 - [x] 8.4 Implement the single configuration (design D10): the fingerprint in `meta`, re-embedding in
   place at start, `embeddings reindex`, and `reembedding` in recall and status. Tests in
   `tests/embedding.rs`:
@@ -446,21 +447,27 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-cli / Wait for all pending embeddings`
   - `memory-cli / Interrupted wait for an embedding`
   - `memory-server / Client leaves during a wait`
-- [ ] 10.2 Implement `doctor` with client-side and server-side checks. Tests in `tests/cli.rs`:
+  `cargo test --features test-hooks --test cli --test server -- --test-threads=8`: 45 passed, 0 failed.
+  All named scenarios pass; `import --wait` depends on task 16.1 and is not implemented (DEV-15).
+  10.1 stays unticked until 16.1 adds `import --wait`; tick it together with 16.1.
+- [x] 10.2 Implement `doctor` with client-side and server-side checks. Tests in `tests/cli.rs`:
   - `memory-cli / Healthy store`
   - `memory-cli / Unreachable endpoint`
   - `memory-cli / No server`
+  `cargo test --features test-hooks --test cli -- --test-threads=8`: 30 passed, 0 failed.
 
 ## 11. Live validation with llama.cpp and EmbeddingGemma 2
 
-- [ ] 11.1 Add `tests/live.rs` (`#[ignore]`, gated on `MEMI_LIVE_EMBEDDINGS_URL`) against a
+- [x] 11.1 Add `tests/live.rs` (`#[ignore]`, gated on `MEMI_LIVE_EMBEDDINGS_URL`) against a
   `TestServer`: the 768-d probe and 256-d MRL normalization; the paraphrase fixture with hybrid
   recall@5 ≥ 0.8 and not below keyword recall; a German query finding an English memory; the "too
   large" path against a second server started with `-ub 512`. Verify: the suite passes against
   `llama-server -hf ggml-org/embeddinggemma-2-GGUF:Q8_0 --embeddings --port 8091 -c 8192 -b 8192 -ub 8192`,
   and the measured recall@5 is recorded under the task.
-- [ ] 11.2 Write `docs/retrieval.md`: modes, weights, activation and usage, `explain`, degradation and
+  `cargo test --test live -- --ignored --nocapture --test-threads=1`: 4 passed, 0 failed with llama.cpp 1.0.0 (build 12359) and the specified Q8_0 model on two local ephemeral ports (`-ub 8192` and `-ub 512`). Hybrid recall@5 was 1.00 (5/5); keyword was 0.20 (1/5).
+- [x] 11.2 Write `docs/retrieval.md`: modes, weights, activation and usage, `explain`, degradation and
   re-embedding. Verify: its examples run against a `TestServer` with the fake embedder.
+  `cargo test --features test-hooks --test docs --test protocol --quiet`: docs 5 passed, 0 failed (including `retrieval_documented_examples`); protocol 7 passed, 0 failed (also covered by the full suite).
 
 # Milestone M3: MCP
 
@@ -567,7 +574,10 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
 
 - [ ] 16.1 Implement `export` (streamed by the server, written by the CLI to stdout or `--out`) and
   `import` (read by the CLI from stdin or `--in`, sent in batches, `on_conflict`, vector reuse only for
-  the same configuration). Tests in `tests/sync.rs`, `tests/cli.rs` and `tests/protocol.rs`:
+  the same configuration). Also add `import --wait` (memory-cli / Writes can wait for their
+  embeddings), deferred from 10.1 (DEV-15): attach the wait to the committed batches through the
+  existing server-side wait (`src/ops/wait.rs`), then tick 10.1. Tests in `tests/sync.rs`,
+  `tests/cli.rs` and `tests/protocol.rs`:
   - `memory-sync / Export round-trips through import`
   - `memory-sync / Re-import skips existing memories`
   - `memory-sync / Different model re-embeds`

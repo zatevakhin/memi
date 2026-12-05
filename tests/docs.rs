@@ -1,6 +1,42 @@
 mod support;
 
-use support::server::TestServer;
+use support::server::{TestHome, TestServer};
+
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
+
+#[test]
+fn retrieval_documented_examples() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let mut script =
+        String::from("set -o pipefail\nmemi() { \"$MEMI_BIN\" --deadline 2s \"$@\"; }\n");
+    for block in include_str!("../docs/retrieval.md")
+        .split("```sh\n")
+        .skip(1)
+    {
+        script.push_str(block.split_once("```").expect("unterminated example").0);
+    }
+    let output = server.home.run_script(&script);
+    assert!(output.status.success(), "{output:?}");
+    let results: Vec<serde_json::Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(results.len(), 8);
+    assert!(results.iter().all(|result| result["ok"] == true));
+    let id = &results[0]["memory"]["id"];
+    for recall in &results[1..4] {
+        assert_eq!(&recall["results"][0]["id"], id);
+    }
+    assert_eq!(results[3]["results"][0]["explain"]["semantic"]["rank"], 1);
+    assert_eq!(results[5]["embedded"], 1);
+    assert_eq!(results[6]["pending"], 0);
+    assert_eq!(results[7]["checks"]["endpoint"]["status"], "ok");
+}
 
 #[test]
 fn records_documented_examples() {

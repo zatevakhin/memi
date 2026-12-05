@@ -21,4 +21,6 @@ Set `_meta.timeout_ms` on ordinary requests for a relative deadline (the CLI def
 
 The cancelled request receives error code `interrupted`. A closed connection cancels outstanding work but does not roll back a write that already committed. Retry a lost `remember` or `consolidate` reply with the same idempotency key rather than assuming it failed.
 
+`wait` takes `ids`, or `pending: true` with optional `scopes`. Its `timeout_ms` defaults to 120000; zero opts out of the wait deadline. `remember`, `update`, `supersede` and `consolidate` accept a positive `wait_ms`. When a write opts in, it emits a `stream` item with `type: committed` and `recovery` after committing, before waiting for its embedding. Keep those IDs if the connection is lost before the final response. A committed write that times out or fails to embed also returns `error.data.recovery`.
+
 There are at most 32 in-flight requests per connection and 256 connections. Responses can arrive out of order across IDs. The line limit is 8 MiB and the write timeout is 30 seconds. A slow follower can receive `done` with reason `lagged`; resume with its `next_since` cursor.

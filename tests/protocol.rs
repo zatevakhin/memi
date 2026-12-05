@@ -122,6 +122,11 @@ fn catalog_protocol_and_cli_parity() {
             ),
             "embeddings.reindex" => (vec!["embeddings", "reindex"], serde_json::json!({})),
             "embeddings.status" => (vec!["embeddings", "status"], serde_json::json!({})),
+            "wait" => (
+                vec!["wait", "--pending", "--timeout", "1s"],
+                serde_json::json!({"pending":true,"timeout_ms":1000}),
+            ),
+            "doctor" => (vec!["doctor"], serde_json::json!({})),
             "similar" => (
                 vec!["similar", memory_id],
                 serde_json::json!({"id":memory_id}),
@@ -245,6 +250,14 @@ fn catalog_protocol_and_cli_parity() {
                     .remove(field);
                 cli["memory"].as_object_mut().unwrap().remove(field);
             }
+        }
+        if operation.method == "doctor" {
+            // These checks use the client's config and handshake, not the operation handler.
+            assert_eq!(cli["checks"]["config"]["status"], "ok");
+            assert_eq!(cli["checks"]["server"]["status"], "ok");
+            let checks = cli["checks"].as_object_mut().unwrap();
+            checks.remove("config");
+            checks.remove("server");
         }
         assert_eq!(answer["result"], cli);
     }

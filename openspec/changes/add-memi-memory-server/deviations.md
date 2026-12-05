@@ -105,8 +105,9 @@
 - Implemented: Verified transport and key redaction directly against the in-process fake endpoint plus CLI `config show`. Verified presets end-to-end through the worker and recall and inspected the stored 256-component vector after shutdown; 7.3 is ticked. The model-swap test verifies the worker's permanent failure with both dimensions. Worker request shape and out-of-order index mapping now pass end-to-end. 7.2 and 8.3 remain unticked pending the doctor assertions.
 - Why: Group 7 precedes those public entry points, and the 8.3 model-swap scenario requires 10.2's doctor command. Component checks do not replace the public checks.
 - Contradicts a requirement or design decision: no
-- Status: accepted
-- Ruling: accepted. Only the verification order changes. The 7.3 preset scenarios (`capture_templates`) and `768 truncated to 256` run through a `TestServer` with the fake embedder and pass, so 7.3 is ticked correctly. 7.2 (`Key is redacted`, which also needs `memi doctor`) and 8.3 (`Model swapped behind the endpoint`, whose doctor assertion needs 10.2) stay unticked in tasks.md with notes saying so, as for DEV-3. No requirement or design decision changes.
+- Status: resolved
+- Resolution: `key_is_redacted` and `model_swapped_behind_the_endpoint` now verify the doctor output against a `TestServer` with the fake embedder. Both pass; 7.2 and 8.3 are ticked.
+- Ruling: resolved. The deferred public checks now exist, so the plan is followed. `key_is_redacted` (`tests/embedding.rs`) has the fake endpoint echo `Bearer s3cret` in an HTTP 400 error. It asserts that neither `memi doctor` stdout nor stderr contains `s3cret`, that the endpoint check's message shows `[redacted]`, and that the endpoint received `Authorization: Bearer s3cret`. The `config show` half is unchanged. `model_swapped_behind_the_endpoint` asserts that `memi doctor` exits 3 and its `dimension` check is `fail`, with `dimension_mismatch` and `{"expected":768,"received":1024}`. Both pass, so 7.2 and 8.3 are ticked correctly. Previous ruling, kept for the record: accepted. Only the verification order changes. The 7.3 preset scenarios (`capture_templates`) and `768 truncated to 256` run through a `TestServer` with the fake embedder and pass, so 7.3 is ticked correctly. 7.2 (`Key is redacted`, which also needs `memi doctor`) and 8.3 (`Model swapped behind the endpoint`, whose doctor assertion needs 10.2) stay unticked in tasks.md with notes saying so, as for DEV-3. No requirement or design decision changes.
 
 ## DEV-13: Detect near-duplicates inside the embedding transaction
 - Ref: design D7, D9 and D10; task 9.3
@@ -125,3 +126,21 @@
 - Contradicts a requirement or design decision: yes
 - Status: resolved
 - Ruling: resolved, following the DEV-4 precedent. The requirements name configured values: "retry up to `max_attempts` (default 8)" and "the configured number of consecutive failures (default 3) ... a cool-down (default 30 seconds)". D10 states only the defaults, and D16 omitted the keys rather than deciding against them. Fixed constants therefore contradicted the requirements, and these settings are requested by the spec, not extra knobs. The reviewer added the file keys `[embedding] max_attempts = 8`, `circuit_failures = 3` and `circuit_cooldown_secs = 30` (`src/config.rs`, `src/embed.rs` `Settings::resolve`, which rejects 0). The worker uses `max_attempts` and the breaker uses the other two. The defaults are unchanged, and D16 now lists the keys. Unit test `embed::tests::retry_and_circuit_limits_are_configurable`; `open_circuit_skips_the_network` still passes with the defaults.
+
+## DEV-15: Defer import waits until import exists
+- Ref: tasks.md 10.1 and 16.1; memory-cli / Writes can wait for their embeddings
+- Planned: Support `--wait` on remember, update, supersede, consolidate and import.
+- Implemented: All four existing write commands support `--wait`, and all six named 10.1 scenarios pass. `import --wait` is not implemented; 10.1 remains unticked.
+- Why: `import` itself is assigned to 16.1, outside the authorized M2 scope. Attach waits to committed import batches when that operation is implemented rather than adding an import stub now.
+- Contradicts a requirement or design decision: no. The coder answered yes, but only the order of work changes: the requirement stands unchanged and is now assigned to 16.1.
+- Status: accepted
+- Ruling: accepted. Like DEV-3, this defers part of a task to the task that creates its dependency. `import` does not exist before 16.1, and adding an import stub would violate the scope rule. The four existing write commands wait in the server (`src/ops/wait.rs`, `after_write`) and all six named 10.1 scenarios pass. tasks.md now says that 10.1 stays unticked until `import --wait` lands. The 16.1 entry now includes `import --wait`, reusing the existing server-side wait for committed batches, and says to tick 10.1 then.
+
+## DEV-16: Leave commits to the orchestrator
+- Ref: Task practical rules; team worktree instructions
+- Planned: Commit completed task groups with conventional-commit messages.
+- Implemented: Leave the changes uncommitted in the private worktree for review and merge.
+- Why: The team worktree instructions explicitly prohibit committing; the orchestrator merges reviewed work.
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted, but this is not a plan deviation. No requirement, design decision or task in this change asks for commits. The commit rule came from the coder's task prompt, and the orchestrator's worktree instructions override it. Nothing in tasks.md or design.md needs to change. The entry is kept only so that the DEV numbering stays stable. Future process notes of this kind belong in the coder's report, not in this ledger.

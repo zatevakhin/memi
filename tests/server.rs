@@ -40,6 +40,33 @@ fn embedding_does_not_block_requests() {
 }
 
 #[test]
+fn client_leaves_during_a_wait() {
+    use std::time::{Duration, Instant};
+    use support::server::wait_bounded;
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.latency = Duration::from_millis(750));
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let mut child = server
+        .home
+        .command(&["remember", "--wait", "60s", "client left during embedding"])
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(3);
+    while fake.requests().is_empty() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    child.kill().unwrap();
+    let status = wait_bounded(&mut child, Duration::from_secs(2)).expect("CLI did not exit");
+    assert_eq!(status.signal(), Some(9));
+    assert!(!fake.requests().is_empty());
+    let result = server.ok(&["wait", "--pending", "--timeout", "5s"]);
+    assert_eq!(result["embedded"], 1);
+    assert_eq!(result["failed"], 0);
+}
+
+#[test]
 fn crash_during_embedding() {
     use std::time::{Duration, Instant};
     let home = TestHome::new();

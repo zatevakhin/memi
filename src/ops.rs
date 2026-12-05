@@ -3,12 +3,14 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub mod changes;
+pub mod doctor;
 pub mod embeddings;
 pub mod feed;
 use feed::{EventsRequest, FollowRequest};
 pub mod read;
 pub mod records;
 pub mod retention;
+pub mod wait;
 use changes::{
     HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest, RestoreRequest,
     SupersedeRequest, UpdateRequest,
@@ -106,6 +108,8 @@ pub const CATALOG: &[Metadata] = &[
     ContextRequest::META,
     EventsRequest::META,
     FollowRequest::META,
+    wait::WaitRequest::META,
+    doctor::DoctorRequest::META,
 ];
 
 pub(crate) fn decode<T: Operation>(params: Value) -> Result<T> {
@@ -215,6 +219,12 @@ pub async fn dispatch(
         }
         method if method == EventsRequest::META.method => {
             encode(feed::events(server, decode(params)?).await?)
+        }
+        method if method == doctor::DoctorRequest::META.method => {
+            encode(doctor::doctor(server, decode(params)?).await)
+        }
+        method if method == wait::WaitRequest::META.method => {
+            encode(wait::wait(server, decode(params)?, context).await?)
         }
         method if method == FollowRequest::META.method => {
             encode(feed::follow(server, decode(params)?, context).await?)

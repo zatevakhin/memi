@@ -1,4 +1,10 @@
-use std::{collections::HashMap, future::Future, io, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    io,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -52,21 +58,28 @@ pub async fn write_frame(
     writer.write_all(&bytes).await
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct Meta {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub no_touch: bool,
 }
 
+#[derive(Clone)]
 pub struct RequestContext {
     pub meta: Meta,
     pub stopping: watch::Receiver<bool>,
     id: Value,
     output: mpsc::Sender<Value>,
+    recovery: Arc<Mutex<Option<Value>>>,
 }
 
 impl RequestContext {
+    pub(crate) fn committed(&self, recovery: Value) {
+        let _ = self.try_stream(json!({"type":"committed","recovery":recovery}));
+        *self.recovery.lock().unwrap() = Some(recovery);
+    }
+
     /// A follower can finish with `lagged` if the connection's queue is full.
     pub fn try_stream(&self, item: Value) -> bool {
         self.output
@@ -307,22 +320,29 @@ pub async fn serve_connection<H, F>(
             .meta
             .timeout_ms
             .and_then(|ms| started.checked_add(Duration::from_millis(ms)));
+        let recovery = Arc::new(Mutex::new(None));
         let ctx = RequestContext {
             meta: request.meta,
             stopping: stopping.clone(),
             id: id.clone(),
             output: output.clone(),
+            recovery: recovery.clone(),
         };
         let method = request.method;
         let work = handler(method.clone(), request.params, ctx);
         let output = output.clone();
         tasks.spawn(async move {
-            let result = tokio::select! {
+            let mut result = tokio::select! {
                 biased;
                 _ = &mut cancelled => Err(Error::new("interrupted", "request cancelled")),
                 _ = async { if let Some(at) = deadline { tokio::time::sleep_until(at).await; } else { std::future::pending::<()>().await; } } => Err(deadline_error()),
                 result = work => result,
             };
+            if let Err(error) = &mut result
+                && error.recovery.is_none()
+            {
+                error.recovery = recovery.lock().unwrap().take();
+            }
             tracing::debug!(method, duration_ms = started.elapsed().as_millis() as u64, error_code = result.as_ref().err().map(|err| err.code.as_str()), "request");
             let response = match result {
                 Ok(result) => success(id, result),

@@ -95,7 +95,7 @@ impl TestHome {
             .unwrap_or_else(|| panic!("command timed out: {args:?}"))
     }
 
-    fn run_bounded(&self, args: &[&str], timeout: Duration) -> Option<Output> {
+    pub fn run_bounded(&self, args: &[&str], timeout: Duration) -> Option<Output> {
         self.capture(self.command(args), timeout)
     }
 
@@ -140,7 +140,7 @@ impl TestHome {
     }
 }
 
-fn wait_bounded(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
+pub fn wait_bounded(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
     let end = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait().unwrap() {

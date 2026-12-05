@@ -108,9 +108,25 @@ impl Server {
     async fn dispatch(
         &self,
         method: String,
-        params: Value,
+        mut params: Value,
         context: RequestContext,
     ) -> Result<Value> {
+        use crate::ops::wait;
+        let until = if matches!(
+            method.as_str(),
+            "remember" | "update" | "supersede" | "consolidate"
+        ) && let Some(bound) = params
+            .as_object_mut()
+            .and_then(|params| params.remove("wait_ms"))
+        {
+            let timeout = bound
+                .as_u64()
+                .filter(|ms| *ms != 0)
+                .ok_or_else(|| Error::usage("wait_ms must be positive"))?;
+            wait::deadline(Some(timeout))?
+        } else {
+            None
+        };
         match method.as_str() {
             "server.status" => self.status().await,
             "server.stop" => {
@@ -118,9 +134,15 @@ impl Server {
                 Ok(json!({"outcome":"stopping"}))
             }
             _ => {
-                let result = crate::ops::dispatch(self, &method, params, context).await;
+                let operation = crate::ops::dispatch(self, &method, params, context.clone());
+                let result = if let Some(at) = until {
+                    tokio::time::timeout_at(at, operation)
+                        .await
+                        .map_err(|_| crate::protocol::deadline_error().unknown_outcome())??
+                } else {
+                    operation.await?
+                };
                 if self.embed.is_some()
-                    && result.is_ok()
                     && matches!(
                         method.as_str(),
                         "remember" | "update" | "supersede" | "consolidate" | "restore"
@@ -128,7 +150,10 @@ impl Server {
                 {
                     self.embedding_worker.wake.notify_one();
                 }
-                result
+                match until {
+                    Some(until) => wait::after_write(self, result, context, until).await,
+                    None => Ok(result),
+                }
             }
         }
     }

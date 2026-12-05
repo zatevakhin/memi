@@ -24,11 +24,13 @@ use crate::{
             HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest, LinkRequest,
             RestoreRequest, SupersedeRequest, UpdateRequest,
         },
+        doctor::{Check, DoctorRequest, DoctorResult},
         embeddings::{ReindexRequest, RetryRequest, StatusRequest},
         feed::{EventsRequest, FollowRequest},
         read::{Filters, GetRequest, ListRequest, Order, ScopesRequest, UsedRequest},
         records::{ConsolidateRequest, RememberRequest},
         retention::{ForgetRequest, PurgeRequest},
+        wait::{self, WaitRequest},
     },
     paths::{Paths, absolute},
     render,
@@ -91,6 +93,10 @@ enum Cmd {
     Version,
     /// Show store statistics. Requires a running memi server.
     Stats,
+    /// Wait for background embeddings without changing them.
+    Wait(WaitArgs),
+    /// Check client configuration and server health.
+    Doctor,
     /// Manage the embedding queue.
     Embeddings {
         #[command(subcommand)]
@@ -209,6 +215,17 @@ enum EmbeddingsAction {
 }
 
 #[derive(Args)]
+struct WaitArgs {
+    #[arg(long, required_unless_present = "pending", conflicts_with = "pending", num_args = 1.., value_delimiter = ',')]
+    ids: Vec<String>,
+    #[arg(long)]
+    pending: bool,
+    /// Maximum wait (default 120s; 0 waits indefinitely).
+    #[arg(long, value_parser = parse_duration)]
+    timeout: Option<Duration>,
+}
+
+#[derive(Args)]
 struct EventsArgs {
     #[arg(long)]
     since: Option<i64>,
@@ -247,6 +264,9 @@ struct RecallArgs {
 
 #[derive(Args, Clone)]
 struct ConsolidateArgs {
+    /// Wait for the new memory's embedding.
+    #[arg(long, value_parser = positive_duration)]
+    wait: Option<Duration>,
     #[arg(long = "source", required = true)]
     source_ids: Vec<String>,
     #[arg(long = "key")]
@@ -350,6 +370,9 @@ struct ListArgs {
 
 #[derive(Args)]
 struct RememberArgs {
+    /// Wait for the memory's embedding.
+    #[arg(long, value_parser = positive_duration)]
+    wait: Option<Duration>,
     #[arg(id = "memory_text", value_name = "TEXT")]
     text: String,
     #[arg(long = "key")]
@@ -362,6 +385,9 @@ struct RememberArgs {
 
 #[derive(Args)]
 struct UpdateArgs {
+    /// Wait for the updated memory's embedding.
+    #[arg(long, value_parser = positive_duration)]
+    wait: Option<Duration>,
     id: String,
     #[arg(long)]
     expected_version: Option<i64>,
@@ -375,6 +401,9 @@ struct UpdateArgs {
 
 #[derive(Args)]
 struct SupersedeArgs {
+    /// Wait for the replacement's embedding.
+    #[arg(long, value_parser = positive_duration)]
+    wait: Option<Duration>,
     id: String,
     #[arg(value_name = "TEXT")]
     replacement: Option<String>,
@@ -506,6 +535,15 @@ enum ConfigAction {
     },
 }
 
+fn wait_millis(duration: Duration) -> Result<u64> {
+    u64::try_from(duration.as_millis().max(u128::from(!duration.is_zero())))
+        .map_err(|_| Error::usage("wait timeout is out of range"))
+}
+
+fn wait_signal_error(_: io::Error) -> Error {
+    Error::new("internal_error", "cannot install wait signal handler")
+}
+
 fn positive_duration(value: &str) -> Result<Duration> {
     let duration = parse_duration(value)?;
     if duration.is_zero() {
@@ -574,6 +612,7 @@ impl Cli {
         let no_options = ServeOptions::default();
         match &self.command {
             Cmd::Version => return Ok(Outcome::Version),
+            Cmd::Doctor => return self.doctor(&no_options).await,
             Cmd::Serve(options) => {
                 let config = Config::load(self.overrides(options))?;
                 server::serve(config, self.serve_args(options)?).await?;
@@ -680,6 +719,25 @@ impl Cli {
                         .await?,
                 ),
             },
+            Cmd::Wait(args) => {
+                let request = WaitRequest {
+                    ids: args.ids.clone(),
+                    pending: args.pending,
+                    scopes: self.scope.clone(),
+                    timeout_ms: args.timeout.map(wait_millis).transpose()?,
+                };
+                (
+                    WaitRequest::META.method,
+                    self.waiting_request(
+                        &config,
+                        WaitRequest::META.method,
+                        ops::request(request)?,
+                        args.timeout.unwrap_or_else(wait::default_timeout),
+                        false,
+                    )
+                    .await?,
+                )
+            }
             Cmd::Stats => (
                 StatsRequest::META.method,
                 self.operation(
@@ -708,8 +766,9 @@ impl Cli {
                 substitute_stdin(&mut stdin_args)?;
                 (
                     RememberRequest::META.method,
-                    self.operation(
+                    self.writing_operation(
                         &config,
+                        args.wait,
                         RememberRequest {
                             text,
                             scope: Some(config.default_scope.value.clone()),
@@ -726,8 +785,9 @@ impl Cli {
                 substitute_stdin(&mut [&mut args.summary, &mut args.insight])?;
                 (
                     ConsolidateRequest::META.method,
-                    self.operation(
+                    self.writing_operation(
                         &config,
+                        args.wait,
                         ConsolidateRequest {
                             source_ids: args.source_ids,
                             scope: self.scope.last().cloned(),
@@ -801,8 +861,9 @@ impl Cli {
                 }
                 (
                     UpdateRequest::META.method,
-                    self.operation(
+                    self.writing_operation(
                         &config,
+                        args.wait,
                         UpdateRequest {
                             id: args.id.clone(),
                             expected_version: args.expected_version,
@@ -830,8 +891,9 @@ impl Cli {
                 let scope = self.scope.last().cloned();
                 (
                     SupersedeRequest::META.method,
-                    self.operation(
+                    self.writing_operation(
                         &config,
+                        args.wait,
                         SupersedeRequest {
                             id: args.id.clone(),
                             scope,
@@ -1008,6 +1070,53 @@ impl Cli {
         Ok(Outcome::Result(method, result))
     }
 
+    async fn doctor(&self, options: &ServeOptions) -> Result<Outcome> {
+        let config = Config::load(self.overrides(options));
+        let config_check = match &config {
+            Ok(config) => Check::ok(json!({"path": config.paths.config})),
+            Err(error) => Check::fail(error.clone()),
+        };
+        let server = match config {
+            Ok(config) => self.operation(&config, DoctorRequest {}).await,
+            Err(_) => match Paths::resolve(None, self.config.as_deref(), self.socket.as_deref()) {
+                Ok(paths) => {
+                    client::call(
+                        &paths.socket,
+                        "doctor",
+                        json!({}),
+                        self.deadline.unwrap_or(Duration::from_secs(30)),
+                        true,
+                        false,
+                    )
+                    .await
+                }
+                Err(error) => Err(error),
+            },
+        };
+        let (mut report, server_check) = match server.and_then(|value| {
+            serde_json::from_value::<DoctorResult>(value)
+                .map_err(|_| Error::new("connection_lost", "invalid doctor response"))
+        }) {
+            Ok(report) => (
+                report,
+                Check::ok(json!({"protocol":crate::protocol::VERSION})),
+            ),
+            Err(error) => (DoctorResult::default(), Check::fail(error)),
+        };
+        report.checks.insert("config".into(), config_check);
+        report.checks.insert("server".into(), server_check);
+        if report.has_failures() {
+            let mut error = render::error(&Error::new(
+                "doctor_failed",
+                "one or more health checks failed",
+            ));
+            error["checks"] = ops::encode(report.checks)?;
+            Ok(Outcome::DiagnosticFailure(error))
+        } else {
+            Ok(Outcome::Result("doctor", ops::encode(report)?))
+        }
+    }
+
     async fn connect(&self, config: &Config) -> Result<client::Client> {
         let connect = || {
             client::Client::connect(
@@ -1121,6 +1230,13 @@ impl Cli {
                 cli.scope.clone_from(&self.scope);
             }
             let (mut result, abort) = match Box::pin(cli.run()).await {
+                Ok(Outcome::DiagnosticFailure(result)) => {
+                    failed += 1;
+                    if code == 0 {
+                        code = 3;
+                    }
+                    (result, stop)
+                }
                 Ok(outcome) => {
                     succeeded += 1;
                     let value = match outcome {
@@ -1135,8 +1251,10 @@ impl Cli {
                     if code == 0 {
                         code = error.exit_code();
                     }
-                    let connection_broken =
-                        matches!(error.code.as_str(), "timeout" | "connection_lost");
+                    let connection_broken = matches!(
+                        error.code.as_str(),
+                        "timeout" | "connection_lost" | "interrupted"
+                    );
                     (render::error(&error), stop || connection_broken)
                 }
             };
@@ -1151,6 +1269,95 @@ impl Cli {
             &json!({"type":"done", "reason":reason, "succeeded":succeeded, "failed":failed}),
         )?;
         Ok(Outcome::Exit(code))
+    }
+
+    async fn writing_operation<T: Operation>(
+        &self,
+        config: &Config,
+        bound: Option<Duration>,
+        request: T,
+    ) -> Result<Value> {
+        let Some(bound) = bound else {
+            return self.operation(config, request).await;
+        };
+        let mut params = ops::request(request)?;
+        params["wait_ms"] = json!(wait_millis(bound)?);
+        self.waiting_request(config, T::META.method, params, bound, true)
+            .await
+    }
+
+    async fn waiting_request(
+        &self,
+        config: &Config,
+        method: &str,
+        mut params: Value,
+        bound: Duration,
+        mutation: bool,
+    ) -> Result<Value> {
+        use tokio::{
+            signal::unix::{SignalKind, signal},
+            time::Instant,
+        };
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(wait_signal_error)?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(wait_signal_error)?;
+        let mut recovery = None;
+        let mut sent = false;
+        // The server owns the wait deadline so its recovery arrives before the client gives up.
+        let deadline = if bound.is_zero() {
+            None
+        } else {
+            Some(
+                Instant::now()
+                    .checked_add(bound.saturating_add(config.deadline.value))
+                    .ok_or_else(|| Error::usage("wait timeout is out of range"))?,
+            )
+        };
+        params["_meta"] = json!({"no_touch":self.no_touch});
+        let exchange = async {
+            let (mut client, mut shared);
+            let connection = if let Some(batch) = &self.batch {
+                shared = batch.lock().await;
+                &mut *shared
+            } else {
+                client = self.connect(config).await?;
+                &mut client
+            };
+            sent = true;
+            connection
+                .exchange(method, params, mutation, |item| {
+                    if item["type"] == "committed" {
+                        recovery = item.get("recovery").cloned();
+                    }
+                    Ok(())
+                })
+                .await
+        };
+        let mut result = tokio::select! {
+            biased;
+            result = exchange => result,
+            _ = interrupt.recv() => Err(Error::new("interrupted", "wait interrupted")),
+            _ = terminate.recv() => Err(Error::new("interrupted", "wait interrupted")),
+            _ = async { match deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            } } => Err(crate::protocol::deadline_error()),
+        };
+        if let Err(error) = &mut result
+            && mutation
+            && sent
+            && (error.recovery.is_none()
+                || error
+                    .recovery
+                    .as_ref()
+                    .is_some_and(|r| r["outcome"] == "unknown"))
+            && matches!(
+                error.code.as_str(),
+                "interrupted" | "timeout" | "connection_lost"
+            )
+        {
+            error.recovery = Some(recovery.unwrap_or_else(|| json!({"outcome":"unknown"})));
+        }
+        result
     }
 
     async fn operation<T: Operation>(&self, config: &Config, params: T) -> Result<Value> {
@@ -1213,6 +1420,7 @@ enum Outcome {
     Silent,
     Exit(u8),
     Result(&'static str, Value),
+    DiagnosticFailure(Value),
 }
 
 fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
@@ -1300,6 +1508,14 @@ pub async fn main() -> ExitCode {
                 print_json(&render::ok(result), cli.pretty, io::stdout().lock());
             }
             ExitCode::SUCCESS
+        }
+        Ok(Outcome::DiagnosticFailure(result)) => {
+            if cli.text {
+                println!("{}", render::text("doctor", &result));
+            } else {
+                print_json(&result, cli.pretty, io::stdout().lock());
+            }
+            ExitCode::from(3)
         }
         Err(error) => fail(&error, cli.pretty, serving),
     }
