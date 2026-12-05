@@ -1,0 +1,68 @@
+schema: spec-driven
+
+context: |
+  memi is a local-first memory store for AI agents, shipped as one Rust binary:
+  - a server (`memi serve`): the only process that opens the SQLite database. It owns all background
+    work (embedding and the change feed) and listens on a private Unix socket.
+  - the CLI (`memi ...`): thin clients that send one request each over a JSON-RPC protocol on that
+    socket and never open the store.
+  - MCP (`memi serve --mcp`, built on rmcp): runs inside the same server. It is served as Streamable
+    HTTP on a private `mcp.sock`, through the `memi mcp` stdio bridge, and optionally over TCP with an
+    optional token.
+
+  Keyword search uses SQLite FTS5. Vectors live in the same database through the sqlite-vec extension,
+  linked statically.
+
+  memi never runs an embedding or language model in-process. Embeddings come from an external
+  OpenAI-compatible endpoint (`POST <base>/embeddings`), typically llama.cpp `llama-server --embeddings`
+  serving EmbeddingGemma 2 GGUF. Agents decide what to remember and how to consolidate; memi stores,
+  indexes and retrieves.
+
+  memi is a generic, global memory. Agents decide what to keep and in which scope. Scopes are opaque
+  strings; memi has no notion of projects or workspaces, and no client-specific tools or behaviour.
+
+  The record model and some code are taken from QueryMT's knowledge layer
+  (querymt/querymt: crates/agent-core/src/knowledge, crates/agent-sqlite/src/knowledge/sqlite.rs,
+  crates/agent-runtime/src/dotagents/memory.rs). That is lineage only: memi has its own tools and
+  formats, and does not stay compatible with QueryMT.
+  The CLI output contract follows qmacp (querymt/qmacp): JSON on stdout, diagnostics on stderr, stable
+  exit codes 0 to 4, recovery data, and explicit bounded waits.
+
+  Server and client conventions:
+  - one foreground server per store, guarded by locks;
+  - a private Unix socket (0700 directory, 0600 socket);
+  - `daemon_unavailable` instead of autostart;
+  - client-side resolution of local paths;
+  - detached start with a readiness check;
+  - PID files used only as hints.
+
+  The optional MCP bearer token follows qmcp (querymt/qmcp).
+
+  Scope discipline (owner rule): minimal and literal. No unrequested auth layers, tokens, knobs, caps,
+  background machinery or automatic removal. Deferred features are listed as follow-ups in design.md.
+
+  memi's own wire protocol and file formats have one current version, checked when they are read.
+  Changes do not add compatibility layers for older memi versions unless they say so explicitly.
+
+  Targets: Linux and macOS. Rust edition 2024. The toolchain comes from rust-toolchain.toml (stable)
+  through the flake's devShell, which was generated from github:zatevakhin/nix-templates#rust.
+
+  Tests never touch a real memi home, server or socket.
+  Each test starts its own `memi serve` in a temporary `MEMI_HOME` and uses an in-process fake
+  embedding server. Live embedding tests are ignored by
+  default and run only when `MEMI_LIVE_EMBEDDINGS_URL` points at a running llama.cpp server with
+  `ggml-org/embeddinggemma-2-GGUF`.
+
+  Diagrams are ```mermaid blocks.
+
+rules:
+  proposal:
+    - Include a Non-goals section after What Changes.
+    - In Impact, list every external interface (HTTP APIs, MCP features, foreign databases) the change depends on.
+  specs:
+    - Describe observable behaviour (CLI output and exit status, MCP messages, results of other memi operations, requests sent to the embedding endpoint), not internals.
+    - Name CLI commands and MCP tools exactly as users type or call them.
+  design:
+    - For every component carried over from QueryMT, cite the QueryMT source file and say whether it is copied, adapted or dropped.
+  tasks:
+    - Each task names the spec scenarios it covers and where their tests live.
