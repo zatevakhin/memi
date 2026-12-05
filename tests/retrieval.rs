@@ -334,7 +334,16 @@ fn semantic_filters_apply_after_the_knn() {
     );
     jsonl.push('\n');
     std::fs::write(server.home.path().join("filtered.jsonl"), jsonl).unwrap();
-    let imported = server.ok(&["--deadline", "60s", "import", "--in", "filtered.jsonl"]);
+    // Over 8,000 records in 1,000-record batches take several seconds in an unoptimized build,
+    // longer on a busy runner, so bound this import by its own deadline, not the default 12 s.
+    let output = server
+        .home
+        .run_bounded(
+            &["--deadline", "60s", "import", "--in", "filtered.jsonl"],
+            std::time::Duration::from_secs(60),
+        )
+        .expect("import timed out");
+    let imported = support::server::ok(&output);
     assert_eq!(imported["imported"], notes + 2);
 
     let semantic = |flags: &[&str]| {

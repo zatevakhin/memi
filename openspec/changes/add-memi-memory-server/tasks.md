@@ -465,7 +465,27 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-cli / Healthy store`
   - `memory-cli / Unreachable endpoint`
   - `memory-cli / No server`
+  - `memory-cli / No configuration file` (`no_configuration_file`)
   `cargo test --features test-hooks --test cli -- --test-threads=8`: 30 passed, 0 failed.
+  Config-file reporting fix verification (all commands bounded with `timeout` in `nix develop -c`):
+  - `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` with and without
+    `--features test-hooks`: 3 checks passed, 0 failed (0 Clippy warnings).
+  - `cargo test --features test-hooks --no-fail-fast --quiet -- --test-threads=1`:
+    320 passed, 1 failed, 5 ignored; all 36 CLI tests passed. The retrieval test
+    `semantic_filters_apply_after_the_knn` hit the test harness's 12 s import limit in the
+    default build, also seen at default concurrency and with `--test-threads=4`.
+  - `cargo test --features test-hooks --config 'profile.dev.package.memi.opt-level=1' --config
+    'profile.dev.package.libsqlite3-sys.opt-level=2' --config 'profile.dev.package.sqlite-vec.opt-level=2'
+    --no-fail-fast --quiet -- --test-threads=4`: 321 passed, 0 failed, 5 ignored.
+  - `openspec validate add-memi-memory-server --strict`: 1 change passed, 0 errors.
+  - `cargo run --quiet --features test-hooks --bin memi -- --config <temp-config> --socket
+    <unused-temp-socket> --deadline 2s doctor`: 2 output checks passed (`exists: false` then `true`);
+    both commands exited 3 as expected without a server.
+  Review: the timeout was pre-existing (`e20a847` fails the same way under CPU load). The test's
+  single import call (already batched at the server's 1,000-record limit) is now bounded by its own
+  60 s deadline via `run_bounded`, as `tests/cli.rs` does for its large import; no build profile
+  changed. `cargo test --features test-hooks --no-fail-fast` (default profile), run twice:
+  321 passed, 0 failed, 5 ignored each time.
 
 ## 11. Live validation with llama.cpp and EmbeddingGemma 2
 

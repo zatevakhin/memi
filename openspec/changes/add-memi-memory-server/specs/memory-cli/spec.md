@@ -232,6 +232,10 @@ On SIGINT or SIGTERM, a waiting command SHALL stop waiting and exit 4 with error
 - **WHEN** no server runs and `memi doctor` runs
 - **THEN** the `server` check fails with `daemon_unavailable`, the configuration check still runs, and memi exits 3
 
+#### Scenario: No configuration file
+- **WHEN** no configuration file exists and `memi doctor` runs
+- **THEN** the `config` check is `ok` and its details include `exists: false` and the path it checked
+
 ### Requirement: Version and help work without a server
 
 `--version`, `-V`, `--help`, `-h` and `help` SHALL not contact a server, open a store or read the configuration file. Version output SHALL be `memi <version> (<short git sha>)`.

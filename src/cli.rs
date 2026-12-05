@@ -799,7 +799,10 @@ impl Cli {
             } => return self.exec(&config, input.as_deref(), *stop_on_error).await,
             Cmd::Config {
                 action: ConfigAction::Path,
-            } => ("config path", json!({"path":paths.config})),
+            } => (
+                "config path",
+                json!({"path": paths.config, "exists": config.config_file_exists}),
+            ),
             Cmd::Config {
                 action: ConfigAction::Init { preset, url, force },
             } => (
@@ -1321,7 +1324,16 @@ impl Cli {
     async fn doctor(&self, options: &ServeOptions) -> Result<Outcome> {
         let config = Config::load(self.overrides(options));
         let config_check = match &config {
-            Ok(config) => Check::ok(json!({"path": config.paths.config})),
+            Ok(config) => {
+                let mut details = json!({
+                    "path": config.paths.config,
+                    "exists": config.config_file_exists,
+                });
+                if !config.config_file_exists {
+                    details["message"] = json!("no configuration file; using built-in defaults");
+                }
+                Check::ok(details)
+            }
             Err(error) => Check::fail(error.clone()),
         };
         let server = match config {

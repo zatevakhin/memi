@@ -110,6 +110,7 @@ fn choose<T>(flag: Option<T>, env: Option<T>, file: Option<T>, fallback: T) -> S
 
 pub struct Config {
     pub paths: Paths,
+    pub(crate) config_file_exists: bool,
     pub default_scope: Setting<String>,
     pub deadline: Setting<Duration>,
     pub start_server: Setting<bool>,
@@ -152,6 +153,8 @@ impl Config {
     pub fn load(flags: Overrides<'_>) -> Result<Self> {
         let mut paths = Paths::resolve(flags.db, flags.config, flags.socket)?;
         let file = load_file(&paths.config)?;
+        let config_file_exists = file.is_some();
+        let file = file.unwrap_or_default();
         let socket_source = path_source(flags.socket, "MEMI_SOCKET", file.client.socket.as_deref());
         if socket_source == "file"
             && let Some(path) = file.client.socket
@@ -274,6 +277,7 @@ impl Config {
         );
         Ok(Self {
             paths,
+            config_file_exists,
             mcp,
             mcp_host,
             mcp_port,
@@ -358,10 +362,10 @@ fn path_source(flag: Option<&Path>, variable: &str, file: Option<&Path>) -> &'st
     }
 }
 
-fn load_file(path: &Path) -> Result<FileConfig> {
+fn load_file(path: &Path) -> Result<Option<FileConfig>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(FileConfig::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(Error::config(format!(
                 "cannot read {}: {error}",
@@ -386,7 +390,7 @@ fn load_file(path: &Path) -> Result<FileConfig> {
     if let Some(embedding) = &file.embedding {
         crate::embed::Settings::resolve(embedding)?;
     }
-    Ok(file)
+    Ok(Some(file))
 }
 
 fn env_string(key: &str) -> Result<Option<String>> {

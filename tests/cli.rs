@@ -193,7 +193,45 @@ fn healthy_store() {
     ] {
         assert_eq!(result["checks"][key]["status"], "ok", "{result}");
     }
+    let path = server.home.path().join("config.toml");
+    let details = serde_json::json!({"path": path, "exists": true});
+    assert_eq!(result["checks"]["config"]["details"], details);
+    let config_path = server.ok(&["config", "path"]);
+    assert_eq!(
+        config_path,
+        serde_json::json!({"ok": true, "path": path, "exists": true})
+    );
     assert_eq!(fake.requests().len(), 1);
+}
+
+#[test]
+fn no_configuration_file() {
+    let server = TestServer::new();
+    let path = server.home.path().join("config.toml");
+    assert!(!path.exists());
+    let doctor = server.ok(&["doctor"]);
+    assert_eq!(
+        doctor["checks"]["config"],
+        serde_json::json!({
+            "status": "ok",
+            "details": {
+                "path": path,
+                "exists": false,
+                "message": "no configuration file; using built-in defaults",
+            },
+        })
+    );
+    assert_eq!(doctor["checks"]["endpoint"]["status"], "warn");
+
+    let config_path = server.ok(&["config", "path"]);
+    assert_eq!(
+        config_path,
+        serde_json::json!({"ok": true, "path": path, "exists": false})
+    );
+
+    let settings = server.ok(&["config", "show"]);
+    assert_eq!(settings["default_scope"]["source"], "default");
+    assert_eq!(settings["server"]["default_scope"]["source"], "default");
 }
 
 #[test]
@@ -339,6 +377,14 @@ fn invalid_configuration() {
     let message = error["message"].as_str().unwrap();
     assert!(message.contains(path.to_str().unwrap()));
     assert!(message.contains("line 2"));
+    let output = home.run(&["doctor"]);
+    fault(&output, 3, "doctor_failed");
+    let result = support::server::value(&output);
+    assert_eq!(result["checks"]["config"]["status"], "fail");
+    assert_eq!(
+        result["checks"]["config"]["details"]["code"],
+        "invalid_config"
+    );
     assert_eq!(fs::read_to_string(path).unwrap(), invalid);
     assert!(!home.socket().exists());
 }
