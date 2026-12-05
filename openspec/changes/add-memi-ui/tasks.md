@@ -1,0 +1,208 @@
+# Tasks
+
+Do not start implementation until the proposal, specs and design have been reviewed.
+
+**Conventions:**
+- Each milestone is usable on its own and is reviewed before starting the next (design D7).
+- Scenario labels are `<capability> / <scenario title>`, from the delta specs. Each has one primary
+  test, named after the scenario in snake_case, in the file listed. Preserve inherited scenarios
+  in the named existing tests. Additional unit tests need not duplicate a scenario test.
+- Tests use `TestServer` (`tests/support/server.rs`), a temporary `MEMI_HOME`, the deterministic
+  fake embedder (`tests/support/fake_embedder.rs`), and ephemeral ports. Never rely on a real memi
+  home, server, socket or embedding endpoint. Browser tests get a new browser context per test.
+- Run Playwright in Chromium locally and in review, not in CI. The screenshot gate in design D6
+  is mandatory for each view task: light and dark at both 1440 and 1024 px wide, saved under
+  gitignored `web/ui/artifacts/`; check each against the UI contract and anti-pattern list.
+- When ticking a task, record the commands run and pass/fail counts under it, plus screenshot
+  paths and review results where applicable. Use bounded, noninteractive verification.
+
+# Milestone U1: Server side
+
+Usable with HTTP clients and the existing CLI/MCP interfaces; use a minimal static page only as
+needed for asset tests. No throwaway views.
+
+## 1. Listener, runtime configuration and packaging
+
+- [ ] 1.1 Add listener enablement, address flags/env/config, lifecycle readiness and shutdown,
+  restart option retention, and status/config reporting (D1). Bind port 0 in tests; check the
+  configured default port separately from the ephemeral bind to avoid competing for a fixed port.
+
+  Verify: `cargo test --features test-hooks --test ui_listener --test lifecycle`. In
+  `tests/ui_listener.rs` cover:
+  - memory-server / UI is off by default
+  - memory-server / UI binds to loopback by default
+  - memory-server / UI host and port follow precedence
+  - memory-server / Start and restart keep the web UI available
+  - memory-server / Restart can enable or move the UI
+  - memory-server / UI bind failure prevents readiness
+  - memory-server / Status reports the live UI URL
+  - memory-cli / Server UI settings are shown
+
+  Preserve `memory-server / Healthy server` and `memory-server / Endpoint down` in
+  `tests/lifecycle.rs`.
+
+- [ ] 1.2 Add the default-on `ui` feature, `rust-embed` assets, the `build.rs` npm fallback, Nix
+  `buildNpmPackage` with a real `npmDepsHash` and `dist` copy, and a `setup-node` CI step (D1).
+  Add the `web/ui` package with React 19/Vite/TypeScript/vitest, commit its npm lockfile, and
+  ignore `dist/` and `artifacts/`. Keep CI at fmt, Clippy and Rust tests; no Playwright step.
+
+  Verify: with no `dist/`, `cargo build` runs `npm ci` and `npm run build`; check that a build
+  with prebuilt `dist/` skips both. Check that the Nix package derivation evaluates and its Rust
+  source comes from the derivation that includes `dist/`. Run `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings`, and `cargo test --features test-hooks`. In
+  `tests/ui_build.rs` cover:
+  - memory-server / Embedded assets need no runtime frontend
+  - memory-server / Featureless build rejects UI enablement
+
+  Exercise the first with `cargo test --test ui_build` and the second with
+  `cargo test --no-default-features --test ui_build`, with `dist/` absent and neither Node nor npm
+  on the build `PATH` for the no-default-features case.
+
+## 2. Read-only catalog API and map projection
+
+- [ ] 2.1 Serve the explicit in-process JSON read allowlist and enforce no-touch and explain at
+  the HTTP boundary (D2). Specify and test the existing CLI/protocol `get` no-touch path; advertise
+  `no_touch` on `memory_get`. Add the shared `list.text_contains` read argument. Compare counters
+  and timestamps after a usage flush, not only immediately after the request.
+
+  Verify: `cargo test --features test-hooks --test ui_api --test records --test mcp`. In
+  `tests/ui_api.rs` cover:
+  - memory-ui / Embedded page and catalog reads
+  - memory-ui / UI refuses mutations
+  - memory-ui / UI honors the existing scope policy
+  - memory-ui / UI probes leave usage unchanged
+
+  In `tests/records.rs` cover:
+  - memory-records / Batch get reports missing IDs
+  - memory-records / Single unknown ID is an error
+  - memory-records / Literal text narrows the ordered list before paging
+
+  In `tests/mcp.rs` cover:
+  - memory-records / No-touch get works across surfaces
+
+- [ ] 2.2 Adapt `events.follow` into SSE and preserve its ordering, cursor behavior, scope policy
+  and content-free payload (D3). Close the follow on disconnect and preserve the shutdown reason.
+
+  Verify: `cargo test --features test-hooks --test ui_events --test ui_listener`. In
+  `tests/ui_events.rs` cover:
+  - memory-ui / SSE sends only change events
+  - memory-ui / SSE resumes after the last sequence
+  - memory-ui / SSE reports a retention gap
+
+  In `tests/ui_listener.rs` cover:
+  - memory-server / Stopping the server closes the UI
+
+- [ ] 2.3 Add the `POST /api/map` route of the UI listener (not a catalog operation): scope-filter
+  a consistent generation, aggregate chunk vectors, fit PCA, encode compact Float32 matrices, and
+  optionally project a query within the existing semantic budget (D5).
+
+  Verify: `cargo test --features test-hooks --test ui_map --test mcp --test protocol`. Assert that
+  the semantic call uses the configured query template, and that `parity_check` in `tests/mcp.rs`
+  and `catalog_protocol_and_cli_parity` in `tests/protocol.rs` pass unchanged (the catalog gains
+  no operation). In `tests/ui_map.rs` cover:
+  - memory-ui / Projection is deterministic and policy filtered
+  - memory-ui / Projection follows changed embeddings
+  - memory-ui / Empty or degenerate projection is finite
+  - memory-ui / Query projection shares the displayed basis
+  - memory-ui / Query projection respects the semantic budget
+
+# Milestone U2: Shell, Overview and Memories
+
+Ship an actual browser app for browsing status and records, without links to unimplemented views.
+
+## 3. Shell, theme and browsing
+
+- [ ] 3.1 Build the app shell, D6 tokens, first-paint theme resolution and switch, and Overview.
+  Add the local Chromium harness: a Rust fixture in `tests/ui_browser_fixture.rs` using
+  `TestServer` and the fake embedder, launched by Playwright in `web/ui`. Keep this target out
+  of normal tests unless explicitly invoked for the browser fixture. In `web/ui/src/theme.test.ts`
+  use vitest to check preference validation and precedence, including invalid saved data.
+
+  Verify: `npm --prefix web/ui run test` and
+  `npm --prefix web/ui run test:e2e -- overview.spec.ts`. In
+  `web/ui/e2e/overview.spec.ts` cover:
+  - memory-ui / Auto follows the browser scheme
+  - memory-ui / Saved choice wins before first paint
+  - memory-ui / Overview reflects the running server
+
+  Save the shell and Overview Playwright Chromium screenshots to `web/ui/artifacts/`, light and
+  dark at 1440 and 1024 px wide. Check D6 and its anti-pattern list before ticking.
+
+- [ ] 3.2 Build the Memories table, filters and cursor navigation, plus the shared detail panel.
+  In `web/ui/src/memories.test.ts` use vitest to check cursor reset and construction of filter
+  parameters without losing opaque scopes.
+
+  Verify: `npm --prefix web/ui run test` and
+  `npm --prefix web/ui run test:e2e -- memories.spec.ts`. In
+  `web/ui/e2e/memories.spec.ts` cover:
+  - memory-ui / Memory filters compose across pages
+  - memory-ui / Memory detail shows lineage and versions
+
+  Save the Memories table and open detail Playwright Chromium screenshots to `web/ui/artifacts/`,
+  light and dark at 1440 and 1024 px wide. Check D6 and its anti-pattern list before ticking.
+
+# Milestone U3: Recall playground and Activity
+
+Ship recall inspection and the live change-feed view using the same shell and detail panel.
+
+## 4. Recall playground and Activity
+
+- [ ] 4.1 Add recall controls and explained ranking, including absent signals, fallbacks and errors.
+  Keep the latest submitted result IDs and query in app memory for Map. In
+  `web/ui/src/recall.test.ts` use vitest to check that null ranks, zeroes and degraded reasons
+  render distinctly, and that stale results are not kept for the overlay.
+
+  Verify: `npm --prefix web/ui run test` and
+  `npm --prefix web/ui run test:e2e -- recall.spec.ts`. In `web/ui/e2e/recall.spec.ts` cover:
+  - memory-ui / Playground displays the actual explanation
+  - memory-ui / Playground shows degraded semantic signals
+
+  Save the Recall Playwright Chromium screenshots (including degradation) to `web/ui/artifacts/`,
+  light and dark at 1440 and 1024 px wide. Check D6 and its anti-pattern list before ticking.
+
+- [ ] 4.2 Connect Activity to SSE, keep the 200-event window and wire detail links (D3). In
+  `web/ui/src/activity.test.ts` use vitest to check pruning, deduplication, cursor updates and
+  retention-gap state.
+
+  Verify: `npm --prefix web/ui run test` and
+  `npm --prefix web/ui run test:e2e -- activity.spec.ts`. In `web/ui/e2e/activity.spec.ts` cover:
+  - memory-ui / Activity shows the latest live changes
+
+  Save the Activity Playwright Chromium screenshots to `web/ui/artifacts/`, light and dark at
+  1440 and 1024 px wide. Check D6 and its anti-pattern list before ticking.
+
+# Milestone U4: Map
+
+Ship the interactive embedding view, including the overlay from the same app's playground.
+
+## 5. PCA and UMAP map
+
+- [ ] 5.1 Integrate Embedding Atlas `EmbeddingView`, decoding the PCA response, running UMAP
+  locally and colouring by scope/kind/state. Add memory detail selection and playground layers,
+  including the PCA-only query point, with resolved theme and plain empty/unavailable states.
+  In `web/ui/src/map.test.ts` use vitest to check matrix decoding and row alignment, grouping and
+  overlay derivation including the absence of a UMAP query point.
+
+  Verify: `npm --prefix web/ui run test` and `npm --prefix web/ui run test:e2e -- map.spec.ts`.
+  Exercise the real renderer and WASM in Chromium. In `web/ui/e2e/map.spec.ts` cover:
+  - memory-ui / Map changes projection and color grouping
+  - memory-ui / Map overlays the latest playground results
+  - memory-ui / Map handles unavailable data
+
+  Save PCA and UMAP Playwright Chromium screenshots with overlays to `web/ui/artifacts/`, each
+  light and dark at 1440 and 1024 px wide. Check D6 and its anti-pattern list before ticking.
+
+# Docs
+
+## 6. User guide and verified examples
+
+- [ ] 6.1 Add `docs/ui.md` and a README section. Include foreground/detached startup, effective
+  settings and URL inspection, restart, flag/env/config precedence, loopback default and what a
+  non-loopback bind exposes, no-touch behavior, the theme, views, embedding limitations and the
+  Node-free build. Document the local vitest and Chromium review commands and artifact location.
+  Use the same interfaces as D1-D7; no undocumented requisite service.
+
+  Verify: `cargo test --features test-hooks --test docs documented_ui_examples_work` and
+  check README navigation. In `tests/docs.rs` run the documented commands without using the
+  reader's live home and verify the actual listening URL:
+  - memory-ui / Documented UI examples work
