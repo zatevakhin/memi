@@ -529,11 +529,13 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-mcp / Same result as the CLI`
   - `memory-mcp / Default toolset`
   - `memory-mcp / All tools`
-  `cargo test --features test-hooks --quiet`: MCP 39 passed, 0 failed (catalog parity through M3).
+  - `memory-mcp / Tools describe themselves` (`tools_describe_themselves`)
+  `nix develop -c cargo test --features test-hooks --test mcp`: 43 passed, 0 failed.
 - [x] 13.2 Implement structured results with a text block, tool errors, annotations, read-only
   sessions, inline export and import, absolute sync paths, purge confirmation, bounded
   `memory_wait`, cancellation and server instructions. Tests in `tests/mcp.rs`:
   - `memory-mcp / Recall result`
+  - `memory-mcp / Output schema is opt-in` (`output_schema_is_opt_in`)
   - `memory-mcp / Unknown memory`
   - `memory-mcp / Read-only tools for plan modes`
   - `memory-mcp / Read-only listing`
@@ -543,8 +545,7 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-mcp / Wait gives up`
   - `memory-mcp / Cancelled wait`
   - `memory-mcp / No embedding endpoint`
-  Verified with `cargo test --offline --features test-hooks --test mcp`: 41 passed, including
-  `relative_path_refused`, `inline_export` and the full admin catalog parity check.
+  `nix develop -c cargo test --features test-hooks --test mcp`: 43 passed, 0 failed.
 
 ## 14. MCP resources, prompts and skill
 

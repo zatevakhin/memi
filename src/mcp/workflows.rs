@@ -45,16 +45,20 @@ pub(super) async fn list_resources(server: &Server) -> Result<ListResourcesResul
         .await
         .map_err(fault)?;
     let mut resources = vec![
-        resource("memi://scopes", "Scopes", JSON),
-        resource("memi://health", "Server health", JSON),
+        resource("memi://scopes", "Scopes", JSON).with_description("List of visible memory scopes"),
+        resource("memi://health", "Server health", JSON)
+            .with_description("Store, embedding endpoint, and worker status"),
     ];
     for row in scopes.scopes {
         let scope = utf8_percent_encode(&row.scope, SCOPE_ENCODE);
-        resources.push(resource(
-            format!("memi://scopes/{scope}/context"),
-            format!("{} context", row.scope),
-            MARKDOWN,
-        ));
+        resources.push(
+            resource(
+                format!("memi://scopes/{scope}/context"),
+                format!("{} context", row.scope),
+                MARKDOWN,
+            )
+            .with_description("Memory briefing with pinned entries first"),
+        );
     }
     Ok(ListResourcesResult::with_all_items(resources))
 }
@@ -62,9 +66,15 @@ pub(super) async fn list_resources(server: &Server) -> Result<ListResourcesResul
 pub(super) fn templates() -> ListResourceTemplatesResult {
     use ResourceTemplate as T;
     ListResourceTemplatesResult::with_all_items(vec![
-        T::new("memi://scopes/{scope}/context", "Scope context").with_mime_type(MARKDOWN),
-        T::new("memi://scopes/{scope}/stats", "Scope statistics").with_mime_type(JSON),
-        T::new("memi://memories/{id}", "Memory").with_mime_type(JSON),
+        T::new("memi://scopes/{scope}/context", "Scope context")
+            .with_mime_type(MARKDOWN)
+            .with_description("Memory briefing with pinned entries first"),
+        T::new("memi://scopes/{scope}/stats", "Scope statistics")
+            .with_mime_type(JSON)
+            .with_description("Memory counts and embedding coverage for a scope"),
+        T::new("memi://memories/{id}", "Memory")
+            .with_mime_type(JSON)
+            .with_description("Full memory record by ID; records an access"),
     ])
 }
 
@@ -143,18 +153,30 @@ pub(super) fn list_prompts() -> ListPromptsResult {
             .with_description("Scope; defaults to the session scope")
             .with_required(false)
     };
-    let required = |name| PromptArgument::new(name).with_required(true);
+    let required = |name, description| {
+        PromptArgument::new(name)
+            .with_description(description)
+            .with_required(true)
+    };
     let prompt = |name, description, args| Prompt::new(name, Some(description), Some(args));
     ListPromptsResult::with_all_items(vec![
         prompt(
             "consolidate",
             "Find unconsolidated entries and form an insight",
-            vec![scope(), PromptArgument::new("limit").with_required(false)],
+            vec![
+                scope(),
+                PromptArgument::new("limit")
+                    .with_description("Maximum source candidates; defaults to 20")
+                    .with_required(false),
+            ],
         ),
         prompt(
             "recall_answer",
             "Answer a question using memory evidence",
-            vec![required("question"), scope()],
+            vec![
+                required("question", "Question to answer from memory"),
+                scope(),
+            ],
         ),
         prompt(
             "session_start",
@@ -164,7 +186,10 @@ pub(super) fn list_prompts() -> ListPromptsResult {
         prompt(
             "capture",
             "Extract durable facts worth storing",
-            vec![required("text"), scope()],
+            vec![
+                required("text", "Text to extract durable facts from"),
+                scope(),
+            ],
         ),
     ])
 }

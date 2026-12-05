@@ -33,10 +33,14 @@ impl Default for Retention {
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct EventsRequest {
+    /// Exclusive sequence cursor; omit to start at the oldest retained event.
     pub since: Option<i64>,
+    /// Page size, from 1 to 1000; defaults to 100.
     pub limit: Option<u32>,
+    /// Exact event kinds to match; empty matches all kinds.
     #[serde(default)]
     pub kinds: Vec<String>,
+    /// Limit events to this scope; omit for all visible events.
     pub scope: Option<String>,
 }
 

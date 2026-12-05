@@ -37,6 +37,10 @@ claude mcp add --transport http memi http://127.0.0.1:3040/mcp \
 
 The settings may come from flags (`--mcp-host`, `--mcp-port`, `--mcp-token`), then environment (`MEMI_MCP_HOST`, `MEMI_MCP_PORT`, `MEMI_MCP_TOKEN`), then `[server]` (`mcp_host`, `mcp_port`, `mcp_token`). Prefer the environment or a protected configuration file over putting a token on a command line. `memi server start` and `memi server restart` hand a `--mcp-token` to the background server through its environment, not its command line. Supply a flag-only token again when restarting, or configure the token in the environment or file before the initial start; without it, `memi server restart` refuses with `invalid_argument` and leaves the running server untouched. TCP does not implement TLS; use an SSH tunnel or TLS reverse proxy for remote use. Non-loopback browser origins are refused.
 
+## Tool results
+
+Successful calls return `structuredContent` and a text block. Tool listings omit `outputSchema` by default to keep descriptions short in clients that append schemas. To advertise schemas, set `output_schema = true` under `[mcp]` in the server's `config.toml` and restart the server.
+
 ## Profiles
 
 `/mcp` and `/mcp/default` select the `default` profile (the 17 `agent` tools). `/mcp/admin` selects all tools; it does not bypass server policy. A custom profile is selected by `/mcp/<name>` or `memi mcp --profile <name>`:

@@ -73,23 +73,32 @@ pub enum Mode {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct RecallRequest {
+    /// Search text; empty returns recent memories.
     pub query: String,
+    /// Scopes to search; empty uses the default scope and global, where allowed.
     #[serde(default)]
     pub scopes: Vec<String>,
     #[serde(default, flatten)]
     pub filters: Filters,
+    /// Also search expired, inactive, superseded, or invalidated memories.
     #[serde(default)]
     pub include: Vec<String>,
+    /// Minimum importance score, from 0 to 1.
     pub min_importance: Option<f64>,
+    /// Maximum results, from 1 to 100; defaults to 10.
     pub limit: Option<u32>,
+    /// Include insights; defaults to true.
     pub include_insights: Option<bool>,
+    /// Return full memory text as well as snippets.
     #[serde(default)]
     pub include_text: bool,
+    /// Include the score breakdown without recording recall usage.
     #[serde(default)]
     pub explain: bool,
+    /// Search mode; defaults to hybrid.
     #[serde(default)]
     pub mode: Mode,
-    /// The caller's default scope, used instead of the server's when `scopes` is empty.
+    /// Override the session's default scope when scopes is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_scope: Option<String>,
 }
@@ -537,11 +546,14 @@ pub(crate) fn sources(conn: &Connection, id: &str, now: &str) -> Result<Vec<Sour
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ContextRequest {
+    /// Scopes to brief; empty uses the default scope only.
     #[serde(default)]
     pub scopes: Vec<String>,
+    /// Append relevant recall hits after the briefing.
     pub query: Option<String>,
+    /// Maximum briefing length in characters; defaults to 4000.
     pub budget: Option<u32>,
-    /// The caller's default scope, used instead of the server's when `scopes` is empty.
+    /// Override the session's default scope when scopes is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_scope: Option<String>,
 }

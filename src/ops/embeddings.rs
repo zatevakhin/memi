@@ -12,6 +12,7 @@ use super::{Metadata, Operation, Toolset, read::validate_ids};
 
 #[derive(Default, Deserialize, Serialize, JsonSchema)]
 pub struct RetryRequest {
+    /// Retry failed embeddings for these IDs; empty retries all allowed failures.
     #[serde(default)]
     pub ids: Vec<String>,
 }

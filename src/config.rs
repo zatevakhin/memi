@@ -28,7 +28,14 @@ struct FileConfig {
     retrieval: RetrievalConfig,
     policy: PolicyConfig,
     events: Option<crate::ops::feed::Retention>,
-    mcp: crate::mcp::Profiles,
+    mcp: McpConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct McpConfig {
+    output_schema: Option<bool>,
+    profiles: crate::mcp::Profiles,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -119,6 +126,7 @@ pub struct Config {
     pub(crate) mcp_host: Setting<String>,
     pub(crate) mcp_port: Setting<Option<u16>>,
     pub(crate) mcp_token: Setting<Option<String>>,
+    pub(crate) mcp_output_schema: Setting<bool>,
     pub(crate) mcp_profiles: crate::mcp::Profiles,
     socket_source: &'static str,
     db_source: &'static str,
@@ -270,7 +278,8 @@ impl Config {
             mcp_host,
             mcp_port,
             mcp_token,
-            mcp_profiles: file.mcp,
+            mcp_output_schema: choose(None, None, file.mcp.output_schema, false),
+            mcp_profiles: file.mcp.profiles,
             default_scope,
             deadline,
             start_server,
@@ -299,7 +308,8 @@ impl Config {
             "db":{"value":self.paths.db,"source":self.db_source}, "read_only":self.read_only, "max_text_bytes":self.max_text_bytes,
             "semantic_budget_ms":self.semantic_budget_ms, "near_duplicate_threshold":self.near_duplicate_threshold, "recall_counts_as_use": self.recall_counts_as_use, "weights":self.retrieval_weights, "allowed_scopes":self.allowed_scopes, "events":self.event_retention,
             "embedding":self.embedding_settings(), "mcp":self.mcp, "mcp_host":self.mcp_host,
-            "mcp_port":self.mcp_port, "mcp_token":{"value":self.mcp_token.value.is_some(), "source":self.mcp_token.source}})
+            "mcp_port":self.mcp_port, "mcp_token":{"value":self.mcp_token.value.is_some(), "source":self.mcp_token.source},
+            "mcp_output_schema":self.mcp_output_schema})
     }
 
     fn embedding_settings(&self) -> Value {

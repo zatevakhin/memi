@@ -22,9 +22,12 @@ pub(crate) const INLINE_LIMIT: usize = 5 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct ExportRequest {
+    /// Scope to export; omit for all allowed scopes.
     pub scope: Option<String>,
+    /// Include forgotten records, which are normally omitted.
     #[serde(default)]
     pub include_forgotten: bool,
+    /// Include stored embedding vectors in the export.
     #[serde(default)]
     pub include_vectors: bool,
 }

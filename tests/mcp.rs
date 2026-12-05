@@ -447,7 +447,7 @@ async fn bridge_profile() {
 
 #[tokio::test]
 async fn parity_check() {
-    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let server = with_config("[mcp]\noutput_schema = true\n");
     let client = unix(&server.home, "/mcp/admin").await;
     let tools = tools(&client).await;
     let want = memi::ops::CATALOG
@@ -466,6 +466,103 @@ async fn parity_check() {
         assert_eq!(tool.output_schema.as_ref().unwrap()["type"], "object");
     }
     cancel(client).await;
+}
+
+#[tokio::test]
+async fn tools_describe_themselves() {
+    fn check_properties<'a>(
+        tool: &str,
+        schema: &'a Value,
+        root: &'a Value,
+        visited: &mut std::collections::BTreeSet<&'a str>,
+    ) {
+        if let Some(reference) = schema["$ref"].as_str()
+            && visited.insert(reference)
+        {
+            let target = root.pointer(reference.strip_prefix('#').unwrap()).unwrap();
+            check_properties(tool, target, root, visited);
+        }
+        if let Some(properties) = schema["properties"].as_object() {
+            for (name, property) in properties {
+                assert!(
+                    property["description"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty()),
+                    "{tool}.{name} has no input description"
+                );
+                check_properties(tool, property, root, visited);
+            }
+        }
+        for keyword in ["anyOf", "allOf", "oneOf", "prefixItems"] {
+            for branch in schema[keyword].as_array().into_iter().flatten() {
+                check_properties(tool, branch, root, visited);
+            }
+        }
+        for keyword in ["items", "additionalProperties"] {
+            if schema[keyword].is_object() {
+                check_properties(tool, &schema[keyword], root, visited);
+            }
+        }
+    }
+
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    for tool in tools(&client).await {
+        let description = tool.description.as_deref().unwrap_or_default().trim();
+        assert!(
+            !description.is_empty()
+                && !description.starts_with("Run memi")
+                && description.chars().count() <= 400,
+            "{} has an empty, placeholder, or oversized description",
+            tool.name
+        );
+        let schema = Value::Object((*tool.input_schema).clone());
+        check_properties(&tool.name, &schema, &schema, &mut Default::default());
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn output_schema_is_opt_in() {
+    let default = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let enabled = with_config("[mcp]\noutput_schema = true\n");
+    for (server, enabled, source) in [(&default, false, "default"), (&enabled, true, "file")] {
+        assert_eq!(
+            server.ok(&["config", "show"])["server"]["mcp_output_schema"],
+            json!({"value":enabled,"source":source})
+        );
+        let client = unix(&server.home, "/mcp/admin").await;
+        let listed = tools(&client).await;
+        assert!(
+            listed
+                .iter()
+                .all(|tool| tool.output_schema.is_some() == enabled)
+        );
+        let export = listed
+            .iter()
+            .find(|tool| tool.name == "memory_export")
+            .unwrap();
+        let result = call(&client, "memory_export", json!({})).await;
+        assert_eq!(result.content.len(), 1);
+        assert!(result.content[0].as_text().is_some());
+        let value = result.structured_content.unwrap();
+        assert_eq!(value["ok"], true);
+        assert!(value["jsonl"].is_string());
+        if let Some(schema) = &export.output_schema {
+            // Validate this flat result against the advertised required fields, types and constant.
+            assert_eq!(schema["type"], "object");
+            assert!(value.is_object());
+            for name in schema["required"].as_array().unwrap() {
+                assert!(value.get(name.as_str().unwrap()).is_some());
+            }
+            let properties = schema["properties"].as_object().unwrap();
+            assert_eq!(properties.len(), 2);
+            assert_eq!(properties["jsonl"]["type"], "string");
+            assert_eq!(properties["ok"]["type"], "boolean");
+            assert_eq!(properties["ok"]["const"], value["ok"]);
+        }
+        cancel(client).await;
+    }
 }
 
 #[tokio::test]

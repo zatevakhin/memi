@@ -182,5 +182,5 @@ None. This is the repository's first change.
   - Unix domain sockets;
   - the OpenAI embeddings HTTP API (`POST <base>/embeddings`, float encoding), as served by llama.cpp,
     Ollama, vLLM, TEI and hosted providers;
-  - MCP 2025-11-25: tools with output schemas, resources, prompts and cancellation;
+  - MCP 2025-11-25: tools with opt-in output schemas, resources, prompts and cancellation;
   - the MCP Skills extension (`io.modelcontextprotocol/skills`), as implemented by rmcp 3.12.

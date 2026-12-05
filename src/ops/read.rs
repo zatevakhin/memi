@@ -14,7 +14,9 @@ use crate::{
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct GetRequest {
+    /// IDs of memories to fetch.
     pub ids: Vec<String>,
+    /// Allow fetching forgotten memories.
     #[serde(default)]
     pub include_forgotten: bool,
 }
@@ -191,6 +193,7 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct UsedRequest {
+    /// IDs of memories that helped with the task.
     pub ids: Vec<String>,
 }
 
@@ -248,13 +251,19 @@ pub(crate) async fn used(
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Filters {
+    /// Match only this memory category.
     pub kind: Option<Kind>,
+    /// Match any listed topic after normalization.
     #[serde(default)]
     pub topics: Vec<String>,
+    /// Match any listed entity after normalization.
     #[serde(default)]
     pub entities: Vec<String>,
+    /// Earliest creation time, inclusive, in RFC 3339.
     pub since: Option<String>,
+    /// Latest creation time, inclusive, in RFC 3339.
     pub until: Option<String>,
+    /// Match pinned or unpinned memories; omit for both.
     pub pinned: Option<bool>,
 }
 
@@ -272,19 +281,29 @@ pub enum Order {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ListRequest {
+    /// Scope to list; defaults to the session scope.
     pub scope: Option<String>,
     #[serde(flatten)]
     pub filters: Filters,
+    /// True selects unconsolidated non-insights; false selects consolidated entries.
     pub unconsolidated: Option<bool>,
+    /// Live by default; also accepts expired, superseded, invalidated, inactive, or forgotten.
     pub state: Option<String>,
+    /// Match the exact provenance label.
     pub source: Option<String>,
+    /// Match the exact Markdown sync source name.
     pub managed_source: Option<String>,
+    /// Restrict to memories with a live near-duplicate.
     #[serde(default)]
     pub has_near_duplicates: bool,
+    /// Sort order; defaults to newest first.
     #[serde(default)]
     pub order: Order,
+    /// Minimum time since last use, expressed as a duration with a unit.
     pub stale: Option<String>,
+    /// Page size, from 1 to 100; defaults to 20.
     pub limit: Option<u32>,
+    /// Cursor from the previous page with the same filters and order.
     pub cursor: Option<String>,
 }
 
@@ -597,6 +616,7 @@ pub(crate) async fn stats(
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ScopesRequest {
+    /// Only list scope names starting with this prefix.
     pub prefix: Option<String>,
 }
 

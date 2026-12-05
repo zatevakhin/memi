@@ -73,16 +73,27 @@ impl Importance {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Fields {
+    /// Short display summary; derived from text on creation if omitted.
     pub summary: Option<String>,
+    /// Free-form provenance label.
     pub source: Option<String>,
+    /// Memory category; insight is reserved for consolidation.
     pub kind: Option<Kind>,
+    /// Named entities for filtering; up to 32 entries.
     pub entities: Option<Vec<String>>,
+    /// Topic labels for filtering; up to 32 entries.
     pub topics: Option<Vec<String>>,
+    /// Free-form notes about related facts.
     pub connections: Option<Vec<String>>,
+    /// Score from 0 to 1, or trivial, low, normal, high, or critical.
     pub importance: Option<Importance>,
+    /// Prioritize this memory in context briefings.
     pub pinned: Option<bool>,
+    /// Duration until expiry, with a unit; use instead of expires_at.
     pub ttl: Option<String>,
+    /// RFC 3339 expiry; on update, use none to clear it.
     pub expires_at: Option<String>,
+    /// Custom JSON object up to 16 KiB.
     pub metadata: Option<Value>,
 }
 

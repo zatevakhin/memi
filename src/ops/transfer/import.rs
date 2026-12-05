@@ -68,7 +68,9 @@ pub struct ImportRequest {
 
 #[derive(Deserialize, JsonSchema)]
 pub(crate) struct InlineImport {
+    /// Contents of a memi JSONL export, up to 5 MiB.
     jsonl: String,
+    /// Skip existing records by default, or replace them.
     #[serde(default)]
     on_conflict: Conflict,
 }

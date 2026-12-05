@@ -221,3 +221,12 @@
 - Contradicts a requirement or design decision: no
 - Status: accepted
 - Ruling: accepted. It implements the user's decision ("just basic format, clippy, tests", no macOS CI). No spec requirement covers CI, and `openspec/config.yaml` still names Linux and macOS as targets; proposal Impact, D18, 1.3 and 17.5 agree with `.github/workflows/ci.yml` and keep macOS supported. The workflow runs on a plain `ubuntu-latest` runner: Rust 1.100.1 there matches the devShell toolchain, and the only non-ignored tests needing a tool the devShell adds are the two `jq` doc tests, which pass because the runner image ships `jq`. The reviewer recorded that dependency in D18 and in the 1.3 note.
+
+## DEV-25: Concise MCP tool metadata and opt-in output schemas (user-decided spec change)
+- Ref: memory-mcp / Tool results are structured with a text rendering; design D13/D16; tasks.md 13.1 and 13.2
+- Planned: Always advertise an `outputSchema` on every MCP tool.
+- Implemented: Describe each tool and its input properties. Advertise `outputSchema` only with `[mcp] output_schema = true`; successful calls still return `structuredContent` and a text block.
+- Why: The user chose to keep output schemas available but off by default because clients can append them to tool descriptions.
+- Contradicts a requirement or design decision: yes, before the user-decided spec change
+- Status: accepted
+- Ruling: accepted, applying the user's decision ("disable it in memi by default, instead of dropping it"). memory-mcp's "Tool results are structured with a text rendering" now makes `outputSchema` opt-in and adds the scenario `Output schema is opt-in`; the new requirement "Tools describe their purpose and inputs" has the scenario `Tools describe themselves`; tasks 13.1/13.2 name the tests `tools_describe_themselves` and `output_schema_is_opt_in`; D13 and the D16 sample configuration describe `[mcp] output_schema`, and `memi config show` reports `mcp_output_schema` with its source. The only new setting is that key; no flag or environment variable was added. The reviewer shortened the tool descriptions (2,228 to 1,654 characters), corrected `memory_remember` (a duplicate returns the existing record) and `memory_restore` (undoes forget or invalidate), dropped the `$schema` URI and type titles from input schemas, and merged `memory_link`'s identical add/remove branches into an `action` enum; D13 records the schema trimming.

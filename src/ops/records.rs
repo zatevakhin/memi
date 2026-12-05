@@ -14,9 +14,13 @@ use crate::{
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct RememberRequest {
+    /// Full text to store and index.
     pub text: String,
+    /// Destination scope; defaults to the session scope.
     pub scope: Option<String>,
+    /// Reuse this key within the scope to retry without creating another memory.
     pub idempotency_key: Option<String>,
+    /// Store a new record even if the scope already has identical text.
     #[serde(default)]
     pub allow_duplicate: bool,
     #[serde(flatten)]
@@ -146,18 +150,28 @@ pub(crate) async fn remember(server: &Server, request: RememberRequest) -> Resul
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ConsolidateRequest {
+    /// IDs of live source memories from one scope.
     pub source_ids: Vec<String>,
+    /// Destination scope; defaults to the sources' scope.
     pub scope: Option<String>,
+    /// Reuse this key within the scope to retry without creating another insight.
     pub idempotency_key: Option<String>,
+    /// Short display summary of the insight.
     pub summary: String,
+    /// Full text of the synthesized insight.
     pub insight: String,
+    /// Topic labels for filtering; up to 32 entries.
     #[serde(default)]
     pub topics: Vec<String>,
+    /// Named entities for filtering; up to 32 entries.
     #[serde(default)]
     pub entities: Vec<String>,
+    /// Free-form notes about related facts.
     #[serde(default)]
     pub connections: Vec<String>,
+    /// Score from 0 to 1, or trivial, low, normal, high, or critical.
     pub importance: Option<model::Importance>,
+    /// Prioritize the insight in context briefings.
     #[serde(default)]
     pub pinned: bool,
 }

@@ -22,10 +22,15 @@ use crate::{
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct SyncRequest {
+    /// Absolute path to a Markdown directory on the server host.
     pub path: String,
+    /// Stable source name used to reconcile later syncs.
     pub source: String,
+    /// Distinguish layers of the same source; defaults to workspace.
     pub layer: Option<String>,
+    /// Destination scope; defaults to the session scope.
     pub scope: Option<String>,
+    /// Preview changes without writing them.
     #[serde(default)]
     pub dry_run: bool,
 }
@@ -64,6 +69,7 @@ impl Operation for SyncRequest {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct SourcesListRequest {
+    /// Scope to list; omit for all allowed scopes.
     pub scope: Option<String>,
 }
 

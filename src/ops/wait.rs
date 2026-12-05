@@ -17,10 +17,13 @@ use super::{Metadata, Operation, Toolset, changes::get_required, read::read_meta
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 pub struct WaitRequest {
+    /// Memory IDs to wait for; use instead of pending.
     #[serde(default)]
     pub ids: Vec<String>,
+    /// Wait for pending jobs rather than specific IDs.
     #[serde(default)]
     pub pending: bool,
+    /// In pending mode, restrict jobs to these scopes; empty means all allowed scopes.
     #[serde(default)]
     pub scopes: Vec<String>,
     pub timeout_ms: Option<u64>,

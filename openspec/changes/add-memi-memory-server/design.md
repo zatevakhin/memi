@@ -676,7 +676,10 @@ The agent names the scope of every memory, or relies on the session's default sc
 **Engine.** One hand-written `rmcp::ServerHandler` type, instantiated per session with its profile: its
 tool list is filtered from the catalog, and its handlers call the same operation functions as the
 control protocol. Capabilities: tools, resources (no subscriptions), prompts, and the Skills extension
-when negotiated.
+when negotiated. Tools describe their purpose and key behaviour, and each input property has a
+short description. Input schemas omit `$schema` and Rust type titles, and actions taking identical
+arguments share one schema with an `action` enum. Successful calls always return structured content and a text rendering. Output
+schemas are advertised only when `[mcp] output_schema` is enabled.
 
 **Transports:**
 
@@ -816,6 +819,9 @@ max_events = 100000
 
 [policy]
 # allowed_scopes = ["work:*", "global"]   # --allow-scope PATTERN (repeatable) on `memi serve`
+
+[mcp]
+output_schema = false            # advertise tool output schemas; does not change call results
 
 [mcp.profiles.notes]             # served at /mcp/notes, or `memi mcp --profile notes`
 toolset = "agent"

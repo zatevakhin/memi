@@ -57,7 +57,7 @@ use crate::{
 };
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(transparent)]
 pub(crate) struct Profiles {
     profiles: BTreeMap<String, Profile>,
 }
@@ -125,6 +125,7 @@ impl Profiles {
 
 pub(crate) struct Engine {
     profiles: Profiles,
+    output_schema: bool,
     sessions: Arc<AtomicUsize>,
     stop: CancellationToken,
     socket: std::path::PathBuf,
@@ -163,6 +164,7 @@ impl Engine {
         let unix = UnixListener::bind(&socket).map_err(listener_error)?;
         let engine = Self {
             profiles,
+            output_schema: config.mcp_output_schema.value,
             sessions: Default::default(),
             stop: CancellationToken::new(),
             socket,
@@ -496,13 +498,17 @@ impl ServerHandler for Session {
         _: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> std::result::Result<ListToolsResult, ErrorData> {
         let server = self.scoped()?;
+        let output_schema = server
+            .mcp
+            .as_ref()
+            .is_some_and(|engine| engine.output_schema);
         let tools = tools()
             .iter()
             .filter(|(name, variants)| {
                 self.profile.toolset.allows(name, variants[0].toolset)
                     && (!server.read_only || read_only(variants))
             })
-            .map(|(name, variants)| describe(name, variants))
+            .map(|(name, variants)| describe(name, variants, output_schema))
             .collect();
         Ok(ListToolsResult {
             tools,
@@ -600,7 +606,62 @@ fn read_only(variants: &[&Metadata]) -> bool {
     variants.iter().all(|entry| entry.read_only)
 }
 
-fn describe(name: &'static str, variants: &[&Metadata]) -> Tool {
+fn tool_description(name: &str) -> &'static str {
+    match name {
+        "memory_consolidate" => {
+            "Combine live memories from one scope into a new insight linked to them. The originals are kept."
+        }
+        "memory_context" => {
+            "Build a short Markdown briefing: pinned memories, insights, and recent important memories."
+        }
+        "memory_doctor" => "Check store, embedding endpoint, and worker health.",
+        "memory_embeddings" => {
+            "Inspect embedding coverage, retry failed embeddings, or re-embed all memories."
+        }
+        "memory_events" => "Read memory change events after a sequence cursor, one page at a time.",
+        "memory_export" => "Export memories as inline JSONL, up to 5 MiB.",
+        "memory_forget" => {
+            "Hide memories from retrieval without deleting them. memory_restore undoes it."
+        }
+        "memory_get" => "Fetch full memory records by ID. Records an access.",
+        "memory_history" => "Read previous versions of a memory.",
+        "memory_import" => {
+            "Import inline memi JSONL, up to 5 MiB. Existing records are skipped by default."
+        }
+        "memory_invalidate" => {
+            "Mark memories as no longer true. They are kept but excluded from normal recall."
+        }
+        "memory_link" => "Add or remove a typed, directed link between two memories.",
+        "memory_list" => "List memories by filters, not relevance, with cursor paging.",
+        "memory_purge" => {
+            "Permanently delete forgotten memories. Requires confirm: true; cannot be undone."
+        }
+        "memory_recall" => "Search memories by keyword or meaning, ranked by relevance.",
+        "memory_remember" => {
+            "Store a memory. An exact duplicate in the same scope returns the existing record instead."
+        }
+        "memory_restore" => "Undo memory_forget or memory_invalidate.",
+        "memory_scopes" => "List memory scopes.",
+        "memory_similar" => {
+            "Find memories similar to a memory or text by embedding. Requires embeddings."
+        }
+        "memory_sources" => {
+            "List managed Markdown sources, or sync one from an absolute directory on the server."
+        }
+        "memory_stats" => "Report memory counts and embedding coverage.",
+        "memory_supersede" => {
+            "Replace a stale memory with a new one. The old record is kept and linked."
+        }
+        "memory_update" => "Edit a memory in place. The prior version is kept in history.",
+        "memory_used" => "Mark memories that helped with a task, boosting them in future recall.",
+        "memory_wait" => {
+            "Wait until embeddings for the given memories or pending jobs finish, or the timeout passes."
+        }
+        _ => unreachable!("unknown catalog tool: {name}"),
+    }
+}
+
+fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> Tool {
     let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
     for entry in variants {
         let (input, output) = ops::operation_schemas(entry.method);
@@ -609,14 +670,14 @@ fn describe(name: &'static str, variants: &[&Metadata]) -> Tool {
         } else {
             input.to_value()
         };
-        let mut output = if entry.method == "export" {
-            schemars::schema_for!(ops::transfer::InlineExport).to_value()
-        } else {
-            output.to_value()
-        };
+        // Clients show input schemas to the model; the dialect URI and Rust type names add nothing.
+        let object = input.as_object_mut().unwrap();
+        object.remove("$schema");
+        object.remove("title");
         if variants.len() > 1 {
             let action = entry.method.split_once('.').unwrap().1;
-            input["properties"]["action"] = json!({"type":"string","const": action});
+            input["properties"]["action"] =
+                json!({"type":"string","const":action,"description":"Operation to perform"});
             if input["required"].is_null() {
                 input["required"] = json!([]);
             }
@@ -630,20 +691,29 @@ fn describe(name: &'static str, variants: &[&Metadata]) -> Tool {
                 .as_object_mut()
                 .unwrap()
                 .remove("timeout_ms");
-            input["properties"]["timeout"] = json!({"type":"string","default":"30s","description":"A duration such as 2s, up to 300s"});
-            output["properties"]["timed_out"] = json!({"type":"boolean"});
-            output["required"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("timed_out"));
+            input["properties"]["timeout"] = json!({"type":"string","default":"30s","description":"Positive duration with a unit, up to 300 seconds"});
         }
-        if output["required"].is_null() {
-            output["required"] = json!([]);
-        }
-        output["properties"]["ok"] = json!({"type":"boolean","const":true});
-        output["required"].as_array_mut().unwrap().push(json!("ok"));
         inputs.push(input);
-        outputs.push(output);
+        if output_schema {
+            let mut output = if entry.method == "export" {
+                schemars::schema_for!(ops::transfer::InlineExport).to_value()
+            } else {
+                output.to_value()
+            };
+            if output["required"].is_null() {
+                output["required"] = json!([]);
+            }
+            if entry.method == "wait" {
+                output["properties"]["timed_out"] = json!({"type":"boolean"});
+                output["required"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!("timed_out"));
+            }
+            output["properties"]["ok"] = json!({"type":"boolean","const":true});
+            output["required"].as_array_mut().unwrap().push(json!("ok"));
+            outputs.push(output);
+        }
     }
     let schema = |mut branches: Vec<Value>| {
         if branches.len() == 1 {
@@ -657,17 +727,39 @@ fn describe(name: &'static str, variants: &[&Metadata]) -> Tool {
                 definitions.extend(defs);
             }
         }
-        json!({"type":"object","anyOf":branches,"$defs":definitions})
-            .as_object()
-            .unwrap()
-            .clone()
+        let mut merged = json!({"type":"object","anyOf":branches});
+        if !definitions.is_empty() {
+            merged["$defs"] = Value::Object(definitions);
+        }
+        merged.as_object().unwrap().clone()
     };
-    let mut tool = Tool::new(
-        name,
-        format!("Run memi {}", variants[0].cli_path[0]),
-        Arc::new(schema(inputs)),
-    );
-    tool.output_schema = Some(Arc::new(schema(outputs)));
+    // Actions that take the same arguments share one schema with an `action` enum.
+    let without_action = |branch: &Value| {
+        let mut branch = branch.clone();
+        branch["properties"]
+            .as_object_mut()
+            .unwrap()
+            .remove("action");
+        branch
+    };
+    let input = if inputs.len() > 1
+        && inputs
+            .windows(2)
+            .all(|pair| without_action(&pair[0]) == without_action(&pair[1]))
+    {
+        let actions: Vec<Value> = inputs
+            .iter()
+            .map(|branch| branch["properties"]["action"]["const"].clone())
+            .collect();
+        let mut merged = inputs.swap_remove(0);
+        merged["properties"]["action"] =
+            json!({"type":"string","enum":actions,"description":"Operation to perform"});
+        merged.as_object().unwrap().clone()
+    } else {
+        schema(inputs)
+    };
+    let mut tool = Tool::new(name, tool_description(name), Arc::new(input));
+    tool.output_schema = output_schema.then(|| Arc::new(schema(outputs)));
     tool.annotations = Some(ToolAnnotations::from_raw(
         None,
         Some(read_only(variants)),

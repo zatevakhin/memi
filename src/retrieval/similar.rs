@@ -22,12 +22,18 @@ use crate::{
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub struct SimilarRequest {
+    /// ID of an embedded memory; use instead of text.
     pub id: Option<String>,
+    /// Text to embed for comparison; use instead of an ID.
     pub text: Option<String>,
+    /// Scopes to search; empty uses the default scope and global, where allowed.
     #[serde(default)]
     pub scopes: Vec<String>,
+    /// Override the session's default scope when scopes is empty.
     pub default_scope: Option<String>,
+    /// Maximum results, from 1 to 100; defaults to 10.
     pub limit: Option<u32>,
+    /// Minimum cosine similarity, from -1 to 1; defaults to 0.
     pub min_similarity: Option<f64>,
 }
 

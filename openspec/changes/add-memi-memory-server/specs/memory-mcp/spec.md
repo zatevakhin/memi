@@ -132,9 +132,21 @@ The `admin` toolset holds every other tool.
 - **WHEN** a session uses the `admin` profile
 - **THEN** `tools/list` also includes `memory_purge`, `memory_embeddings` and `memory_doctor`
 
+### Requirement: Tools describe their purpose and inputs
+
+Every tool SHALL have a concise description of its purpose and key behaviour. Every property in its input schema SHALL have a description.
+
+#### Scenario: Tools describe themselves
+- **WHEN** a client lists tools in an admin session
+- **THEN** each tool has a concise, non-placeholder description, and every input property, including properties in referenced schemas, has a description
+
 ### Requirement: Tool results are structured with a text rendering
 
-Each tool SHALL declare an `outputSchema`. A successful call SHALL return the operation's JSON result as `structuredContent`. Alongside it, the call SHALL return one text block: a concise rendering, citing memory IDs, for clients that do not read structured output.
+Tools SHALL declare an `outputSchema` only when `[mcp] output_schema` is enabled (off by default). A successful call SHALL always return the operation's JSON result as `structuredContent` and one text block: a concise rendering, citing memory IDs, for clients that do not read structured output.
+
+#### Scenario: Output schema is opt-in
+- **WHEN** a client lists and calls tools with the default configuration, then with `[mcp] output_schema` enabled
+- **THEN** only the enabled server lists output schemas, successful calls in both return structured content and text, and the enabled server's structured result conforms to its schema
 
 #### Scenario: Recall result
 - **WHEN** `memory_recall` returns two results

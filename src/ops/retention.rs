@@ -19,8 +19,11 @@ use crate::{
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ForgetRequest {
+    /// IDs of memories to hide from retrieval.
     pub ids: Vec<String>,
+    /// Reason to record with the forgotten memories.
     pub reason: Option<String>,
+    /// Allow forgetting memories managed by a source.
     #[serde(default)]
     pub force: bool,
 }
@@ -60,12 +63,17 @@ pub(crate) async fn forget(server: &Server, request: ForgetRequest) -> Result<Me
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct PurgeRequest {
+    /// IDs of forgotten memories to delete; use instead of forgotten_before.
     #[serde(default)]
     pub ids: Vec<String>,
+    /// Restrict deletion to this scope.
     pub scope: Option<String>,
+    /// Delete memories forgotten longer ago than this duration with a unit.
     pub forgotten_before: Option<String>,
+    /// Must be true to permit permanent deletion.
     #[serde(default)]
     pub confirm: bool,
+    /// Reclaim disk space after deletion by vacuuming the database.
     #[serde(default)]
     pub vacuum: bool,
 }

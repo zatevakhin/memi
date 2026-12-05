@@ -13,10 +13,14 @@ use crate::{
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct UpdateRequest {
+    /// ID of the memory to edit.
     pub id: String,
+    /// Fail if the current version differs.
     pub expected_version: Option<i64>,
+    /// Allow edits to a memory managed by a source.
     #[serde(default)]
     pub force: bool,
+    /// Replacement text; omit to keep the current text.
     pub text: Option<String>,
     #[serde(flatten)]
     pub fields: Fields,
@@ -174,6 +178,7 @@ pub(crate) fn get_required(
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct HistoryRequest {
+    /// ID of the memory whose versions to read.
     pub id: String,
 }
 
@@ -228,10 +233,14 @@ pub(crate) async fn history(server: &Server, request: HistoryRequest) -> Result<
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SupersedeRequest {
+    /// ID of the live memory to replace.
     pub id: String,
+    /// Allow replacing a memory managed by a source.
     #[serde(default)]
     pub force: bool,
+    /// Required full text of the replacement memory.
     pub text: Option<String>,
+    /// Destination scope; defaults to the original memory's scope.
     pub scope: Option<String>,
     #[serde(flatten)]
     pub fields: Fields,
@@ -295,14 +304,18 @@ pub(crate) async fn supersede(
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct InvalidateRequest {
+    /// IDs of memories to mark invalid.
     pub ids: Vec<String>,
+    /// Why the facts are no longer valid.
     pub reason: Option<String>,
+    /// Allow invalidating memories managed by a source.
     #[serde(default)]
     pub force: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct RestoreRequest {
+    /// IDs of forgotten or invalidated memories to reactivate.
     pub ids: Vec<String>,
 }
 
@@ -436,8 +449,11 @@ fn set_state(
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct LinkRequest {
+    /// ID at the start of the directed link.
     pub from: String,
+    /// ID at the end of the directed link.
     pub to: String,
+    /// Lowercase snake_case relation, at most 64 characters.
     pub relation: String,
 }
 
