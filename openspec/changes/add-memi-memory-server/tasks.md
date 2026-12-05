@@ -703,6 +703,15 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - Compared `cargo test --features test-hooks -- --list` with the spec headings using `awk`:
     266 scenarios matched exactly one compiled test each, 0 mismatches. Repeated titles were
     disambiguated by capability, and the digit-leading title uses a Rust identifier prefix (`_`).
+  - Whole-change review at `770cf8f`, with `timeout` and `nix develop -c`: `cargo fmt --check`
+    clean; `cargo clippy --all-targets -- -D warnings` with and without `--features test-hooks`,
+    0 warnings; `cargo test --features test-hooks` 318 passed, 0 failed, 5 ignored;
+    `nix build --no-link -L` check phase 305 passed, 0 failed, 5 ignored; `nix flake check -L`
+    passed (NixOS VM 1/1); `openspec validate add-memi-memory-server --strict` passed. A script
+    mapping every spec scenario to a test in a file its task names found 266 scenarios, 0
+    missing, 0 in the wrong file. Design D4, D5, D8 and D16 and two docs were brought in line with
+    the code (`--allow-scope`, `MEMI_DEADLINE`, `MEMI_READ_ONLY`, template and `chunk_chars`
+    keys, bookkeeping meta keys, the DEV-8 fallback, import `wait_ms` and `disabled` waits).
 
 ## Workflow follow-up
 

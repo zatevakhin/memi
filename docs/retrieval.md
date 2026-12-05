@@ -55,7 +55,8 @@ on a result even without `--explain`.
 ## Degradation and re-embedding
 
 Writes make new text visible to keyword recall immediately; vectors arrive in
-the background. `--wait` explicitly waits for a write's embedding.
+the background. `--wait` explicitly waits for a write's embedding; without an
+embedding endpoint it returns at once and reports `disabled`.
 
 Hybrid recall gives query embedding up to `[retrieval].semantic_budget_ms`
 (default 1500 ms). It still answers from keyword and structured signals when

@@ -212,7 +212,7 @@ raw socket, so the documentation cannot drift.
 ## D4. Lifecycle
 
 **`memi serve [--mcp] [--mcp-host H] [--mcp-port P] [--mcp-token T] [--socket PATH] [--db PATH]
-[--read-only] [--log-format text|json]`** starts up in this order:
+[--read-only] [--allow-scope PATTERN]... [--log-format text|json]`** starts up in this order:
 1. Resolve configuration: flags, then env, then file, then defaults. An invalid configuration exits 1.
 2. Take the locks, or exit 2 with `daemon_running`.
 3. Open the store and migrate it. `schema_too_new` exits 2.
@@ -305,7 +305,7 @@ same refusal applies when the new options keep TCP MCP but would resolve no toke
 | BM25 weights: summary 10, text 1, source 0.5; insight 5 | `sqlite.rs:1055-1093`, `1138-1145` | One table: summary 10, text 1, topics 4, entities 4, source 0.5. | adapted |
 | Hybrid score: `-bm25 + 2·entity + 2·topic + 5·importance` | `sqlite.rs:1004-1083` | Replaced by RRF with bounded priors (D9). | dropped |
 | Tie-breaks: `created_at DESC, id DESC` | `sqlite.rs:1068` | Unchanged, by public ID. | copied |
-| An empty keyword set returns the most recent entries | `sqlite.rs:973-992` | Unchanged. | copied |
+| An empty keyword set returns the most recent entries | `sqlite.rs:973-992` | Narrowed to a blank query (DEV-8); a non-blank query whose keywords are all stop words finds nothing. | adapted |
 | Tool defaults and ranges | `crates/agent-services/src/tools/builtins/knowledge_*.rs` | Unchanged for the matching memi operations. | copied |
 | Consolidate marks only sources not yet consolidated | `sqlite.rs:386-454` | Kept; sources are now checked atomically (QueryMT ignores unknown IDs). | adapted |
 | Stats | `sqlite.rs:488-547` | Extended with states, kinds, pins, embedding coverage and never-used counts. | adapted |
@@ -315,7 +315,7 @@ same refusal applies when the new options keep TCP MCP but would resolve no toke
 | `KnowledgeIngested` and `KnowledgeConsolidated` events driving threshold schedules | `crates/agent-protocol-types/src/events.rs:1225-1236` | A durable change feed with prompt following (D14). | adapted |
 | Consolidation logic lives in prompts | `crates/agent/examples/prompts/research_journal.txt` and siblings | MCP prompts and the `memi` skill. | adapted |
 | Tool names, argument names and output text of the `knowledge_*` tools | `knowledge_*.rs` | Not copied; memi has its own `memory_*` tools and structured results. | dropped |
-| `connections` hidden from the ingest tool | `knowledge_ingest.rs:164` | Exposed. | changed |
+| `connections` hidden from the ingest tool | `knowledge_ingest.rs:164` | Exposed. | adapted |
 | `is_read_only() == true` on ingest and consolidate | `knowledge_ingest.rs:29-32` | Not copied; annotations describe the store accurately. | dropped |
 | Repository knowledge (`repo_knowledge_*`) | `crates/agent-knowledge` | Out of scope. | dropped |
 
@@ -379,7 +379,8 @@ and each runs in one transaction at server start.
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
   -- store id, creator version, and the embedding configuration:
   -- embedding.model, embedding.dims, embedding.query_template, embedding.document_template,
-  -- embedding.fingerprint (SHA-256 of the four)
+  -- embedding.fingerprint (SHA-256 of the four); bookkeeping: embedding.enabled,
+  -- embedding.generation (current vector set) and embedding.reembedding (a reset is in progress)
 CREATE TABLE scopes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
                      created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 
@@ -781,12 +782,12 @@ mcp = false                      # --mcp
 # mcp_host = "127.0.0.1"         # --mcp-host, MEMI_MCP_HOST
 # mcp_port = 3040                # --mcp-port, MEMI_MCP_PORT; enables MCP over TCP
 # mcp_token = "…"                # --mcp-token, MEMI_MCP_TOKEN; prefer the env var
-read_only = false
+read_only = false                # --read-only, MEMI_READ_ONLY
 max_text_bytes = 262144          # largest accepted memory text (memory-records; DEV-4)
 
 [client]                         # read by every other command
 # socket = "/run/user/1000/memi/memi.sock"   # --socket, MEMI_SOCKET; default: platform socket
-deadline_secs = 30
+deadline_secs = 30               # --deadline, MEMI_DEADLINE
 start_server = false             # --start-server, MEMI_START_SERVER
 
 [embedding]                      # omit it to run keyword-only
@@ -796,6 +797,9 @@ model = "embeddinggemma-2"
 dims = 768                       # 512, 256 or 128 for smaller stores; changing it re-embeds
 # api_key_env = "MEMI_EMBEDDING_API_KEY"
 batch_size = 16
+# query_template = "…{text}…"    # override the preset's templates and input size
+# document_template = "…{text}…" # (embedding-pipeline / Templates can be customized)
+# chunk_chars = 1500
 max_attempts = 8                 # transient failures before `failed` (embedding-pipeline; DEV-14)
 circuit_failures = 3             # consecutive failures that open the breaker (DEV-14)
 circuit_cooldown_secs = 30       # how long recall skips the endpoint (DEV-14)
@@ -811,7 +815,7 @@ retention_days = 30
 max_events = 100000
 
 [policy]
-# allowed_scopes = ["work:*", "global"]
+# allowed_scopes = ["work:*", "global"]   # --allow-scope PATTERN (repeatable) on `memi serve`
 
 [mcp.profiles.notes]             # served at /mcp/notes, or `memi mcp --profile notes`
 toolset = "agent"
