@@ -63,6 +63,7 @@ impl Error {
             "busy"
             | "daemon_running"
             | "daemon_unavailable"
+            | "mcp_disabled"
             | "protocol_mismatch"
             | "connection_lost"
             | "store_unavailable"

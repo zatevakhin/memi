@@ -158,6 +158,178 @@ fn stale_pid_file() {
 }
 
 #[test]
+fn start_and_return() {
+    let home = TestHome::new();
+    let started = ok(&home.run(&["server", "start", "--mcp"]));
+    assert_eq!(started["outcome"], "started");
+    assert_eq!(started["status"]["mcp"]["enabled"], true);
+    let running = ok(&home.run(&["server", "status"]));
+    assert_eq!(running["pid"], started["status"]["pid"]);
+    ok(&home.run(&["server", "stop"]));
+}
+
+#[test]
+fn restart_adds_mcp() {
+    let server = TestServer::new();
+    let record = server.ok(&["remember", "still here after restart"]);
+    let restarted = server.ok(&["server", "restart", "--mcp"]);
+    assert_ne!(restarted["status"]["pid"], server.pid());
+    assert_eq!(restarted["status"]["mcp"]["enabled"], true);
+    let result = server.ok(&[
+        "--no-touch",
+        "get",
+        record["memory"]["id"].as_str().unwrap(),
+    ]);
+    assert_eq!(result["memories"][0]["text"], "still here after restart");
+    server.ok(&["server", "stop"]);
+}
+
+#[test]
+fn server_settings_are_shown() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let config = server.ok(&["config", "show"]);
+    assert_eq!(
+        config["server"]["mcp"],
+        serde_json::json!({"value":true,"source":"flag"})
+    );
+}
+
+#[tokio::test]
+async fn restart_keeps_options() {
+    use rmcp::{ServiceExt, transport::StreamableHttpClientTransport};
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = probe.local_addr().unwrap().port().to_string();
+    drop(probe);
+    let server = TestServer::start(TestHome::new(), &["--mcp", "--mcp-port", &port], &[]);
+    let before = server.ok(&["server", "status"]);
+    let restarted = server.ok(&["server", "restart"]);
+    assert_ne!(before["pid"], restarted["status"]["pid"]);
+    assert_eq!(before["mcp"]["tcp"], restarted["status"]["mcp"]["tcp"]);
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let http = reqwest::Client::builder()
+            .tls_certs_only([])
+            .no_proxy()
+            .build()
+            .unwrap();
+        let config =
+            rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
+                format!("http://127.0.0.1:{port}/mcp"),
+            );
+        let client =
+            ().serve(StreamableHttpClientTransport::with_client(http, config))
+                .await
+                .unwrap();
+        assert_eq!(client.list_all_tools().await.unwrap().len(), 17);
+        client.cancel().await.unwrap();
+    })
+    .await
+    .unwrap();
+    server.ok(&["server", "stop"]);
+}
+
+#[test]
+fn restart_refuses_to_drop_flag_token() {
+    let server = TestServer::start(
+        TestHome::new(),
+        &["--mcp", "--mcp-port", "0", "--mcp-token", "flag-secret"],
+        &[],
+    );
+    let before = server.ok(&["server", "status"]);
+    assert_eq!(before["mcp"]["token"], true);
+    assert!(!before.to_string().contains("flag-secret"));
+    fault(&server.run(&["server", "restart"]), 1, "invalid_argument");
+    assert_eq!(server.ok(&["server", "status"])["pid"], before["pid"]);
+    let restarted = server.ok(&["server", "restart", "--mcp-token", "flag-secret"]);
+    assert_ne!(restarted["status"]["pid"], before["pid"]);
+    assert_eq!(restarted["status"]["mcp"]["token"], true);
+    assert_eq!(mcp_status(&restarted["status"], "wrong"), 401);
+    assert_ne!(mcp_status(&restarted["status"], "flag-secret"), 401);
+    assert!(!restarted.to_string().contains("flag-secret"));
+    server.ok(&["server", "stop"]);
+}
+
+fn command_line(pid: &Value) -> String {
+    let pid = pid.as_u64().expect("status pid");
+    if cfg!(target_os = "linux") {
+        String::from_utf8(fs::read(format!("/proc/{pid}/cmdline")).unwrap())
+            .unwrap()
+            .replace('\0', " ")
+    } else {
+        let output = Command::new("ps")
+            .args(["-o", "args=", "-p", &pid.to_string()])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+}
+
+/// HTTP status of an unauthenticated-or-bearer POST to `/mcp` on the server's TCP listener.
+fn mcp_status(status: &Value, token: &str) -> u16 {
+    use std::io::{Read, Write};
+    let address = status["mcp"]["tcp"].as_str().expect("tcp address");
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "POST /mcp HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\n\
+         Content-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut head = [0; 12];
+    stream.read_exact(&mut head).unwrap();
+    std::str::from_utf8(&head[9..12]).unwrap().parse().unwrap()
+}
+
+#[test]
+fn detached_server_token_stays_off_the_command_line() {
+    let home = TestHome::new();
+    let started = ok(&home
+        .command(&[
+            "server",
+            "start",
+            "--mcp",
+            "--mcp-port",
+            "0",
+            "--mcp-token",
+            "flag-secret",
+        ])
+        // An unrelated environment token must neither win nor make the flag token reusable.
+        .env("MEMI_MCP_TOKEN", "env-secret")
+        .output()
+        .unwrap());
+    let pid = started["status"]["pid"].clone();
+    let args = command_line(&pid);
+    assert!(args.contains("serve") && args.contains("--mcp"), "{args}");
+    assert!(!args.contains("secret"), "{args}");
+    assert_eq!(started["status"]["mcp"]["token"], true);
+    assert_eq!(
+        started["status"]["config"]["mcp_token"],
+        serde_json::json!({"value":true,"source":"flag"})
+    );
+    assert_eq!(mcp_status(&started["status"], "env-secret"), 401);
+    assert_ne!(mcp_status(&started["status"], "flag-secret"), 401);
+    let refused = home
+        .command(&["server", "restart"])
+        .env("MEMI_MCP_TOKEN", "env-secret")
+        .output()
+        .unwrap();
+    fault(&refused, 1, "invalid_argument");
+    assert_eq!(ok(&home.run(&["server", "status"]))["pid"], pid);
+    let restarted = ok(&home.run(&["server", "restart", "--mcp-token", "flag-secret"]));
+    let next = restarted["status"]["pid"].clone();
+    assert_ne!(next, pid);
+    let args = command_line(&next);
+    assert!(args.contains("serve") && !args.contains("secret"), "{args}");
+    assert_eq!(restarted["status"]["mcp"]["token"], true);
+    assert_eq!(restarted["status"]["config"]["mcp_token"]["source"], "flag");
+    assert_ne!(mcp_status(&restarted["status"], "flag-secret"), 401);
+    ok(&home.run(&["server", "stop"]));
+}
+
+#[test]
 fn one_previous_run_is_kept() {
     let home = TestHome::new();
     let path = home.path().join("state/server.log");

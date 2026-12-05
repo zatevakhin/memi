@@ -23,4 +23,6 @@ The cancelled request receives error code `interrupted`. A closed connection can
 
 `wait` takes `ids`, or `pending: true` with optional `scopes`. Its `timeout_ms` defaults to 120000; zero opts out of the wait deadline. `remember`, `update`, `supersede` and `consolidate` accept a positive `wait_ms`. When a write opts in, it emits a `stream` item with `type: committed` and `recovery` after committing, before waiting for its embedding. Keep those IDs if the connection is lost before the final response. A committed write that times out or fails to embed also returns `error.data.recovery`.
 
+The `hello` reply advertises `features.mcp`. After `hello`, `mcp.attach` with parameters `profile` and `client` upgrades an idle connection to one MCP session. If disabled, the server replies with `mcp_disabled`. After the success response, all further lines are MCP JSON-RPC, not memi control requests. `memi mcp` performs this exchange for stdio clients.
+
 There are at most 32 in-flight requests per connection and 256 connections. Responses can arrive out of order across IDs. The line limit is 8 MiB and the write timeout is 30 seconds. A slow follower can receive `done` with reason `lagged`; resume with its `next_since` cursor.

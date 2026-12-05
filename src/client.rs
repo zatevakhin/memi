@@ -22,6 +22,10 @@ pub struct Client {
 }
 
 impl Client {
+    pub(crate) fn into_streams(self) -> (BufReader<OwnedReadHalf>, OwnedWriteHalf) {
+        (self.reader, self.writer)
+    }
+
     pub async fn connect(path: &Path, deadline: Instant) -> Result<Self> {
         timeout_at(deadline, Self::handshake(path))
             .await

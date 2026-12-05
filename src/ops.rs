@@ -83,34 +83,47 @@ impl Operation for StatsRequest {
     };
 }
 
-pub const CATALOG: &[Metadata] = &[
-    StatsRequest::META,
-    embeddings::RetryRequest::META,
-    embeddings::ReindexRequest::META,
-    embeddings::StatusRequest::META,
-    ScopesRequest::META,
-    RememberRequest::META,
-    GetRequest::META,
-    UsedRequest::META,
-    ListRequest::META,
-    UpdateRequest::META,
-    HistoryRequest::META,
-    SupersedeRequest::META,
-    InvalidateRequest::META,
-    RestoreRequest::META,
-    ForgetRequest::META,
-    PurgeRequest::META,
-    LinkAddRequest::META,
-    LinkRemoveRequest::META,
-    ConsolidateRequest::META,
-    RecallRequest::META,
-    retrieval::similar::SimilarRequest::META,
-    ContextRequest::META,
-    EventsRequest::META,
-    FollowRequest::META,
-    wait::WaitRequest::META,
-    doctor::DoctorRequest::META,
-];
+macro_rules! catalog {
+    ($($request:ty),+ $(,)?) => {
+        pub const CATALOG: &[Metadata] = &[$(<$request>::META),+];
+
+        pub(crate) fn operation_schemas(method: &str) -> (Schema, Schema) {
+            match method {
+                $(method if method == <$request>::META.method => schemas::<$request>(),)+
+                _ => unreachable!("unknown catalog method"),
+            }
+        }
+    };
+}
+
+catalog!(
+    StatsRequest,
+    embeddings::RetryRequest,
+    embeddings::ReindexRequest,
+    embeddings::StatusRequest,
+    ScopesRequest,
+    RememberRequest,
+    GetRequest,
+    UsedRequest,
+    ListRequest,
+    UpdateRequest,
+    HistoryRequest,
+    SupersedeRequest,
+    InvalidateRequest,
+    RestoreRequest,
+    ForgetRequest,
+    PurgeRequest,
+    LinkAddRequest,
+    LinkRemoveRequest,
+    ConsolidateRequest,
+    RecallRequest,
+    retrieval::similar::SimilarRequest,
+    ContextRequest,
+    EventsRequest,
+    FollowRequest,
+    wait::WaitRequest,
+    doctor::DoctorRequest,
+);
 
 pub(crate) fn decode<T: Operation>(params: Value) -> Result<T> {
     serde_json::from_value(params).map_err(|error| {

@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    future::Future,
     io,
     sync::{Arc, Mutex},
     time::Duration,
@@ -16,7 +15,7 @@ use tokio::{
     time::{Instant, timeout},
 };
 
-use crate::error::{Error, Result};
+use crate::error::Error;
 
 pub const VERSION: u32 = 1;
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
@@ -75,6 +74,19 @@ pub struct RequestContext {
 }
 
 impl RequestContext {
+    pub(crate) fn mcp(stopping: watch::Receiver<bool>, no_touch: bool) -> Self {
+        Self {
+            meta: Meta {
+                timeout_ms: None,
+                no_touch,
+            },
+            stopping,
+            id: Value::Null,
+            output: mpsc::channel(1).0,
+            recovery: Default::default(),
+        }
+    }
+
     pub(crate) fn committed(&self, recovery: Value) {
         let _ = self.try_stream(json!({"type":"committed","recovery":recovery}));
         *self.recovery.lock().unwrap() = Some(recovery);
@@ -185,14 +197,8 @@ fn too_large() -> Value {
     )
 }
 
-pub async fn serve_connection<H, F>(
-    stream: UnixStream,
-    mut stopping: watch::Receiver<bool>,
-    handler: H,
-) where
-    H: Fn(String, Value, RequestContext) -> F,
-    F: Future<Output = Result<Value>> + Send + 'static,
-{
+pub(crate) async fn serve_connection(stream: UnixStream, server: Arc<crate::server::Server>) {
+    let mut stopping = server.stopping.subscribe();
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     // Handshake before accepting parallel requests on the connection.
@@ -222,7 +228,7 @@ pub async fn serve_connection<H, F>(
                     (
                         success(
                             id,
-                            json!({"protocol":VERSION, "server":{"name":"memi", "version":crate::VERSION, "build":crate::BUILD}, "features":{"mcp":false}}),
+                            json!({"protocol":VERSION, "server":{"name":"memi", "version":crate::VERSION, "build":crate::BUILD}, "features":{"mcp":server.mcp.is_some()}}),
                         ),
                         true,
                     )
@@ -241,7 +247,7 @@ pub async fn serve_connection<H, F>(
         return;
     }
     let (output, mut outgoing) = mpsc::channel(64);
-    let writer = async move {
+    let mut writer = Box::pin(async {
         while let Some(message) = outgoing.recv().await {
             if !matches!(
                 timeout(WRITE_TIMEOUT, write_frame(&mut write, &message)).await,
@@ -250,29 +256,30 @@ pub async fn serve_connection<H, F>(
                 return;
             }
         }
-    };
-    tokio::pin!(writer);
+    });
     let mut tasks = JoinSet::new();
     let mut requests = HashMap::<String, Option<oneshot::Sender<()>>>::new();
     // read_frame is not cancellation-safe. Keep the same future until it returns.
     let drain = 'connection: loop {
-        let frame = read_frame(&mut read);
-        tokio::pin!(frame);
-        let line = loop {
-            tokio::select! {
-                biased;
-                _ = &mut writer => return,
-                _ = stopping.wait_for(|v| *v) => break 'connection true,
-                Some(result) = tasks.join_next(), if !tasks.is_empty() => {
-                    if let Ok(key) = result { requests.remove(&key); }
-                }
-                next = &mut frame => match next {
-                    Ok(Frame::Line(line)) => break line,
-                    Ok(Frame::TooLarge) => {
-                        if output.try_send(too_large()).is_err() { break 'connection false; }
-                        break 'connection true;
+        let line = {
+            let frame = read_frame(&mut read);
+            tokio::pin!(frame);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut writer => return,
+                    _ = stopping.wait_for(|v| *v) => break 'connection true,
+                    Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                        if let Ok(key) = result { requests.remove(&key); }
                     }
-                    _ => break 'connection false,
+                    next = &mut frame => match next {
+                        Ok(Frame::Line(line)) => break line,
+                        Ok(Frame::TooLarge) => {
+                            if output.try_send(too_large()).is_err() { break 'connection false; }
+                            break 'connection true;
+                        }
+                        _ => break 'connection false,
+                    }
                 }
             }
         };
@@ -295,6 +302,29 @@ pub async fn serve_connection<H, F>(
             continue;
         }
         let Some(id) = request.id else { continue };
+        if request.method == "mcp.attach" {
+            if !requests.is_empty() {
+                if output
+                    .try_send(failure(
+                        id,
+                        -32000,
+                        Error::new("busy", "MCP attach requires an idle connection"),
+                    ))
+                    .is_err()
+                {
+                    break false;
+                }
+                continue;
+            }
+            drop(output);
+            tokio::select! {
+                _ = stopping.wait_for(|v| *v) => return,
+                _ = &mut writer => {},
+            }
+            drop(writer);
+            crate::mcp::Engine::attach(server, id, request.params, read, write).await;
+            return;
+        }
         let key = id.to_string();
         if requests.contains_key(&key) {
             // Reusing an in-flight ID makes responses ambiguous; close rather than reply twice.
@@ -329,9 +359,10 @@ pub async fn serve_connection<H, F>(
             recovery: recovery.clone(),
         };
         let method = request.method;
-        let work = handler(method.clone(), request.params, ctx);
+        let server = server.clone();
         let output = output.clone();
         tasks.spawn(async move {
+            let work = server.dispatch(method.clone(), request.params, ctx);
             let mut result = tokio::select! {
                 biased;
                 _ = &mut cancelled => Err(Error::new("interrupted", "request cancelled")),

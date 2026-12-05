@@ -237,6 +237,10 @@ raw socket, so the documentation cannot drift.
 - Otherwise it renames `server.log` to `server.log.1` and spawns `current_exe() serve <options>`:
   in a new session (`setsid` in `pre_exec`), with stdin from `/dev/null`, stdout and stderr appended
   to `<state>/server.log`, and the caller's `MEMI_*` environment.
+- `--mcp-token` is never put on the child's command line, where other local users could read it:
+  the child gets the token in `MEMI_MCP_TOKEN`, plus `MEMI_MCP_TOKEN_FROM_FLAG=1` so that it still
+  reports the token's source as `flag` (which `restart` relies on). Without `--mcp-token`, the
+  marker is removed and the caller's `MEMI_MCP_TOKEN`, if any, is inherited as an env token.
 - It polls the socket until `server.status` answers, the child exits, or the timeout passes. If the
   child exits first, the command reports its exit status and the last 20 log lines; an
   `invalid_config` error from the child keeps that code.
@@ -247,7 +251,13 @@ taken briefly (proof of exit). With no server answering, the result is `already_
 socket and PID files are reported, never acted on.
 
 **`memi server restart [serve options]`:** reads the running server's options from `server.status`,
-stops it, and starts it with the given options, or else the old ones.
+stops it, and starts it with the given options, or else the old ones. The bearer token is the
+exception: `server.status` never contains it, so restart reuses the previous options except a
+flag-only bearer token, which must be supplied again with `--mcp-token`. If the running server's
+token came from a flag (status `config.mcp_token.source` is `flag`) and no `--mcp-token` is given,
+restart refuses with `invalid_argument` before sending `server.stop`, and the running server is
+left untouched. A token from `MEMI_MCP_TOKEN` or `mcp_token` is read again from that source. The
+same refusal applies when the new options keep TCP MCP but would resolve no token at all.
 
 **`--start-server` (or `MEMI_START_SERVER=1`):** on `daemon_unavailable`, a client runs
 `server start` with the configured server options, then retries its request once.
@@ -588,8 +598,9 @@ backstop. States: `running`, `idle`, `backoff`, `disabled`.
   not yet re-embedded and reports `reembedding`.
 - `memi embeddings reindex` does the same on request, for example after replacing the model file behind
   the same name. It returns as soon as the memories are queued.
-- Without an `[embedding]` section, memories are `disabled` and recall is keyword-only. The vectors
-  table is kept until a configuration is set again.
+- Without an `[embedding]` section, memories are `disabled` and recall is keyword-only. Explicit
+  waits treat `disabled` as terminal and report it immediately (DEV-17). The vectors table is kept
+  until a configuration is set again.
 
 **Health:** an in-memory breaker; three consecutive failures open it for 30 s. Recall checks it before
 calling the endpoint; the worker uses backoff instead.

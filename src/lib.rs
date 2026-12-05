@@ -4,6 +4,7 @@ pub mod config;
 pub mod embed;
 pub mod error;
 pub mod lifecycle;
+mod mcp;
 pub mod model;
 pub mod ops;
 pub mod paths;

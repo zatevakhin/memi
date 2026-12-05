@@ -91,6 +91,19 @@ fn wait_succeeds() {
 }
 
 #[test]
+fn wait_with_embeddings_disabled() {
+    let server = TestServer::start(TestHome::new(), &[], &[]);
+    let start = std::time::Instant::now();
+    let result = server.ok(&["remember", "keyword only", "--wait", "5s"]);
+    assert_eq!(result["memory"]["embedding"]["state"], "disabled");
+    let id = result["memory"]["id"].as_str().unwrap();
+    let result = server.ok(&["wait", "--ids", id, "--timeout", "5s"]);
+    assert_eq!(result["memories"][0]["embedding"]["state"], "disabled");
+    assert_eq!(result["pending"], 0);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
 fn wait_for_all_pending_embeddings() {
     let home = TestHome::new();
     let fake = fake_embedder::FakeEmbedder::start();

@@ -73,15 +73,7 @@ impl Paths {
     }
 
     pub fn validate_socket(&self) -> Result<()> {
-        let limit = if cfg!(target_os = "macos") { 104 } else { 108 };
-        let bytes = self.socket.as_os_str().as_bytes();
-        if bytes.len() >= limit || bytes.contains(&0) || self.socket.file_name().is_none() {
-            return Err(Error::config(format!(
-                "invalid socket path {}: must be under {limit} bytes and name a file",
-                self.socket.display()
-            )));
-        }
-        Ok(())
+        validate_socket_path(&self.socket)
     }
 
     pub fn socket_lock(&self) -> PathBuf {
@@ -111,6 +103,18 @@ impl Paths {
             suffixed(&self.socket, ".pid")
         }
     }
+}
+
+pub(crate) fn validate_socket_path(path: &Path) -> Result<()> {
+    let limit = if cfg!(target_os = "macos") { 104 } else { 108 };
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.len() >= limit || bytes.contains(&0) || path.file_name().is_none() {
+        return Err(Error::config(format!(
+            "invalid socket path {}: must be under {limit} bytes and name a file",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 pub fn absolute(path: PathBuf) -> Result<PathBuf> {

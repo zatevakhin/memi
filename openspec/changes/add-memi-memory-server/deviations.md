@@ -144,3 +144,39 @@
 - Contradicts a requirement or design decision: no
 - Status: accepted
 - Ruling: accepted, but this is not a plan deviation. No requirement, design decision or task in this change asks for commits. The commit rule came from the coder's task prompt, and the orchestrator's worktree instructions override it. Nothing in tasks.md or design.md needs to change. The entry is kept only so that the DEV numbering stays stable. Future process notes of this kind belong in the coder's report, not in this ledger.
+
+## DEV-17: Embedding waits treat disabled as terminal
+- Ref: memory-cli / Writes can wait for their embeddings and The wait command observes background embedding; design.md D10; task 10.1
+- Planned: Wait for `embedded` or `failed`, otherwise wait until the timeout.
+- Implemented: A wait completes once no requested memory is pending. With no embedding endpoint, the wait succeeds immediately and reports `disabled`.
+- Why: The user decided not to wait for work the server cannot schedule.
+- Contradicts a requirement or design decision: yes (the prior requirement; amended by user decision)
+- Status: accepted
+- Ruling: accepted, applying the user's decision. The amended requirements in `specs/memory-cli/spec.md` (Writes can wait for their embeddings; The wait command observes background embedding) list `disabled` as a final state, and the new scenario Wait with embeddings disabled covers both `remember --wait` and `wait --ids`. design.md D10 records it. `observe` in `src/ops/wait.rs` completes once no requested memory is `pending`; `memory_wait` uses the same path. Tests `wait_with_embeddings_disabled` (`tests/cli.rs`) and `no_embedding_endpoint` (`tests/mcp.rs`) pass. 10.1 lists the scenario and stays unticked only for `import --wait` (DEV-15).
+
+## DEV-18: Restart requires an unavailable bearer credential
+- Ref: design.md D4; task 12.3
+- Planned: Reuse the running server's options on `server restart` without new options.
+- Implemented: Reuse the non-secret options. If the previous TCP listener required a bearer token and the restart would need a flag-only token or has no effective token, refuse before stopping the existing server. A caller may resupply `--mcp-token`; environment and file tokens can also be reused from their original sources.
+- Why: Status must not expose the token, and silently restarting without it would expose the TCP listener. The alternative is a private credential handoff between server processes, which is not part of the current lifecycle protocol.
+- Contradicts a requirement or design decision: yes
+- Status: resolved
+- Ruling: resolved by the user's decision (a) Keep refusal. The behaviour stays: if the running server's bearer token came only from a flag, `memi server restart` without `--mcp-token` exits 1 with `invalid_argument` before stopping anything and leaves the old server running; tokens from `MEMI_MCP_TOKEN` or `mcp_token` are read again from their sources. The plan now says so: memory-server / Stop and restart are graceful and verified reuses the previous options except a flag-only bearer token, which must be supplied again, and the new requirement memory-server / Restart needs a flag-only token again states the refusal, with the scenario Restart refuses to drop flag token; design.md D4 (`memi server restart`) says the same. memory-mcp states nothing about restart and is unchanged. The test `restart_refuses_to_drop_flag_token` (`tests/lifecycle.rs`) covers the scenario and now also checks that the restarted TCP listener refuses a wrong token and accepts the resupplied one; `detached_server_token_stays_off_the_command_line` checks the same refusal for a server started by `memi server start`, with an unrelated `MEMI_MCP_TOKEN` in the caller's environment. The command-line exposure noted in the earlier ruling is fixed by DEV-20. 12.3 is ticked.
+
+## DEV-19: MCP inline transfer and source sync wait for M4 operations
+- Ref: task 13.2; memory-mcp / Transfers over MCP are inline; tasks 15.1 and 16.1
+- Planned: Publish and test `memory_export`, `memory_import` and `memory_sources` in M3, including the 5 MiB inline JSONL limit and the absolute-path check.
+- Implemented: Catalog parity covers the operations available through M3. The missing tools and the Inline export and Relative path refused scenarios are deferred; 13.2 remains unticked.
+- Why: The catalog's export, import and sources operations do not exist until M4, which this work was explicitly asked not to start. Add the MCP adapters and their tests alongside the M4 operations rather than shipping stubs or duplicate implementations.
+- Contradicts a requirement or design decision: no. The coder answered yes, but only the order of work changes. memory-mcp / Transfers over MCP are inline stands unchanged and is now assigned to tasks 15.1 and 16.1.
+- Status: accepted
+- Ruling: accepted, following the precedent of DEV-3 and DEV-15: the part of a task that depends on an operation moves to the task that creates that operation. `export`, `import` and `sources` are not in the catalog before M4, and MCP stubs would break the scope rule. Tools are built from `ops::CATALOG` (`tools()` in `src/mcp.rs`), and the parity check compares the `admin` tool list with the catalog, so the new operations need only their inline adapters. tasks.md now lists `memory_sources` with Relative path refused under 15.1, and `memory_export` and `memory_import` with Inline export under 16.1. 16.1 also notes that the catalog's `streaming` filter must not drop a streamed `export` from MCP, and says to tick 13.2 when both tasks are done. The other eight 13.2 scenarios pass.
+
+## DEV-20: Detached server receives a flag token through its environment
+- Ref: memory-server / A detached server gets a flag token through its environment (new); design.md D4 (`memi server start`); task 12.3
+- Planned: `memi server start` runs `memi serve` with the options it was given, so `--mcp-token` went on the detached server's command line (`--mcp-token=…`), where other local users can read it.
+- Implemented: User decision "Pass via env". `lifecycle::start_with_token` (used by `server start` and `server restart`) no longer puts the token on the child's argv; it sets `MEMI_MCP_TOKEN` to the token and `MEMI_MCP_TOKEN_FROM_FLAG=1` in the child's environment, and removes the marker when no flag token is given. `Config::load` treats an environment token with that marker as a flag token, so the server still reports the source `flag` and the DEV-18 restart refusal still applies. Foreground `memi serve --mcp-token` is unchanged.
+- Why: The user decided to keep the token off process listings for detached servers.
+- Contradicts a requirement or design decision: no; the user decided it, and the start requirement and D4 now describe it.
+- Status: accepted
+- Ruling: accepted, applying the user's decision. The new requirement memory-server / A detached server gets a flag token through its environment requires the environment handoff and the `flag` source, with the scenario Detached server token stays off the command line; design.md D4 describes `MEMI_MCP_TOKEN_FROM_FLAG`, and docs/mcp.md mentions the handoff. Test `detached_server_token_stays_off_the_command_line` (`tests/lifecycle.rs`) reads the server's command line (`/proc/<pid>/cmdline` on Linux, `ps -o args=` elsewhere) after `server start` and after `server restart --mcp-token`, and checks that it holds no token, that the flag token beats a caller's `MEMI_MCP_TOKEN` and is enforced on TCP, and that restart without `--mcp-token` still refuses. The token remains in the child's environment, which only the same user (and root) can read.

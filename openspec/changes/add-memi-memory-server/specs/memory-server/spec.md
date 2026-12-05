@@ -206,9 +206,17 @@ It SHALL exit 0 in each case.
 - **WHEN** `memi server start | cat` runs
 - **THEN** `cat` sees end of file as soon as `memi server start` exits, while the server keeps running
 
+### Requirement: A detached server gets a flag token through its environment
+
+When `memi server start` or `memi server restart` is given `--mcp-token`, the token SHALL reach the detached server through `MEMI_MCP_TOKEN` in its environment, never on its command line. The server SHALL still report that token's source as `flag`. A foreground `memi serve --mcp-token` is unaffected.
+
+#### Scenario: Detached server token stays off the command line
+- **WHEN** `memi server start --mcp --mcp-port 0 --mcp-token s3cret` runs, or `memi server restart --mcp-token s3cret`
+- **THEN** the new server's command line does not contain `s3cret`, and its TCP listener requires `s3cret` as the bearer token
+
 ### Requirement: Stop and restart are graceful and verified
 
-`memi server stop` SHALL ask the server to stop through the control protocol, then wait until the store lock is released, within `--timeout` (default 30 seconds). With no server running, it SHALL report `already_stopped`. memi SHALL never signal a process because of a PID file. `memi server restart` SHALL stop the server and start it again. The new server SHALL use the options given to `restart`, or else the old server's options.
+`memi server stop` SHALL ask the server to stop through the control protocol, then wait until the store lock is released, within `--timeout` (default 30 seconds). With no server running, it SHALL report `already_stopped`. memi SHALL never signal a process because of a PID file. `memi server restart` SHALL stop and start the server, with the options given to `restart` or else the old server's, except a flag-only bearer token, which must be supplied again.
 
 #### Scenario: Stale PID file
 - **WHEN** no server runs and the PID file names an unrelated live process
@@ -221,6 +229,14 @@ It SHALL exit 0 in each case.
 #### Scenario: Restart keeps options
 - **WHEN** a server started with `--mcp --mcp-port 3040` is restarted without options
 - **THEN** the new server serves MCP over HTTP on port 3040 again
+
+### Requirement: Restart needs a flag-only token again
+
+The running server never reveals its bearer token. When that token came only from a flag, `memi server restart` SHALL be given it again with `--mcp-token`. Otherwise `restart` SHALL refuse with exit 1 and error code `invalid_argument`, before stopping anything, and leave the running server untouched. A token from `MEMI_MCP_TOKEN` or `mcp_token` SHALL be read again from that source.
+
+#### Scenario: Restart refuses to drop flag token
+- **WHEN** a server started with `--mcp --mcp-port 3040 --mcp-token s3cret` is restarted without `--mcp-token`
+- **THEN** `memi server restart` exits 1 with error code `invalid_argument` and the same server keeps running; with `--mcp-token s3cret` the restart succeeds and the new server requires that token
 
 ### Requirement: Shutdown is graceful
 

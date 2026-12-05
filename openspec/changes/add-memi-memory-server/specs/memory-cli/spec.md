@@ -128,7 +128,7 @@ Import, source sync and purge SHALL run within the request and return their resu
 ### Requirement: Writes can wait for their embeddings
 
 `--wait` on remember, update, supersede, consolidate and import SHALL return only when one of these happens:
-- every memory written has reached `embedded` or `failed`;
+- every memory written is `embedded`, `failed` or `disabled`;
 - the timeout expires.
 
 The server SHALL do the waiting. A memory that ends `failed` SHALL make the command exit 3 with `embedding_failed`, with the committed memory in `recovery`.
@@ -140,10 +140,14 @@ The server SHALL do the waiting. A memory that ends `failed` SHALL make the comm
 ### Requirement: The wait command observes background embedding
 
 `wait` SHALL wait, within its timeout, until one of these is done:
-- the given memories are embedded or failed (`--ids`);
+- the given memories are `embedded`, `failed` or `disabled` (`--ids`);
 - the selected scopes have no pending embeddings left (`--pending`).
 
 It SHALL report the final states it observed. Waiting SHALL never change state.
+
+#### Scenario: Wait with embeddings disabled
+- **WHEN** no embedding endpoint is configured and `memi remember --wait 5s "x"` and then `memi wait --ids <id> --timeout 5s` run
+- **THEN** both exit 0 immediately and report the memory's embedding state as `disabled`
 
 #### Scenario: Wait for all pending embeddings
 - **WHEN** 20 memories are pending and `memi wait --pending --timeout 60s` runs while the server embeds them

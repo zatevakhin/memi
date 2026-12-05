@@ -1,0 +1,52 @@
+# Connect to memi over MCP
+
+MCP runs inside the same server as the CLI. Start it with `memi server start --mcp`, set `[server] mcp = true` in `config.toml`, or run `memi server restart --mcp` if the server is already running. All transports share the same store. `memi server status` reports the MCP socket and the TCP address, if configured.
+
+## Stdio (Claude Code)
+
+```sh
+claude mcp add memi -- memi mcp --start-server
+```
+
+`memi mcp` talks to the server over its private control socket. Omit `--start-server` to require an already running server. The flag starts a server only if none is running; it will not restart a server that has MCP disabled. Pass `--profile NAME` after `memi mcp` to select a profile. No bearer token is needed on the Unix socket or stdio bridge.
+
+## Streamable HTTP over a Unix socket
+
+Configure your client for Streamable HTTP, with URL `http://localhost/mcp` and its HTTP Unix socket option set to the absolute `mcp.socket` path reported by `memi server status`. This is `mcp.sock`, not the `memi.sock` control socket. For example, an rmcp client builds the transport with:
+
+```rust
+StreamableHttpClientTransport::from_unix_socket(socket_path, "http://localhost/mcp")
+```
+
+## Streamable HTTP over TCP
+
+TCP is opt-in. By default it binds to loopback:
+
+```sh
+memi server start --mcp --mcp-port 3040
+claude mcp add --transport http memi http://127.0.0.1:3040/mcp
+```
+
+For authenticated TCP, supply `MEMI_MCP_TOKEN` in the server's environment before starting it, and configure the client to send `Authorization: Bearer <token>` on every request:
+
+```sh
+memi server start --mcp --mcp-port 3040
+claude mcp add --transport http memi http://127.0.0.1:3040/mcp \
+  --header "Authorization: Bearer $MEMI_MCP_TOKEN"
+```
+
+The settings may come from flags (`--mcp-host`, `--mcp-port`, `--mcp-token`), then environment (`MEMI_MCP_HOST`, `MEMI_MCP_PORT`, `MEMI_MCP_TOKEN`), then `[server]` (`mcp_host`, `mcp_port`, `mcp_token`). Prefer the environment or a protected configuration file over putting a token on a command line. `memi server start` and `memi server restart` hand a `--mcp-token` to the background server through its environment, not its command line. Supply a flag-only token again when restarting, or configure the token in the environment or file before the initial start; without it, `memi server restart` refuses with `invalid_argument` and leaves the running server untouched. TCP does not implement TLS; use an SSH tunnel or TLS reverse proxy for remote use. Non-loopback browser origins are refused.
+
+## Profiles
+
+`/mcp` and `/mcp/default` select the `default` profile (the 17 `agent` tools). `/mcp/admin` selects all tools; it does not bypass server policy. A custom profile is selected by `/mcp/<name>` or `memi mcp --profile <name>`:
+
+```toml
+[mcp.profiles.notes]
+toolset = "agent"
+read_only = true
+scopes = ["notes:*"]
+default_scope = "notes:inbox"
+```
+
+`toolset` can be `agent`, `admin` (only the administrative toolset), `all`, or a list of tool names. Profile scope rules can only narrow the server allowlist, and a profile cannot make a read-only server writable. Profiles select what tools and data are available, not who may connect; anyone with access to the listener can choose a profile.

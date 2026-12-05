@@ -25,7 +25,10 @@ pub struct ForgetRequest {
 
 impl Operation for ForgetRequest {
     type Output = MemoriesResult;
-    const META: Metadata = write_meta("forget", &["forget"], "memory_forget", true);
+    const META: Metadata = Metadata {
+        destructive: true,
+        ..write_meta("forget", &["forget"], "memory_forget", false)
+    };
 }
 
 pub(crate) async fn forget(server: &Server, request: ForgetRequest) -> Result<MemoriesResult> {
@@ -75,7 +78,7 @@ impl Operation for PurgeRequest {
     const META: Metadata = Metadata {
         destructive: true,
         toolset: Toolset::Admin,
-        ..write_meta("purge", &["purge"], "memory_purge", true)
+        ..write_meta("purge", &["purge"], "memory_purge", false)
     };
 }
 

@@ -39,6 +39,15 @@ pub async fn status(paths: &Paths, bound: Duration) -> Result<Value> {
 }
 
 pub async fn start(paths: &Paths, options: &[String], bound: Duration) -> Result<Value> {
+    start_with_token(paths, options, None, bound).await
+}
+
+pub(crate) async fn start_with_token(
+    paths: &Paths,
+    options: &[String],
+    token: Option<&str>,
+    bound: Duration,
+) -> Result<Value> {
     let deadline = Instant::now()
         .checked_add(bound)
         .ok_or_else(|| Error::usage("timeout is too large"))?;
@@ -66,6 +75,17 @@ pub async fn start(paths: &Paths, options: &[String], bound: Duration) -> Result
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(lifecycle_io)?)
         .stderr(log);
+    // A flag token goes through the environment, never the child's command line.
+    match token {
+        Some(token) => {
+            command
+                .env("MEMI_MCP_TOKEN", token)
+                .env(crate::config::TOKEN_FROM_FLAG, "1");
+        }
+        None => {
+            command.env_remove(crate::config::TOKEN_FROM_FLAG);
+        }
+    }
     // setsid only invokes a POSIX syscall in the child before exec.
     use std::os::unix::process::CommandExt;
     unsafe {

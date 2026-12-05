@@ -14,6 +14,10 @@ use crate::{
     paths::{Paths, absolute, create_private_dir},
 };
 
+/// Set to `1` by `server start` and `server restart` in the detached server's environment when
+/// `MEMI_MCP_TOKEN` carries a token given with `--mcp-token`.
+pub(crate) const TOKEN_FROM_FLAG: &str = "MEMI_MCP_TOKEN_FROM_FLAG";
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct FileConfig {
@@ -24,6 +28,7 @@ struct FileConfig {
     retrieval: RetrievalConfig,
     policy: PolicyConfig,
     events: Option<crate::ops::feed::Retention>,
+    mcp: crate::mcp::Profiles,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -31,6 +36,10 @@ struct FileConfig {
 struct ServerConfig {
     read_only: Option<bool>,
     max_text_bytes: Option<usize>,
+    mcp: Option<bool>,
+    mcp_host: Option<String>,
+    mcp_port: Option<u16>,
+    mcp_token: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -106,6 +115,11 @@ pub struct Config {
     pub event_retention: Setting<crate::ops::feed::Retention>,
     pub allowed_scopes: Setting<Option<Vec<String>>>,
     pub embedding: Option<EmbeddingConfig>,
+    pub(crate) mcp: Setting<bool>,
+    pub(crate) mcp_host: Setting<String>,
+    pub(crate) mcp_port: Setting<Option<u16>>,
+    pub(crate) mcp_token: Setting<Option<String>>,
+    pub(crate) mcp_profiles: crate::mcp::Profiles,
     socket_source: &'static str,
     db_source: &'static str,
 }
@@ -120,6 +134,10 @@ pub struct Overrides<'a> {
     pub start_server: bool,
     pub read_only: bool,
     pub allowed_scopes: &'a [String],
+    pub mcp: bool,
+    pub mcp_host: Option<&'a str>,
+    pub mcp_port: Option<u16>,
+    pub mcp_token: Option<&'a str>,
 }
 
 impl Config {
@@ -207,8 +225,52 @@ impl Config {
                 crate::model::validate_scope(scope).map_err(|e| Error::config(e.message))?;
             }
         }
+        let mcp = choose(flags.mcp.then_some(true), None, file.server.mcp, false);
+        let mcp_host = choose(
+            flags.mcp_host.map(str::to_owned),
+            env_string("MEMI_MCP_HOST")?,
+            file.server.mcp_host,
+            "127.0.0.1".into(),
+        );
+        let env_port = if flags.mcp_port.is_none() {
+            env_string("MEMI_MCP_PORT")?
+                .map(|v| {
+                    v.parse::<u16>()
+                        .map_err(|_| Error::config("MEMI_MCP_PORT must be a port number"))
+                })
+                .transpose()?
+        } else {
+            None
+        };
+        let mcp_port = choose(
+            flags.mcp_port.map(Some),
+            env_port.map(Some),
+            file.server.mcp_port.map(Some),
+            None,
+        );
+        // `server start` hands a flag token to the detached server through the environment, so
+        // that it never appears on the command line; the marker keeps its source `flag`.
+        let env_token = env_string("MEMI_MCP_TOKEN")?;
+        let (flag_token, env_token) = match (flags.mcp_token, env_token) {
+            (Some(token), env_token) => (Some(token.to_owned()), env_token),
+            (None, Some(token)) if env::var_os(TOKEN_FROM_FLAG).is_some_and(|v| v == "1") => {
+                (Some(token), None)
+            }
+            (None, env_token) => (None, env_token),
+        };
+        let mcp_token = choose(
+            flag_token.map(Some),
+            env_token.map(Some),
+            file.server.mcp_token.map(Some),
+            None,
+        );
         Ok(Self {
             paths,
+            mcp,
+            mcp_host,
+            mcp_port,
+            mcp_token,
+            mcp_profiles: file.mcp,
             default_scope,
             deadline,
             start_server,
@@ -236,7 +298,8 @@ impl Config {
         json!({"default_scope":self.default_scope, "socket":{"value":self.paths.socket,"source":self.socket_source},
             "db":{"value":self.paths.db,"source":self.db_source}, "read_only":self.read_only, "max_text_bytes":self.max_text_bytes,
             "semantic_budget_ms":self.semantic_budget_ms, "near_duplicate_threshold":self.near_duplicate_threshold, "recall_counts_as_use": self.recall_counts_as_use, "weights":self.retrieval_weights, "allowed_scopes":self.allowed_scopes, "events":self.event_retention,
-            "embedding":self.embedding_settings()})
+            "embedding":self.embedding_settings(), "mcp":self.mcp, "mcp_host":self.mcp_host,
+            "mcp_port":self.mcp_port, "mcp_token":{"value":self.mcp_token.value.is_some(), "source":self.mcp_token.source}})
     }
 
     fn embedding_settings(&self) -> Value {

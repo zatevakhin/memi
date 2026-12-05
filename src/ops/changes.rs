@@ -200,7 +200,10 @@ pub struct SupersedeResult {
 
 impl Operation for SupersedeRequest {
     type Output = SupersedeResult;
-    const META: Metadata = write_meta("supersede", &["supersede"], "memory_supersede", true);
+    const META: Metadata = Metadata {
+        destructive: true,
+        ..write_meta("supersede", &["supersede"], "memory_supersede", false)
+    };
 }
 
 pub(crate) async fn supersede(
@@ -262,7 +265,10 @@ pub struct MemoriesResult {
 
 impl Operation for InvalidateRequest {
     type Output = MemoriesResult;
-    const META: Metadata = write_meta("invalidate", &["invalidate"], "memory_invalidate", true);
+    const META: Metadata = Metadata {
+        destructive: true,
+        ..write_meta("invalidate", &["invalidate"], "memory_invalidate", false)
+    };
 }
 
 impl Operation for RestoreRequest {

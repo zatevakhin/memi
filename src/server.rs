@@ -29,19 +29,25 @@ use crate::{
 pub const CONNECTION_LIMIT: usize = 256;
 
 pub struct Server {
+    pub read_only: bool,
+    pub default_scope: String,
+    pub(crate) policy: ScopePolicy,
+    shared: Arc<Shared>,
+}
+
+pub struct Shared {
     pub store: Store,
     pub paths: Paths,
     pub options: Vec<String>,
     pub started_at: String,
-    pub read_only: bool,
+    pub(crate) started: std::time::Instant,
     pub(crate) max_text_bytes: usize,
     pub(crate) embed: Option<Arc<crate::embed::EmbedClient>>,
     pub(crate) embedding_worker: crate::embed::worker::Worker,
     pub(crate) query_cache: crate::retrieval::semantic::Cache,
     pub(crate) semantic_budget: Duration,
     pub(crate) near_duplicate_threshold: f64,
-    pub default_scope: String,
-    pub(crate) policy: ScopePolicy,
+    pub(crate) mcp: Option<crate::mcp::Engine>,
     pub(crate) usage: Accumulator,
     pub(crate) recall_counts_as_use: bool,
     pub(crate) retrieval_weights: crate::retrieval::Weights,
@@ -49,10 +55,49 @@ pub struct Server {
     pub stopping: watch::Sender<bool>,
 }
 
+impl std::ops::Deref for Server {
+    type Target = Shared;
+
+    fn deref(&self) -> &Shared {
+        &self.shared
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct ScopePolicy(Option<Arc<[String]>>);
 
 impl ScopePolicy {
+    pub(crate) fn narrow(&self, scopes: Option<&[String]>) -> Self {
+        let Some(scopes) = scopes else {
+            return self.clone();
+        };
+        let Some(server) = self.0.as_ref() else {
+            return Self(Some(Arc::from(scopes)));
+        };
+        let mut common = std::collections::BTreeSet::new();
+        for left in server.iter() {
+            for right in scopes {
+                if left == right
+                    || left
+                        .strip_suffix('*')
+                        .is_some_and(|prefix| right.starts_with(prefix))
+                {
+                    common.insert(right.clone());
+                } else if right
+                    .strip_suffix('*')
+                    .is_some_and(|prefix| left.starts_with(prefix))
+                {
+                    common.insert(left.clone());
+                }
+            }
+        }
+        Self(Some(common.into_iter().collect::<Vec<_>>().into()))
+    }
+
+    pub(crate) fn patterns(&self) -> &[String] {
+        self.0.as_deref().unwrap_or_default()
+    }
+
     pub fn restricted(&self) -> bool {
         self.0
             .as_ref()
@@ -83,6 +128,20 @@ impl ScopePolicy {
 }
 
 impl Server {
+    pub(crate) fn scoped(
+        &self,
+        read_only: bool,
+        scopes: Option<&[String]>,
+        default_scope: Option<&str>,
+    ) -> Self {
+        Self {
+            read_only: self.read_only || read_only,
+            default_scope: default_scope.unwrap_or(&self.default_scope).to_owned(),
+            policy: self.policy.narrow(scopes),
+            shared: self.shared.clone(),
+        }
+    }
+
     async fn status(&self) -> Result<Value> {
         use crate::ops::embeddings::{StatusRequest, status};
         let embedding = status(self, StatusRequest {}).await?;
@@ -98,14 +157,14 @@ impl Server {
             "state": if error.is_some() { "degraded" } else { "running" }, "pid": std::process::id(), "version": crate::VERSION,
             "build": crate::BUILD, "protocol": protocol::VERSION, "started_at": self.started_at,
             "store": {"path": self.paths.db, "schema": SCHEMA, "size_bytes": fs::metadata(&self.paths.db).map_or(0, |m| m.len())},
-            "socket": self.paths.socket, "mcp": {"enabled": false, "sessions": 0},
+            "socket": self.paths.socket, "mcp": self.mcp.as_ref().map_or_else(|| json!({"enabled": false, "sessions": 0}), |engine| engine.status()),
             "embedding": embedding,
             "subsystems": {"store": "ok", "embedding":subsystem, "mcp":"ok"},
             "options": self.options, "config": self.settings
         }))
     }
 
-    async fn dispatch(
+    pub(crate) async fn dispatch(
         &self,
         method: String,
         mut params: Value,
@@ -159,7 +218,7 @@ impl Server {
     }
 }
 
-pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
+pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     let settings = config.show_server();
     let embed = config
         .embedding
@@ -168,14 +227,14 @@ pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
             crate::embed::EmbedClient::new(crate::embed::Settings::resolve(config)?).map(Arc::new)
         })
         .transpose()?;
-    let paths = config.paths;
-    let default_scope = config.default_scope.value;
+    let paths = config.paths.clone();
+    let default_scope = config.default_scope.value.clone();
     let read_only = config.read_only.value;
     let max_text_bytes = config.max_text_bytes.value;
     let recall_counts_as_use = config.recall_counts_as_use.value;
     let retrieval_weights = config.retrieval_weights.value;
     let event_retention = config.event_retention.value;
-    let policy = ScopePolicy(config.allowed_scopes.value.map(Arc::from));
+    let policy = ScopePolicy(config.allowed_scopes.value.clone().map(Arc::from));
     paths.validate_socket()?;
     crate::model::validate_scope(&default_scope)
         .map_err(|error| Error::config(format!("default_scope: {}", error.message)))?;
@@ -200,29 +259,44 @@ pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
         paths: paths.clone(),
     };
     fs::set_permissions(&paths.socket, Permissions::from_mode(0o600)).map_err(server_io)?;
+    let (mcp, listeners) = if config.mcp.value {
+        let profiles = std::mem::take(&mut config.mcp_profiles).resolve()?;
+        let (engine, listeners) = crate::mcp::Engine::bind(&config, profiles).await?;
+        (Some(engine), Some(listeners))
+    } else {
+        (None, None)
+    };
     write_pid_hint(&paths.pid_hint()).map_err(server_io)?;
     let (stopping, mut stopped) = watch::channel(false);
     let started_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
     let server = Arc::new(Server {
-        store,
-        paths,
         read_only,
-        max_text_bytes,
-        embed,
-        embedding_worker: Default::default(),
-        query_cache: Default::default(),
-        semantic_budget: Duration::from_millis(config.semantic_budget_ms.value),
-        near_duplicate_threshold: config.near_duplicate_threshold.value,
         default_scope,
         policy,
-        usage: Accumulator::default(),
-        recall_counts_as_use,
-        retrieval_weights,
-        options,
-        started_at,
-        settings,
-        stopping,
+        shared: Arc::new(Shared {
+            store,
+            paths,
+            mcp,
+            max_text_bytes,
+            embed,
+            embedding_worker: Default::default(),
+            query_cache: Default::default(),
+            semantic_budget: Duration::from_millis(config.semantic_budget_ms.value),
+            near_duplicate_threshold: config.near_duplicate_threshold.value,
+            usage: Accumulator::default(),
+            recall_counts_as_use,
+            retrieval_weights,
+            options,
+            started_at,
+            started: std::time::Instant::now(),
+            settings,
+            stopping,
+        }),
     });
+    let mut mcp_tasks = match (server.mcp.as_ref(), listeners) {
+        (Some(engine), Some(listeners)) => engine.start(&server, listeners),
+        _ => JoinSet::new(),
+    };
     let embedding_task = server.embed.as_ref().map(|client| {
         let server = server.clone();
         let client = client.clone();
@@ -269,6 +343,10 @@ pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
             _ = terminate.recv() => break,
             _ = stopped.wait_for(|v| *v) => break,
             _ = connections.join_next(), if !connections.is_empty() => {},
+            _ = mcp_tasks.join_next(), if !mcp_tasks.is_empty() => {
+                tracing::warn!("MCP listener stopped unexpectedly");
+                break;
+            },
             accepted = listener.accept() => {
                 let Ok((stream, _)) = accepted else {
                     tracing::warn!("control socket accept failed");
@@ -281,19 +359,18 @@ pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
                     continue;
                 };
                 let server = server.clone();
-                let stopped = server.stopping.subscribe();
                 connections.spawn(async move {
                     let _slot = slot;
-                    protocol::serve_connection(stream, stopped, move |method, params, ctx| {
-                        let server = server.clone();
-                        async move { server.dispatch(method, params, ctx).await }
-                    }).await;
+                    protocol::serve_connection(stream, server).await;
                 });
             }
         }
     }
     drop(listener);
     server.stopping.send_replace(true);
+    if let Some(engine) = &server.mcp {
+        engine.stop();
+    }
     if timeout(Duration::from_secs(5), async {
         while connections.join_next().await.is_some() {}
     })
@@ -301,6 +378,14 @@ pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
     .is_err()
     {
         connections.shutdown().await;
+    }
+    if timeout(Duration::from_secs(2), async {
+        while mcp_tasks.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
+    {
+        mcp_tasks.shutdown().await;
     }
     usage_task
         .await
@@ -310,6 +395,7 @@ pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
             .map_err(|_| Error::new("store_unavailable", "embedding worker failed"))?;
     }
     let server = Arc::into_inner(server)
+        .and_then(|server| Arc::into_inner(server.shared))
         .ok_or_else(|| Error::new("store_unavailable", "store still in use during shutdown"))?;
     let usage_flushed = server.usage.flush(&server.store).await;
     server.store.close().await?;

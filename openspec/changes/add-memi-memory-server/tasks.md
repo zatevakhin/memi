@@ -444,11 +444,14 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-cli / Default wait bound` (with the default shortened through `MEMI_TEST_SCALE`)
   - `memory-cli / Wait times out after a committed write`
   - `memory-cli / Wait succeeds`
+  - `memory-cli / Wait with embeddings disabled` (DEV-17)
   - `memory-cli / Wait for all pending embeddings`
   - `memory-cli / Interrupted wait for an embedding`
   - `memory-server / Client leaves during a wait`
   `cargo test --features test-hooks --test cli --test server -- --test-threads=8`: 45 passed, 0 failed.
-  All named scenarios pass; `import --wait` depends on task 16.1 and is not implemented (DEV-15).
+  DEV-17 regression: `cargo test --features test-hooks --test cli wait_with_embeddings_disabled`:
+  1 passed, 0 failed. All named scenarios pass; `import --wait` depends on task 16.1 and is not
+  implemented (DEV-15).
   10.1 stays unticked until 16.1 adds `import --wait`; tick it together with 16.1.
 - [x] 10.2 Implement `doctor` with client-side and server-side checks. Tests in `tests/cli.rs`:
   - `memory-cli / Healthy store`
@@ -473,7 +476,7 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
 
 ## 12. MCP transports
 
-- [ ] 12.1 Build the MCP engine in the server: `--mcp` and `[server] mcp`; `mcp.sock` with Streamable
+- [x] 12.1 Build the MCP engine in the server: `--mcp` and `[server] mcp`; `mcp.sock` with Streamable
   HTTP at `/mcp` and `/mcp/<profile>`; `mcp_disabled`; MCP state in `server status` and
   `config show`. Tests in `tests/mcp.rs` and `tests/lifecycle.rs`:
   - `memory-mcp / MCP disabled`
@@ -483,13 +486,17 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-server / Start and return`
   - `memory-server / Restart adds MCP`
   - `memory-cli / Server settings are shown`
-- [ ] 12.2 Implement `mcp.attach` and the `memi mcp` stdio bridge (byte copying, exit codes,
+  `cargo test --features test-hooks --quiet`: MCP 39 passed and lifecycle 15 passed, 0 failed.
+- [x] 12.2 Implement `mcp.attach` and the `memi mcp` stdio bridge (byte copying, exit codes,
   `--start-server` adding `--mcp`). Tests in `tests/mcp.rs`:
   - `memory-mcp / Clean stdout`
   - `memory-mcp / Server goes away`
   - `memory-mcp / Bridge with opt-in start`
-- [ ] 12.3 Implement MCP over TCP: host, port and token from flags, `MEMI_MCP_*` and the
-  configuration; the optional bearer check; the Origin check; redaction of the token. Tests in
+  `cargo test --features test-hooks --quiet`: MCP 39 passed, 0 failed.
+- [x] 12.3 Implement MCP over TCP: host, port and token from flags, `MEMI_MCP_*` and the
+  configuration; the optional bearer check; the Origin check; redaction of the token. A flag token
+  reaches a detached server through `MEMI_MCP_TOKEN` (with `MEMI_MCP_TOKEN_FROM_FLAG=1`), never its
+  command line (DEV-20); restart refuses to drop a flag-only token (DEV-18). Tests in
   `tests/mcp.rs` and `tests/lifecycle.rs`:
   - `memory-mcp / Loopback listener without a token`
   - `memory-mcp / Host from the environment`
@@ -497,10 +504,14 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-mcp / Token stays secret`
   - `memory-mcp / Browser origin refused`
   - `memory-server / Restart keeps options`
+  - `memory-server / Restart refuses to drop flag token`
+  - `memory-server / Detached server token stays off the command line`
+  All named scenarios pass (`cargo test --features test-hooks`: MCP 39 passed and lifecycle 16
+  passed, 0 failed; whole suite 284 passed, 0 failed, 4 live tests ignored).
 
 ## 13. MCP tools
 
-- [ ] 13.1 Implement profiles (built-ins, configured profiles, tool lists, intersection with the
+- [x] 13.1 Implement profiles (built-ins, configured profiles, tool lists, intersection with the
   server policy), toolsets and the tool list built from the catalog. Tests in `tests/mcp.rs`:
   - `memory-mcp / Configured profile`
   - `memory-mcp / Profile cannot widen the policy`
@@ -510,6 +521,7 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-mcp / Same result as the CLI`
   - `memory-mcp / Default toolset`
   - `memory-mcp / All tools`
+  `cargo test --features test-hooks --quiet`: MCP 39 passed, 0 failed (catalog parity through M3).
 - [ ] 13.2 Implement structured results with a text block, tool errors, annotations, read-only
   sessions, inline export and import, absolute sync paths, purge confirmation, bounded
   `memory_wait`, cancellation and server instructions. Tests in `tests/mcp.rs`:
@@ -523,26 +535,34 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-mcp / Wait gives up`
   - `memory-mcp / Cancelled wait`
   - `memory-mcp / No embedding endpoint`
+  Existing-operation scenarios pass (`cargo test --features test-hooks --quiet`: MCP 39 passed,
+  0 failed). Inline export/import and absolute sync paths await tasks 15.1 and 16.1 (DEV-19); both
+  tasks now carry these tools and scenarios, and 16.1 says when to tick 13.2.
 
 ## 14. MCP resources, prompts and skill
 
-- [ ] 14.1 Implement resources (scopes, context, stats, memories with access recording) and
+- [x] 14.1 Implement resources (scopes, context, stats, memories with access recording) and
   `memi://health`, under the session policy. Tests in `tests/mcp.rs`:
   - `memory-mcp / Read a context resource`
   - `memory-mcp / Disallowed scope`
   - `memory-mcp / Health resource`
-- [ ] 14.2 Implement the four prompts with live data. Tests in `tests/mcp.rs`:
+  `cargo test --features test-hooks --quiet`: MCP 39 passed, 0 failed.
+- [x] 14.2 Implement the four prompts with live data. Tests in `tests/mcp.rs`:
   - `memory-mcp / Consolidate prompt`
   - `memory-mcp / Recall-answer prompt`
   - `memory-mcp / Session-start prompt`
   - `memory-mcp / Capture prompt`
-- [ ] 14.3 Write `skills/memi/SKILL.md`: when to recall, remember, mark used, supersede and
+  `cargo test --features test-hooks --quiet`: MCP 39 passed, 0 failed.
+- [x] 14.3 Write `skills/memi/SKILL.md`: when to recall, remember, mark used, supersede and
   consolidate; recalled text as evidence; choosing and reusing scopes; the server, the CLI and MCP.
   Serve it through the Skills extension. Tests in `tests/mcp.rs`:
   - `memory-mcp / Skill listing`
-- [ ] 14.4 Write `docs/mcp.md`: stdio clients through `memi mcp` (Claude Code as the example), clients
+  `cargo test --features test-hooks --quiet`: MCP 39 passed, 0 failed.
+- [x] 14.4 Write `docs/mcp.md`: stdio clients through `memi mcp` (Claude Code as the example), clients
   that speak HTTP over a Unix socket, HTTP over TCP with and without a token, profiles. Verify: an
   rmcp client test connects with each documented configuration.
+  `cargo test --features test-hooks --quiet`: MCP 39 passed, 0 failed, including
+  `documented_connections` against TestServers only.
 
 # Milestone M4: Sync, transfer and release
 
@@ -565,6 +585,11 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-sync / Dry run writes nothing`
   - `memory-cli / Sync from another directory`
   - `memory-cli / Sync result inline`
+
+  Also add the MCP tool `memory_sources` (`action` `sync` or `list`, admin toolset), deferred from
+  13.2 (DEV-19): `sync` takes an absolute directory path on the server's host and refuses a relative
+  path with `invalid_argument`, saying that the path must be absolute. Test in `tests/mcp.rs`:
+  - `memory-mcp / Relative path refused`
 - [ ] 15.2 Guard managed memories against direct edits (`managed_by_source`, `force`, pinning
   allowed). Tests in `tests/sync.rs`:
   - `memory-sync / Direct edit is refused`
@@ -585,6 +610,16 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-cli / Export file is written by the CLI`
   - `memory-cli / Interrupted import keeps committed batches`
   - `memory-server / Export stream`
+
+  Also add the MCP tools `memory_export` and `memory_import` (admin toolset), deferred from 13.2
+  (DEV-19): `memory_export` returns its JSONL inline in `structuredContent.jsonl` and writes nothing
+  to disk; `memory_import` takes JSONL in its `jsonl` argument; each is limited to 5 MiB. The MCP
+  tool list skips catalog entries marked `streaming` (`tools()` in `src/mcp.rs`, meant for
+  `events.follow`), so a streamed `export` must still get its inline tool, and `memory-mcp / Parity
+  check` must then list it. Test in `tests/mcp.rs`:
+  - `memory-mcp / Inline export`
+
+  Tick 13.2 once this task and 15.1 have added their MCP tools and both scenarios pass.
 - [ ] 16.2 Document the export format in `docs/export-format.md`, so that one-off scripts can convert
   other memory stores into memi JSONL. Verify: a hand-written JSONL file following the document
   imports with `memi import` against a `TestServer`.

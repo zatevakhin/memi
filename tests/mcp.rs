@@ -1,0 +1,1059 @@
+mod support;
+
+use std::{fs, os::unix::fs::PermissionsExt, process::Stdio, time::Duration};
+
+use rmcp::{
+    RoleClient, ServiceExt,
+    model::*,
+    service::RunningService,
+    transport::{
+        StreamableHttpClientTransport, async_rw::AsyncRwTransport,
+        streamable_http_client::StreamableHttpClientTransportConfig,
+    },
+};
+use serde_json::{Value, json};
+use support::server::{TestHome, TestServer, ok};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    process::{Child, Command},
+    time::timeout,
+};
+
+const BOUND: Duration = Duration::from_secs(8);
+type Client = RunningService<RoleClient, ()>;
+
+fn unix_path(home: &TestHome) -> std::path::PathBuf {
+    home.socket().with_file_name("mcp.sock")
+}
+
+async fn unix(home: &TestHome, path: &str) -> Client {
+    let transport = StreamableHttpClientTransport::from_unix_socket(
+        unix_path(home).to_str().unwrap(),
+        format!("http://localhost{path}"),
+    );
+    timeout(BOUND, ().serve(transport)).await.unwrap().unwrap()
+}
+
+async fn tcp(address: &str, path: &str, token: Option<&str>) -> Client {
+    let config = StreamableHttpClientTransportConfig::with_uri(format!("http://{address}{path}"));
+    let config = if let Some(token) = token {
+        config.auth_header(token)
+    } else {
+        config
+    };
+    let transport = StreamableHttpClientTransport::with_client(http(), config);
+    timeout(BOUND, ().serve(transport)).await.unwrap().unwrap()
+}
+
+fn http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .tls_certs_only([]) // Tests use plain HTTP; the Nix sandbox has no CA certificates.
+        .no_proxy()
+        .timeout(BOUND)
+        .build()
+        .unwrap()
+}
+
+fn bridge(home: &TestHome, args: &[&str]) -> Child {
+    Command::from(home.command(args))
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+async fn stdio(child: &mut Child) -> Client {
+    let transport =
+        AsyncRwTransport::new(child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    timeout(BOUND, ().serve(transport)).await.unwrap().unwrap()
+}
+
+async fn tools(client: &Client) -> Vec<Tool> {
+    timeout(BOUND, client.list_all_tools())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn call(client: &Client, name: &str, args: Value) -> CallToolResult {
+    assert!(args.is_object());
+    let params = CallToolRequestParams::new(name.to_owned())
+        .with_arguments(args.as_object().unwrap().clone());
+    timeout(BOUND, client.call_tool(params))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn cancel(client: Client) {
+    timeout(BOUND, client.cancel()).await.unwrap().unwrap();
+}
+
+fn address(server: &TestServer) -> String {
+    server.ok(&["server", "status"])["mcp"]["tcp"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn mcp_disabled() {
+    let server = TestServer::new();
+    let output = server.run(&["mcp"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stderr).unwrap()["error"]["code"],
+        "mcp_disabled"
+    );
+    assert!(!unix_path(&server.home).exists());
+}
+
+#[tokio::test]
+async fn shared_store() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp").await;
+    let result = call(
+        &client,
+        "memory_remember",
+        json!({"text":"ultramarine seagull"}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    let recalled = server.ok(&["recall", "ultramarine"]);
+    assert_eq!(recalled["results"][0]["id"], result["memory"]["id"]);
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn client_over_the_socket() {
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), "[server]\nmcp = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    assert_eq!(
+        fs::metadata(unix_path(&server.home))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let client = unix(&server.home, "/mcp").await;
+    assert_eq!(tools(&client).await.len(), 17);
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn unknown_profile() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let http = reqwest::Client::builder()
+        .tls_certs_only([])
+        .unix_socket(unix_path(&server.home))
+        .timeout(BOUND)
+        .build()
+        .unwrap();
+    let response = http.post("http://localhost/mcp/nope").send().await.unwrap();
+    assert_eq!(response.status(), 404);
+    assert_eq!(server.ok(&["server", "status"])["mcp"]["sessions"], 0);
+}
+
+#[tokio::test]
+async fn clean_stdout() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let mut child = bridge(&server.home, &["mcp"]);
+    let (mut output, input) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let (mut relay, client_side) = tokio::io::duplex(16 * 1024);
+    let checked = tokio::spawn(async move {
+        let mut lines = BufReader::new(&mut output).lines();
+        while let Some(line) = lines.next_line().await.unwrap() {
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap()["jsonrpc"],
+                "2.0"
+            );
+            if relay.write_all(line.as_bytes()).await.is_err()
+                || relay.write_all(b"\n").await.is_err()
+            {
+                break;
+            }
+        }
+    });
+    let client = timeout(BOUND, ().serve(AsyncRwTransport::new(client_side, input)))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tools(&client).await.len(), 17);
+    let result = call(
+        &client,
+        "memory_remember",
+        json!({"text":"from the bridge"}),
+    )
+    .await;
+    assert_eq!(
+        result.structured_content.unwrap()["memory"]["text"],
+        "from the bridge"
+    );
+    cancel(client).await;
+    assert!(
+        timeout(BOUND, child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+    timeout(BOUND, checked).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn server_goes_away() {
+    let mut server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let mut child = bridge(&server.home, &["mcp"]);
+    let client = stdio(&mut child).await;
+    assert_eq!(tools(&client).await.len(), 17);
+    assert!(server.stop().success());
+    assert_eq!(
+        timeout(BOUND, child.wait()).await.unwrap().unwrap().code(),
+        Some(2)
+    );
+    let mut stderr = Vec::new();
+    timeout(BOUND, child.stderr.take().unwrap().read_to_end(&mut stderr))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&stderr).unwrap()["error"]["code"],
+        "daemon_unavailable"
+    );
+    drop(client);
+    assert!(!unix_path(&server.home).exists());
+}
+
+#[tokio::test]
+async fn bridge_with_opt_in_start() {
+    let home = TestHome::new();
+    let mut child = bridge(&home, &["mcp", "--start-server"]);
+    let client = stdio(&mut child).await;
+    assert_eq!(tools(&client).await.len(), 17);
+    assert_eq!(ok(&home.run(&["server", "status"]))["mcp"]["enabled"], true);
+    cancel(client).await;
+    assert!(
+        timeout(BOUND, child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
+#[tokio::test]
+async fn loopback_listener_without_a_token() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[("MEMI_MCP_PORT", "0")]);
+    let address = address(&server);
+    assert!(address.starts_with("127.0.0.1:"));
+    let client = tcp(&address, "/mcp", None).await;
+    assert_eq!(tools(&client).await.len(), 17);
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn host_from_the_environment() {
+    let server = TestServer::start(
+        TestHome::new(),
+        &["--mcp"],
+        &[("MEMI_MCP_HOST", "0.0.0.0"), ("MEMI_MCP_PORT", "0")],
+    );
+    let address = address(&server);
+    assert!(address.starts_with("0.0.0.0:"));
+    let client = tcp(&address.replacen("0.0.0.0", "127.0.0.1", 1), "/mcp", None).await;
+    assert_eq!(tools(&client).await.len(), 17);
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn token_required_when_set() {
+    let server = TestServer::start(
+        TestHome::new(),
+        &["--mcp", "--mcp-port", "0"],
+        &[("MEMI_MCP_TOKEN", "s3cret")],
+    );
+    let address = address(&server);
+    for credential in [None, Some("wrong")] {
+        for method in [
+            reqwest::Method::POST,
+            reqwest::Method::GET,
+            reqwest::Method::DELETE,
+        ] {
+            let request = http().request(method, format!("http://{address}/mcp"));
+            let request = if let Some(credential) = credential {
+                request.bearer_auth(credential)
+            } else {
+                request
+            };
+            let reply = request.send().await.unwrap();
+            assert_eq!(reply.status(), 401);
+            assert_eq!(reply.headers()["www-authenticate"], "Bearer");
+        }
+    }
+    let client = tcp(&address, "/mcp/admin", Some("s3cret")).await;
+    assert!(
+        tools(&client)
+            .await
+            .iter()
+            .any(|tool| tool.name == "memory_purge")
+    );
+    cancel(client).await;
+    let client = unix(&server.home, "/mcp").await;
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn token_stays_secret() {
+    let server = TestServer::start(
+        TestHome::new(),
+        &["--mcp", "--mcp-port", "0"],
+        &[("MEMI_LOG", "debug"), ("MEMI_MCP_TOKEN", "s3cret")],
+    );
+    let client = tcp(&address(&server), "/mcp", Some("s3cret")).await;
+    tools(&client).await;
+    cancel(client).await;
+    assert_eq!(server.ok(&["server", "status"])["mcp"]["token"], true);
+    for output in [
+        server.ok(&["config", "show"]).to_string(),
+        server.ok(&["server", "status"]).to_string(),
+        server.stderr(),
+        server.stdout(),
+    ] {
+        assert!(!output.contains("s3cret"));
+    }
+}
+
+#[tokio::test]
+async fn browser_origin_refused() {
+    let server = TestServer::start(TestHome::new(), &["--mcp", "--mcp-port", "0"], &[]);
+    let url = format!("http://{}/mcp", address(&server));
+    let response = http()
+        .post(url)
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    assert_eq!(server.ok(&["server", "status"])["mcp"]["sessions"], 0);
+}
+
+fn with_config(config: &str) -> TestServer {
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), config).unwrap();
+    TestServer::start(home, &["--mcp"], &[])
+}
+
+async fn tool_fault(client: &Client, name: &str, args: Value, code: &str) {
+    let reply = call(client, name, args).await;
+    assert_eq!(reply.is_error, Some(true));
+    assert_eq!(reply.structured_content.unwrap()["error"]["code"], code);
+}
+
+#[tokio::test]
+async fn configured_profile() {
+    let server = with_config(
+        "[mcp.profiles.notes]\nread_only = true\nscopes = ['notes:*']\ndefault_scope = 'notes:inbox'\n",
+    );
+    server.ok(&["remember", "durable blue notes", "--scope", "notes:inbox"]);
+    let client = unix(&server.home, "/mcp/notes").await;
+    assert!(
+        tools(&client)
+            .await
+            .iter()
+            .all(|tool| tool.annotations.as_ref().unwrap().read_only_hint == Some(true))
+    );
+    tool_fault(
+        &client,
+        "memory_recall",
+        json!({"query":"notes","scopes":["global"]}),
+        "permission_denied",
+    )
+    .await;
+    assert_eq!(
+        call(&client, "memory_recall", json!({"query":"notes"}))
+            .await
+            .structured_content
+            .unwrap()["results"][0]["scope"],
+        "notes:inbox"
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn profile_cannot_widen_the_policy() {
+    let server = with_config(
+        "[policy]\nallowed_scopes = ['work:*']\n[mcp.profiles.notes]\nscopes = ['*']\n",
+    );
+    let client = unix(&server.home, "/mcp/notes").await;
+    for args in [
+        json!({"query":"x","scopes":["global"]}),
+        json!({"query":"x"}),
+    ] {
+        tool_fault(&client, "memory_recall", args, "permission_denied").await;
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn profile_hides_a_tool() {
+    let chosen = memi::ops::CATALOG
+        .iter()
+        .filter(|op| matches!(op.toolset, memi::ops::Toolset::Agent) && op.tool != "memory_used")
+        .map(|op| op.tool)
+        .collect::<std::collections::BTreeSet<_>>();
+    let server = with_config(&format!(
+        "[mcp.profiles.custom]\ntoolset = {:?}\n",
+        chosen.into_iter().collect::<Vec<_>>()
+    ));
+    let client = unix(&server.home, "/mcp/custom").await;
+    assert_eq!(tools(&client).await.len(), 16);
+    let error = timeout(
+        BOUND,
+        client.call_tool(CallToolRequestParams::new("memory_used")),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(error.to_string().contains("unknown tool"));
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn bridge_profile() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let mut child = bridge(&server.home, &["mcp", "--profile", "admin"]);
+    let client = stdio(&mut child).await;
+    assert!(
+        tools(&client)
+            .await
+            .iter()
+            .any(|tool| tool.name == "memory_doctor")
+    );
+    cancel(client).await;
+    assert!(
+        timeout(BOUND, child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
+#[tokio::test]
+async fn parity_check() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let tools = tools(&client).await;
+    let want = memi::ops::CATALOG
+        .iter()
+        .filter(|op| !op.streaming)
+        .map(|op| op.tool)
+        .collect::<std::collections::BTreeSet<_>>();
+    let names = tools
+        .iter()
+        .map(|tool| tool.name.as_ref())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names, want);
+    assert_eq!(tools.len(), want.len());
+    for tool in &tools {
+        assert_eq!(tool.input_schema["type"], "object");
+        assert_eq!(tool.output_schema.as_ref().unwrap()["type"], "object");
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn same_result_as_the_cli() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    server.ok(&["remember", "one record", "--scope", "s"]);
+    let client = unix(&server.home, "/mcp").await;
+    assert_eq!(
+        call(&client, "memory_stats", json!({"scope":"s"}))
+            .await
+            .structured_content
+            .unwrap(),
+        server.ok(&["stats", "--scope", "s"])
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn default_toolset() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/default").await;
+    let catalog = tools(&client).await;
+    assert_eq!(catalog.len(), 17);
+    assert!(catalog.iter().all(|tool| {
+        memi::ops::CATALOG
+            .iter()
+            .any(|op| op.tool == tool.name && matches!(op.toolset, memi::ops::Toolset::Agent))
+    }));
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn all_tools() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let tools = tools(&client).await;
+    for name in ["memory_purge", "memory_embeddings", "memory_doctor"] {
+        assert!(tools.iter().any(|tool| tool.name == name));
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn recall_result() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let ids = ["blue seagull", "silver seagull"].map(|summary| {
+        server.ok(&["remember", summary, "--summary", summary])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let client = unix(&server.home, "/mcp").await;
+    let result = call(&client, "memory_recall", json!({"query":"seagull"})).await;
+    let value = result.structured_content.unwrap();
+    assert_eq!(value["results"].as_array().unwrap().len(), 2);
+    assert_eq!(result.content.len(), 1);
+    let text = &result.content[0].as_text().unwrap().text;
+    for (id, summary) in ids.iter().zip(["blue seagull", "silver seagull"]) {
+        assert!(text.contains(id) && text.contains(summary));
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn unknown_memory() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp").await;
+    tool_fault(
+        &client,
+        "memory_get",
+        json!({"ids":["00000000-0000-7000-8000-000000000000"]}),
+        "not_found",
+    )
+    .await;
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn read_only_tools_for_plan_modes() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp").await;
+    for tool in tools(&client).await {
+        let name = tool.name.strip_prefix("memory_").unwrap();
+        let annotation = tool.annotations.unwrap();
+        let readonly = [
+            "recall", "context", "get", "list", "history", "used", "similar", "stats", "scopes",
+        ]
+        .contains(&name);
+        assert_eq!(annotation.read_only_hint, Some(readonly), "{name}");
+        assert_eq!(
+            annotation.destructive_hint,
+            Some(["forget", "invalidate", "supersede"].contains(&name)),
+            "{name}"
+        );
+        assert_eq!(
+            annotation.idempotent_hint,
+            Some((readonly && name != "used") || ["link", "restore"].contains(&name)),
+            "{name}"
+        );
+        assert_eq!(annotation.open_world_hint, Some(false));
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn read_only_listing() {
+    let server = with_config("[mcp.profiles.plan]\ntoolset = 'all'\nread_only = true\n");
+    let client = unix(&server.home, "/mcp/plan").await;
+    assert!(
+        tools(&client)
+            .await
+            .iter()
+            .all(|tool| tool.annotations.as_ref().unwrap().read_only_hint == Some(true))
+    );
+    tool_fault(
+        &client,
+        "memory_remember",
+        json!({"text":"no writes"}),
+        "read_only",
+    )
+    .await;
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn purge_without_confirmation() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let ids = ["first", "second"].map(|text| {
+        server.ok(&["remember", text])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    server.ok(&["forget", &ids[0], &ids[1]]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    tool_fault(
+        &client,
+        "memory_purge",
+        json!({"ids":ids}),
+        "confirmation_required",
+    )
+    .await;
+    assert_eq!(
+        server.ok(&["get", "--include-forgotten", &ids[0], &ids[1]])["memories"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn no_embedding_endpoint() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp").await;
+    assert!(
+        client
+            .peer_info()
+            .unwrap()
+            .instructions
+            .as_ref()
+            .unwrap()
+            .contains("keyword-only because no embedding endpoint is configured")
+    );
+    let id = server.ok(&["remember", "disabled wait"])["memory"]["id"].clone();
+    cancel(client).await;
+    let client = unix(&server.home, "/mcp/admin").await;
+    let value = call(&client, "memory_wait", json!({"ids":[id]}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(value["timed_out"], false);
+    assert_eq!(value["memories"][0]["embedding"]["state"], "disabled");
+    cancel(client).await;
+}
+
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
+
+#[tokio::test]
+async fn wait_gives_up() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.errors = vec![(503, "down".into()); 8].into());
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &["--mcp"], &[]);
+    let id = server.ok(&["remember", "slow wait"])["memory"]["id"].clone();
+    let client = unix(&server.home, "/mcp/admin").await;
+    let started = std::time::Instant::now();
+    let reply = call(&client, "memory_wait", json!({"ids":[id],"timeout":"2s"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(2));
+    assert_eq!(reply["timed_out"], true);
+    assert_eq!(reply["memories"][0]["embedding"]["state"], "pending");
+    tool_fault(
+        &client,
+        "memory_wait",
+        json!({"ids":[id],"timeout":"301s"}),
+        "invalid_argument",
+    )
+    .await;
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn cancelled_wait() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.latency = Duration::from_millis(650));
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let record = server.ok(&["remember", "cancel then embed"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    timeout(BOUND, async {
+        let args = json!({"ids":[id],"timeout":"60s"});
+        let request = ClientRequest::CallToolRequest(CallToolRequest::new(
+            CallToolRequestParams::new("memory_wait")
+                .with_arguments(args.as_object().unwrap().clone()),
+        ));
+        let handle = client
+            .send_cancellable_request(request, rmcp::service::PeerRequestOptions::no_options())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        handle.cancel(None).await.unwrap();
+    })
+    .await
+    .unwrap();
+    server.wait_embedding(id, "embedded");
+    cancel(client).await;
+}
+
+async fn read_resource(client: &Client, uri: &str) -> (String, String) {
+    let reply = timeout(
+        BOUND,
+        client.read_resource(ReadResourceRequestParams::new(uri)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let [
+        ResourceContents::TextResourceContents {
+            text, mime_type, ..
+        },
+    ] = reply.contents.as_slice()
+    else {
+        panic!("expected one text resource");
+    };
+    (text.clone(), mime_type.clone().unwrap())
+}
+
+#[tokio::test]
+async fn read_a_context_resource() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let id = server.ok(&[
+        "remember",
+        "briefing for this app",
+        "--scope",
+        "my app",
+        "--pin",
+    ])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let client = unix(&server.home, "/mcp").await;
+    let uri = "memi://scopes/my%20app/context";
+    let resources = timeout(BOUND, client.list_all_resources())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(resources.iter().any(|resource| resource.uri == uri));
+    let (text, mime) = read_resource(&client, uri).await;
+    assert_eq!(mime, "text/markdown");
+    let cli = server.run(&["--text", "context", "--scope", "my app"]);
+    assert!(cli.status.success());
+    assert_eq!(format!("{text}\n"), String::from_utf8(cli.stdout).unwrap());
+    let (memory, mime) = read_resource(&client, &format!("memi://memories/{id}")).await;
+    assert_eq!(mime, "application/json");
+    assert_eq!(serde_json::from_str::<Value>(&memory).unwrap()["id"], id);
+    let mut snapshot = server.ok(&["get", "--no-touch", &id]);
+    let until = tokio::time::Instant::now() + BOUND;
+    while snapshot["memories"][0]["usage"]["access_count"] != 1 {
+        assert!(tokio::time::Instant::now() < until, "{snapshot}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        snapshot = server.ok(&["get", "--no-touch", &id]);
+    }
+    let (_, mime) = read_resource(&client, "memi://scopes/my%20app/stats").await;
+    assert_eq!(mime, "application/json");
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn disallowed_scope() {
+    let server =
+        with_config("[mcp.profiles.work]\nscopes = ['work:*']\ndefault_scope = 'work:inbox'\n");
+    let id =
+        server.ok(&["remember", "hidden from work scope", "--scope", "global"])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let client = unix(&server.home, "/mcp/work").await;
+    let listed = timeout(BOUND, client.list_all_resources())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !listed
+            .iter()
+            .any(|resource| resource.uri.contains("global"))
+    );
+    for uri in [
+        "memi://scopes/global/context".to_owned(),
+        format!("memi://memories/{id}"),
+    ] {
+        let error = timeout(
+            BOUND,
+            client.read_resource(ReadResourceRequestParams::new(uri)),
+        )
+        .await
+        .unwrap()
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("permission_denied") && !error.contains("hidden from work scope"),
+            "{error}"
+        );
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn health_resource() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.errors = vec![(503, "down".into()); 20].into());
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &["--mcp"], &[]);
+    for text in ["one", "two", "three"] {
+        server.ok(&["remember", text]);
+    }
+    let client = unix(&server.home, "/mcp").await;
+    assert!(
+        timeout(BOUND, client.list_all_resources())
+            .await
+            .unwrap()
+            .unwrap()
+            .iter()
+            .any(|r| r.uri == "memi://health")
+    );
+    timeout(BOUND, async {
+        loop {
+            let (body, mime) = read_resource(&client, "memi://health").await;
+            assert_eq!(mime, "application/json");
+            let health: Value = serde_json::from_str(&body).unwrap();
+            if health["embedding"]["state"] == "degraded" {
+                assert_eq!(health["version"], memi::VERSION);
+                assert!(health["uptime_secs"].is_u64());
+                assert_eq!(health["store"], "ok");
+                let embedding = &health["embedding"];
+                assert_eq!(embedding["pending"], 3);
+                assert_eq!(embedding["failed"], 0);
+                assert_eq!(embedding["model"], "embeddinggemma-2");
+                assert_eq!(embedding["dims"], 768);
+                assert!(embedding["last_error"].is_object());
+                assert!(embedding["worker"].is_string());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    cancel(client).await;
+}
+
+async fn prompt(client: &Client, name: &str, args: Value) -> String {
+    let request =
+        GetPromptRequestParams::new(name).with_arguments(args.as_object().unwrap().clone());
+    let reply = timeout(BOUND, client.get_prompt(request))
+        .await
+        .unwrap()
+        .unwrap();
+    reply
+        .messages
+        .iter()
+        .map(|message| message.content.as_text().unwrap().text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn consolidate_prompt() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let summaries = ["first candidate", "second candidate", "third candidate"];
+    let ids = summaries.map(|text| {
+        server.ok(&["remember", text, "--scope", "notes"])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let client = unix(&server.home, "/mcp").await;
+    let listed = timeout(BOUND, client.list_all_prompts())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed.len(), 4);
+    let text = prompt(&client, "consolidate", json!({"scope":"notes"})).await;
+    assert!(text.contains("memory_consolidate"));
+    for (id, summary) in ids.iter().zip(summaries) {
+        assert!(text.contains(id) && text.contains(summary), "{text}");
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn recall_answer_prompt() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let ids = ["puffin burrows", "puffin diet"].map(|text| {
+        server.ok(&["remember", text])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let client = unix(&server.home, "/mcp").await;
+    let text = prompt(
+        &client,
+        "recall_answer",
+        json!({"question":"What do puffins do?"}),
+    )
+    .await;
+    assert!(text.contains("memory_used") && text.contains("Cite the memory IDs"));
+    assert!(ids.iter().all(|id| text.contains(id)), "{text}");
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn session_start_prompt() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    server.ok(&["remember", "a pinned note", "--pin", "--scope", "work"]);
+    server.ok(&[
+        "remember",
+        "an unpinned note",
+        "--scope",
+        "work",
+        "--importance",
+        "high",
+    ]);
+    let client = unix(&server.home, "/mcp").await;
+    let text = prompt(&client, "session_start", json!({"scope":"work"})).await;
+    let briefing = read_resource(&client, "memi://scopes/work/context").await.0;
+    assert!(text.starts_with(&briefing));
+    assert!(text.find("a pinned note").unwrap() < text.find("an unpinned note").unwrap());
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn capture_prompt() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    server.ok(&[
+        "remember",
+        "existing scoped evidence",
+        "--pin",
+        "--scope",
+        "work",
+    ]);
+    let client = unix(&server.home, "/mcp").await;
+    let text = prompt(
+        &client,
+        "capture",
+        json!({"scope":"work","text":"A source fact"}),
+    )
+    .await;
+    for piece in [
+        "A source fact",
+        "durable facts",
+        "memory_remember",
+        "existing scoped evidence",
+    ] {
+        assert!(text.contains(piece));
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn skill_listing() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp").await;
+    assert!(client.peer_info().unwrap().capabilities.supports_skills());
+    let skills = timeout(BOUND, client.list_all_skills())
+        .await
+        .unwrap()
+        .unwrap();
+    let [skill] = skills.as_slice() else {
+        panic!("expected one skill");
+    };
+    assert_eq!(skill.name(), "memi");
+    skill.validate().unwrap();
+    let result = timeout(
+        BOUND,
+        client.get_skill(GetSkillRequestParams::new(&skill.uri)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(&result.skill, skill);
+    let (text, mime) = read_resource(&client, &skill.uri).await;
+    assert_eq!(mime, "text/markdown");
+    assert_eq!(text, include_str!("../skills/memi/SKILL.md"));
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn documented_connections() {
+    let docs = include_str!("../docs/mcp.md");
+    let profile = docs
+        .split_once("```toml\n")
+        .unwrap()
+        .1
+        .split_once("```")
+        .unwrap()
+        .0;
+    for token in [None, Some("example-token")] {
+        let home = TestHome::new();
+        let auth = token.map_or_else(String::new, |token| format!("mcp_token = {token:?}\n"));
+        fs::write(
+            home.path().join("config.toml"),
+            format!("[server]\nmcp = true\nmcp_port = 0\n{auth}\n{profile}"),
+        )
+        .unwrap();
+        let server = TestServer::start(home, &[], &[]);
+        let client = unix(&server.home, "/mcp").await;
+        assert_eq!(tools(&client).await.len(), 17);
+        cancel(client).await;
+        let client = tcp(&address(&server), "/mcp", token).await;
+        assert_eq!(tools(&client).await.len(), 17);
+        cancel(client).await;
+        let client = unix(&server.home, "/mcp/admin").await;
+        assert!(
+            tools(&client)
+                .await
+                .iter()
+                .any(|tool| tool.name == "memory_purge")
+        );
+        cancel(client).await;
+        let client = unix(&server.home, "/mcp/notes").await;
+        assert!(
+            client
+                .peer_info()
+                .unwrap()
+                .instructions
+                .as_ref()
+                .unwrap()
+                .contains("notes:inbox")
+        );
+        cancel(client).await;
+        let mut child = bridge(&server.home, &["mcp", "--start-server"]);
+        let client = stdio(&mut child).await;
+        assert_eq!(tools(&client).await.len(), 17);
+        cancel(client).await;
+        assert!(
+            timeout(BOUND, child.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+        let mut child = bridge(&server.home, &["mcp", "--profile", "notes"]);
+        let client = stdio(&mut child).await;
+        assert!(
+            client
+                .peer_info()
+                .unwrap()
+                .instructions
+                .as_ref()
+                .unwrap()
+                .contains("notes:inbox")
+        );
+        cancel(client).await;
+        assert!(
+            timeout(BOUND, child.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
+}

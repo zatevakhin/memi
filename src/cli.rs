@@ -79,6 +79,11 @@ enum LogFormat {
 enum Cmd {
     /// Run the server in the foreground.
     Serve(ServeOptions),
+    /// Bridge one MCP session to a running memi server.
+    Mcp {
+        #[arg(long, default_value = "default")]
+        profile: String,
+    },
     /// Inspect or manage a memi server.
     Server {
         #[command(subcommand)]
@@ -491,6 +496,14 @@ struct ServeOptions {
     read_only: bool,
     #[arg(long = "allow-scope")]
     allowed_scopes: Vec<String>,
+    #[arg(long)]
+    mcp: bool,
+    #[arg(long)]
+    mcp_host: Option<String>,
+    #[arg(long)]
+    mcp_port: Option<u16>,
+    #[arg(long)]
+    mcp_token: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -563,6 +576,10 @@ impl Cli {
             start_server: self.start_server,
             read_only: options.read_only,
             allowed_scopes: &options.allowed_scopes,
+            mcp: options.mcp,
+            mcp_host: options.mcp_host.as_deref(),
+            mcp_port: options.mcp_port,
+            mcp_token: options.mcp_token.as_deref(),
         }
     }
 
@@ -585,6 +602,15 @@ impl Cli {
         }
         if options.read_only {
             args.push("--read-only".into());
+        }
+        if options.mcp {
+            args.push("--mcp".into());
+        }
+        if let Some(host) = &options.mcp_host {
+            args.extend(["--mcp-host".into(), host.clone()]);
+        }
+        if let Some(port) = options.mcp_port {
+            args.extend(["--mcp-port".into(), port.to_string()]);
         }
         for pattern in &options.allowed_scopes {
             args.extend(["--allow-scope".into(), pattern.clone()]);
@@ -632,7 +658,13 @@ impl Cli {
                 };
                 return Ok(Outcome::Result(
                     "server start",
-                    lifecycle::start(&paths, &self.serve_args(options)?, *timeout).await?,
+                    lifecycle::start_with_token(
+                        &paths,
+                        &self.serve_args(options)?,
+                        options.mcp_token.as_deref(),
+                        *timeout,
+                    )
+                    .await?,
                 ));
             }
             _ => {}
@@ -641,6 +673,29 @@ impl Cli {
         let deadline = config.deadline.value;
         let paths = &config.paths;
         let (method, result) = match &self.command {
+            Cmd::Mcp { profile } => {
+                let connect = || async {
+                    let at = tokio::time::Instant::now()
+                        .checked_add(deadline)
+                        .ok_or_else(|| Error::usage("deadline is too large"))?;
+                    crate::mcp::connect(&paths.socket, profile, at).await
+                };
+                let client = match connect().await {
+                    Err(error)
+                        if config.start_server.value && error.code == "daemon_unavailable" =>
+                    {
+                        let args = self.serve_args(&ServeOptions {
+                            mcp: true,
+                            ..Default::default()
+                        })?;
+                        lifecycle::start(paths, &args, Duration::from_secs(10)).await?;
+                        connect().await?
+                    }
+                    other => other?,
+                };
+                crate::mcp::bridge(client).await?;
+                return Ok(Outcome::Silent);
+            }
             Cmd::Exec {
                 input,
                 stop_on_error,
@@ -680,15 +735,16 @@ impl Cli {
             Cmd::Server {
                 action: Lifecycle::Restart { options, timeout },
             } => {
+                let token = options.mcp_token.as_deref();
                 let previous = lifecycle::status(paths, deadline).await?;
                 let args = self.serve_args(options)?;
-                let args = if args.is_empty() {
+                let reuse_options = args.is_empty();
+                let args = if reuse_options {
                     serde_json::from_value::<Vec<String>>(previous["options"].clone())
                         .unwrap_or_default()
                 } else {
                     args
                 };
-                lifecycle::stop(paths, Duration::from_secs(30)).await?;
                 let restarted = Cli::try_parse_from(
                     ["memi", "serve"]
                         .into_iter()
@@ -698,10 +754,23 @@ impl Cli {
                 let Cmd::Serve(options) = &restarted.command else {
                     unreachable!()
                 };
-                let paths = Config::load(restarted.overrides(options))?.paths;
+                let next = Config::load(restarted.overrides(options))?;
+                if previous["mcp"]["token"] == true
+                    && token.is_none()
+                    && next.mcp.value
+                    && next.mcp_port.value.is_some()
+                    && (next.mcp_token.value.is_none()
+                        || (reuse_options && previous["config"]["mcp_token"]["source"] == "flag"))
+                {
+                    return Err(Error::usage(
+                        "restart requires the MCP token; pass --mcp-token again or explicitly switch to MEMI_MCP_TOKEN or the config file",
+                    ));
+                }
+                lifecycle::stop(paths, Duration::from_secs(30)).await?;
+                let paths = next.paths;
                 (
                     "server restart",
-                    lifecycle::start(&paths, &args, *timeout).await?,
+                    lifecycle::start_with_token(&paths, &args, token, *timeout).await?,
                 )
             }
             Cmd::Embeddings { action } => match action {
@@ -1203,7 +1272,7 @@ impl Cli {
                 .map_err(|error| invalid(&error.to_string()))?;
             if matches!(
                 parsed.command,
-                Cmd::Serve(_) | Cmd::Server { .. } | Cmd::Exec { .. }
+                Cmd::Serve(_) | Cmd::Server { .. } | Cmd::Mcp { .. } | Cmd::Exec { .. }
             ) {
                 return Err(invalid("command is unavailable in a batch"));
             }
@@ -1517,7 +1586,11 @@ pub async fn main() -> ExitCode {
             }
             ExitCode::from(3)
         }
-        Err(error) => fail(&error, cli.pretty, serving),
+        Err(error) => fail(
+            &error,
+            cli.pretty,
+            serving || matches!(cli.command, Cmd::Mcp { .. }),
+        ),
     }
 }
 

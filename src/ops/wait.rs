@@ -177,7 +177,7 @@ async fn observe(
                         result.count(&embedding.state, 1);
                         result.memories.push(Observed { id, embedding });
                     }
-                    let complete = result.embedded + result.failed == result.memories.len() as i64;
+                    let complete = result.pending == 0;
                     Ok((result, complete))
                 })
                 .await?;

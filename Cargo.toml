@@ -22,6 +22,7 @@ fs2 = "0.4"
 humantime = "2"
 hyper = "1"
 libc = "0.2"
+percent-encoding = "2.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 rmcp = { version = "3.12", features = ["server", "macros", "transport-async-rw", "transport-io", "transport-streamable-http-server", "transport-streamable-http-server-session", "skills-fs"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -33,7 +34,9 @@ sha2 = "0.10"
 shlex = "2"
 sqlite-vec = "=0.1.9"
 stop-words = "0.10"
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+subtle = "2.6"
+tokio-util = "0.7"
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
@@ -41,5 +44,5 @@ uuid = { version = "1", features = ["v7", "serde"] }
 whatlang = "0.18"
 
 [dev-dependencies]
-rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-unix-socket"] }
+rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-unix-socket", "transport-streamable-http-client-reqwest"] }
 tempfile = "3"

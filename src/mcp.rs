@@ -1,0 +1,824 @@
+mod workflows;
+
+use std::{
+    collections::BTreeMap,
+    fs::{self, Permissions},
+    io::{self, Read},
+    net::IpAddr,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+
+use axum::{
+    Router,
+    extract::{Request, State},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+};
+use hyper::{StatusCode, header};
+use rmcp::{
+    ServerHandler, ServiceExt,
+    model::*,
+    transport::{
+        async_rw::AsyncRwTransport,
+        streamable_http_server::{
+            StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+        },
+    },
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+use tokio::{
+    io::{AsyncWriteExt, BufReader},
+    net::{
+        TcpListener, UnixListener,
+        unix::{OwnedReadHalf, OwnedWriteHalf},
+    },
+    sync::mpsc,
+    task::JoinSet,
+    time::{Instant, timeout, timeout_at},
+};
+use tokio_util::sync::CancellationToken;
+
+use crate::{
+    client::Client,
+    config::Config,
+    error::{Error, Result},
+    paths::remove_socket,
+    protocol::{self, Frame},
+    server::Server,
+};
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Profiles {
+    profiles: BTreeMap<String, Profile>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+struct Profile {
+    toolset: Selection,
+    read_only: bool,
+    scopes: Option<Vec<String>>,
+    default_scope: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(untagged)]
+enum Selection {
+    Set(Toolset),
+    List(Vec<String>),
+    #[default]
+    Default,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Toolset {
+    Agent,
+    Admin,
+    All,
+}
+
+impl Profiles {
+    pub(crate) fn resolve(self) -> Result<Self> {
+        let mut profiles = self.profiles;
+        profiles.entry("default".into()).or_default();
+        profiles.entry("admin".into()).or_insert_with(|| Profile {
+            toolset: Selection::Set(Toolset::All),
+            ..Profile::default()
+        });
+        for (name, profile) in &profiles {
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'.' | b'~'))
+                || matches!(name.as_str(), "." | "..")
+            {
+                return Err(Error::config("invalid MCP profile name"));
+            }
+            if let Some(scope) = &profile.default_scope {
+                crate::model::validate_scope(scope)
+                    .map_err(|error| Error::config(error.message))?;
+            }
+            for pattern in profile
+                .scopes
+                .iter()
+                .flatten()
+                .filter(|pattern| *pattern != "*")
+            {
+                crate::model::validate_scope(pattern.strip_suffix('*').unwrap_or(pattern))
+                    .map_err(|error| Error::config(error.message))?;
+            }
+        }
+        Ok(Self { profiles })
+    }
+}
+
+pub(crate) struct Engine {
+    profiles: Profiles,
+    sessions: Arc<AtomicUsize>,
+    stop: CancellationToken,
+    socket: std::path::PathBuf,
+    tcp: Option<std::net::SocketAddr>,
+    token: Option<[u8; 32]>,
+}
+
+pub(crate) struct Listeners(UnixListener, Option<TcpListener>);
+
+impl Engine {
+    pub(crate) async fn bind(config: &Config, profiles: Profiles) -> Result<(Self, Listeners)> {
+        let socket = config.paths.socket.with_file_name("mcp.sock");
+        crate::paths::validate_socket_path(&socket)?;
+        if socket == config.paths.socket || socket == config.paths.db {
+            return Err(Error::config(
+                "MCP socket must differ from the control socket and store",
+            ));
+        }
+        let tcp = if let Some(port) = config.mcp_port.value {
+            Some(
+                TcpListener::bind((config.mcp_host.value.as_str(), port))
+                    .await
+                    .map_err(|error| {
+                        Error::config(format!("cannot bind MCP TCP listener: {error}"))
+                    })?,
+            )
+        } else {
+            None
+        };
+        let address = tcp
+            .as_ref()
+            .map(TcpListener::local_addr)
+            .transpose()
+            .map_err(listener_error)?;
+        remove_socket(&socket).map_err(listener_error)?;
+        let unix = UnixListener::bind(&socket).map_err(listener_error)?;
+        let engine = Self {
+            profiles,
+            sessions: Default::default(),
+            stop: CancellationToken::new(),
+            socket,
+            tcp: address,
+            token: config
+                .mcp_token
+                .value
+                .as_ref()
+                .map(|token| Sha256::digest(token).into()),
+        };
+        fs::set_permissions(&engine.socket, Permissions::from_mode(0o600))
+            .map_err(listener_error)?;
+        Ok((engine, Listeners(unix, tcp)))
+    }
+
+    pub(crate) fn status(&self) -> Value {
+        json!({"enabled":true,"socket":self.socket,"tcp":self.tcp,"token":self.token.is_some(),
+            "sessions":self.sessions.load(Ordering::Relaxed),"profiles":self.profiles.profiles.keys().collect::<Vec<_>>()})
+    }
+
+    pub(crate) fn start(
+        &self,
+        server: &Arc<Server>,
+        Listeners(unix, tcp): Listeners,
+    ) -> JoinSet<io::Result<()>> {
+        let mut tasks = JoinSet::new();
+        let router = self
+            .router(server)
+            .layer(middleware::from_fn_with_state(None, check_http));
+        let stop = self.stop.clone();
+        tracing::info!(socket = %self.socket.display(), "MCP Unix listener");
+        tasks.spawn(async move {
+            axum::serve(unix, router)
+                .with_graceful_shutdown(stop.cancelled_owned())
+                .await
+        });
+        if let Some(tcp) = tcp {
+            let stop = self.stop.clone();
+            let router = self
+                .router(server)
+                .layer(middleware::from_fn_with_state(self.token, check_http));
+            tracing::info!(address = ?self.tcp, "MCP TCP listener");
+            tasks.spawn(async move {
+                axum::serve(tcp, router)
+                    .with_graceful_shutdown(stop.cancelled_owned())
+                    .await
+            });
+        }
+        tasks
+    }
+
+    pub(crate) fn stop(&self) {
+        self.stop.cancel();
+    }
+
+    fn router(&self, server: &Arc<Server>) -> Router {
+        let mut router = Router::new();
+        let config = StreamableHttpServerConfig::default()
+            .disable_allowed_hosts()
+            .with_max_request_body_bytes(protocol::MAX_FRAME)
+            .with_cancellation_token(self.stop.clone());
+        for (name, profile) in &self.profiles.profiles {
+            let name = name.clone();
+            let profile = profile.clone();
+            let path = format!("/mcp/{name}");
+            let default = name == "default";
+            let server = Arc::downgrade(server);
+            let sessions = self.sessions.clone();
+            let service = StreamableHttpService::new(
+                move || {
+                    Ok(Session::new(
+                        server.clone(),
+                        name.clone(),
+                        profile.clone(),
+                        sessions.clone(),
+                    ))
+                },
+                Arc::new(LocalSessionManager::default()),
+                config.clone(),
+            );
+            if default {
+                router = router.route_service("/mcp", service.clone());
+            }
+            router = router.route_service(&path, service);
+        }
+        router
+    }
+
+    pub(crate) async fn attach(
+        server: Arc<Server>,
+        id: Value,
+        params: Value,
+        reader: BufReader<OwnedReadHalf>,
+        mut writer: OwnedWriteHalf,
+    ) {
+        let name = params.get("profile").map_or(Some("default"), Value::as_str);
+        let result = server
+            .mcp
+            .as_ref()
+            .ok_or_else(|| Error::new("mcp_disabled", "MCP is not enabled on the server"))
+            .and_then(|engine| {
+                let name = name.ok_or_else(|| Error::usage("profile must be a string"))?;
+                let profile = engine
+                    .profiles
+                    .profiles
+                    .get(name)
+                    .ok_or_else(|| Error::new("not_found", "unknown MCP profile"))?;
+                Ok((
+                    Session::new(
+                        Arc::downgrade(&server),
+                        name.into(),
+                        profile.clone(),
+                        engine.sessions.clone(),
+                    ),
+                    engine.stop.child_token(),
+                ))
+            });
+        let (reply, session) = match result {
+            Ok(session) => (
+                json!({"jsonrpc":"2.0","id":id,"result":{"attached":true}}),
+                Some(session),
+            ),
+            Err(error) => (protocol::failure(id, -32000, error), None),
+        };
+        if !matches!(
+            timeout(
+                Duration::from_secs(30),
+                protocol::write_frame(&mut writer, &reply)
+            )
+            .await,
+            Ok(Ok(()))
+        ) {
+            return;
+        }
+        drop(server);
+        if let Some((session, stop)) = session
+            && let Ok(running) = session
+                .serve_with_ct(AsyncRwTransport::new(reader, writer), stop)
+                .await
+        {
+            let _ = running.waiting().await;
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = remove_socket(&self.socket);
+    }
+}
+
+async fn check_http(
+    State(token): State<Option<[u8; 32]>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    for origin in request.headers().get_all(header::ORIGIN) {
+        let parsed = origin
+            .to_str()
+            .ok()
+            .and_then(|value| reqwest::Url::parse(value).ok());
+        if !parsed.is_some_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none()
+                && url.host_str().is_some_and(|host| {
+                    host.eq_ignore_ascii_case("localhost")
+                        || host
+                            .trim_matches(['[', ']'])
+                            .parse::<IpAddr>()
+                            .is_ok_and(|ip| ip.is_loopback())
+                })
+        }) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+    }
+    if let Some(hash) = token {
+        let mut headers = request.headers().get_all(header::AUTHORIZATION).iter();
+        let authorized = headers
+            .next()
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split_once(' '))
+            .is_some_and(|(scheme, credential)| {
+                scheme.eq_ignore_ascii_case("bearer")
+                    && bool::from(hash.ct_eq(Sha256::digest(credential).as_slice()))
+            });
+        if !authorized || headers.next().is_some() {
+            return (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+            )
+                .into_response();
+        }
+    }
+    request.headers_mut().remove(header::AUTHORIZATION);
+    next.run(request).await
+}
+
+fn listener_error(error: io::Error) -> Error {
+    Error::config(format!("MCP listener: {error}"))
+}
+
+struct Session {
+    server: Weak<Server>,
+    name: String,
+    profile: Profile,
+    sessions: Arc<AtomicUsize>,
+}
+
+impl Session {
+    fn new(
+        server: Weak<Server>,
+        name: String,
+        profile: Profile,
+        sessions: Arc<AtomicUsize>,
+    ) -> Self {
+        sessions.fetch_add(1, Ordering::Relaxed);
+        tracing::info!(profile = name, "MCP session opened");
+        Self {
+            server,
+            name,
+            profile,
+            sessions,
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.sessions.fetch_sub(1, Ordering::Relaxed);
+        tracing::info!(profile = self.name, "MCP session closed");
+    }
+}
+
+impl ServerHandler for Session {
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_prompts()
+                .enable_skills()
+                .build(),
+        );
+        info.server_info = Implementation::new("memi", crate::VERSION);
+        if let Ok(server) = self.scoped() {
+            let mut instructions = format!(
+                "Profile: {}. Default scope: {}. Read-only: {}. ",
+                self.name, server.default_scope, server.read_only
+            );
+            if server.policy.restricted() {
+                instructions.push_str(&format!("Allowed scopes: {:?}. ", server.policy.patterns()));
+            }
+            instructions.push_str(match &server.embed {
+                Some(embed) if embed.health().consecutive_failures > 0 => {
+                    "Semantic recall is degraded because the embedding endpoint is failing. "
+                }
+                Some(_) => "Semantic recall is available. ",
+                None => "Recall is keyword-only because no embedding endpoint is configured. ",
+            });
+            instructions.push_str("Recall before relying on past knowledge. Mark helpful memories used, store durable facts, supersede changed facts, cite memory IDs, and consolidate when many memories are unconsolidated.");
+            info.instructions = Some(instructions);
+        }
+        info
+    }
+
+    async fn list_resources(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: McpContext<RoleServer>,
+    ) -> std::result::Result<ListResourcesResult, ErrorData> {
+        workflows::list_resources(&self.scoped()?).await
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: McpContext<RoleServer>,
+    ) -> std::result::Result<ListResourceTemplatesResult, ErrorData> {
+        Ok(workflows::templates())
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: McpContext<RoleServer>,
+    ) -> std::result::Result<ReadResourceResponse, ErrorData> {
+        workflows::read_resource(&self.scoped()?, request.uri).await
+    }
+
+    async fn list_prompts(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: McpContext<RoleServer>,
+    ) -> std::result::Result<ListPromptsResult, ErrorData> {
+        Ok(workflows::list_prompts())
+    }
+
+    async fn get_prompt(
+        &self,
+        request: GetPromptRequestParams,
+        _: McpContext<RoleServer>,
+    ) -> std::result::Result<GetPromptResponse, ErrorData> {
+        workflows::get_prompt(&self.scoped()?, request)
+            .await
+            .map(Into::into)
+    }
+
+    async fn list_skills(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: McpContext<RoleServer>,
+    ) -> std::result::Result<ListSkillsResult, ErrorData> {
+        Ok(ListSkillsResult::with_all_items(vec![workflows::skill()]))
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _: McpContext<RoleServer>,
+    ) -> std::result::Result<GetSkillResult, ErrorData> {
+        workflows::get_skill(&request.uri)
+    }
+
+    async fn list_tools(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> std::result::Result<ListToolsResult, ErrorData> {
+        let server = self.scoped()?;
+        let tools = tools()
+            .iter()
+            .filter(|(name, variants)| {
+                self.profile.toolset.allows(name, variants[0].toolset)
+                    && (!server.read_only || read_only(variants))
+            })
+            .map(|(name, variants)| describe(name, variants))
+            .collect();
+        Ok(ListToolsResult {
+            tools,
+            ..Default::default()
+        })
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> std::result::Result<CallToolResponse, ErrorData> {
+        let server = self.scoped()?;
+        let name = request.name.as_ref();
+        let Some(variants) = tools()
+            .get(name)
+            .filter(|v| self.profile.toolset.allows(name, v[0].toolset))
+        else {
+            return Err(ErrorData::new(
+                ErrorCode::METHOD_NOT_FOUND,
+                "unknown tool",
+                None,
+            ));
+        };
+        if server.read_only && !read_only(variants) {
+            return Ok(CallToolResponse::Complete(tool_error(&Error::new(
+                "read_only",
+                "session is read-only",
+            ))));
+        }
+        let work = execute(&server, variants, request.arguments.unwrap_or_default());
+        let result = tokio::select! {
+            biased;
+            _ = context.ct.cancelled() => Err(Error::new("interrupted", "request cancelled")),
+            result = work => result,
+        };
+        Ok(CallToolResponse::Complete(match result {
+            Ok((method, value)) => {
+                let content = ContentBlock::text(render_tool(method, &value));
+                let mut result = CallToolResult::structured(value);
+                result.content = vec![content];
+                result
+            }
+            Err(error) => tool_error(&error),
+        }))
+    }
+}
+
+impl Session {
+    fn scoped(&self) -> std::result::Result<Server, ErrorData> {
+        self.server
+            .upgrade()
+            .map(|server| {
+                server.scoped(
+                    self.profile.read_only,
+                    self.profile.scopes.as_deref(),
+                    self.profile.default_scope.as_deref(),
+                )
+            })
+            .ok_or_else(|| ErrorData::internal_error("server is stopping", None))
+    }
+}
+
+use crate::ops::{self, Metadata, Toolset as CatalogToolset};
+use rmcp::RoleServer;
+use rmcp::service::RequestContext as McpContext;
+
+impl Selection {
+    fn allows(&self, name: &str, set: CatalogToolset) -> bool {
+        match self {
+            Self::Set(Toolset::All) => true,
+            Self::Set(Toolset::Admin) => matches!(set, CatalogToolset::Admin),
+            Self::Default | Self::Set(Toolset::Agent) => matches!(set, CatalogToolset::Agent),
+            Self::List(names) => names.iter().any(|allowed| allowed == name),
+        }
+    }
+}
+
+fn tools() -> &'static BTreeMap<&'static str, Vec<&'static Metadata>> {
+    static TOOLS: std::sync::LazyLock<BTreeMap<&'static str, Vec<&'static Metadata>>> =
+        std::sync::LazyLock::new(|| {
+            let mut tools = BTreeMap::<_, Vec<_>>::new();
+            for entry in ops::CATALOG.iter().filter(|entry| !entry.streaming) {
+                tools.entry(entry.tool).or_default().push(entry);
+            }
+            tools
+        });
+    &TOOLS
+}
+
+fn read_only(variants: &[&Metadata]) -> bool {
+    variants.iter().all(|entry| entry.read_only)
+}
+
+fn describe(name: &'static str, variants: &[&Metadata]) -> Tool {
+    let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
+    for entry in variants {
+        let (input, output) = ops::operation_schemas(entry.method);
+        let mut input = input.to_value();
+        let mut output = output.to_value();
+        if variants.len() > 1 {
+            let action = entry.method.split_once('.').unwrap().1;
+            input["properties"]["action"] = json!({"type":"string","const": action});
+            if input["required"].is_null() {
+                input["required"] = json!([]);
+            }
+            input["required"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("action"));
+        }
+        if entry.method == "wait" {
+            input["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("timeout_ms");
+            input["properties"]["timeout"] = json!({"type":"string","default":"30s","description":"A duration such as 2s, up to 300s"});
+            output["properties"]["timed_out"] = json!({"type":"boolean"});
+            output["required"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("timed_out"));
+        }
+        if output["required"].is_null() {
+            output["required"] = json!([]);
+        }
+        output["properties"]["ok"] = json!({"type":"boolean","const":true});
+        output["required"].as_array_mut().unwrap().push(json!("ok"));
+        inputs.push(input);
+        outputs.push(output);
+    }
+    let schema = |mut branches: Vec<Value>| {
+        if branches.len() == 1 {
+            return branches.pop().unwrap().as_object().unwrap().clone();
+        }
+        let mut definitions = JsonObject::new();
+        for branch in &mut branches {
+            let branch = branch.as_object_mut().unwrap();
+            branch.remove("$schema");
+            if let Some(Value::Object(defs)) = branch.remove("$defs") {
+                definitions.extend(defs);
+            }
+        }
+        json!({"type":"object","anyOf":branches,"$defs":definitions})
+            .as_object()
+            .unwrap()
+            .clone()
+    };
+    let mut tool = Tool::new(
+        name,
+        format!("Run memi {}", variants[0].cli_path[0]),
+        Arc::new(schema(inputs)),
+    );
+    tool.output_schema = Some(Arc::new(schema(outputs)));
+    tool.annotations = Some(ToolAnnotations::from_raw(
+        None,
+        Some(read_only(variants)),
+        Some(variants.iter().any(|v| v.destructive)),
+        Some(variants.iter().all(|v| v.idempotent)),
+        Some(false),
+    ));
+    tool
+}
+
+async fn execute(
+    server: &Server,
+    variants: &[&Metadata],
+    mut args: JsonObject,
+) -> Result<(&'static str, Value)> {
+    let method = if variants.len() == 1 {
+        variants[0].method
+    } else {
+        let action = args.remove("action");
+        variants
+            .iter()
+            .find(|v| {
+                v.method.split_once('.').map(|(_, action)| action)
+                    == action.as_ref().and_then(Value::as_str)
+            })
+            .ok_or_else(|| Error::usage("select a valid action"))?
+            .method
+    };
+    let no_touch = args
+        .remove("no_touch")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_default();
+    let context = protocol::RequestContext::mcp(server.stopping.subscribe(), no_touch);
+    if method == "wait" {
+        let timeout = match args.remove("timeout") {
+            None => Duration::from_secs(30),
+            Some(Value::String(value)) => crate::config::parse_duration(&value)?,
+            _ => return Err(Error::usage("timeout must be a duration string")),
+        };
+        if timeout.is_zero() || timeout > Duration::from_secs(300) {
+            return Err(Error::usage(
+                "timeout must be greater than zero and at most 300 seconds",
+            ));
+        }
+        args.insert(
+            "timeout_ms".into(),
+            json!(timeout.as_millis().max(1) as u64),
+        );
+    }
+    let mut value = match server
+        .dispatch(method.into(), Value::Object(args), context)
+        .await
+    {
+        Ok(mut value) => {
+            if method == "wait" {
+                value["timed_out"] = json!(false);
+            }
+            value
+        }
+        Err(error) if method == "wait" && error.code == "timeout" => {
+            let mut value = error
+                .details
+                .unwrap_or_else(|| json!({"embedded":0,"failed":0,"pending":0}));
+            value["timed_out"] = json!(true);
+            value
+        }
+        Err(error) => return Err(error),
+    };
+    value["ok"] = json!(true);
+    Ok((method, value))
+}
+
+fn tool_error(error: &Error) -> CallToolResult {
+    let mut result = CallToolResult::structured_error(crate::render::error(error));
+    result.content = vec![ContentBlock::text(format!(
+        "{}: {}",
+        error.code, error.message
+    ))];
+    result
+}
+
+fn render_tool(method: &str, value: &Value) -> String {
+    if let (Some(id), Some(summary)) = (
+        value["memory"]["id"].as_str(),
+        value["memory"]["summary"].as_str(),
+    ) {
+        return format!("{id}\t{summary}");
+    }
+    crate::render::text(method, value)
+}
+
+pub(crate) async fn connect(path: &Path, profile: &str, deadline: Instant) -> Result<Client> {
+    let mut client = Client::connect(path, deadline).await?;
+    timeout_at(
+        deadline,
+        client.exchange(
+            "mcp.attach",
+            json!({"profile":profile,"client":{"name":"memi","version":crate::VERSION}}),
+            false,
+            |_| Ok(()),
+        ),
+    )
+    .await
+    .map_err(|_| protocol::unavailable())?
+    .map_err(|error| {
+        if error.code == "connection_lost" {
+            protocol::unavailable()
+        } else {
+            error
+        }
+    })?;
+    Ok(client)
+}
+
+pub(crate) async fn bridge(client: Client) -> Result<()> {
+    let (mut reader, mut writer) = client.into_streams();
+    let (send, mut input) = mpsc::channel(4);
+    // Tokio stdin keeps its runtime alive during a blocked terminal read, even after a socket EOF.
+    std::thread::Builder::new()
+        .name("mcp-stdin".into())
+        .spawn(move || {
+            let mut stdin = io::stdin().lock();
+            let mut buf = [0; 8192];
+            loop {
+                let n = match stdin.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => {
+                        let _ = send.blocking_send(Err(error));
+                        break;
+                    }
+                };
+                if send.blocking_send(Ok(buf[..n].to_vec())).is_err() {
+                    break;
+                }
+            }
+        })
+        .map_err(|_| protocol::unavailable())?;
+    let mut stdout = tokio::io::stdout();
+    let pipe_in = async {
+        while let Some(bytes) = input.recv().await {
+            writer.write_all(&bytes?).await?;
+        }
+        writer.shutdown().await
+    };
+    let pipe_out = async {
+        // Forward complete frames only; a disconnected server may have sent a partial line.
+        while let Frame::Line(line) = protocol::read_frame(&mut reader).await? {
+            stdout.write_all(&line).await?;
+            stdout.write_all(b"\n").await?;
+            stdout.flush().await?;
+        }
+        Ok::<(), io::Error>(())
+    };
+    tokio::pin!(pipe_out);
+    tokio::select! {
+        biased;
+        result = pipe_in => {
+            result.map_err(|_| protocol::unavailable())?;
+            timeout(Duration::from_secs(30), pipe_out).await.map_err(|_| protocol::unavailable())?.map_err(|_| protocol::unavailable())
+        }
+        _ = &mut pipe_out => Err(protocol::unavailable()),
+    }
+}
