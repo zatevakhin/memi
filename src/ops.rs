@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 pub mod changes;
+pub mod embeddings;
 pub mod feed;
 use feed::{EventsRequest, FollowRequest};
 pub mod read;
@@ -82,6 +83,9 @@ impl Operation for StatsRequest {
 
 pub const CATALOG: &[Metadata] = &[
     StatsRequest::META,
+    embeddings::RetryRequest::META,
+    embeddings::ReindexRequest::META,
+    embeddings::StatusRequest::META,
     ScopesRequest::META,
     RememberRequest::META,
     GetRequest::META,
@@ -98,6 +102,7 @@ pub const CATALOG: &[Metadata] = &[
     LinkRemoveRequest::META,
     ConsolidateRequest::META,
     RecallRequest::META,
+    retrieval::similar::SimilarRequest::META,
     ContextRequest::META,
     EventsRequest::META,
     FollowRequest::META,
@@ -130,6 +135,15 @@ pub async fn dispatch(
         return Err(Error::new("read_only", "server is read-only"));
     }
     match method {
+        method if method == embeddings::StatusRequest::META.method => {
+            encode(embeddings::status(server, decode(params)?).await?)
+        }
+        method if method == embeddings::ReindexRequest::META.method => {
+            encode(embeddings::reindex(server, decode(params)?).await?)
+        }
+        method if method == embeddings::RetryRequest::META.method => {
+            encode(embeddings::retry(server, decode(params)?).await?)
+        }
         method if method == StatsRequest::META.method => {
             encode(read::stats(server, decode(params)?).await?)
         }
@@ -189,6 +203,9 @@ pub async fn dispatch(
         }
         method if method == ConsolidateRequest::META.method => {
             encode(records::consolidate(server, decode(params)?).await?)
+        }
+        method if method == retrieval::similar::SimilarRequest::META.method => {
+            encode(retrieval::similar::similar(server, decode(params)?).await?)
         }
         method if method == RecallRequest::META.method => {
             encode(retrieval::recall(server, decode(params)?, context.meta.no_touch).await?)

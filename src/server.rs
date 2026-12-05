@@ -35,6 +35,11 @@ pub struct Server {
     pub started_at: String,
     pub read_only: bool,
     pub(crate) max_text_bytes: usize,
+    pub(crate) embed: Option<Arc<crate::embed::EmbedClient>>,
+    pub(crate) embedding_worker: crate::embed::worker::Worker,
+    pub(crate) query_cache: crate::retrieval::semantic::Cache,
+    pub(crate) semantic_budget: Duration,
+    pub(crate) near_duplicate_threshold: f64,
     pub default_scope: String,
     pub(crate) policy: ScopePolicy,
     pub(crate) usage: Accumulator,
@@ -78,16 +83,26 @@ impl ScopePolicy {
 }
 
 impl Server {
-    fn status(&self) -> Value {
-        json!({
-            "state": "running", "pid": std::process::id(), "version": crate::VERSION,
+    async fn status(&self) -> Result<Value> {
+        use crate::ops::embeddings::{StatusRequest, status};
+        let embedding = status(self, StatusRequest {}).await?;
+        let error = embedding
+            .last_error
+            .as_ref()
+            .filter(|_| embedding.consecutive_failures > 0);
+        let subsystem = error.map_or(
+            json!("ok"),
+            |error| json!({"state":"degraded", "error":error}),
+        );
+        Ok(json!({
+            "state": if error.is_some() { "degraded" } else { "running" }, "pid": std::process::id(), "version": crate::VERSION,
             "build": crate::BUILD, "protocol": protocol::VERSION, "started_at": self.started_at,
             "store": {"path": self.paths.db, "schema": SCHEMA, "size_bytes": fs::metadata(&self.paths.db).map_or(0, |m| m.len())},
             "socket": self.paths.socket, "mcp": {"enabled": false, "sessions": 0},
-            "embedding": {"state": "disabled", "worker":"disabled", "pending":0, "failed":0},
-            "subsystems": {"store": "ok", "embedding":"disabled", "mcp":"disabled"},
+            "embedding": embedding,
+            "subsystems": {"store": "ok", "embedding":subsystem, "mcp":"ok"},
             "options": self.options, "config": self.settings
-        })
+        }))
     }
 
     async fn dispatch(
@@ -97,18 +112,37 @@ impl Server {
         context: RequestContext,
     ) -> Result<Value> {
         match method.as_str() {
-            "server.status" => Ok(self.status()),
+            "server.status" => self.status().await,
             "server.stop" => {
                 self.stopping.send_replace(true);
                 Ok(json!({"outcome":"stopping"}))
             }
-            _ => crate::ops::dispatch(self, &method, params, context).await,
+            _ => {
+                let result = crate::ops::dispatch(self, &method, params, context).await;
+                if self.embed.is_some()
+                    && result.is_ok()
+                    && matches!(
+                        method.as_str(),
+                        "remember" | "update" | "supersede" | "consolidate" | "restore"
+                    )
+                {
+                    self.embedding_worker.wake.notify_one();
+                }
+                result
+            }
         }
     }
 }
 
 pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
     let settings = config.show_server();
+    let embed = config
+        .embedding
+        .as_ref()
+        .map(|config| {
+            crate::embed::EmbedClient::new(crate::embed::Settings::resolve(config)?).map(Arc::new)
+        })
+        .transpose()?;
     let paths = config.paths;
     let default_scope = config.default_scope.value;
     let read_only = config.read_only.value;
@@ -133,6 +167,7 @@ pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
     let mut interrupt = signal(SignalKind::interrupt()).map_err(server_io)?;
     let mut terminate = signal(SignalKind::terminate()).map_err(server_io)?;
     let store = Store::open(&paths.db)?;
+    crate::embed::worker::configure(&store, embed.clone()).await?;
     remove_socket(&paths.socket)
         .map_err(|e| Error::config(format!("cannot replace {}: {e}", paths.socket.display())))?;
     let listener = UnixListener::bind(&paths.socket).map_err(server_io)?;
@@ -148,6 +183,11 @@ pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
         paths,
         read_only,
         max_text_bytes,
+        embed,
+        embedding_worker: Default::default(),
+        query_cache: Default::default(),
+        semantic_budget: Duration::from_millis(config.semantic_budget_ms.value),
+        near_duplicate_threshold: config.near_duplicate_threshold.value,
         default_scope,
         policy,
         usage: Accumulator::default(),
@@ -157,6 +197,18 @@ pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
         started_at,
         settings,
         stopping,
+    });
+    let embedding_task = server.embed.as_ref().map(|client| {
+        let server = server.clone();
+        let client = client.clone();
+        let mut stop = server.stopping.subscribe();
+        tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stopping| *stopping) => {},
+                _ = crate::embed::worker::run(&server, &client) => {},
+            }
+        })
     });
     let usage_server = server.clone();
     let mut usage_stop = server.stopping.subscribe();
@@ -228,6 +280,10 @@ pub async fn serve(config: Config, options: Vec<String>) -> Result<()> {
     usage_task
         .await
         .map_err(|_| Error::new("store_unavailable", "usage task failed"))?;
+    if let Some(task) = embedding_task {
+        task.await
+            .map_err(|_| Error::new("store_unavailable", "embedding worker failed"))?;
+    }
     let server = Arc::into_inner(server)
         .ok_or_else(|| Error::new("store_unavailable", "store still in use during shutdown"))?;
     let usage_flushed = server.usage.flush(&server.store).await;

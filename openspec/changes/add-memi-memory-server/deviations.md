@@ -98,3 +98,30 @@
 - Contradicts a requirement or design decision: yes, before the change; the spec and design were changed by the user's decision.
 - Status: accepted
 - Ruling: accepted, user-decided spec change. memory-retrieval's "Recall searches several scopes" now states the rule and has the scenarios `Default recall skips disallowed defaults` and `No allowed default scope`; memory-records' access-policy requirement cross-references it; D9's recall pseudocode and its "Why" list describe it, including `context` and the CLI's `default_scope`. Tests `default_recall_skips_disallowed_defaults` (server default and `MEMI_SCOPE`, plus an explicit `global` still refused) and `no_allowed_default_scope` (recall and context) in `tests/retrieval.rs`; tasks.md 4.2 lists both scenarios.
+
+## DEV-12: Verify embedding scenarios in dependency order
+- Ref: tasks.md 7.2, 7.3 and 8.3; embedding-pipeline / Request shape, Out-of-order response, Key is redacted, model preset scenarios, 768 truncated to 256 and Model swapped behind the endpoint
+- Planned: Verify the named public scenarios as part of each task using `TestServer`.
+- Implemented: Verified transport and key redaction directly against the in-process fake endpoint plus CLI `config show`. Verified presets end-to-end through the worker and recall and inspected the stored 256-component vector after shutdown; 7.3 is ticked. The model-swap test verifies the worker's permanent failure with both dimensions. Worker request shape and out-of-order index mapping now pass end-to-end. 7.2 and 8.3 remain unticked pending the doctor assertions.
+- Why: Group 7 precedes those public entry points, and the 8.3 model-swap scenario requires 10.2's doctor command. Component checks do not replace the public checks.
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted. Only the verification order changes. The 7.3 preset scenarios (`capture_templates`) and `768 truncated to 256` run through a `TestServer` with the fake embedder and pass, so 7.3 is ticked correctly. 7.2 (`Key is redacted`, which also needs `memi doctor`) and 8.3 (`Model swapped behind the endpoint`, whose doctor assertion needs 10.2) stay unticked in tasks.md with notes saying so, as for DEV-3. No requirement or design decision changes.
+
+## DEV-13: Detect near-duplicates inside the embedding transaction
+- Ref: design D7, D9 and D10; task 9.3
+- Planned: Run duplicate KNN between embedding batches, with short writer transactions.
+- Implemented: After inserting a batch's vectors, detect and record near-duplicates in the same writer transaction and append their events. This leaves no crash window between marking a memory embedded and recording its duplicate pairs, but KNN can extend the transaction on large scopes.
+- Why: Splitting the work needs a way to resume duplicate detection after a crash. The single transaction avoids an additional persistent queue or a lost side effect. A future alternative could perform KNN against a reader snapshot and validate candidates when committing the batch.
+- Contradicts a requirement or design decision: yes
+- Status: resolved
+- Ruling: resolved. The code contradicted D10 ("Between batches it runs near-duplicate detection") and D7, under which a user request waits behind at most one short writer batch (about 50 ms). Each batch ran one exact KNN for every memory and chunk (up to 16 x 16) over the whole scope partition while holding the only writer, which at the 50k-memory scale of the perf target holds writes for seconds. The reviewer implemented the alternative the coder proposed, keeping its crash safety. `worker::duplicates` (`src/embed/worker.rs`) runs `similar::duplicate_candidates` on a reader snapshot after the endpoint call and before the commit: it uses the existing `nearest_for_chunks` KNN path (k = 5) for committed neighbours and an in-memory cosine for memories of the same batch, whose vectors are not committed yet. `complete` then records the pairs inside the batch's writer transaction (`similar::record_duplicates`), after re-checking that both memories are live, unexpired, in the same scope and `embedded`. A neighbour changed or purged after the snapshot is therefore skipped, and the pairs still commit atomically with the vectors, so a crash loses none. D10 now describes this. Tests: `paraphrase_flagged` (committed neighbour) and the new `near_duplicates_within_one_batch` (`tests/retrieval.rs`, both paraphrases in one endpoint request) pass.
+
+## DEV-14: Retry limit and breaker thresholds use D10 defaults
+- Ref: embedding-pipeline / Transient failures are retried and permanent failures recorded; The server tracks endpoint health; design D10 and D16
+- Planned: The requirements refer to `max_attempts` and a configured breaker failure count, whereas D10 specifies fixed defaults and D16 gives no config keys for these controls.
+- Implemented: Use 8 attempts, 3 consecutive failures, and a 30-second cool-down. No user-facing settings were added for these values.
+- Why: Prefer the literal D10/D16 configuration and the owner's scope rule over inventing settings. The alternative is to specify file keys and defaults explicitly.
+- Contradicts a requirement or design decision: yes
+- Status: resolved
+- Ruling: resolved, following the DEV-4 precedent. The requirements name configured values: "retry up to `max_attempts` (default 8)" and "the configured number of consecutive failures (default 3) ... a cool-down (default 30 seconds)". D10 states only the defaults, and D16 omitted the keys rather than deciding against them. Fixed constants therefore contradicted the requirements, and these settings are requested by the spec, not extra knobs. The reviewer added the file keys `[embedding] max_attempts = 8`, `circuit_failures = 3` and `circuit_cooldown_secs = 30` (`src/config.rs`, `src/embed.rs` `Settings::resolve`, which rejects 0). The worker uses `max_attempts` and the breaker uses the other two. The defaults are unchanged, and D16 now lists the keys. Unit test `embed::tests::retry_and_circuit_limits_are_configurable`; `open_circuit_skips_the_network` still passes with the defaults.

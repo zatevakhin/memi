@@ -62,6 +62,7 @@ pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<Me
     };
     let now = model::timestamp(now);
     let policy = server.policy.clone();
+    let embed = server.embed.clone();
     server.store.write(move |tx, outbox| {
         let mut memory = get_required(tx, &request.id, &now, &policy)?;
         if let Some(expected) = request.expected_version && expected != memory.version {
@@ -76,7 +77,9 @@ pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<Me
         tx.execute("INSERT INTO memory_versions (memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)",
             params![rowid, memory.version, json!(memory).to_string(), now])?;
         let mut fields = request.fields;
-        let content_changed = request.text.as_ref().is_some_and(|text| text != &memory.text) || fields.summary.as_ref().is_some_and(|summary| summary != &memory.summary);
+        let check_inputs = request.text.is_some() || fields.summary.is_some() || memory.embedding.state == "disabled";
+        let content_changed = request.text.as_ref().is_some_and(|text| text != &memory.text)
+            || fields.summary.as_ref().is_some_and(|summary| summary_defaulted || summary != &memory.summary);
         if let Some(text) = request.text { memory.text = text; }
         if let Some(summary) = fields.summary.take() {
             memory.summary = summary;
@@ -98,9 +101,13 @@ pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<Me
             summary_defaulted, memory.text, model::text_hash(&memory.text), memory.source, json!(memory.entities).to_string(),
             json!(memory.topics).to_string(), json!(memory.connections).to_string(), memory.metadata.to_string(),
             memory.importance, memory.pinned, now, memory.expires_at, memory.version, rowid])?;
-        if content_changed && memory.embedding.state != "disabled" {
-            tx.execute("UPDATE memory_embeddings SET state='pending',attempts=0,next_attempt_at=NULL,error_code=NULL,error_message=NULL,updated_at=?2 WHERE memory_id=?1", params![rowid, now])?;
-            memory.embedding.state = "pending".into();
+        if let Some(embed) = embed {
+            if check_inputs {
+                crate::embed::queue::enqueue(tx, rowid, &mut memory, summary_defaulted, &embed.settings)?;
+            }
+        } else if content_changed && tx.execute("DELETE FROM memory_embeddings WHERE memory_id=?1", [rowid])? > 0 {
+            crate::embed::queue::delete_vectors(tx, rowid)?;
+            tx.execute("DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1", [&memory.id])?;
         }
         tx.execute("UPDATE scopes SET updated_at=?2 WHERE id=?1", params![scope_id, now])?;
         records::write_index(tx, rowid, &memory)?;
@@ -208,6 +215,7 @@ pub(crate) async fn supersede(
     let instant = model::now();
     let now = model::timestamp(instant);
     let policy = server.policy.clone();
+    let embed = server.embed.clone();
     server.store.write(move |tx, outbox| {
         let mut previous = get_required(tx, &request.id, &now, &policy)?;
         if previous.state != "live" {
@@ -225,8 +233,8 @@ pub(crate) async fn supersede(
         let kind = request.fields.kind.unwrap_or(Kind::Note);
         if kind == Kind::Insight { return Err(Error::usage("kind insight is reserved for consolidation")); }
         let scope = request.scope.unwrap_or_else(|| previous.scope.clone());
-        let memory = super::records::prepare_memory(text, &request.fields, scope, kind, instant, max_text_bytes)?;
-        records::insert(tx, &memory, request.fields.summary.is_none(), None)?;
+        let mut memory = super::records::prepare_memory(text, &request.fields, scope, kind, instant, max_text_bytes)?;
+        records::insert(tx, &mut memory, request.fields.summary.is_none(), None, embed.as_deref())?;
         let scope_id = set_state(tx, &previous.id, &now, "superseded", None, None)?;
         tx.execute("INSERT INTO links (from_id,to_id,relation,created_at) VALUES (?1,?2,'supersedes',?3)", params![memory.id, previous.id, now])?;
         outbox.append(tx, &now, "memory.superseded", Some(scope_id), vec![previous.id.clone(), memory.id.clone()], json!({}))?;
@@ -271,6 +279,18 @@ pub(crate) async fn transition(
     super::read::validate_ids(&ids)?;
     let policy = server.policy.clone();
     let now = model::timestamp(model::now());
+    let embedding = server.embed.is_some();
+    // A reset (D10) queues only live memories; queue a restored memory that has no queue row.
+    let queue = move |tx: &rusqlite::Transaction<'_>, id: &str, now: &str| -> Result<()> {
+        if embedding {
+            tx.execute(
+                "INSERT OR IGNORE INTO memory_embeddings(memory_id,state,updated_at)
+                SELECT id,'pending',?2 FROM memories WHERE public_id=?1 AND status='live'",
+                params![id, now],
+            )?;
+        }
+        Ok(())
+    };
     server
         .store
         .write(move |tx, outbox| {
@@ -290,6 +310,7 @@ pub(crate) async fn transition(
                         "UPDATE scopes SET updated_at=?2 WHERE id=?1",
                         params![scope, now],
                     )?;
+                    queue(tx, &id, &now)?;
                     let restored = get_required(tx, &id, &now, &policy)?;
                     outbox.append(
                         tx,
@@ -320,6 +341,9 @@ pub(crate) async fn transition(
                     .with_details(json!({"id":id,"state":memory.state})));
                 }
                 let scope = set_state(tx, &id, &now, after, reason.as_deref(), invalidated_at)?;
+                if !invalidate {
+                    queue(tx, &id, &now)?;
+                }
                 outbox.append(
                     tx,
                     &now,

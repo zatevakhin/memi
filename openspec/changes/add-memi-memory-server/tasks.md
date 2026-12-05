@@ -333,15 +333,18 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
 
 ## 7. Embedding client
 
-- [ ] 7.1 Build `tests/support/fake_embedder.rs`: concept hashing, request capture, and injected
+- [x] 7.1 Build `tests/support/fake_embedder.rs`: concept hashing, request capture, and injected
   latency, status sequences, wrong dimensions, out-of-order indexes and a "too large" threshold.
   Verify: its unit tests pass.
+  `cargo test --features test-hooks --test embedding`: 14 passed, including 2 fake embedder tests; 0 failed.
 - [ ] 7.2 Implement the embeddings HTTP client: request shape, index mapping, bearer key from the
   environment, timeouts and redaction. Tests in `tests/embedding.rs`:
   - `embedding-pipeline / Request shape`
   - `embedding-pipeline / Out-of-order response`
   - `embedding-pipeline / Key is redacted`
-- [ ] 7.3 Implement presets and templates, the `title`/`none` rule, MRL truncation with L2
+  Component checks: `cargo test --features test-hooks --test embedding`: 14 passed, 0 failed.
+  Worker request and index mapping checks also pass end-to-end (`cargo test --features test-hooks --quiet`: 224 passed, 0 failed). Leave unticked for doctor redaction (DEV-12).
+- [x] 7.3 Implement presets and templates, the `title`/`none` rule, MRL truncation with L2
   normalization, and the dimension probe. Tests in `tests/embedding.rs`:
   - `embedding-pipeline / EmbeddingGemma 2 document input`
   - `embedding-pipeline / Defaulted summary uses no title`
@@ -351,12 +354,14 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `embedding-pipeline / Qwen3 instruction`
   - `embedding-pipeline / Plain preset`
   - `embedding-pipeline / 768 truncated to 256`
-- [ ] 7.4 Implement the chunker (paragraph, sentence and whitespace boundaries, overlap, cap,
+  `cargo test --features test-hooks --test embedding -- --quiet`: 32 passed, 0 failed, including the public preset scenarios and the stored vector check.
+- [x] 7.4 Implement the chunker (paragraph, sentence and whitespace boundaries, overlap, cap,
   `truncated`) and input fingerprints. Verify: `cargo test chunker_` passes.
+  `cargo test --features test-hooks chunker_`: 3 passed, 0 failed.
 
 ## 8. Queue, worker and re-embedding
 
-- [ ] 8.1 Implement the durable queue: `pending` rows on writes, `disabled` without a configuration,
+- [x] 8.1 Implement the durable queue: `pending` rows on writes, `disabled` without a configuration,
   the fingerprint skip, and the embedding reset on text or summary changes. Tests in
   `tests/embedding.rs`, `tests/records.rs` and `tests/cli.rs`:
   - `embedding-pipeline / Endpoint down during a write`
@@ -366,7 +371,8 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-records / Text change requires re-embedding`
   - `memory-records / Importance change keeps the embedding`
   - `memory-cli / Write returns before background work`
-- [ ] 8.2 Implement the worker task: in-memory claims, `Notify` wake-ups, batching, the vector
+  `cargo test --features test-hooks --test records --test embedding --test cli -- --test-threads=8`: 91 passed, 0 failed.
+- [x] 8.2 Implement the worker task: in-memory claims, `Notify` wake-ups, batching, the vector
   replace-and-mark transaction, events and worker states; resumption after a crash. Tests in
   `tests/embedding.rs` and `tests/server.rs`:
   - `embedding-pipeline / Pending memory is embedded without further commands`
@@ -375,6 +381,8 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-events / Embedding completion`
   - `memory-server / Crash during embedding`
   - `memory-server / Embedding does not block requests`
+  `cargo test --features test-hooks --test embedding`: 26 passed, 0 failed.
+  `cargo test --features test-hooks --test server embedding`: 2 passed, 0 failed.
 - [ ] 8.3 Implement retries (backoff, jitter, `Retry-After`, permanent failures), `embeddings retry`,
   splitting of oversized inputs, and dimension-mismatch detection. Tests in `tests/embedding.rs`:
   - `embedding-pipeline / Two server errors, then success`
@@ -382,23 +390,28 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `embedding-pipeline / Failed memories are retried on request`
   - `embedding-pipeline / llama.cpp batch limit`
   - `embedding-pipeline / Model swapped behind the endpoint`
-- [ ] 8.4 Implement the single configuration (design D10): the fingerprint in `meta`, re-embedding in
+  `cargo test --features test-hooks --test embedding`: 26 passed, 0 failed; the model-swap test covers the worker failure, but the doctor assertion still depends on 10.2 (DEV-12).
+- [x] 8.4 Implement the single configuration (design D10): the fingerprint in `meta`, re-embedding in
   place at start, `embeddings reindex`, and `reembedding` in recall and status. Tests in
   `tests/embedding.rs`:
   - `embedding-pipeline / First configuration queues everything`
   - `embedding-pipeline / Model change re-embeds in place`
   - `embedding-pipeline / Recall during re-embedding`
   - `embedding-pipeline / Forced re-embed`
-- [ ] 8.5 Implement the endpoint health breaker, `embeddings status`, and subsystem health in
+  `cargo test --features test-hooks --test embedding --test lifecycle --test retrieval -- --quiet`: 78 passed, 0 failed.
+  - Review: a reset (start or `reindex`) queues only live memories, so a memory forgotten or invalidated across it had no queue row after `restore` (shown `disabled`, never embedded). `restore` now queues it (`src/ops/changes.rs`, `transition`); `forced_re_embed` asserts it. Semantic-mode recall now also reports `reembedding` (D9: any mode but keyword); `recall_during_re_embedding` asserts it. `nix develop -c cargo test --features test-hooks --test embedding`: 32 passed, 0 failed.
+- [x] 8.5 Implement the endpoint health breaker, `embeddings status`, and subsystem health in
   `server status`. Tests in `tests/embedding.rs` and `tests/lifecycle.rs`:
   - `embedding-pipeline / Open circuit skips the network`
   - `embedding-pipeline / Status after failures`
   - `memory-server / Endpoint down`
   - `memory-server / Healthy server`
+  `cargo test --features test-hooks --test embedding --test lifecycle --test retrieval -- --quiet`: 78 passed, 0 failed.
+  - Review: retry and breaker limits are the `[embedding]` keys `max_attempts`, `circuit_failures` and `circuit_cooldown_secs` (DEV-14). An `http://` endpoint no longer needs system CA certificates; before, `memi serve` with `[embedding]` failed with `invalid_config` on hosts without them, and so did `nix build`. `nix develop -c nix build --no-link --print-out-paths`: passed (it runs the test suite).
 
 ## 9. Semantic and hybrid retrieval
 
-- [ ] 9.1 Implement the semantic leg: query templating and the query cache, KNN per scope with the
+- [x] 9.1 Implement the semantic leg: query templating and the query cache, KNN per scope with the
   best chunk per memory and over-fetch, semantic and hybrid modes, and `explain`. Tests in
   `tests/retrieval.rs`:
   - `memory-retrieval / Hybrid finds a paraphrase`
@@ -406,17 +419,21 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-retrieval / Keyword mode does not call the embedding endpoint`
   - `memory-retrieval / Explain fields`
   - `embedding-pipeline / Match in a later chunk`
-- [ ] 9.2 Implement degradation: the semantic budget, the open circuit, `not_configured`, and
+  `cargo test --features test-hooks --test retrieval -- --quiet`: 32 passed, 0 failed.
+- [x] 9.2 Implement degradation: the semantic budget, the open circuit, `not_configured`, and
   `embedding_unavailable` in semantic mode. Tests in `tests/retrieval.rs`:
   - `memory-retrieval / Endpoint down`
   - `memory-retrieval / Endpoint slower than the budget`
   - `memory-retrieval / Semantic mode fails without the endpoint`
   - `memory-retrieval / Pending memories are found by keyword`
-- [ ] 9.3 Implement `similar`, near-duplicate detection in the worker, `list --has-near-duplicates`
+  `cargo test --features test-hooks --test embedding --test lifecycle --test retrieval -- --quiet`: 78 passed, 0 failed.
+- [x] 9.3 Implement `similar`, near-duplicate detection in the worker, `list --has-near-duplicates`
   and `memory.near_duplicate` events. Tests in `tests/retrieval.rs`:
   - `memory-retrieval / Similar to a memory`
   - `memory-retrieval / Pending memory`
   - `memory-retrieval / Paraphrase flagged`
+  `cargo test --features test-hooks --test retrieval -- --quiet`: 39 passed, 0 failed.
+  - Review: duplicate KNN runs on a reader snapshot before the batch commits, and the pairs are recorded in the batch transaction (DEV-13). Added the regression test `near_duplicates_within_one_batch`. `nix develop -c cargo test --features test-hooks --test retrieval`: 40 passed, 0 failed.
 
 ## 10. Waits and doctor
 

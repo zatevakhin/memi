@@ -73,13 +73,17 @@ impl Accumulator {
 }
 
 pub(crate) fn interval() -> Duration {
+    scaled(Duration::from_secs(2))
+}
+
+pub(crate) fn scaled(duration: Duration) -> Duration {
     #[cfg(feature = "test-hooks")]
     if let Ok(scale) = std::env::var("MEMI_TEST_SCALE")
         && let Ok(scale) = scale.parse::<f64>()
         && scale > 0.0
         && scale <= 1.0
     {
-        return Duration::from_secs_f64((2.0 * scale).max(0.001));
+        return Duration::from_secs_f64((duration.as_secs_f64() * scale).max(0.001));
     }
-    Duration::from_secs(2)
+    duration
 }

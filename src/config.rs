@@ -53,11 +53,16 @@ pub struct EmbeddingConfig {
     pub query_template: Option<String>,
     pub document_template: Option<String>,
     pub chunk_chars: Option<usize>,
+    pub max_attempts: Option<u32>,
+    pub circuit_failures: Option<u32>,
+    pub circuit_cooldown_secs: Option<u64>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct RetrievalConfig {
+    semantic_budget_ms: Option<u64>,
+    near_duplicate_threshold: Option<f64>,
     recall_counts_as_use: Option<bool>,
     weights: Option<crate::retrieval::Weights>,
 }
@@ -96,6 +101,8 @@ pub struct Config {
     pub max_text_bytes: Setting<usize>,
     pub recall_counts_as_use: Setting<bool>,
     pub retrieval_weights: Setting<crate::retrieval::Weights>,
+    pub semantic_budget_ms: Setting<u64>,
+    pub near_duplicate_threshold: Setting<f64>,
     pub event_retention: Setting<crate::ops::feed::Retention>,
     pub allowed_scopes: Setting<Option<Vec<String>>>,
     pub embedding: Option<EmbeddingConfig>,
@@ -169,6 +176,19 @@ impl Config {
             return Err(Error::config("server.max_text_bytes must be positive"));
         }
         let recall_counts_as_use = choose(None, None, file.retrieval.recall_counts_as_use, false);
+        let semantic_budget_ms = choose(None, None, file.retrieval.semantic_budget_ms, 1500);
+        if semantic_budget_ms.value == 0 {
+            return Err(Error::config(
+                "retrieval.semantic_budget_ms must be positive",
+            ));
+        }
+        let near_duplicate_threshold =
+            choose(None, None, file.retrieval.near_duplicate_threshold, 0.92);
+        if !(-1.0..=1.0).contains(&near_duplicate_threshold.value) {
+            return Err(Error::config(
+                "retrieval.near_duplicate_threshold must be -1 to 1",
+            ));
+        }
         let retrieval_weights = choose(None, None, file.retrieval.weights, Default::default());
         retrieval_weights.value.validate()?;
         let event_retention = choose(None, None, file.events, Default::default());
@@ -196,6 +216,8 @@ impl Config {
             max_text_bytes,
             recall_counts_as_use,
             retrieval_weights,
+            semantic_budget_ms,
+            near_duplicate_threshold,
             event_retention,
             allowed_scopes,
             embedding: file.embedding,
@@ -213,7 +235,7 @@ impl Config {
     pub fn show_server(&self) -> Value {
         json!({"default_scope":self.default_scope, "socket":{"value":self.paths.socket,"source":self.socket_source},
             "db":{"value":self.paths.db,"source":self.db_source}, "read_only":self.read_only, "max_text_bytes":self.max_text_bytes,
-            "recall_counts_as_use": self.recall_counts_as_use, "weights":self.retrieval_weights, "allowed_scopes":self.allowed_scopes, "events":self.event_retention,
+            "semantic_budget_ms":self.semantic_budget_ms, "near_duplicate_threshold":self.near_duplicate_threshold, "recall_counts_as_use": self.recall_counts_as_use, "weights":self.retrieval_weights, "allowed_scopes":self.allowed_scopes, "events":self.event_retention,
             "embedding":self.embedding_settings()})
     }
 
@@ -240,7 +262,7 @@ impl Config {
     }
 }
 
-fn redacted_url(url: &str) -> String {
+pub(crate) fn redacted_url(url: &str) -> String {
     let Ok(mut url) = reqwest::Url::parse(url) else {
         return "[redacted]".into();
     };
@@ -289,23 +311,7 @@ fn load_file(path: &Path) -> Result<FileConfig> {
         ))
     })?;
     if let Some(embedding) = &file.embedding {
-        for (name, value) in [
-            ("query_template", &embedding.query_template),
-            ("document_template", &embedding.document_template),
-        ] {
-            if value
-                .as_ref()
-                .is_some_and(|value| !value.contains("{text}"))
-            {
-                return Err(Error::config(format!(
-                    "{}: embedding.{name} must contain {{text}}",
-                    path.display()
-                )));
-            }
-        }
-        if let Some(preset) = &embedding.preset {
-            preset_dims(preset)?;
-        }
+        crate::embed::Settings::resolve(embedding)?;
     }
     Ok(file)
 }
@@ -337,16 +343,8 @@ pub fn parse_duration(text: &str) -> Result<Duration> {
         .map_err(|_| Error::usage("expected a duration such as 2s, 5m or 90d"))
 }
 
-fn preset_dims(preset: &str) -> Result<Option<u32>> {
-    match preset {
-        "embeddinggemma-2" | "embeddinggemma" | "nomic-embed-text" => Ok(Some(768)),
-        "qwen3-embedding" | "plain" => Ok(None),
-        _ => Err(Error::config("unknown embedding preset")),
-    }
-}
-
 pub fn init(path: &Path, preset: &str, url: &str, force: bool) -> Result<Value> {
-    let dims = preset_dims(preset)?;
+    let dims = crate::embed::Preset::named(preset)?.dims;
     let valid_url = reqwest::Url::parse(url)
         .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some());
     if !valid_url {

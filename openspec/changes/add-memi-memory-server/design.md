@@ -574,7 +574,9 @@ at most 8 attempts. Permanent failures: other 4xx answers, a dimension mismatch,
 
 **The worker is a task in the server:** it claims due rows in memory, oldest first, calls the
 endpoint, and in one writer transaction writes the `vec0` rows, `memory_embeddings` and the events.
-Between batches it runs near-duplicate detection. Writes wake it through a `Notify`; a 5 s poll is the
+Between batches it runs near-duplicate detection: the KNN runs on a reader snapshot before the batch
+commits (memories of the same batch are compared in memory), and the writer transaction only re-checks
+and records the pairs, so a crash loses none and KNN never holds the writer (DEV-13). Writes wake it through a `Notify`; a 5 s poll is the
 backstop. States: `running`, `idle`, `backoff`, `disabled`.
 
 **One configuration, re-embedding in place.**
@@ -781,6 +783,9 @@ model = "embeddinggemma-2"
 dims = 768                       # 512, 256 or 128 for smaller stores; changing it re-embeds
 # api_key_env = "MEMI_EMBEDDING_API_KEY"
 batch_size = 16
+max_attempts = 8                 # transient failures before `failed` (embedding-pipeline; DEV-14)
+circuit_failures = 3             # consecutive failures that open the breaker (DEV-14)
+circuit_cooldown_secs = 30       # how long recall skips the endpoint (DEV-14)
 
 [retrieval]
 semantic_budget_ms = 1500

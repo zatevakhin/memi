@@ -10,6 +10,57 @@ use std::{
 use serde_json::Value;
 use support::server::{TestHome, TestServer, fault, ok};
 
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
+
+#[test]
+fn healthy_server() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let reply = server.ok(&["remember", "postgres"]);
+    server.wait_embedding(reply["memory"]["id"].as_str().unwrap(), "embedded");
+    let status = server.ok(&["server", "status"]);
+    assert_eq!(status["state"], "running");
+    assert_eq!(status["pid"], server.pid());
+    assert_eq!(status["socket"], server.home.socket().to_str().unwrap());
+    for key in ["store", "embedding", "mcp"] {
+        assert_eq!(status["subsystems"][key], "ok");
+    }
+}
+
+#[test]
+fn endpoint_down() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    drop(fake);
+    let server = TestServer::start(home, &[], &[]);
+    let reply = server.ok(&["remember", "postgres"]);
+    assert_eq!(reply["memory"]["embedding"]["state"], "pending");
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let status = server.ok(&["server", "status"]);
+        if status["state"] == "degraded" {
+            assert_eq!(
+                status["subsystems"]["embedding"]["error"]["code"],
+                "endpoint_unavailable"
+            );
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "expected degraded status: {status}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        server.ok(&["recall", "--mode", "keyword", "postgres"])["results"][0]["id"],
+        reply["memory"]["id"]
+    );
+}
+
 #[test]
 fn status_never_starts_a_server() {
     let home = TestHome::new();

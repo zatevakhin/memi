@@ -4,6 +4,24 @@ use std::fs;
 
 use support::server::{TestHome, TestServer, fault, ok};
 
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
+
+#[test]
+fn write_returns_before_background_work() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.latency = std::time::Duration::from_secs(5));
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let result = server.ok(&["--deadline", "1s", "remember", "background work"]);
+    assert_eq!(result["memory"]["embedding"]["state"], "pending");
+    assert_eq!(
+        server.ok(&["get", result["memory"]["id"].as_str().unwrap()])["memories"][0]["text"],
+        "background work"
+    );
+}
+
 #[test]
 fn version_in_an_empty_home() {
     let home = TestHome::new();

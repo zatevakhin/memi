@@ -2,7 +2,39 @@ mod support;
 
 use std::{io::Write, process::Stdio};
 
-use support::server::{TestServer, fault, ok};
+use support::server::{TestHome, TestServer, fault, ok};
+
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
+
+#[test]
+fn text_change_requires_re_embedding() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let result = server.ok(&["remember", "original text"]);
+    let id = result["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "embedded");
+    let result = server.ok(&["update", id, "--text", "replacement text"]);
+    assert_eq!(result["memory"]["embedding"]["state"], "pending");
+    assert_eq!(result["memory"]["version"], 2);
+    assert_eq!(result["memory"]["text"], "replacement text");
+    server.wait_embedding(id, "embedded");
+}
+
+#[test]
+fn importance_change_keeps_the_embedding() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let result = server.ok(&["remember", "keep vector"]);
+    let id = result["memory"]["id"].as_str().unwrap();
+    let embedded = server.wait_embedding(id, "embedded");
+    let result = server.ok(&["update", id, "--importance", "0.9"]);
+    assert_eq!(result["memory"]["embedding"], embedded);
+}
 
 #[test]
 fn default_scope_is_used_when_none_is_given() {

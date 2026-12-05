@@ -1,0 +1,232 @@
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::Mutex,
+};
+
+use rusqlite::{Connection, OptionalExtension, params_from_iter, types::Value as Sql};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    embed::{
+        EmbedResult, Failure,
+        worker::{meta, vector_blob},
+    },
+    error::Result,
+    ops::read::Conditions,
+    server::Server,
+};
+
+type Entry = ([u8; 32], Vec<f32>);
+
+#[derive(Default)]
+pub(crate) struct Cache(Mutex<VecDeque<Entry>>);
+
+impl Cache {
+    fn get(&self, key: &[u8; 32]) -> Option<Vec<f32>> {
+        let mut entries = self.0.lock().unwrap();
+        let index = entries.iter().position(|(k, _)| k == key)?;
+        let entry = entries.remove(index)?;
+        let vector = entry.1.clone();
+        entries.push_front(entry);
+        Some(vector)
+    }
+
+    fn insert(&self, key: [u8; 32], vector: Vec<f32>) {
+        let mut entries = self.0.lock().unwrap();
+        entries.retain(|(k, _)| *k != key);
+        entries.push_front((key, vector));
+        entries.truncate(1000);
+    }
+
+    pub(crate) fn clear(&self) {
+        self.0.lock().unwrap().clear();
+    }
+}
+
+pub(super) struct Query {
+    pub generation: Option<String>,
+    pub vector: Vec<u8>,
+}
+
+pub(super) async fn query(server: &Server, text: &str) -> Result<EmbedResult<Query>> {
+    let Some(embed) = &server.embed else {
+        return Ok(Err(Failure::new(
+            "not_configured",
+            "no embedding endpoint is configured",
+            false,
+        )));
+    };
+    if embed.health().circuit_open() {
+        return Ok(Err(Failure::new(
+            "circuit_open",
+            "embedding endpoint circuit is open",
+            true,
+        )));
+    }
+    let (generation, dims) = server
+        .store
+        .read(|conn| {
+            Ok((
+                meta(conn, "embedding.generation")?,
+                meta(conn, "embedding.dims")?.and_then(|d| d.parse::<usize>().ok()),
+            ))
+        })
+        .await?;
+    let input = embed.settings.query(text);
+    let mut sha = Sha256::new();
+    if let Some(generation) = &generation {
+        sha.update(generation);
+    }
+    sha.update(input.as_bytes());
+    let key = sha.finalize().into();
+    if let Some(vector) = server.query_cache.get(&key) {
+        return Ok(Ok(Query {
+            generation,
+            vector: vector_blob(&vector),
+        }));
+    }
+    let response = tokio::time::timeout(server.semantic_budget, async {
+        let mut vectors = embed.request(&[input]).await?;
+        let vector = vectors.pop().expect("one input has one result");
+        let dims = dims.unwrap_or(vector.len());
+        embed.settings.normalize(vector, dims)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(Failure::new(
+            "endpoint_timeout",
+            "semantic embedding budget expired",
+            true,
+        ))
+    });
+    embed.record(&response);
+    Ok(response.map(|vector| {
+        let blob = vector_blob(&vector);
+        if dims.is_some() {
+            server.query_cache.insert(key, vector);
+        }
+        Query {
+            generation,
+            vector: blob,
+        }
+    }))
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Hit {
+    pub id: i64,
+    pub similarity: f64,
+    pub chunk: usize,
+    created_at: String,
+    pub public_id: String,
+}
+
+impl Hit {
+    pub fn order(a: &Self, b: &Self) -> std::cmp::Ordering {
+        b.similarity
+            .total_cmp(&a.similarity)
+            .then_with(|| b.created_at.cmp(&a.created_at))
+            .then_with(|| b.public_id.cmp(&a.public_id))
+    }
+}
+
+pub(super) fn nearest(
+    conn: &Connection,
+    query: &Query,
+    scopes: &[String],
+    conditions: &Conditions,
+    limit: usize,
+) -> Result<Vec<Hit>> {
+    if meta(conn, "embedding.generation")? != query.generation
+        || !crate::embed::queue::table_exists(conn)?
+    {
+        return Ok(Vec::new());
+    }
+    let mut results = Vec::new();
+    for scope in scopes {
+        let Some(scope_id) = conn
+            .query_row("SELECT id FROM scopes WHERE name=?1", [scope], |r| {
+                r.get::<_, i64>(0)
+            })
+            .optional()?
+        else {
+            continue;
+        };
+        let mut k = (limit * 4).min(4096);
+        let filter = conditions.where_sql();
+        loop {
+            let sql = format!(
+                "WITH nearest AS MATERIALIZED (
+                SELECT rowid,memory_id,chunk,distance FROM memory_vectors
+                WHERE embedding MATCH ? AND k=? AND scope_id=? AND rowid IN (
+                    SELECT v.rowid FROM memory_vectors v JOIN memories m ON m.id=v.memory_id
+                    JOIN scopes s ON s.id=m.scope_id WHERE v.scope_id=? AND {filter}
+                ) ORDER BY distance
+            ) SELECT m.id,nearest.distance,nearest.chunk,m.created_at,m.public_id
+              FROM nearest JOIN memories m ON m.id=nearest.memory_id
+              ORDER BY nearest.distance,m.created_at DESC,m.public_id DESC,nearest.chunk"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let args = [
+                Sql::Blob(query.vector.clone()),
+                Sql::Integer(k as i64),
+                Sql::Integer(scope_id),
+                Sql::Integer(scope_id),
+            ]
+            .into_iter()
+            .chain(conditions.values.iter().cloned());
+            let hits = stmt
+                .query_map(params_from_iter(args), hit)?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let found = hits.len();
+            let best = unique(hits, limit);
+            if best.len() >= limit || found < k {
+                results.extend(best);
+                break;
+            }
+            if k == 4096 {
+                // vec0 caps k. A scope full of multi-chunk memories can need more chunks.
+                let sql = format!("SELECT m.id,vec_distance_cosine(v.embedding,?) AS distance,v.chunk,m.created_at,m.public_id
+                    FROM memory_vectors v JOIN memories m ON m.id=v.memory_id JOIN scopes s ON s.id=m.scope_id
+                    WHERE v.scope_id=? AND {filter} ORDER BY distance,m.created_at DESC,m.public_id DESC,v.chunk");
+                let mut stmt = conn.prepare(&sql)?;
+                let args = [Sql::Blob(query.vector.clone()), Sql::Integer(scope_id)]
+                    .into_iter()
+                    .chain(conditions.values.iter().cloned());
+                let mut seen = HashSet::new();
+                for row in stmt.query_map(params_from_iter(args), hit)? {
+                    let row = row?;
+                    if seen.insert(row.id) {
+                        results.push(row);
+                    }
+                    if seen.len() == limit {
+                        break;
+                    }
+                }
+                break;
+            }
+            k = (k * 2).min(4096);
+        }
+    }
+    results.sort_by(Hit::order);
+    results.truncate(limit);
+    Ok(results)
+}
+
+fn unique(hits: Vec<Hit>, limit: usize) -> Vec<Hit> {
+    let mut seen = HashSet::new();
+    hits.into_iter()
+        .filter(|hit| seen.insert(hit.id))
+        .take(limit)
+        .collect()
+}
+
+fn hit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Hit> {
+    Ok(Hit {
+        id: row.get(0)?,
+        similarity: (1.0 - row.get::<_, f64>(1)?).clamp(-1.0, 1.0),
+        chunk: row.get::<_, i64>(2)? as usize,
+        created_at: row.get(3)?,
+        public_id: row.get(4)?,
+    })
+}

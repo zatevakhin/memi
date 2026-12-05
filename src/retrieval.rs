@@ -1,5 +1,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+pub(crate) mod semantic;
+pub mod similar;
+
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, params_from_iter, types::Value as Sql};
 use schemars::JsonSchema;
@@ -129,10 +132,18 @@ pub struct Rank {
     pub score: Option<f64>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct SemanticRank {
+    pub rank: Option<usize>,
+    pub score: Option<f64>,
+    pub similarity: Option<f64>,
+    pub chunk: Option<usize>,
+}
+
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Explanation {
     pub keyword: Rank,
-    pub semantic: Rank,
+    pub semantic: SemanticRank,
     pub topics: Vec<String>,
     pub entities: Vec<String>,
     pub fused: f64,
@@ -254,13 +265,7 @@ async fn recall_in_scopes(
     )?;
     let instant = model::now();
     let now = model::timestamp(instant);
-    let conditions = conditions(scope_names, &request, &now)?;
-    if request.mode == Mode::Semantic {
-        return Err(Error::new(
-            "embedding_unavailable",
-            "semantic retrieval is not configured",
-        ));
-    }
+    let conditions = conditions(scope_names.clone(), &request, &now)?;
     let touch = !no_touch && !request.explain;
     let mode = request.mode;
     let (keywords, language) = extract_keywords(&request.query);
@@ -277,15 +282,39 @@ async fn recall_in_scopes(
         .collect::<BTreeSet<_>>();
     // D9: only a blank query falls back to recent memories; a non-blank query whose keywords
     // are all stop words has no keyword candidates.
-    let recent = fts_terms.is_empty() && request.query.trim().is_empty();
+    let recent = mode != Mode::Semantic && request.query.trim().is_empty();
+    let mut degraded = Vec::new();
+    let vector = if !recent && mode != Mode::Keyword {
+        match semantic::query(server, &request.query).await? {
+            Ok(vector) => Some(vector),
+            Err(failure) if mode == Mode::Semantic => {
+                return Err(Error::new("embedding_unavailable", failure.message)
+                    .with_details(serde_json::json!({"reason":failure.code})));
+            }
+            Err(failure) => {
+                let reason = match failure.code {
+                    "not_configured" | "endpoint_timeout" | "circuit_open" => failure.code,
+                    _ => "endpoint_unavailable",
+                };
+                degraded.push(Degraded {
+                    signal: "semantic".into(),
+                    reason: reason.into(),
+                });
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let chunk_chars = server.embed.as_ref().map(|e| e.settings.chunk_chars);
     let weights = server.retrieval_weights;
     let count_recall = server.recall_counts_as_use;
-    let results = server.store.read(move |conn| {
+    let (results, reembedding) = server.store.read(move |conn| {
         let tx = conn.unchecked_transaction()?;
         let ceiling = limit.saturating_mul(4).max(40);
         let mut candidates = HashMap::<i64, Signals>::new();
         let base = conditions.where_sql();
-        if !fts_terms.is_empty() {
+        if mode != Mode::Semantic && !fts_terms.is_empty() {
             let query = fts_terms.iter().map(|s| format!("\"{}\"", s.replace('"', "\"\""))).collect::<Vec<_>>().join(" OR ");
             let sql = format!("SELECT m.id, bm25(memories_fts,10,1,4,4,0.5) AS score
                 FROM memories_fts JOIN memories m ON m.id=memories_fts.rowid JOIN scopes s ON s.id=m.scope_id
@@ -299,7 +328,7 @@ async fn recall_in_scopes(
             }
         }
         // A blank query has no terms, so this never runs for the recent fallback.
-        if !terms.is_empty() {
+        if mode != Mode::Semantic && !terms.is_empty() {
             let sql = format!("SELECT m.id, count(DISTINCT t.field || ':' || t.normalized) AS matches
                 FROM memory_terms t JOIN memories m ON m.id=t.memory_id JOIN scopes s ON s.id=m.scope_id
                 WHERE t.normalized IN ({}) AND {base} GROUP BY m.id
@@ -310,11 +339,24 @@ async fn recall_in_scopes(
                 candidates.entry(id?).or_default().structured = Some(index + 1);
             }
         }
+        if let Some(vector) = vector {
+            for (index, hit) in semantic::nearest(&tx, &vector, &scope_names, &conditions, ceiling)?.into_iter().enumerate() {
+                let id = hit.id;
+                candidates.entry(id).or_default().semantic = Some((index + 1, hit));
+            }
+        }
+        let reembedding = mode != Mode::Keyword && !recent && chunk_chars.is_some()
+            && crate::embed::worker::meta(&tx, "embedding.reembedding")?.as_deref() == Some("true");
+        let reembedding = if reembedding {
+            let mut stmt = tx.prepare(&format!("SELECT EXISTS(SELECT 1 FROM memory_embeddings e
+                JOIN memories m ON m.id=e.memory_id JOIN scopes s ON s.id=m.scope_id WHERE e.state='pending' AND {base})"))?;
+            stmt.query_row(params_from_iter(conditions.values.iter()), |r| r.get::<_, bool>(0))?
+        } else { false };
         let (sql, args) = if recent {
             let sql = format!("{SELECT_MEMORY} WHERE {base} ORDER BY m.created_at DESC, m.public_id DESC LIMIT ?");
             (sql, conditions.values.into_iter().chain([Sql::Integer(limit as i64)]).collect::<Vec<_>>())
         } else if candidates.is_empty() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), reembedding));
         } else {
             (format!("{SELECT_MEMORY} WHERE m.id IN ({})", placeholders(candidates.len())), candidates.keys().copied().map(Sql::Integer).collect())
         };
@@ -326,7 +368,11 @@ async fn recall_in_scopes(
             let signals = candidates.remove(&id).unwrap_or_default();
             let relevance = if recent { 0.0 } else { signals.rrf() / best_rrf };
             let activation = activation(&memory, instant, count_recall);
-            let score = weights.relevance * relevance + weights.importance * memory.importance + weights.activation * activation.value + weights.pinned * f64::from(memory.pinned);
+            let score = if mode == Mode::Semantic {
+                signals.semantic.as_ref().map_or(0.0, |(_, hit)| hit.similarity)
+            } else {
+                weights.relevance * relevance + weights.importance * memory.importance + weights.activation * activation.value + weights.pinned * f64::from(memory.pinned)
+            };
             ranked.push((memory, signals, score, relevance, activation));
         }
         if !recent {
@@ -336,23 +382,32 @@ async fn recall_in_scopes(
         ranked.into_iter().map(|(mut memory, signals, score, relevance, mut activation)| {
             let mut matched_by = Vec::new();
             if signals.keyword.is_some() { matched_by.push("keyword".into()); }
+            if signals.semantic.is_some() { matched_by.push("semantic".into()); }
             let matched = |values: &[String]| -> Vec<String> { values.iter().filter(|value| terms.contains(&normalize_term(value))).cloned().collect() };
-            let topics = matched(&memory.topics);
-            let entities = matched(&memory.entities);
+            let topics = if mode == Mode::Semantic { Vec::new() } else { matched(&memory.topics) };
+            let entities = if mode == Mode::Semantic { Vec::new() } else { matched(&memory.entities) };
             if signals.structured.is_some() && !topics.is_empty() { matched_by.push("topic".into()); }
             if signals.structured.is_some() && !entities.is_empty() { matched_by.push("entity".into()); }
-            let snippet = snippet(&memory.text, &fts_terms);
+            let snippet_text = if let Some((_, hit)) = &signals.semantic && signals.keyword.is_none() {
+                let size: Option<i64> = tx.query_row("SELECT chunk_chars FROM memory_embeddings WHERE memory_id=?1", [hit.id], |r| r.get(0))?;
+                crate::embed::chunk(&memory.text, size.map(|n| n as usize).or(chunk_chars).unwrap_or(1500))
+                    .parts.get(hit.chunk).copied().unwrap_or(&memory.text)
+            } else { &memory.text };
+            let snippet = snippet(snippet_text, &fts_terms);
             let derived_from = if memory.kind == Kind::Insight { Some(sources(&tx, &memory.id, &now)?) } else { None };
             if !request.include_text { memory.text.clear(); }
             activation.contribution = weights.activation * activation.value;
             let explain = request.explain.then(|| Explanation {
                 keyword: Rank { rank: signals.keyword.map(|s| s.0), score: signals.keyword.map(|s| s.1) },
-                semantic: Rank { rank: None, score: None },
+                semantic: SemanticRank { rank: signals.semantic.as_ref().map(|s| s.0),
+                    score: signals.semantic.as_ref().map(|s| s.1.similarity),
+                    similarity: signals.semantic.as_ref().map(|s| s.1.similarity),
+                    chunk: signals.semantic.as_ref().map(|s| s.1.chunk) },
                 topics, entities, fused: relevance, importance: weights.importance * memory.importance,
                 activation, pinned: weights.pinned * f64::from(memory.pinned), weights,
             });
             Ok(RecallMatch { memory, snippet, score, matched_by, derived_from, explain })
-        }).collect::<Result<Vec<_>>>()
+        }).collect::<Result<Vec<_>>>().map(|results| (results, reembedding))
     }).await?;
     if touch {
         server.usage.record(
@@ -360,20 +415,19 @@ async fn recall_in_scopes(
             Signal::Recall,
         );
     }
-    let degraded = if mode == Mode::Hybrid && !recent {
-        vec![Degraded {
+    if reembedding {
+        degraded.push(Degraded {
             signal: "semantic".into(),
-            reason: "not_configured".into(),
-        }]
-    } else {
-        Vec::new()
-    };
+            reason: "reembedding".into(),
+        });
+    }
     Ok(RecallResult { results, degraded })
 }
 
 #[derive(Default)]
 struct Signals {
     keyword: Option<(usize, f64)>,
+    semantic: Option<(usize, semantic::Hit)>,
     structured: Option<usize>,
 }
 
@@ -381,6 +435,10 @@ impl Signals {
     fn rrf(&self) -> f64 {
         self.keyword
             .map_or(0.0, |(rank, _)| 1.0 / (60.0 + rank as f64))
+            + self
+                .semantic
+                .as_ref()
+                .map_or(0.0, |(rank, _)| 1.0 / (60.0 + *rank as f64))
             + self
                 .structured
                 .map_or(0.0, |rank| 0.5 / (60.0 + rank as f64))

@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod client;
 pub mod config;
+pub mod embed;
 pub mod error;
 pub mod lifecycle;
 pub mod model;

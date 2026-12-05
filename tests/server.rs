@@ -7,6 +7,90 @@ use std::{
 
 use support::server::{TestHome, TestServer, fault};
 
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
+
+#[test]
+fn embedding_does_not_block_requests() {
+    use std::time::{Duration, Instant};
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.latency = Duration::from_secs(5));
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    server.ok(&["remember", "fixture"]);
+    assert!(server.stop().success());
+    {
+        let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+        conn.execute_batch("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<9999)
+            INSERT INTO memories(public_id,scope_id,kind,summary,text,text_hash,source,created_at,updated_at)
+            SELECT printf('fixture-%d',i),1,'note','fixture','fixture','fixture','test',m.created_at,m.updated_at
+            FROM n CROSS JOIN memories m WHERE m.id=1").unwrap();
+    }
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    assert_eq!(server.ok(&["stats"])["embedding"]["pending"], 10_000);
+    for args in [
+        &["remember", "x"][..],
+        &["recall", "--mode", "keyword", "x"][..],
+    ] {
+        let start = Instant::now();
+        server.ok(args);
+        assert!(start.elapsed() < Duration::from_secs(1), "{args:?}");
+    }
+}
+
+#[test]
+fn crash_during_embedding() {
+    use std::time::{Duration, Instant};
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    let mut prior = TestServer::start(home.clone(), &[], &[]);
+    let ids: Vec<_> = (0..50)
+        .map(|i| {
+            prior.ok(&["remember", &format!("fixture {i}")])["memory"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert!(prior.stop().success());
+    home.embedding_config(&fake.url, "");
+    fake.configure(|b| b.latency = Duration::from_millis(750));
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let until = Instant::now() + Duration::from_secs(5);
+    // Let one document batch commit, then kill the server with another batch in flight.
+    while fake.requests().len() < 3 {
+        assert!(Instant::now() < until, "no second document batch");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(server.kill().signal(), Some(libc::SIGKILL));
+    fake.configure(|b| b.latency = Duration::ZERO);
+    let mut resumed = TestServer::start(home.clone(), &[], &[]);
+    for id in ids {
+        resumed.wait_embedding(&id, "embedded");
+    }
+    assert!(resumed.stop().success());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let store = memi::store::Store::open(&home.path().join("memi.db")).unwrap();
+        let (vectors, memories): (i64, i64) = store
+            .read(|conn| {
+                Ok(conn.query_row(
+                    "SELECT count(*), count(DISTINCT memory_id) FROM memory_vectors",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?)
+            })
+            .await
+            .unwrap();
+        assert_eq!((vectors, memories), (50, 50));
+        store.close().await.unwrap();
+    });
+}
+
 #[test]
 fn default_path_and_modes() {
     let server = TestServer::start(TestHome::xdg(), &[], &[]);

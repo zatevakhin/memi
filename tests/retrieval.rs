@@ -3,6 +3,283 @@ mod support;
 use serde_json::{Value, json};
 use support::server::{TestHome, TestServer, fault};
 
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
+
+fn semantic_fixture() -> (TestServer, fake_embedder::FakeEmbedder) {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    (TestServer::start(home, &[], &[]), fake)
+}
+
+#[test]
+fn hybrid_finds_a_paraphrase() {
+    let (server, fake) = semantic_fixture();
+    let id = remember(&server, "The user drives an automobile to work", &[]);
+    server.wait_embedding(&id, "embedded");
+    let results = server.ok(&["recall", "what car does the user have"]);
+    assert_eq!(results["results"][0]["id"], id);
+    assert!(
+        results["results"][0]["matched_by"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("semantic"))
+    );
+    let before = fake.requests().len();
+    server.ok(&["recall", "what car does the user have"]);
+    assert_eq!(fake.requests().len(), before);
+}
+
+#[test]
+fn semantic_mode_ranks_by_similarity_only() {
+    let (server, _fake) = semantic_fixture();
+    let first = remember(&server, "car", &["--importance", "0.01"]);
+    let second = remember(
+        &server,
+        "automobile database recipe",
+        &["--importance", "1", "--pin"],
+    );
+    for id in [&first, &second] {
+        server.wait_embedding(id, "embedded");
+    }
+    let response = server.ok(&["recall", "--mode", "semantic", "automobile"]);
+    assert_eq!(ids(&response["results"]), [&first, &second]);
+    assert!(
+        response["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|hit| hit["matched_by"] == json!(["semantic"]))
+    );
+}
+
+#[test]
+fn keyword_mode_does_not_call_the_embedding_endpoint() {
+    let (server, fake) = semantic_fixture();
+    let id = remember(&server, "postgres", &[]);
+    server.wait_embedding(&id, "embedded");
+    let before = fake.requests().len();
+    assert_eq!(ids(&recall(&server, "postgres", &[])), [&id]);
+    server.ok(&["recall", "   "]);
+    assert_eq!(fake.requests().len(), before);
+    let results = server.ok(&["recall", "the a an"]);
+    assert_eq!(fake.requests().len(), before + 1);
+    assert_eq!(results["results"][0]["matched_by"], json!(["semantic"]));
+}
+
+#[test]
+fn explain_fields() {
+    let (server, _fake) = semantic_fixture();
+    let id = remember(&server, "postgres", &[]);
+    let paraphrase = remember(&server, "a relational data store", &[]);
+    for id in [&id, &paraphrase] {
+        server.wait_embedding(id, "embedded");
+    }
+    let results = server.ok(&["recall", "--explain", "postgres"]);
+    let explanation = &results["results"][0]["explain"];
+    for name in [
+        "keyword",
+        "semantic",
+        "fused",
+        "importance",
+        "activation",
+        "pinned",
+        "weights",
+    ] {
+        assert!(
+            explanation.get(name).is_some(),
+            "missing {name}: {explanation}"
+        );
+    }
+    assert_eq!(explanation["semantic"]["rank"], 1);
+    assert!(explanation["semantic"]["similarity"].is_number());
+    assert!(results["results"][1]["explain"]["keyword"]["rank"].is_null());
+}
+
+#[test]
+fn match_in_a_later_chunk() {
+    let (server, _fake) = semantic_fixture();
+    let text = format!("{}\n\nkubernetes", "unrelated content ".repeat(333));
+    let id = remember(&server, &text, &[]);
+    server.wait_embedding(&id, "embedded");
+    let response = server.ok(&["recall", "--mode", "semantic", "--explain", "kubernetes"]);
+    assert_eq!(response["results"][0]["id"], id);
+    assert!(
+        response["results"][0]["explain"]["semantic"]["chunk"]
+            .as_u64()
+            .unwrap()
+            >= 3
+    );
+}
+
+#[test]
+fn endpoint_down() {
+    let (server, fake) = semantic_fixture();
+    let id = remember(&server, "postgres", &[]);
+    server.wait_embedding(&id, "embedded");
+    drop(fake);
+    let start = std::time::Instant::now();
+    let response = server.ok(&["recall", "postgres"]);
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    assert_eq!(response["results"][0]["id"], id);
+    assert_eq!(
+        response["degraded"],
+        json!([{"signal":"semantic","reason":"endpoint_unavailable"}])
+    );
+}
+
+#[test]
+fn endpoint_slower_than_the_budget() {
+    let (server, fake) = semantic_fixture();
+    let id = remember(&server, "postgres", &[]);
+    server.wait_embedding(&id, "embedded");
+    fake.configure(|b| b.latency = std::time::Duration::from_secs(5));
+    let start = std::time::Instant::now();
+    let response = server.ok(&["recall", "postgres"]);
+    assert!(start.elapsed() < std::time::Duration::from_millis(2500));
+    assert_eq!(response["results"][0]["id"], id);
+    assert_eq!(
+        response["degraded"],
+        json!([{"signal":"semantic","reason":"endpoint_timeout"}])
+    );
+}
+
+#[test]
+fn semantic_mode_fails_without_the_endpoint() {
+    let (server, fake) = semantic_fixture();
+    drop(fake);
+    fault(
+        &server.run(&["recall", "--mode", "semantic", "x"]),
+        2,
+        "embedding_unavailable",
+    );
+}
+
+#[test]
+fn pending_memories_are_found_by_keyword() {
+    let (server, fake) = semantic_fixture();
+    fake.configure(|b| b.latency = std::time::Duration::from_secs(5));
+    let id = remember(&server, "postgres pending", &[]);
+    let response = server.ok(&["recall", "postgres"]);
+    assert_eq!(response["results"][0]["id"], id);
+    assert_eq!(response["results"][0]["embedding"]["state"], "pending");
+    assert_eq!(response["results"][0]["matched_by"], json!(["keyword"]));
+}
+
+#[test]
+fn similar_to_a_memory() {
+    let (server, fake) = semantic_fixture();
+    let main = remember(&server, "automobile", &[]);
+    let peer = remember(&server, "car", &[]);
+    let other = remember(&server, "database", &[]);
+    let excluded = remember(&server, "auto", &["--scope", "other"]);
+    for id in [&main, &peer, &other, &excluded] {
+        server.wait_embedding(id, "embedded");
+    }
+    let before = fake.requests().len();
+    let result = server.ok(&["similar", &main, "--limit", "5"]);
+    assert_eq!(ids(&result["results"]), [&peer, &other]);
+    let scores = result["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["similarity"].as_f64().unwrap())
+        .collect::<Vec<_>>();
+    assert!(scores[0] > scores[1]);
+    assert_eq!(fake.requests().len(), before);
+    let result = server.ok(&["similar", "--query", "car", "--min-similarity", "0.9"]);
+    assert_eq!(result["results"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn pending_memory() {
+    let (server, fake) = semantic_fixture();
+    fake.configure(|b| b.latency = std::time::Duration::from_secs(5));
+    let id = remember(&server, "pending document", &[]);
+    fault(&server.run(&["similar", &id]), 3, "embedding_pending");
+}
+
+#[test]
+fn paraphrase_flagged() {
+    let (server, fake) = semantic_fixture();
+    let text_a = "Use pnpm, not npm";
+    let text_b = "We use pnpm instead of npm";
+    fake.configure(|b| {
+        let mut a = vec![0.0; 768];
+        a[0] = 1.0;
+        let mut z = vec![0.0; 768];
+        z[0] = 0.95;
+        z[1] = (1.0_f32 - 0.95_f32.powi(2)).sqrt();
+        b.vectors.insert(format!("title: none | text: {text_a}"), a);
+        b.vectors.insert(format!("title: none | text: {text_b}"), z);
+    });
+    let a = remember(&server, text_a, &[]);
+    let b = remember(&server, text_b, &[]);
+    for id in [&a, &b] {
+        server.wait_embedding(id, "embedded");
+    }
+    for (x, y) in [(&a, &b), (&b, &a)] {
+        let reply = server.ok(&["get", "--no-touch", x]);
+        let memory = &reply["memories"][0];
+        assert_eq!(memory["state"], "live");
+        let other = &memory["near_duplicates"][0];
+        assert_eq!(other["id"], *y);
+        assert!((other["similarity"].as_f64().unwrap() - 0.95).abs() < 1e-6);
+    }
+    assert_eq!(
+        server.ok(&["list", "--has-near-duplicates"])["memories"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let events = server.ok(&["events", "--kind", "memory.near_duplicate"]);
+    let events = events["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["ids"], json!([a, b]));
+}
+
+/// Review regression for DEV-13: duplicate KNN runs before the batch commits, so a pair embedded in
+/// the same batch is found by the in-memory comparison.
+#[test]
+fn near_duplicates_within_one_batch() {
+    let (server, fake) = semantic_fixture();
+    let (text_a, text_b) = ("Use pnpm, not npm", "We use pnpm instead of npm");
+    let (input_a, input_b) = (
+        format!("title: none | text: {text_a}"),
+        format!("title: none | text: {text_b}"),
+    );
+    fake.configure(|b| {
+        b.latency = std::time::Duration::from_millis(400);
+        let mut a = vec![0.0; 768];
+        a[0] = 1.0;
+        let mut z = vec![0.0; 768];
+        z[0] = 0.95;
+        z[1] = (1.0_f32 - 0.95_f32.powi(2)).sqrt();
+        b.vectors.insert(input_a.clone(), a);
+        b.vectors.insert(input_b.clone(), z);
+    });
+    // The worker is busy with the filler while both paraphrases are queued.
+    let filler = remember(&server, "unrelated filler", &[]);
+    let a = remember(&server, text_a, &[]);
+    let b = remember(&server, text_b, &[]);
+    for id in [&filler, &a, &b] {
+        server.wait_embedding(id, "embedded");
+    }
+    assert!(
+        fake.requests()
+            .iter()
+            .any(|r| r.input.contains(&input_a) && r.input.contains(&input_b)),
+        "expected both paraphrases in one batch"
+    );
+    let memory = &server.ok(&["get", "--no-touch", &a])["memories"][0];
+    assert_eq!(memory["near_duplicates"][0]["id"], json!(b));
+    assert!((memory["near_duplicates"][0]["similarity"].as_f64().unwrap() - 0.95).abs() < 1e-6);
+    let events = server.ok(&["events", "--kind", "memory.near_duplicate"]);
+    assert_eq!(events["events"].as_array().unwrap().len(), 1);
+}
+
 fn remember(server: &TestServer, text: &str, flags: &[&str]) -> String {
     let mut args = vec!["remember", text];
     args.extend(flags);

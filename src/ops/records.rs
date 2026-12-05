@@ -91,6 +91,7 @@ pub(crate) fn prepare_memory(
         managed: None,
         embedding: Embedding {
             state: "disabled".into(),
+            ..Default::default()
         },
         usage: Default::default(),
         created_at: now.clone(),
@@ -112,7 +113,8 @@ pub(crate) async fn remember(server: &Server, request: RememberRequest) -> Resul
     if kind == Kind::Insight {
         return Err(Error::usage("kind insight is reserved for consolidation"));
     }
-    let prepared = prepare_memory(
+    let embed = server.embed.clone();
+    let mut prepared = prepare_memory(
         request.text,
         &request.fields,
         scope,
@@ -121,14 +123,14 @@ pub(crate) async fn remember(server: &Server, request: RememberRequest) -> Resul
         server.max_text_bytes,
     )?;
     server.store.write(move |tx, outbox| {
-        let now = &prepared.created_at;
+        let now = prepared.created_at.clone();
         if let Some(key) = &request.idempotency_key
-            && let Some(stored) = records::find(tx, now, "WHERE s.name=?1 AND m.idempotency_key=?2", params![prepared.scope, key])?
+            && let Some(stored) = records::find(tx, &now, "WHERE s.name=?1 AND m.idempotency_key=?2", params![prepared.scope, key])?
         {
             return Ok(RememberResult { created: false, content_matches: Some(stored.memory.text == prepared.text), memory: stored.memory, reason: None, differences: None });
         }
         if !request.allow_duplicate
-            && let Some(stored) = records::find(tx, now,
+            && let Some(stored) = records::find(tx, &now,
                 "WHERE s.name=?1 AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at > ?2) AND m.text_hash=?3 ORDER BY m.id LIMIT 1",
                 params![prepared.scope, now, model::text_hash(&prepared.text)])?
             && prepared.text.trim() == stored.memory.text.trim()
@@ -136,8 +138,8 @@ pub(crate) async fn remember(server: &Server, request: RememberRequest) -> Resul
             let differences = request.fields.differences(&prepared, &stored.memory);
             return Ok(RememberResult { created: false, memory: stored.memory, reason: Some("exact_duplicate".into()), differences: Some(differences), content_matches: None });
         }
-        let scope_id = records::insert(tx, &prepared, request.fields.summary.is_none(), request.idempotency_key.as_deref())?;
-        outbox.append(tx, now, "memory.created", Some(scope_id), vec![prepared.id.clone()], json!({}))?;
+        let scope_id = records::insert(tx, &mut prepared, request.fields.summary.is_none(), request.idempotency_key.as_deref(), embed.as_deref())?;
+        outbox.append(tx, &now, "memory.created", Some(scope_id), vec![prepared.id.clone()], json!({}))?;
         Ok(RememberResult { created: true, memory: prepared, reason: None, differences: None, content_matches: None })
     }).await
 }
@@ -186,6 +188,7 @@ pub(crate) async fn consolidate(
     let now = model::timestamp(instant);
     let default_scope = server.default_scope.clone();
     let max_text_bytes = server.max_text_bytes;
+    let embed = server.embed.clone();
     server.store.write(move |tx, outbox| {
         let mut sources = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -221,8 +224,8 @@ pub(crate) async fn consolidate(
             connections: Some(request.connections), importance: request.importance, pinned: Some(request.pinned),
             ..Default::default()
         };
-        let memory = prepare_memory(request.insight, &fields, scope, Kind::Insight, instant, max_text_bytes)?;
-        let scope_id = records::insert(tx, &memory, false, request.idempotency_key.as_deref())?;
+        let mut memory = prepare_memory(request.insight, &fields, scope, Kind::Insight, instant, max_text_bytes)?;
+        let scope_id = records::insert(tx, &mut memory, false, request.idempotency_key.as_deref(), embed.as_deref())?;
         let ids = sources.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
         for id in &ids {
             tx.execute("INSERT INTO links (from_id,to_id,relation,created_at) VALUES (?1,?2,'derived_from',?3)", params![memory.id, id, now])?;

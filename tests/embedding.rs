@@ -1,0 +1,693 @@
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
+#[path = "support/server.rs"]
+mod server;
+
+use fake_embedder::{FakeEmbedder, vector};
+use memi::{
+    config::EmbeddingConfig,
+    embed::{EmbedClient, Settings},
+};
+use server::TestHome;
+
+fn configuration(fake: &FakeEmbedder, preset: &str) -> EmbeddingConfig {
+    EmbeddingConfig {
+        preset: Some(preset.into()),
+        url: Some(fake.url.clone()),
+        ..Default::default()
+    }
+}
+
+fn client(fake: &FakeEmbedder, preset: &str) -> EmbedClient {
+    EmbedClient::new(Settings::resolve(&configuration(fake, preset)).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn request_shape() {
+    let fake = FakeEmbedder::start();
+    let (_server, _) = embed_two(&fake);
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1].model, "embeddinggemma-2");
+    assert_eq!(
+        requests[1].input,
+        ["title: none | text: car", "title: none | text: postgres"]
+    );
+    assert_eq!(requests[1].encoding_format, "float");
+}
+
+#[tokio::test]
+async fn out_of_order_response() {
+    let fake = FakeEmbedder::start();
+    fake.configure(|b| b.reverse_indexes = true);
+    let (server, ids) = embed_two(&fake);
+    for (query, id) in ["car", "postgres"].into_iter().zip(ids) {
+        let result = server.ok(&["recall", "--mode", "semantic", "--limit", "1", query]);
+        assert_eq!(result["results"][0]["id"], id);
+    }
+}
+
+fn embed_two(fake: &FakeEmbedder) -> (server::TestServer, [String; 2]) {
+    let home = TestHome::new();
+    let mut prior = server::TestServer::start(home.clone(), &[], &[]);
+    let ids = ["car", "postgres"].map(|text| {
+        prior.ok(&["remember", text])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    assert!(prior.stop().success());
+    home.embedding_config(&format!("{}/", fake.url), "");
+    let server = server::TestServer::start(home, &[], &[]);
+    for id in &ids {
+        server.wait_embedding(id, "embedded");
+    }
+    (server, ids)
+}
+
+#[tokio::test]
+async fn key_is_redacted() {
+    const CHILD: &str = "MEMI_TEST_EMBEDDING_REDACTION_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let home = TestHome::new();
+        std::fs::write(home.path().join("config.toml"), "[embedding]\npreset = 'plain'\nurl = 'http://127.0.0.1:8091/v1'\napi_key_env = 'MEMI_TEST_KEY'\n").unwrap();
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::process::Command::from(home.command(&["config", "show"]))
+                .env("MEMI_TEST_KEY", "s3cret")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(output.status.success());
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("s3cret"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("s3cret"));
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "key_is_redacted"])
+                .env(CHILD, "1")
+                .env("MEMI_TEST_KEY", "s3cret")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+    let fake = FakeEmbedder::start();
+    fake.configure(|b| {
+        b.errors
+            .push_back((400, "invalid model for Bearer s3cret".into()))
+    });
+    let mut config = configuration(&fake, "plain");
+    config.api_key_env = Some("MEMI_TEST_KEY".into());
+    let embed = EmbedClient::new(Settings::resolve(&config).unwrap()).unwrap();
+    let error = embed.probe().await.unwrap_err();
+    assert!(error.message.contains("[redacted]"));
+    assert!(!error.message.contains("s3cret"));
+    assert_eq!(
+        fake.requests()[0].authorization.as_deref(),
+        Some("Bearer s3cret")
+    );
+}
+
+async fn capture_templates(
+    preset: &str,
+    title: Option<&str>,
+    text: &str,
+    query: &str,
+) -> Vec<String> {
+    let fake = FakeEmbedder::start();
+    let home = TestHome::new();
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!("[embedding]\npreset='{preset}'\nurl='{}'", fake.url),
+    )
+    .unwrap();
+    let server = server::TestServer::start(home, &[], &[]);
+    let mut args = vec!["remember", text];
+    if let Some(title) = title {
+        args.extend(["--summary", title]);
+    }
+    let result = server.ok(&args);
+    server.wait_embedding(result["memory"]["id"].as_str().unwrap(), "embedded");
+    server.ok(&["recall", query]);
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 3); // Probe, document, query.
+    vec![requests[1].input[0].clone(), requests[2].input[0].clone()]
+}
+
+#[tokio::test]
+async fn embeddinggemma_2_document_input() {
+    assert_eq!(
+        capture_templates(
+            "embeddinggemma-2",
+            Some("Prefs"),
+            "User likes terse answers",
+            "x"
+        )
+        .await[0],
+        "title: Prefs | text: User likes terse answers"
+    );
+}
+
+#[tokio::test]
+async fn defaulted_summary_uses_no_title() {
+    assert_eq!(
+        capture_templates("embeddinggemma-2", None, "Remember this", "x").await[0],
+        "title: none | text: Remember this"
+    );
+}
+
+#[tokio::test]
+async fn embeddinggemma_2_query_input() {
+    assert_eq!(
+        capture_templates("embeddinggemma-2", None, "x", "deploy days").await[1],
+        "task: search result | query: deploy days"
+    );
+}
+
+#[tokio::test]
+async fn embeddinggemma_1_uses_the_same_templates() {
+    assert_eq!(
+        capture_templates("embeddinggemma", Some("Prefs"), "note", "deploy days").await,
+        [
+            "title: Prefs | text: note",
+            "task: search result | query: deploy days"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn nomic_prefixes() {
+    assert_eq!(
+        capture_templates("nomic-embed-text", None, "x", "y").await,
+        ["search_document: x", "search_query: y"]
+    );
+}
+
+#[tokio::test]
+async fn qwen3_instruction() {
+    assert_eq!(
+        capture_templates("qwen3-embedding", None, "x", "y").await,
+        [
+            "x",
+            "Instruct: Given a question, retrieve memories that answer it\nQuery: y"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn plain_preset() {
+    assert_eq!(capture_templates("plain", None, "x", "y").await, ["x", "y"]);
+}
+
+#[tokio::test]
+async fn _768_truncated_to_256() {
+    let fake = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&fake.url, "dims = 256");
+    let mut server = server::TestServer::start(home.clone(), &[], &[]);
+    let id = remember(&server, "car");
+    server.wait_embedding(&id, "embedded");
+    assert_eq!(fake.requests().len(), 2);
+    assert!(server.stop().success());
+    let store = memi::store::Store::open(&home.path().join("memi.db")).unwrap();
+    let blob: Vec<u8> = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        store.read(|conn| {
+            Ok(conn.query_row("SELECT embedding FROM memory_vectors", [], |r| r.get(0))?)
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    store.close().await.unwrap();
+    let truncated: Vec<_> = blob
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|x| f32::from_ne_bytes(*x))
+        .collect();
+    let native = vector("car", 768);
+    let expected_norm = native[..256].iter().map(|x| x * x).sum::<f32>().sqrt();
+    assert_eq!(truncated.len(), 256);
+    let norm = truncated.iter().map(|x| x * x).sum::<f32>().sqrt();
+    assert!((norm - 1.0).abs() <= 1e-6);
+    for (actual, native) in truncated.iter().zip(native) {
+        assert!((actual - native / expected_norm).abs() <= 1e-6);
+    }
+    assert_eq!(
+        client(&fake, "plain")
+            .settings
+            .check_dimension(256, 768)
+            .unwrap_err()
+            .code,
+        "dimension_mismatch"
+    );
+}
+
+fn remember(server: &server::TestServer, text: &str) -> String {
+    let memory = server.ok(&["remember", text])["memory"].clone();
+    assert_eq!(memory["embedding"]["state"], "pending");
+    memory["id"].as_str().unwrap().into()
+}
+
+#[test]
+fn endpoint_down_during_a_write() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    drop(fake);
+    let server = server::TestServer::start(home, &[], &[]);
+    remember(&server, "x");
+}
+
+#[test]
+fn slow_endpoint_does_not_slow_writes() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    fake.configure(|b| b.latency = std::time::Duration::from_secs(5));
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let start = std::time::Instant::now();
+    remember(&server, "x");
+    assert!(start.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[test]
+fn no_embedding_configured() {
+    let server = server::TestServer::new();
+    let result = server.ok(&["remember", "postgres"]);
+    assert_eq!(result["memory"]["embedding"]["state"], "disabled");
+    assert_eq!(
+        server.ok(&["recall", "--mode", "keyword", "postgres"])["results"][0]["id"],
+        result["memory"]["id"]
+    );
+}
+
+#[test]
+fn summary_set_to_the_same_title() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let result = server.ok(&["remember", "--summary", "Title", "test document"]);
+    let id = result["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "embedded");
+    let count = fake.requests().len();
+    for args in [["--topic", "example"], ["--summary", "Title"]] {
+        assert_eq!(
+            server.ok(&["update", id, args[0], args[1]])["memory"]["embedding"]["state"],
+            "embedded"
+        );
+    }
+    assert_eq!(fake.requests().len(), count);
+}
+
+#[test]
+fn pending_memory_is_embedded_without_further_commands() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let id = remember(&server, "x");
+    assert_eq!(server.wait_embedding(&id, "embedded")["chunks"], 1);
+}
+
+#[test]
+fn batch_size_is_respected() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    let mut prior = server::TestServer::start(home.clone(), &[], &[]);
+    let ids: Vec<_> = (0..40)
+        .map(|i| {
+            prior.ok(&["remember", &format!("item {i}")])["memory"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert!(prior.stop().success());
+    home.embedding_config(&fake.url, "batch_size = 16");
+    let server = server::TestServer::start(home, &[], &[]);
+    for id in ids {
+        server.wait_embedding(&id, "embedded");
+    }
+    let requests = fake.requests();
+    assert!(requests.iter().all(|r| r.input.len() <= 16));
+    assert_eq!(
+        requests
+            .iter()
+            .skip(1)
+            .map(|r| r.input.len())
+            .sum::<usize>(),
+        40
+    );
+    assert!(requests.iter().any(|r| r.input.len() == 16));
+}
+
+#[test]
+fn pending_work_survives_a_stop() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    fake.configure(|b| {
+        b.errors
+            .extend(std::iter::repeat_n((503, "down".into()), 16))
+    });
+    home.embedding_config(&fake.url, "");
+    let mut server = server::TestServer::start(home.clone(), &[], &[]);
+    let ids: Vec<_> = (0..5)
+        .map(|i| remember(&server, &format!("resume {i}")))
+        .collect();
+    assert!(server.stop().success());
+    fake.configure(|b| b.errors.clear());
+    let server = server::TestServer::start(home, &[], &[]);
+    for id in ids {
+        server.wait_embedding(&id, "embedded");
+    }
+}
+
+#[test]
+fn embedding_completion() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let id = remember(&server, "eventful memory");
+    server.wait_embedding(&id, "embedded");
+    let result = server.ok(&["events", "--kind", "embedding.completed"]);
+    let event = &result["events"][0];
+    assert_eq!(event["ids"], serde_json::json!([id]));
+    assert_eq!(event["data"]["model"], "embeddinggemma-2");
+}
+
+#[test]
+fn two_server_errors_then_success() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    fake.configure(|b| {
+        b.errors
+            .extend([(503, "busy".into()), (503, "busy".into())])
+    });
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[("MEMI_TEST_SCALE", "0.01")]);
+    let id = remember(&server, "retry me");
+    assert_eq!(server.wait_embedding(&id, "embedded")["attempts"], 3);
+}
+
+#[test]
+fn client_error_is_permanent() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    fake.configure(|b| b.errors.push_back((400, "invalid model".into())));
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let id = remember(&server, "bad model");
+    let embedding = server.wait_embedding(&id, "failed");
+    assert_eq!(embedding["error"]["message"], "invalid model");
+    assert_eq!(embedding["attempts"], 1);
+    assert_eq!(fake.requests().len(), 1);
+}
+
+#[test]
+fn failed_memories_are_retried_on_request() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    fake.configure(|b| {
+        b.errors
+            .extend([(400, "invalid model".into()), (400, "invalid model".into())])
+    });
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let first = remember(&server, "retry all");
+    server.wait_embedding(&first, "failed");
+    let second = remember(&server, "retry individually");
+    server.wait_embedding(&second, "failed");
+    assert_eq!(server.ok(&["embeddings", "retry", &second])["queued"], 1);
+    assert_eq!(server.wait_embedding(&second, "embedded")["attempts"], 1);
+    assert_eq!(server.ok(&["embeddings", "retry", "--failed"])["queued"], 1);
+    assert_eq!(server.wait_embedding(&first, "embedded")["attempts"], 1);
+}
+
+#[test]
+fn llama_cpp_batch_limit() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    fake.configure(|b| b.too_large = Some("title: none | text: ".len() + 750));
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let id = remember(&server, &"x".repeat(1500));
+    let embedding = server.wait_embedding(&id, "embedded");
+    assert_eq!(embedding["chunks"], 3);
+    let requests = fake.requests();
+    assert_eq!(
+        requests[1].input[0]
+            .strip_prefix("title: none | text: ")
+            .unwrap()
+            .len(),
+        1500
+    );
+    assert!(
+        requests
+            .iter()
+            .skip(2)
+            .flat_map(|r| &r.input)
+            .all(|item| item.strip_prefix("title: none | text: ").unwrap().len() <= 750)
+    );
+}
+
+#[test]
+fn model_swapped_behind_the_endpoint() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let old = remember(&server, "before swap");
+    server.wait_embedding(&old, "embedded");
+    fake.configure(|b| b.dimensions = Some(1024));
+    let new = remember(&server, "after swap");
+    let embedding = server.wait_embedding(&new, "failed");
+    assert_eq!(embedding["error"]["code"], "dimension_mismatch");
+    assert_eq!(
+        embedding["error"]["message"],
+        "expected 768 dimensions, received 1024"
+    );
+}
+
+fn remember_many(server: &server::TestServer, n: usize) -> Vec<String> {
+    (0..n)
+        .map(|i| {
+            server.ok(&["remember", &format!("postgres item {i}")])["memory"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn first_configuration_queues_everything() {
+    let home = TestHome::new();
+    let mut prior = server::TestServer::start(home.clone(), &[], &[]);
+    let ids = remember_many(&prior, 5);
+    assert!(prior.stop().success());
+    let fake = FakeEmbedder::start();
+    fake.configure(|b| b.latency = std::time::Duration::from_millis(300));
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    assert_eq!(server.ok(&["embeddings", "status"])["pending"], 5);
+    for id in ids {
+        server.wait_embedding(&id, "embedded");
+    }
+}
+
+#[test]
+fn model_change_re_embeds_in_place() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let mut prior = server::TestServer::start(home.clone(), &[], &[]);
+    let ids = remember_many(&prior, 100);
+    for id in &ids {
+        prior.wait_embedding(id, "embedded");
+    }
+    assert!(prior.stop().success());
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            "[embedding]\npreset='qwen3-embedding'\nurl='{}'\ndims=1024",
+            fake.url
+        ),
+    )
+    .unwrap();
+    fake.configure(|b| {
+        b.dimensions = Some(1024);
+        b.latency = std::time::Duration::from_millis(125);
+    });
+    let server = server::TestServer::start(home, &[], &[]);
+    let status = server.ok(&["embeddings", "status"]);
+    assert_eq!(status["pending"], 100);
+    assert_eq!(status["embedded"], 0);
+    assert_eq!(status["dims"], 1024);
+    assert_eq!(status["model"], "qwen3-embedding");
+    for id in ids {
+        server.wait_embedding(&id, "embedded");
+    }
+    assert_eq!(server.ok(&["embeddings", "status"])["embedded"], 100);
+}
+
+#[test]
+fn recall_during_re_embedding() {
+    use std::time::{Duration, Instant};
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let mut prior = server::TestServer::start(home.clone(), &[], &[]);
+    let ids = remember_many(&prior, 100);
+    for id in &ids {
+        prior.wait_embedding(id, "embedded");
+    }
+    assert!(prior.stop().success());
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!(
+            "[embedding]\npreset='qwen3-embedding'\nurl='{}'\ndims=1024\nbatch_size=10",
+            fake.url
+        ),
+    )
+    .unwrap();
+    fake.configure(|b| {
+        b.dimensions = Some(1024);
+        b.latency = Duration::from_millis(150);
+    });
+    let server = server::TestServer::start(home, &[], &[]);
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        let count = server.ok(&["embeddings", "status"])["embedded"]
+            .as_i64()
+            .unwrap();
+        if count == 40 {
+            break;
+        }
+        assert!(
+            Instant::now() < until && count < 40,
+            "missed 40 embedded memories: {count}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let result = server.ok(&["recall", "--limit", "100", "postgres"]);
+    // Review regression (D9): semantic mode reports re-embedding too.
+    let semantic = server.ok(&["recall", "--mode", "semantic", "postgres"]);
+    assert_eq!(
+        result["degraded"],
+        serde_json::json!([{"signal":"semantic","reason":"reembedding"}])
+    );
+    assert_eq!(semantic["degraded"], result["degraded"]);
+    let results = result["results"].as_array().unwrap();
+    assert_eq!(results.len(), 100);
+    assert!(
+        results
+            .iter()
+            .any(|r| r["matched_by"] == serde_json::json!(["keyword"]))
+    );
+    assert!(results.iter().any(|r| {
+        r["matched_by"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s == "semantic")
+    }));
+}
+
+#[test]
+fn forced_re_embed() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let ids = remember_many(&server, 50);
+    for id in &ids {
+        server.wait_embedding(id, "embedded");
+    }
+    let before = fake.requests().len();
+    fake.configure(|b| b.latency = std::time::Duration::from_millis(250));
+    assert_eq!(
+        server.ok(&["--deadline", "200ms", "embeddings", "reindex"])["queued"],
+        50
+    );
+    for id in &ids {
+        server.wait_embedding(id, "embedded");
+    }
+    assert_eq!(
+        fake.requests()
+            .iter()
+            .skip(before)
+            .map(|r| r.input.len())
+            .sum::<usize>(),
+        50
+    );
+    // Review regression: a memory forgotten across a reindex is queued again when restored.
+    fake.configure(|b| b.latency = std::time::Duration::ZERO);
+    let forgotten = &ids[0];
+    server.ok(&["forget", forgotten]);
+    assert_eq!(server.ok(&["embeddings", "reindex"])["queued"], 49);
+    let restored = server.ok(&["restore", forgotten]);
+    assert_eq!(restored["memories"][0]["embedding"]["state"], "pending");
+    server.wait_embedding(forgotten, "embedded");
+}
+
+#[test]
+fn open_circuit_skips_the_network() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    fake.configure(|b| {
+        b.errors
+            .extend(std::iter::repeat_n((400, "unavailable".into()), 3))
+    });
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    for n in 0..3 {
+        let id = remember(&server, &format!("failure {n}"));
+        server.wait_embedding(&id, "failed");
+    }
+    assert_eq!(fake.requests().len(), 3);
+    assert_eq!(server.ok(&["embeddings", "status"])["circuit"], "open");
+    let result = server.ok(&["recall", "failure"]);
+    assert_eq!(
+        result["degraded"],
+        serde_json::json!([{"signal":"semantic","reason":"circuit_open"}])
+    );
+    assert_eq!(fake.requests().len(), 3);
+}
+
+#[test]
+fn status_after_failures() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    for id in remember_many(&server, 10) {
+        server.wait_embedding(&id, "embedded");
+    }
+    fake.configure(|b| b.errors.push_back((400, "invalid model".into())));
+    let id = remember(&server, "forced failure");
+    server.wait_embedding(&id, "failed");
+    fake.configure(|b| b.latency = std::time::Duration::from_secs(2));
+    remember(&server, "pending one");
+    remember(&server, "pending two");
+    let status = server.ok(&["embeddings", "status"]);
+    assert_eq!(status["embedded"], 10);
+    assert_eq!(status["pending"], 2);
+    assert_eq!(status["failed"], 1);
+    assert_eq!(status["last_error"]["message"], "invalid model");
+}

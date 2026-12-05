@@ -147,11 +147,6 @@ pub(crate) async fn purge(server: &Server, request: PurgeRequest) -> Result<Purg
                     ids.push(id);
                 }
             }
-            let has_vectors: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='memory_vectors')",
-                [],
-                |r| r.get(0),
-            )?;
             let mut events = BTreeMap::<i64, Vec<String>>::new();
             for id in &ids {
                 let (rowid, scope): (i64, i64) = tx.query_row(
@@ -160,9 +155,7 @@ pub(crate) async fn purge(server: &Server, request: PurgeRequest) -> Result<Purg
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
                 tx.execute("DELETE FROM memories_fts WHERE rowid=?1", [rowid])?;
-                if has_vectors {
-                    tx.execute("DELETE FROM memory_vectors WHERE memory_id=?1", [rowid])?;
-                }
+                crate::embed::queue::delete_vectors(tx, rowid)?;
                 tx.execute("DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1", [id])?;
                 tx.execute(
                     "DELETE FROM links WHERE from_id=?1 OR (to_id=?1 AND relation<>'derived_from')",

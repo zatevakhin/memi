@@ -116,6 +116,16 @@ fn catalog_protocol_and_cli_parity() {
     for (index, operation) in memi::ops::CATALOG.iter().enumerate() {
         let (args, params) = match operation.method {
             "stats" => (vec!["stats"], serde_json::json!({})),
+            "embeddings.retry" => (
+                vec!["embeddings", "retry", "--failed"],
+                serde_json::json!({}),
+            ),
+            "embeddings.reindex" => (vec!["embeddings", "reindex"], serde_json::json!({})),
+            "embeddings.status" => (vec!["embeddings", "status"], serde_json::json!({})),
+            "similar" => (
+                vec!["similar", memory_id],
+                serde_json::json!({"id":memory_id}),
+            ),
             "scopes" => (vec!["scopes"], serde_json::json!({})),
             "list" => (vec!["list"], serde_json::json!({})),
             "recall" => (
@@ -190,18 +200,15 @@ fn catalog_protocol_and_cli_parity() {
             _ => panic!("missing parity fixture for {}", operation.method),
         };
         assert!(args.starts_with(operation.cli_path));
-        let fault_fixture = matches!(
-            operation.method,
-            "supersede"
-                | "invalidate"
-                | "restore"
-                | "forget"
-                | "purge"
-                | "link.add"
-                | "link.remove"
-        );
-        let mut cli = if fault_fixture {
-            fault(&server.run(&args), 3, "not_found")
+        let fault_fixture = match operation.method {
+            "supersede" | "invalidate" | "restore" | "forget" | "purge" | "link.add"
+            | "link.remove" => Some((3, "not_found")),
+            "embeddings.retry" | "embeddings.reindex" => Some((2, "embedding_unavailable")),
+            "similar" => Some((3, "embedding_pending")),
+            _ => None,
+        };
+        let mut cli = if let Some((exit, code)) = fault_fixture {
+            fault(&server.run(&args), exit, code)
         } else if operation.streaming {
             let output = server.run(&args);
             assert!(output.status.success());
@@ -220,7 +227,7 @@ fn catalog_protocol_and_cli_parity() {
         .unwrap();
         let mut answer = read(&mut stream);
         assert_eq!(answer["id"], id);
-        if fault_fixture {
+        if fault_fixture.is_some() {
             let mut error = answer["error"]["data"].clone();
             error["message"] = answer["error"]["message"].clone();
             assert_eq!(cli, error);

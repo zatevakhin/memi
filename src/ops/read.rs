@@ -30,6 +30,8 @@ pub struct MemoryWithLinks {
     #[serde(flatten)]
     pub memory: Memory,
     pub links: Links,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub near_duplicates: Vec<NearDuplicate>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub derived_from: Option<Vec<crate::retrieval::Source>>,
 }
@@ -117,6 +119,27 @@ pub(crate) fn links(conn: &Connection, id: &str, policy: &ScopePolicy) -> Result
     Ok(links)
 }
 
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct NearDuplicate {
+    pub id: String,
+    pub similarity: f64,
+}
+
+fn near_duplicates(conn: &Connection, id: &str, now: &str) -> Result<Vec<NearDuplicate>> {
+    let mut stmt = conn.prepare("SELECT m.public_id,d.similarity FROM near_duplicates d
+        JOIN memories m ON m.public_id=CASE WHEN d.a_id=?1 THEN d.b_id ELSE d.a_id END
+        WHERE (d.a_id=?1 OR d.b_id=?1) AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?2)
+        ORDER BY d.similarity DESC,m.public_id DESC")?;
+    Ok(stmt
+        .query_map([id, now], |r| {
+            Ok(NearDuplicate {
+                id: r.get(0)?,
+                similarity: r.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) -> Result<GetResult> {
     validate_ids(&request.ids)?;
     let policy = server.policy.clone();
@@ -140,6 +163,7 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
                 {
                     result.memories.push(MemoryWithLinks {
                         links: links(conn, &id, &policy)?,
+                        near_duplicates: near_duplicates(conn, &id, &now)?,
                         derived_from: if record.memory.kind == Kind::Insight {
                             Some(crate::retrieval::sources(conn, &id, &now)?)
                         } else {
@@ -256,6 +280,8 @@ pub struct ListRequest {
     pub source: Option<String>,
     pub managed_source: Option<String>,
     #[serde(default)]
+    pub has_near_duplicates: bool,
+    #[serde(default)]
     pub order: Order,
     pub stale: Option<String>,
     pub limit: Option<u32>,
@@ -347,6 +373,15 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
     }
     if let Some(source) = request.managed_source {
         conditions.add("m.managed_source=?", [source.into()]);
+    }
+    if request.has_near_duplicates {
+        conditions.add(
+            "EXISTS(SELECT 1 FROM near_duplicates d JOIN memories other
+          ON other.public_id=CASE WHEN d.a_id=m.public_id THEN d.b_id ELSE d.a_id END
+          WHERE (d.a_id=m.public_id OR d.b_id=m.public_id) AND other.status='live'
+          AND (other.expires_at IS NULL OR other.expires_at>?))",
+            [now.clone().into()],
+        );
     }
     if let Some(unconsolidated) = request.unconsolidated {
         conditions.add(
@@ -545,6 +580,7 @@ pub(crate) async fn stats(
             m.kind,e.state,count(*),sum(CASE WHEN m.kind <> 'insight' AND m.consolidated_at IS NULL AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1) THEN 1 ELSE 0 END),
             sum(m.pinned),sum(CASE WHEN m.access_count=0 AND m.use_count=0 THEN 1 ELSE 0 END),max(m.created_at)
             FROM memories m JOIN scopes s ON s.id=m.scope_id LEFT JOIN memory_embeddings e ON e.memory_id=m.id
+              AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'
             WHERE ?2 IS NULL OR s.name=?2 GROUP BY s.name,effective_state,m.kind,e.state")?;
         for group in stmt.query_map(rusqlite::params![now, request.scope], |r| Ok(CountGroup {
             scope:r.get(0)?, state:r.get(1)?, kind:r.get(2)?, embedding:r.get(3)?, count:r.get(4)?, unconsolidated:r.get(5)?, pinned:r.get(6)?, never_used:r.get(7)?, latest:r.get(8)?,

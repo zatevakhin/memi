@@ -13,9 +13,12 @@ pub(crate) const SELECT_MEMORY: &str =
     m.status_reason, m.version, m.metadata_json, m.managed_source, m.managed_layer, m.managed_key,
     COALESCE(e.state, 'disabled'), m.created_at, m.updated_at, m.consolidated_at, m.expires_at,
     m.invalidated_at, m.forgotten_at, m.access_count, m.last_accessed_at, m.use_count,
-    m.last_used_at, m.recall_count, m.last_recalled_at
+    m.last_used_at, m.recall_count, m.last_recalled_at,
+    e.chunks, CASE WHEN e.chunks IS NOT NULL THEN e.truncated END,
+    e.attempts, e.error_code, e.error_message
     FROM memories m JOIN scopes s ON s.id=m.scope_id
-    LEFT JOIN memory_embeddings e ON e.memory_id=m.id";
+    LEFT JOIN memory_embeddings e ON e.memory_id=m.id
+        AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'";
 
 pub(crate) struct Stored {
     pub memory: Memory,
@@ -62,6 +65,16 @@ impl Stored {
                 managed,
                 embedding: Embedding {
                     state: row.get(19)?,
+                    chunks: row.get(32)?,
+                    truncated: row.get(33)?,
+                    attempts: row.get(34)?,
+                    error: match row.get::<_, Option<String>>(35)? {
+                        Some(code) => Some(model::EmbeddingError {
+                            code,
+                            message: row.get(36)?,
+                        }),
+                        None => None,
+                    },
                 },
                 created_at: row.get(20)?,
                 updated_at: row.get(21)?,
@@ -107,9 +120,10 @@ pub(crate) fn by_id(conn: &Connection, id: &str, now: &str) -> Result<Option<Sto
 
 pub(crate) fn insert(
     tx: &Transaction<'_>,
-    memory: &Memory,
+    memory: &mut Memory,
     summary_defaulted: bool,
     key: Option<&str>,
+    embed: Option<&crate::embed::EmbedClient>,
 ) -> Result<i64> {
     let now = &memory.created_at;
     let scope_id: i64 = tx.query_row(
@@ -125,7 +139,11 @@ pub(crate) fn insert(
         serde_json::json!(memory.entities).to_string(), serde_json::json!(memory.topics).to_string(),
         serde_json::json!(memory.connections).to_string(), memory.metadata.to_string(), memory.importance, memory.pinned,
         key, now, memory.expires_at])?;
-    write_index(tx, tx.last_insert_rowid(), memory)?;
+    let rowid = tx.last_insert_rowid();
+    write_index(tx, rowid, memory)?;
+    if let Some(embed) = embed {
+        crate::embed::queue::enqueue(tx, rowid, memory, summary_defaulted, &embed.settings)?;
+    }
     Ok(scope_id)
 }
 

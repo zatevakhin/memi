@@ -10,8 +10,9 @@ use std::{
 use serde_json::Value;
 use tempfile::TempDir;
 
+#[derive(Clone)]
 pub struct TestHome {
-    root: TempDir,
+    root: std::sync::Arc<TempDir>,
     xdg: bool,
     socket: Option<PathBuf>,
 }
@@ -23,7 +24,8 @@ impl TestHome {
             root: tempfile::Builder::new()
                 .prefix("memi-")
                 .tempdir_in("/tmp")
-                .unwrap(),
+                .unwrap()
+                .into(),
             xdg: false,
             socket: None,
         }
@@ -42,6 +44,14 @@ impl TestHome {
 
     pub fn path(&self) -> &Path {
         self.root.path()
+    }
+
+    pub fn embedding_config(&self, url: &str, extra: &str) {
+        fs::write(
+            self.path().join("config.toml"),
+            format!("[embedding]\npreset = 'embeddinggemma-2'\nurl = '{url}'\n{extra}"),
+        )
+        .unwrap();
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -150,7 +160,7 @@ fn terminate(child: &mut Child) -> Option<ExitStatus> {
 
 impl Drop for TestHome {
     fn drop(&mut self) {
-        if self.socket().exists() {
+        if std::sync::Arc::strong_count(&self.root) == 1 && self.socket().exists() {
             let _ = self.run_bounded(
                 &["--deadline", "500ms", "server", "stop", "--timeout", "1s"],
                 Duration::from_secs(2),
@@ -221,6 +231,24 @@ impl TestServer {
     }
     pub fn stdout(&self) -> String {
         fs::read_to_string(self.home.path().join("stdout.log")).unwrap()
+    }
+
+    pub fn wait_embedding(&self, id: &str, state: &str) -> Value {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            let embedding = self.ok(&["--deadline", "1s", "get", "--no-touch", id])["memories"][0]
+                ["embedding"]
+                .clone();
+            if embedding["state"] == state {
+                return embedding;
+            }
+            assert!(
+                Instant::now() < until,
+                "{id} did not reach {state}: {embedding}; {}",
+                self.stderr()
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
     }
 
     pub fn stop(&mut self) -> ExitStatus {

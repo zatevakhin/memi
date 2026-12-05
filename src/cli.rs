@@ -24,6 +24,7 @@ use crate::{
             HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest, LinkRequest,
             RestoreRequest, SupersedeRequest, UpdateRequest,
         },
+        embeddings::{ReindexRequest, RetryRequest, StatusRequest},
         feed::{EventsRequest, FollowRequest},
         read::{Filters, GetRequest, ListRequest, Order, ScopesRequest, UsedRequest},
         records::{ConsolidateRequest, RememberRequest},
@@ -31,7 +32,7 @@ use crate::{
     },
     paths::{Paths, absolute},
     render,
-    retrieval::{ContextRequest, Mode, RecallRequest},
+    retrieval::{ContextRequest, Mode, RecallRequest, similar::SimilarRequest},
     server,
 };
 
@@ -90,6 +91,11 @@ enum Cmd {
     Version,
     /// Show store statistics. Requires a running memi server.
     Stats,
+    /// Manage the embedding queue.
+    Embeddings {
+        #[command(subcommand)]
+        action: EmbeddingsAction,
+    },
     /// List scopes and their live memory counts.
     Scopes {
         #[arg(long)]
@@ -168,12 +174,37 @@ enum Cmd {
     },
     /// Find relevant memories. Requires a running memi server.
     Recall(Box<RecallArgs>),
+    /// Find memories closest to a stored memory or text.
+    Similar {
+        #[arg(required_unless_present = "query_text")]
+        id: Option<String>,
+        #[arg(long = "query", id = "query_text", conflicts_with = "id")]
+        query_text: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        min_similarity: Option<f64>,
+    },
     /// Build a context briefing.
     Context {
         #[arg(long)]
         query: Option<String>,
         #[arg(long)]
         budget: Option<u32>,
+    },
+}
+
+#[derive(Subcommand)]
+enum EmbeddingsAction {
+    /// Report queue coverage and endpoint health.
+    Status,
+    /// Discard stored vectors and queue every live memory for embedding.
+    Reindex,
+    /// Retry failed embeddings.
+    Retry {
+        #[arg(long, required_unless_present = "ids", conflicts_with = "ids")]
+        failed: bool,
+        ids: Vec<String>,
     },
 }
 
@@ -305,6 +336,8 @@ struct ListArgs {
     source: Option<String>,
     #[arg(long)]
     managed_source: Option<String>,
+    #[arg(long)]
+    has_near_duplicates: bool,
     #[arg(long, value_enum, default_value = "newest")]
     order: Order,
     #[arg(long)]
@@ -632,6 +665,21 @@ impl Cli {
                     lifecycle::start(&paths, &args, *timeout).await?,
                 )
             }
+            Cmd::Embeddings { action } => match action {
+                EmbeddingsAction::Status => (
+                    StatusRequest::META.method,
+                    self.operation(&config, StatusRequest {}).await?,
+                ),
+                EmbeddingsAction::Reindex => (
+                    ReindexRequest::META.method,
+                    self.operation(&config, ReindexRequest {}).await?,
+                ),
+                EmbeddingsAction::Retry { ids, .. } => (
+                    RetryRequest::META.method,
+                    self.operation(&config, RetryRequest { ids: ids.clone() })
+                        .await?,
+                ),
+            },
             Cmd::Stats => (
                 StatsRequest::META.method,
                 self.operation(
@@ -729,6 +777,7 @@ impl Cli {
                         state: args.state.clone(),
                         source: args.source.clone(),
                         managed_source: args.managed_source.clone(),
+                        has_near_duplicates: args.has_near_duplicates,
                         unconsolidated: args
                             .unconsolidated
                             .then_some(true)
@@ -861,6 +910,28 @@ impl Cli {
                     .await?,
                 ),
             },
+            Cmd::Similar {
+                id,
+                query_text,
+                limit,
+                min_similarity,
+            } => (
+                SimilarRequest::META.method,
+                self.operation(
+                    &config,
+                    SimilarRequest {
+                        id: id.clone(),
+                        text: query_text.clone(),
+                        limit: *limit,
+                        min_similarity: *min_similarity,
+                        scopes: self.scope.clone(),
+                        default_scope: (self.scope.is_empty()
+                            && config.default_scope.source == "env")
+                            .then(|| config.default_scope.value.clone()),
+                    },
+                )
+                .await?,
+            ),
             Cmd::Recall(args) => {
                 // MEMI_SCOPE is read here but stays an implicit default on the server, which
                 // drops default scopes the access policy disallows.
