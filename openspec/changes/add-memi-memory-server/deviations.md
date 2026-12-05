@@ -6,8 +6,10 @@
 - Implemented: Added the workflow and passed its commands locally on Linux; left the task unticked pending a GitHub Actions run.
 - Why: This worktree cannot run the remote jobs or verify macOS, as noted in the implementation task.
 - Contradicts a requirement or design decision: no
-- Status: accepted
+- Status: resolved
 - Ruling: accepted. The workflow matches 1.3 and its commands pass locally on Linux; tasks.md already keeps 1.3 unticked with that note until a GitHub Actions run (including macOS) is observed. No requirement or design decision is changed.
+- Resolution: DEV-24 replaces the hosted matrix requirement with local verification and Ubuntu-only CI.
+- Ruling (CI reduction review): resolved. By the user's decision applied in DEV-24, 1.3 now requires only that its three commands pass locally, with no hosted or macOS run; they pass (318 passed, 0 failed, 5 ignored) and 1.3 is ticked, so the pending-Actions gap this entry recorded no longer exists. The earlier ruling above is superseded.
 
 ## DEV-2: Protocol mismatch fixture tests each direction
 - Ref: tasks.md 2.3, memory-server / Old server after an upgrade
@@ -210,3 +212,12 @@
 - Contradicts a requirement or design decision: yes
 - Status: resolved
 - Ruling: resolved. Each batch is one transaction, but a memory and its version and vector records can fall into different batches, and a skip-mode rerun skipped those dependencies with the memory, so D11's "Skip-on-conflict makes a rerun after an interruption safe" did not hold. The reviewer fixed it in `Batch` (`src/ops/transfer/import.rs`) without changing the batching: a skipped memory whose stored `version`, `updated_at` and text hash equal the imported record (that is, one committed by an earlier run of the same export) still counts as skipped, but is no longer excluded, so its later version records are inserted (`ON CONFLICT DO NOTHING`) and its vectors are stored as for a new memory. A memory changed locally since then is still skipped together with its dependencies. A vectors record whose memory is already `embedded` with the same input fingerprint is now a no-op, so a rerun keeps the stored vectors and near-duplicate pairs instead of rewriting them. The worker race is covered: the worker commits only rows still `pending` with its fingerprint, so imported vectors win over an in-flight request. Test `skip_replay_restores_versions_and_vectors` (`tests/sync.rs`) imports only the memory record, as the first batch of an interrupted run would, then reruns the full export with vectors while the worker's request is in flight. It asserts that the version and vectors are restored, that the two exports are equal, and that a third run changes nothing. The test fails without the fix (no version restored).
+
+## DEV-24: Limit CI to basic checks on Ubuntu
+- Ref: tasks.md 1.3 and 17.5; design.md D18; proposal.md Impact
+- Planned: Run Cargo format, Clippy and tests on Ubuntu and macOS and `nix build` on Ubuntu in GitHub Actions; verify the matrix on a pull request.
+- Implemented: Run only Cargo format, Clippy and tests on Ubuntu in GitHub Actions. Verify those commands and the Nix, parity, OpenSpec and scenario checks locally. Linux and macOS remain supported targets.
+- Why: The user decided to keep CI to basic formatting, Clippy and tests, without macOS CI or a hosted matrix as a completion requirement.
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted. It implements the user's decision ("just basic format, clippy, tests", no macOS CI). No spec requirement covers CI, and `openspec/config.yaml` still names Linux and macOS as targets; proposal Impact, D18, 1.3 and 17.5 agree with `.github/workflows/ci.yml` and keep macOS supported. The workflow runs on a plain `ubuntu-latest` runner: Rust 1.100.1 there matches the devShell toolchain, and the only non-ignored tests needing a tool the devShell adds are the two `jq` doc tests, which pass because the runner image ships `jq`. The reviewer recorded that dependency in D18 and in the 1.3 note.

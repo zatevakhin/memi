@@ -875,6 +875,13 @@ cross-lingual recall; the "too large" path against a second server started with 
 **Perf smoke** is `#[ignore]`: 50k memories at 256 and 768 dimensions, recall latency p50 and p95
 through the server. The target is p95 ≤ 150 ms at 256 dimensions.
 
+**CI** runs `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
+`cargo test --features test-hooks` on Ubuntu using `rust-toolchain.toml`, without Nix. The tests
+need `bash`, `jq` (the documented-example tests in `tests/docs.rs`) and standard POSIX tools on
+`PATH`; the `ubuntu-latest` image provides them, so the job installs nothing else. Linux and
+macOS remain supported targets. Release verification, including `nix build` and `nix flake check`,
+runs locally in the Nix devShell; it does not require a hosted run.
+
 ## D19. Milestones
 
 `tasks.md` groups its sections into four milestones; each is usable on its own and reviewed before the

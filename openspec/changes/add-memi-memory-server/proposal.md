@@ -160,7 +160,8 @@ None. This is the repository's first change.
 ## Impact
 
 - **New repository** `memi`: Rust 2024, one package, binary `memi`, a Nix flake with devShell and a
-  NixOS module, and GitHub Actions CI.
+  NixOS module, and Ubuntu-only GitHub Actions CI for formatting, Clippy and tests. Linux and macOS
+  remain supported; Nix build and flake checks run locally.
 - **Dependencies:**
   - rusqlite with bundled SQLite (FTS5), and sqlite-vec 0.1.9, statically linked;
   - rmcp 3.12, with `server`, `macros`, `transport-async-rw`, `transport-io`,

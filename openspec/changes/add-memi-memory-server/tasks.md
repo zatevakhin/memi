@@ -47,10 +47,19 @@ embeddings.
   Add a `build.rs` that records the short git SHA. Verify: `cargo tree -d` shows a single rusqlite and
   a single libsqlite3-sys, and `memi --version` prints `memi 0.1.0 (<sha>)`.
   - Local verification: `nix develop -c cargo tree -d` and inverse trees for `rusqlite` and `libsqlite3-sys` passed (3 commands, 0 failed), showing one version each. `nix develop -c cargo run --quiet -- --version` passed (1 command, 0 failed), printing `memi 0.1.0 (5d9611a)`.
-- [ ] 1.3 Add `.github/workflows/ci.yml`: `cargo fmt --check`, `cargo clippy --all-targets -- -D
-  warnings` and `cargo test --features test-hooks` on `ubuntu-latest` and `macos-latest`, plus
-   `nix build` on Ubuntu. Verify: the workflow passes on the scaffold.
-   - Workflow implemented. Local Linux verification: `nix develop -c cargo fmt --check`, `nix develop -c cargo clippy --all-targets -- -D warnings`, `nix develop -c cargo test --features test-hooks` (0 passed, 0 failed on scaffold), and `nix develop -c nix build --no-link --print-out-paths` passed. GitHub Actions (including macOS) not verified here.
+- [x] 1.3 Add `.github/workflows/ci.yml` with one `ubuntu-latest` job using `rust-toolchain.toml`
+  with rustfmt and Clippy: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and
+  `cargo test --features test-hooks`. Verify: all three commands pass locally.
+  - With `timeout` and `nix develop -c`: `cargo fmt --check` and
+    `cargo clippy --all-targets -- -D warnings` passed (2 commands, 0 failed);
+    `cargo test --features test-hooks` passed (318 tests passed, 0 failed, 5 ignored).
+    `nix shell nixpkgs#actionlint -c actionlint .github/workflows/ci.yml` also passed
+    (1 workflow, 0 errors). The hosted run will happen on the next push.
+  - Review: rerun of the 3 commands with `timeout` and `nix develop -c` passed (fmt clean, Clippy
+    0 warnings, 318 passed, 0 failed, 5 ignored). A run with `env -i`, `jq`, `pkg-config` and
+    `openssl` removed from `PATH` gave 316 passed, 2 failed (`records_documented_examples`,
+    `event_watcher_documented_example`, both need `jq`), 5 ignored; `ubuntu-latest` ships `jq`
+    and Rust 1.100.1, so no extra install step is needed.
 
 ## 2. Server foundation and client
 
@@ -681,15 +690,19 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   build after the fix: 256-d p50 21.70 ms / p95 24.62 ms; 768-d p50 49.33 ms / p95 53.46 ms (50
   measured requests each, 1 test passed per run). The 150 ms target is met; no ANN or quantization
   follow-up is needed beyond the existing "ANN indexes, once sqlite-vec 0.1.10 is stable".
-- [ ] 17.5 Run the full CI matrix on a pull request, `nix build` and `nix flake check`, the parity
-  tests, `openspec validate add-memi-memory-server --strict`, and a check that every scenario in the
-  specs has exactly one test named after it. Verify: all green, and no scenario lacks a test.
-  Local verification at `567f850`: `nix build --no-link -L` passed (301 tests passed, 5 ignored);
-  `nix flake check -L` passed (1 Linux VM check). `cargo test --features test-hooks` passed (314
-  passed, 5 ignored); both parity tests passed individually (1 each). Compared 265 spec scenarios
-  with `cargo test --features test-hooks -- --list`: each has one matching compiled test, with
-  repeated titles disambiguated by capability. `openspec validate add-memi-memory-server --strict`
-  passed. The remote CI matrix is still required for 17.5 and 1.3; no PR or Actions run was triggered.
+- [x] 17.5 Run the three CI commands from 1.3, `nix build`, `nix flake check`, the parity tests,
+  `openspec validate add-memi-memory-server --strict`, and a check that every scenario in the specs
+  has exactly one test named after it in snake_case. Run everything locally in the Nix devShell;
+  no PR or hosted run is required. Verify: all green, and no scenario lacks a test.
+  - With `timeout` and `nix develop -c`, all 3 CI commands passed as recorded in 1.3.
+    `nix build --no-link -L` ran its check phase (305 passed, 0 failed, 5 ignored).
+    `nix flake check -L` ran the Linux NixOS VM check (1 passed, 0 failed; `/dev/kvm` accessible).
+  - `cargo test --features test-hooks --test protocol catalog_protocol_and_cli_parity -- --exact`
+    and `cargo test --features test-hooks --test mcp parity_check -- --exact` passed (1 each,
+    0 failed). `openspec validate add-memi-memory-server --strict` passed (1 change, 0 errors).
+  - Compared `cargo test --features test-hooks -- --list` with the spec headings using `awk`:
+    266 scenarios matched exactly one compiled test each, 0 mismatches. Repeated titles were
+    disambiguated by capability, and the digit-leading title uses a Rust identifier prefix (`_`).
 
 ## Workflow follow-up
 
