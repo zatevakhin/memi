@@ -1,0 +1,322 @@
+mod support;
+
+use std::fs;
+
+use support::server::{TestHome, TestServer, fault, ok};
+
+#[test]
+fn version_in_an_empty_home() {
+    let home = TestHome::new();
+    let version = home.run(&["--version"]);
+    assert!(version.status.success());
+    let output = String::from_utf8(version.stdout).unwrap();
+    let git = output
+        .strip_prefix("memi 0.1.0 (")
+        .unwrap()
+        .strip_suffix(")\n")
+        .unwrap();
+    assert!(
+        git.len() >= 7 && git.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{output}"
+    );
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn socket_path_override() {
+    let home = TestHome::new().with_socket("override.sock");
+    let socket = home.socket();
+    let server = TestServer::start(home, &["--socket", socket.to_str().unwrap()], &[]);
+    assert!(socket.exists());
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+}
+
+#[test]
+fn unknown_flag() {
+    let home = TestHome::new().with_socket("watch.sock");
+    let listener = std::os::unix::net::UnixListener::bind(home.socket()).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    fault(
+        &home.run(&["recall", "--bogus", "x"]),
+        1,
+        "invalid_argument",
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn help_without_a_server() {
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), "not valid TOML").unwrap();
+    let help = home.run(&["recall", "--help"]);
+    assert!(help.status.success());
+    assert!(
+        String::from_utf8(help.stdout)
+            .unwrap()
+            .contains("Requires a running memi server")
+    );
+}
+
+#[test]
+fn flag_beats_environment() {
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), "default_scope = 'a'\n").unwrap();
+    let output = home
+        .command(&["config", "show", "--scope", "c"])
+        .env("MEMI_SCOPE", "b")
+        .output()
+        .unwrap();
+    let result = ok(&output);
+    assert_eq!(result["default_scope"]["value"], "c");
+    assert_eq!(result["default_scope"]["source"], "flag");
+}
+
+#[test]
+fn init_with_the_embeddinggemma_2_preset() {
+    let home = TestHome::new();
+    let url = "http://127.0.0.1:8091/v1";
+    let args = [
+        "config",
+        "init",
+        "--preset",
+        "embeddinggemma-2",
+        "--url",
+        url,
+    ];
+    let response = ok(&home.run(&args));
+    let path = home.path().join("config.toml");
+    assert_eq!(response["path"], path.to_str().unwrap());
+    let original = fs::read_to_string(&path).unwrap();
+    assert!(original.lines().any(|line| line.starts_with('#')));
+    let shown = ok(&home.run(&["config", "show"]));
+    assert_eq!(shown["embedding"]["preset"]["value"], "embeddinggemma-2");
+    assert_eq!(shown["embedding"]["url"]["value"], url);
+    fault(&home.run(&args), 1, "invalid_config");
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[test]
+fn invalid_configuration() {
+    let home = TestHome::new();
+    let path = home.path().join("config.toml");
+    let invalid = "# comment\n[server\n";
+    fs::write(&path, invalid).unwrap();
+    let error = fault(&home.run(&["serve"]), 1, "invalid_config");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains(path.to_str().unwrap()));
+    assert!(message.contains("line 2"));
+    assert_eq!(fs::read_to_string(path).unwrap(), invalid);
+    assert!(!home.socket().exists());
+}
+
+#[test]
+fn template_without_placeholder() {
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[embedding]\nquery_template = 'search:'\n",
+    )
+    .unwrap();
+    let error = fault(&home.run(&["stats"]), 1, "invalid_config");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("query_template")
+    );
+}
+
+#[test]
+fn memi_home_isolates_everything() {
+    let home = TestHome::new();
+    let server = TestServer::start(
+        home,
+        &[],
+        &[
+            ("XDG_DATA_HOME", "/dev/null"),
+            ("XDG_RUNTIME_DIR", "/dev/null"),
+        ],
+    );
+    server.ok(&["remember", "x"]);
+    let status = server.ok(&["server", "status"]);
+    assert_eq!(
+        status["store"]["path"],
+        server.home.path().join("memi.db").to_str().unwrap()
+    );
+    assert_eq!(
+        status["socket"],
+        server.home.path().join("run/memi.sock").to_str().unwrap()
+    );
+    assert!(server.home.path().join("memi.db").is_file());
+    assert!(server.home.socket().exists());
+}
+
+#[test]
+fn not_found() {
+    let server = TestServer::new();
+    fault(
+        &server.run(&["get", "00000000-0000-7000-8000-000000000000"]),
+        3,
+        "not_found",
+    );
+}
+
+#[test]
+fn machine_readable_success() {
+    let server = TestServer::new();
+    let output = server.run(&["--quiet", "stats"]);
+    assert!(output.stderr.is_empty());
+    assert_eq!(ok(&output)["ok"], true);
+}
+
+#[test]
+fn hung_server() {
+    use std::{
+        os::unix::net::UnixListener,
+        time::{Duration, Instant},
+    };
+    let home = TestHome::new();
+    let socket = home.socket();
+    fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let _listener = UnixListener::bind(&socket).unwrap();
+    let started = Instant::now();
+    let output = home.run(&["--deadline", "2s", "stats"]);
+    fs::remove_file(socket).unwrap();
+    fault(&output, 4, "timeout");
+    assert!(started.elapsed() < Duration::from_secs(3));
+}
+
+#[test]
+fn external_lock_on_the_store() {
+    let server = TestServer::new();
+    let locker = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let output = server.run(&["--deadline", "8s", "remember", "x"]);
+    assert_eq!(fault(&output, 2, "store_busy")["retryable"], true);
+    locker.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn connection_lost_after_sending() {
+    let store_home = TestHome::new();
+    let db = store_home.path().join("memi.db");
+    let args = ["--db", db.to_str().unwrap()];
+    let crashed = TestServer::start(
+        TestHome::new(),
+        &args,
+        &[("MEMI_TEST_FAULT", "crash_after_commit:remember")],
+    );
+    let command = ["remember", "--key", "k1", "x"];
+    let error = fault(&crashed.run(&command), 2, "connection_lost");
+    assert_eq!(error["recovery"]["outcome"], "unknown");
+    drop(crashed);
+    let server = TestServer::start(TestHome::new(), &args, &[]);
+    assert_eq!(server.ok(&command)["created"], false);
+    assert_eq!(server.ok(&["stats"])["total"], 1);
+}
+
+#[test]
+fn text_rendering_of_a_recall() {
+    let server = TestServer::new();
+    let saved = server.ok(&["remember", "Postgres 16", "--summary", "Database choice"]);
+    let output = server.run(&["--text", "recall", "postgres"]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(serde_json::from_str::<serde_json::Value>(&text).is_err());
+    assert!(text.contains(saved["memory"]["id"].as_str().unwrap()));
+    assert!(text.contains("Database choice"));
+}
+
+#[test]
+fn two_stdin_arguments() {
+    let server = TestServer::new();
+    let source = server.ok(&["remember", "fixture"]);
+    let id = source["memory"]["id"].as_str().unwrap();
+    fault(
+        &server.run(&[
+            "consolidate",
+            "--source",
+            id,
+            "--summary",
+            "-",
+            "--insight",
+            "-",
+        ]),
+        1,
+        "invalid_argument",
+    );
+    assert_eq!(server.ok(&["stats"])["total"], 1);
+}
+
+fn lines(output: &std::process::Output) -> Vec<serde_json::Value> {
+    std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn batch_of_reads_and_writes() {
+    let server = TestServer::new();
+    let output = server.home.run_script(
+        r#""$MEMI_BIN" exec <<'EOF'
+# a comment
+remember "a"
+
+recall "a"
+stats
+EOF"#,
+    );
+    assert!(output.status.success());
+    let lines = lines(&output);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[0]["memory"]["text"], "a");
+    // "a" is a stop word and the query is not blank, so recall finds nothing (DEV-8).
+    assert_eq!(lines[1]["results"], serde_json::json!([]));
+    assert_eq!(lines[2]["total"], 1);
+    assert_eq!(lines[3]["type"], "done");
+    assert_eq!(lines[3]["succeeded"], 3);
+}
+
+#[test]
+fn forbidden_line_is_rejected_up_front() {
+    let server = TestServer::new();
+    let output = server.home.run_script(
+        r#""$MEMI_BIN" exec <<'EOF'
+remember "valid first line"
+remember -
+EOF"#,
+    );
+    fault(&output, 1, "invalid_argument");
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+}
+
+#[test]
+fn failure_inside_a_batch() {
+    let server = TestServer::new();
+    let file = server.home.path().join("batch.txt");
+    fs::write(
+        &file,
+        "remember 'first'\nget 00000000-0000-7000-8000-000000000000\nremember 'last'\n",
+    )
+    .unwrap();
+    let output = server.run(&["exec", "--in", "batch.txt"]);
+    assert_eq!(output.status.code(), Some(3));
+    let values = lines(&output);
+    assert_eq!(values.len(), 4);
+    assert_eq!(values[1]["error"]["code"], "not_found");
+    assert_eq!(values[2]["memory"]["text"], "last");
+    assert_eq!(values[3]["failed"], 1);
+    let output = server.run(&["exec", "--in", "batch.txt", "--stop-on-error"]);
+    assert_eq!(output.status.code(), Some(3));
+    let values = lines(&output);
+    assert_eq!(values.len(), 3);
+    assert_eq!(values[2]["type"], "done");
+    assert_eq!(values[2]["succeeded"], 1);
+}

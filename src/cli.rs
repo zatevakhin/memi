@@ -1,0 +1,1295 @@
+use std::{
+    io::{self, Read, Write},
+    path::PathBuf,
+    process::ExitCode,
+    time::Duration,
+};
+
+use clap::{
+    Arg, ArgAction, ArgMatches, Args, Command, CommandFactory, FromArgMatches, Parser, Subcommand,
+    ValueEnum, error::ErrorKind,
+};
+use serde_json::{Value, json};
+use tracing_subscriber::EnvFilter;
+
+use crate::{
+    client,
+    config::{self, Config, Overrides, parse_duration},
+    error::{Error, Result},
+    lifecycle,
+    model::{Fields, Importance, Kind},
+    ops::{
+        self, Operation, StatsRequest,
+        changes::{
+            HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest, LinkRequest,
+            RestoreRequest, SupersedeRequest, UpdateRequest,
+        },
+        feed::{EventsRequest, FollowRequest},
+        read::{Filters, GetRequest, ListRequest, Order, ScopesRequest, UsedRequest},
+        records::{ConsolidateRequest, RememberRequest},
+        retention::{ForgetRequest, PurgeRequest},
+    },
+    paths::{Paths, absolute},
+    render,
+    retrieval::{ContextRequest, Mode, RecallRequest},
+    server,
+};
+
+#[derive(Parser)]
+#[command(name = "memi", version = crate::VERSION_DISPLAY, about = "Local memory store")]
+struct Cli {
+    #[arg(long, global = true)]
+    socket: Option<PathBuf>,
+    #[arg(long, global = true)]
+    config: Option<PathBuf>,
+    #[arg(long, global = true, value_parser = positive_duration)]
+    deadline: Option<Duration>,
+    #[arg(long, global = true)]
+    start_server: bool,
+    #[arg(long, global = true)]
+    scope: Vec<String>,
+    #[arg(long, global = true)]
+    no_touch: bool,
+    #[arg(long, global = true)]
+    quiet: bool,
+    #[arg(long, global = true)]
+    pretty: bool,
+    #[arg(long, help = "Render human-readable output")]
+    text: bool,
+    #[arg(short = 'v', global = true, action = clap::ArgAction::Count)]
+    verbose: u8,
+    #[arg(long, global = true, value_enum)]
+    log_format: Option<LogFormat>,
+    #[command(subcommand)]
+    command: Cmd,
+    #[arg(skip)]
+    batch: Option<std::sync::Arc<tokio::sync::Mutex<client::Client>>>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum LogFormat {
+    Text,
+    Json,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the server in the foreground.
+    Serve(ServeOptions),
+    /// Inspect or manage a memi server.
+    Server {
+        #[command(subcommand)]
+        action: Lifecycle,
+    },
+    /// Inspect or initialize the local configuration.
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
+    },
+    /// Display the version without contacting the server.
+    Version,
+    /// Show store statistics. Requires a running memi server.
+    Stats,
+    /// List scopes and their live memory counts.
+    Scopes {
+        #[arg(long)]
+        prefix: Option<String>,
+    },
+    /// Store a memory. Requires a running memi server.
+    Remember(Box<RememberArgs>),
+    /// Consolidate source memories into an insight.
+    Consolidate(Box<ConsolidateArgs>),
+    /// Fetch memories by ID. Requires a running memi server.
+    Get {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long)]
+        include_forgotten: bool,
+    },
+    /// Mark memories as used.
+    Used {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// List matching memories. Requires a running memi server.
+    List(Box<ListArgs>),
+    /// Update a memory in place. Requires a running memi server.
+    Update(Box<UpdateArgs>),
+    /// Read previous memory versions. Requires a running memi server.
+    History { id: String },
+    /// Replace a memory with a correction. Requires a running memi server.
+    Supersede(Box<SupersedeArgs>),
+    /// Mark memories as no longer true. Requires a running memi server.
+    Invalidate {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Return invalidated memories to use. Requires a running memi server.
+    Restore {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// Reversibly forget memories.
+    Forget {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Permanently remove forgotten memories.
+    Purge {
+        #[arg(
+            required_unless_present = "forgotten_before",
+            conflicts_with = "forgotten_before"
+        )]
+        ids: Vec<String>,
+        #[arg(long)]
+        forgotten_before: Option<String>,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        vacuum: bool,
+    },
+    /// Change links between memories. Requires a running memi server.
+    Link {
+        #[command(subcommand)]
+        action: LinkAction,
+    },
+    /// Page or follow the durable change feed.
+    Events(EventsArgs),
+    /// Execute a batch of commands over one connection.
+    Exec {
+        #[arg(long = "in")]
+        input: Option<PathBuf>,
+        #[arg(long)]
+        stop_on_error: bool,
+    },
+    /// Find relevant memories. Requires a running memi server.
+    Recall(Box<RecallArgs>),
+    /// Build a context briefing.
+    Context {
+        #[arg(long)]
+        query: Option<String>,
+        #[arg(long)]
+        budget: Option<u32>,
+    },
+}
+
+#[derive(Args)]
+struct EventsArgs {
+    #[arg(long)]
+    since: Option<i64>,
+    #[arg(long)]
+    limit: Option<u32>,
+    #[arg(long = "kind")]
+    kinds: Vec<String>,
+    #[arg(long)]
+    follow: bool,
+    #[arg(long, requires = "follow", value_parser = parse_duration)]
+    timeout: Option<Duration>,
+    #[arg(long, requires = "follow")]
+    until_count: Option<u64>,
+}
+
+#[derive(Args, Clone)]
+struct RecallArgs {
+    query: String,
+    #[command(flatten)]
+    filters: FilterArgs,
+    #[arg(long, value_enum, default_value = "hybrid")]
+    mode: Mode,
+    #[arg(long, value_delimiter = ',')]
+    include: Vec<String>,
+    #[arg(long)]
+    min_importance: Option<f64>,
+    #[arg(long)]
+    limit: Option<u32>,
+    #[arg(long)]
+    no_insights: bool,
+    #[arg(long)]
+    include_text: bool,
+    #[arg(long)]
+    explain: bool,
+}
+
+#[derive(Args, Clone)]
+struct ConsolidateArgs {
+    #[arg(long = "source", required = true)]
+    source_ids: Vec<String>,
+    #[arg(long = "key")]
+    idempotency_key: Option<String>,
+    #[arg(long)]
+    summary: String,
+    #[arg(long)]
+    insight: String,
+    #[arg(long = "topic")]
+    topics: Vec<String>,
+    #[arg(long = "entity")]
+    entities: Vec<String>,
+    #[arg(long = "connection")]
+    connections: Vec<String>,
+    #[arg(long)]
+    importance: Option<String>,
+    #[arg(long)]
+    pin: bool,
+}
+
+#[derive(Subcommand)]
+enum LinkAction {
+    /// Add a directed link. Requires a running memi server.
+    Add(LinkArgs),
+    /// Remove a directed link. Requires a running memi server.
+    Remove(LinkArgs),
+}
+
+#[derive(Args, Clone)]
+struct LinkArgs {
+    from: String,
+    to: String,
+    #[arg(long)]
+    relation: String,
+}
+
+impl From<LinkArgs> for LinkRequest {
+    fn from(args: LinkArgs) -> Self {
+        Self {
+            from: args.from,
+            to: args.to,
+            relation: args.relation,
+        }
+    }
+}
+
+#[derive(Clone, Args)]
+struct FilterArgs {
+    #[arg(long, value_parser = parse_kind)]
+    kind: Option<Kind>,
+    #[arg(long = "topic")]
+    topics: Vec<String>,
+    #[arg(long = "entity")]
+    entities: Vec<String>,
+    #[arg(long)]
+    since: Option<String>,
+    #[arg(long)]
+    until: Option<String>,
+    #[arg(long)]
+    pinned: bool,
+}
+
+impl From<FilterArgs> for Filters {
+    fn from(args: FilterArgs) -> Self {
+        Self {
+            kind: args.kind,
+            topics: args.topics,
+            entities: args.entities,
+            since: args.since,
+            until: args.until,
+            pinned: args.pinned.then_some(true),
+        }
+    }
+}
+
+#[derive(Args)]
+struct ListArgs {
+    #[command(flatten)]
+    filters: FilterArgs,
+    #[arg(long)]
+    unconsolidated: bool,
+    #[arg(long, conflicts_with = "unconsolidated")]
+    consolidated: bool,
+    #[arg(long)]
+    state: Option<String>,
+    #[arg(long)]
+    source: Option<String>,
+    #[arg(long)]
+    managed_source: Option<String>,
+    #[arg(long, value_enum, default_value = "newest")]
+    order: Order,
+    #[arg(long)]
+    stale: Option<String>,
+    #[arg(long)]
+    limit: Option<u32>,
+    #[arg(long)]
+    cursor: Option<String>,
+}
+
+#[derive(Args)]
+struct RememberArgs {
+    #[arg(id = "memory_text", value_name = "TEXT")]
+    text: String,
+    #[arg(long = "key")]
+    idempotency_key: Option<String>,
+    #[arg(long)]
+    allow_duplicate: bool,
+    #[command(flatten)]
+    fields: FieldsArgs,
+}
+
+#[derive(Args)]
+struct UpdateArgs {
+    id: String,
+    #[arg(long)]
+    expected_version: Option<i64>,
+    #[arg(long = "text", id = "update_text")]
+    memory_text: Option<String>,
+    #[arg(long, conflicts_with = "pin")]
+    unpin: bool,
+    #[command(flatten)]
+    fields: FieldsArgs,
+}
+
+#[derive(Args)]
+struct SupersedeArgs {
+    id: String,
+    #[arg(value_name = "TEXT")]
+    replacement: Option<String>,
+    #[command(flatten)]
+    fields: FieldsArgs,
+}
+
+#[derive(Args, Clone)]
+struct FieldsArgs {
+    #[arg(long)]
+    summary: Option<String>,
+    #[arg(long)]
+    source: Option<String>,
+    #[arg(long, value_parser = parse_kind)]
+    kind: Option<Kind>,
+    #[arg(long = "entity")]
+    entities: Vec<String>,
+    #[arg(long = "topic")]
+    topics: Vec<String>,
+    #[arg(long = "connection")]
+    connections: Vec<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    importance: Option<String>,
+    #[arg(long)]
+    pin: bool,
+    #[arg(long)]
+    ttl: Option<String>,
+    #[arg(long)]
+    expires_at: Option<String>,
+    #[arg(long)]
+    metadata: Option<Value>,
+}
+
+fn parse_kind(input: &str) -> Result<Kind> {
+    serde_json::from_value(Value::String(input.into()))
+        .map_err(|_| Error::usage("unknown memory kind"))
+}
+
+fn substitute_stdin(args: &mut [&mut String]) -> Result<()> {
+    let mut inputs = args.iter_mut().filter(|arg| arg.as_str() == "-");
+    if let Some(first) = inputs.next() {
+        if inputs.next().is_some() {
+            return Err(Error::usage(
+                "only one argument may read from standard input",
+            ));
+        }
+        let mut content = String::new();
+        io::stdin()
+            .read_to_string(&mut content)
+            .map_err(|_| Error::usage("cannot read UTF-8 input from stdin"))?;
+        if content.ends_with('\n') {
+            content.pop();
+            if content.ends_with('\r') {
+                content.pop();
+            }
+        }
+        **first = content;
+    }
+    Ok(())
+}
+
+impl From<FieldsArgs> for Fields {
+    fn from(args: FieldsArgs) -> Self {
+        Fields {
+            summary: args.summary,
+            source: args.source,
+            kind: args.kind,
+            entities: (!args.entities.is_empty()).then_some(args.entities),
+            topics: (!args.topics.is_empty()).then_some(args.topics),
+            connections: (!args.connections.is_empty()).then_some(args.connections),
+            importance: args.importance.map(Importance::Level),
+            pinned: args.pin.then_some(true),
+            ttl: args.ttl,
+            expires_at: args.expires_at,
+            metadata: args.metadata,
+        }
+    }
+}
+
+#[derive(Default, Args)]
+struct ServeOptions {
+    #[arg(long)]
+    db: Option<PathBuf>,
+    #[arg(long)]
+    read_only: bool,
+    #[arg(long = "allow-scope")]
+    allowed_scopes: Vec<String>,
+}
+
+#[derive(Subcommand)]
+enum Lifecycle {
+    /// Check whether the server is running; never starts it.
+    Status,
+    /// Start a server and wait for readiness.
+    Start {
+        #[command(flatten)]
+        options: ServeOptions,
+        #[arg(long, default_value = "10s", value_parser = positive_duration)]
+        timeout: Duration,
+    },
+    /// Stop the running memi server.
+    Stop {
+        #[arg(long, default_value = "30s", value_parser = positive_duration)]
+        timeout: Duration,
+    },
+    /// Restart the running memi server.
+    Restart {
+        #[command(flatten)]
+        options: ServeOptions,
+        #[arg(long, default_value = "10s", value_parser = positive_duration)]
+        timeout: Duration,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigAction {
+    /// Show effective settings and where they came from.
+    Show,
+    /// Show the configuration file path.
+    Path,
+    /// Write a starter configuration.
+    Init {
+        #[arg(long)]
+        preset: String,
+        #[arg(long)]
+        url: String,
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+fn positive_duration(value: &str) -> Result<Duration> {
+    let duration = parse_duration(value)?;
+    if duration.is_zero() {
+        return Err(Error::usage("duration must be greater than zero"));
+    }
+    Ok(duration)
+}
+
+impl Cli {
+    fn overrides<'a>(&'a self, options: &'a ServeOptions) -> Overrides<'a> {
+        Overrides {
+            db: options.db.as_deref(),
+            config: self.config.as_deref(),
+            socket: self.socket.as_deref(),
+            scope: self.scope.last().map(String::as_str),
+            deadline: self.deadline,
+            start_server: self.start_server,
+            read_only: options.read_only,
+            allowed_scopes: &options.allowed_scopes,
+        }
+    }
+
+    fn serve_args(&self, options: &ServeOptions) -> Result<Vec<String>> {
+        let mut args = Vec::new();
+        for (flag, path) in [
+            ("--db", &options.db),
+            ("--config", &self.config),
+            ("--socket", &self.socket),
+        ] {
+            if let Some(path) = path {
+                let path = absolute(path.clone())?;
+                args.push(flag.into());
+                args.push(
+                    path.into_os_string()
+                        .into_string()
+                        .map_err(|_| Error::config("explicit server paths must be UTF-8"))?,
+                );
+            }
+        }
+        if options.read_only {
+            args.push("--read-only".into());
+        }
+        for pattern in &options.allowed_scopes {
+            args.extend(["--allow-scope".into(), pattern.clone()]);
+        }
+        if let Some(scope) = self.scope.last() {
+            args.extend(["--scope".into(), scope.clone()]);
+        }
+        if let Some(format) = self.log_format {
+            args.extend([
+                "--log-format".into(),
+                match format {
+                    LogFormat::Text => "text",
+                    LogFormat::Json => "json",
+                }
+                .into(),
+            ]);
+        }
+        if self.verbose > 0 {
+            args.push(format!("-{}", "v".repeat(self.verbose as usize)));
+        }
+        Ok(args)
+    }
+
+    async fn run(&self) -> Result<Outcome> {
+        let no_options = ServeOptions::default();
+        match &self.command {
+            Cmd::Version => return Ok(Outcome::Version),
+            Cmd::Serve(options) => {
+                let config = Config::load(self.overrides(options))?;
+                server::serve(config, self.serve_args(options)?).await?;
+                return Ok(Outcome::Silent);
+            }
+            Cmd::Server {
+                action: Lifecycle::Start { options, timeout },
+            } => {
+                // Let the child validate its config, so early failures have its exit status and log.
+                let paths = match Config::load(self.overrides(options)) {
+                    Ok(config) => config.paths,
+                    Err(_) => Paths::resolve(
+                        options.db.as_deref(),
+                        self.config.as_deref(),
+                        self.socket.as_deref(),
+                    )?,
+                };
+                return Ok(Outcome::Result(
+                    "server start",
+                    lifecycle::start(&paths, &self.serve_args(options)?, *timeout).await?,
+                ));
+            }
+            _ => {}
+        }
+        let config = Config::load(self.overrides(&no_options))?;
+        let deadline = config.deadline.value;
+        let paths = &config.paths;
+        let (method, result) = match &self.command {
+            Cmd::Exec {
+                input,
+                stop_on_error,
+            } => return self.exec(&config, input.as_deref(), *stop_on_error).await,
+            Cmd::Config {
+                action: ConfigAction::Path,
+            } => ("config path", json!({"path":paths.config})),
+            Cmd::Config {
+                action: ConfigAction::Init { preset, url, force },
+            } => (
+                "config init",
+                config::init(&paths.config, preset, url, *force)?,
+            ),
+            Cmd::Config {
+                action: ConfigAction::Show,
+            } => {
+                let mut result = config.show_client();
+                let status = if self.batch.is_some() {
+                    self.request(&config, "server.status", json!({}), false)
+                        .await
+                } else {
+                    lifecycle::status(paths, deadline).await
+                };
+                if let Ok(status) = status
+                    && let Some(server) = status.get("config")
+                {
+                    result["server"] = server.clone();
+                }
+                ("config show", result)
+            }
+            Cmd::Server {
+                action: Lifecycle::Status,
+            } => ("server status", lifecycle::status(paths, deadline).await?),
+            Cmd::Server {
+                action: Lifecycle::Stop { timeout },
+            } => ("server stop", lifecycle::stop(paths, *timeout).await?),
+            Cmd::Server {
+                action: Lifecycle::Restart { options, timeout },
+            } => {
+                let previous = lifecycle::status(paths, deadline).await?;
+                let args = self.serve_args(options)?;
+                let args = if args.is_empty() {
+                    serde_json::from_value::<Vec<String>>(previous["options"].clone())
+                        .unwrap_or_default()
+                } else {
+                    args
+                };
+                lifecycle::stop(paths, Duration::from_secs(30)).await?;
+                let restarted = Cli::try_parse_from(
+                    ["memi", "serve"]
+                        .into_iter()
+                        .chain(args.iter().map(String::as_str)),
+                )
+                .map_err(|error| Error::config(error.to_string()))?;
+                let Cmd::Serve(options) = &restarted.command else {
+                    unreachable!()
+                };
+                let paths = Config::load(restarted.overrides(options))?.paths;
+                (
+                    "server restart",
+                    lifecycle::start(&paths, &args, *timeout).await?,
+                )
+            }
+            Cmd::Stats => (
+                StatsRequest::META.method,
+                self.operation(
+                    &config,
+                    StatsRequest {
+                        scope: self.scope.last().cloned(),
+                    },
+                )
+                .await?,
+            ),
+            Cmd::Scopes { prefix } => (
+                ScopesRequest::META.method,
+                self.operation(
+                    &config,
+                    ScopesRequest {
+                        prefix: prefix.clone(),
+                    },
+                )
+                .await?,
+            ),
+            Cmd::Remember(args) => {
+                let mut text = args.text.clone();
+                let mut fields = args.fields.clone();
+                let mut stdin_args = vec![&mut text];
+                stdin_args.extend(fields.summary.as_mut());
+                substitute_stdin(&mut stdin_args)?;
+                (
+                    RememberRequest::META.method,
+                    self.operation(
+                        &config,
+                        RememberRequest {
+                            text,
+                            scope: Some(config.default_scope.value.clone()),
+                            fields: fields.into(),
+                            idempotency_key: args.idempotency_key.clone(),
+                            allow_duplicate: args.allow_duplicate,
+                        },
+                    )
+                    .await?,
+                )
+            }
+            Cmd::Consolidate(args) => {
+                let mut args = args.as_ref().clone();
+                substitute_stdin(&mut [&mut args.summary, &mut args.insight])?;
+                (
+                    ConsolidateRequest::META.method,
+                    self.operation(
+                        &config,
+                        ConsolidateRequest {
+                            source_ids: args.source_ids,
+                            scope: self.scope.last().cloned(),
+                            idempotency_key: args.idempotency_key,
+                            summary: args.summary,
+                            insight: args.insight,
+                            topics: args.topics,
+                            entities: args.entities,
+                            connections: args.connections,
+                            importance: args.importance.map(Importance::Level),
+                            pinned: args.pin,
+                        },
+                    )
+                    .await?,
+                )
+            }
+            Cmd::Get {
+                ids,
+                include_forgotten,
+            } => (
+                GetRequest::META.method,
+                self.operation(
+                    &config,
+                    GetRequest {
+                        ids: ids.clone(),
+                        include_forgotten: *include_forgotten,
+                    },
+                )
+                .await?,
+            ),
+            Cmd::Used { ids } => (
+                UsedRequest::META.method,
+                self.operation(&config, UsedRequest { ids: ids.clone() })
+                    .await?,
+            ),
+            Cmd::List(args) => (
+                ListRequest::META.method,
+                self.operation(
+                    &config,
+                    ListRequest {
+                        scope: Some(config.default_scope.value.clone()),
+                        filters: args.filters.clone().into(),
+                        order: args.order,
+                        stale: args.stale.clone(),
+                        limit: args.limit,
+                        cursor: args.cursor.clone(),
+                        state: args.state.clone(),
+                        source: args.source.clone(),
+                        managed_source: args.managed_source.clone(),
+                        unconsolidated: args
+                            .unconsolidated
+                            .then_some(true)
+                            .or(args.consolidated.then_some(false)),
+                    },
+                )
+                .await?,
+            ),
+            Cmd::Update(args) => {
+                let mut text = args.memory_text.clone();
+                let mut fields = args.fields.clone();
+                let mut stdin_args = text
+                    .as_mut()
+                    .into_iter()
+                    .chain(fields.summary.as_mut())
+                    .collect::<Vec<_>>();
+                substitute_stdin(&mut stdin_args)?;
+                let mut fields = Fields::from(fields);
+                if args.unpin {
+                    fields.pinned = Some(false);
+                }
+                (
+                    UpdateRequest::META.method,
+                    self.operation(
+                        &config,
+                        UpdateRequest {
+                            id: args.id.clone(),
+                            expected_version: args.expected_version,
+                            text,
+                            fields,
+                        },
+                    )
+                    .await?,
+                )
+            }
+            Cmd::History { id } => (
+                HistoryRequest::META.method,
+                self.operation(&config, HistoryRequest { id: id.clone() })
+                    .await?,
+            ),
+            Cmd::Supersede(args) => {
+                let mut text = args.replacement.clone();
+                let mut fields = args.fields.clone();
+                let mut stdin_args = text
+                    .as_mut()
+                    .into_iter()
+                    .chain(fields.summary.as_mut())
+                    .collect::<Vec<_>>();
+                substitute_stdin(&mut stdin_args)?;
+                let scope = self.scope.last().cloned();
+                (
+                    SupersedeRequest::META.method,
+                    self.operation(
+                        &config,
+                        SupersedeRequest {
+                            id: args.id.clone(),
+                            scope,
+                            text,
+                            fields: fields.into(),
+                        },
+                    )
+                    .await?,
+                )
+            }
+            Cmd::Invalidate { ids, reason } => (
+                InvalidateRequest::META.method,
+                self.operation(
+                    &config,
+                    InvalidateRequest {
+                        ids: ids.clone(),
+                        reason: reason.clone(),
+                    },
+                )
+                .await?,
+            ),
+            Cmd::Restore { ids } => (
+                RestoreRequest::META.method,
+                self.operation(&config, RestoreRequest { ids: ids.clone() })
+                    .await?,
+            ),
+            Cmd::Forget { ids, reason } => (
+                ForgetRequest::META.method,
+                self.operation(
+                    &config,
+                    ForgetRequest {
+                        ids: ids.clone(),
+                        reason: reason.clone(),
+                    },
+                )
+                .await?,
+            ),
+            Cmd::Purge {
+                ids,
+                forgotten_before,
+                yes,
+                vacuum,
+            } => (
+                PurgeRequest::META.method,
+                self.operation(
+                    &config,
+                    PurgeRequest {
+                        ids: ids.clone(),
+                        forgotten_before: forgotten_before.clone(),
+                        confirm: *yes,
+                        vacuum: *vacuum,
+                        scope: self.scope.last().cloned(),
+                    },
+                )
+                .await?,
+            ),
+            Cmd::Link { action } => match action {
+                LinkAction::Add(args) => (
+                    LinkAddRequest::META.method,
+                    self.operation(
+                        &config,
+                        LinkAddRequest {
+                            link: args.clone().into(),
+                        },
+                    )
+                    .await?,
+                ),
+                LinkAction::Remove(args) => (
+                    LinkRemoveRequest::META.method,
+                    self.operation(
+                        &config,
+                        LinkRemoveRequest {
+                            link: args.clone().into(),
+                        },
+                    )
+                    .await?,
+                ),
+            },
+            Cmd::Recall(args) => {
+                // MEMI_SCOPE is read here but stays an implicit default on the server, which
+                // drops default scopes the access policy disallows.
+                let default_scope = (self.scope.is_empty() && config.default_scope.source == "env")
+                    .then(|| config.default_scope.value.clone());
+                (
+                    RecallRequest::META.method,
+                    self.operation(
+                        &config,
+                        RecallRequest {
+                            scopes: self.scope.clone(),
+                            default_scope,
+                            query: args.query.clone(),
+                            filters: args.filters.clone().into(),
+                            include: args.include.clone(),
+                            min_importance: args.min_importance,
+                            limit: args.limit,
+                            include_insights: args.no_insights.then_some(false),
+                            include_text: args.include_text,
+                            explain: args.explain,
+                            mode: args.mode,
+                        },
+                    )
+                    .await?,
+                )
+            }
+            Cmd::Events(args) => {
+                let request = EventsRequest {
+                    since: args.since,
+                    limit: args.limit,
+                    kinds: args.kinds.clone(),
+                    scope: self.scope.last().cloned(),
+                };
+                if args.follow {
+                    return self
+                        .follow(
+                            &config,
+                            FollowRequest {
+                                events: request,
+                                until_count: args.until_count,
+                                timeout_ms: args
+                                    .timeout
+                                    .map(|duration| u64::try_from(duration.as_millis()))
+                                    .transpose()
+                                    .map_err(|_| Error::usage("event timeout is out of range"))?,
+                            },
+                        )
+                        .await;
+                }
+                (
+                    EventsRequest::META.method,
+                    self.operation(&config, request).await?,
+                )
+            }
+            Cmd::Context { query, budget } => {
+                let default_scope = (self.scope.is_empty() && config.default_scope.source == "env")
+                    .then(|| config.default_scope.value.clone());
+                (
+                    ContextRequest::META.method,
+                    self.operation(
+                        &config,
+                        ContextRequest {
+                            scopes: self.scope.clone(),
+                            default_scope,
+                            query: query.clone(),
+                            budget: *budget,
+                        },
+                    )
+                    .await?,
+                )
+            }
+            _ => unreachable!(),
+        };
+        Ok(Outcome::Result(method, result))
+    }
+
+    async fn connect(&self, config: &Config) -> Result<client::Client> {
+        let connect = || {
+            client::Client::connect(
+                &config.paths.socket,
+                tokio::time::Instant::now() + config.deadline.value,
+            )
+        };
+        match connect().await {
+            Err(error) if config.start_server.value && error.code == "daemon_unavailable" => {
+                lifecycle::start(
+                    &config.paths,
+                    &self.serve_args(&ServeOptions::default())?,
+                    Duration::from_secs(10),
+                )
+                .await?;
+                connect().await
+            }
+            result => result,
+        }
+    }
+
+    async fn follow(&self, config: &Config, request: FollowRequest) -> Result<Outcome> {
+        if self.pretty || self.text {
+            return Err(Error::usage("streams require NDJSON output"));
+        }
+        let has_count = request.until_count.is_some();
+        let mut cursor = request.events.since.unwrap_or(0);
+        let mut count = 0;
+        let mut client = self.connect(config).await?;
+        let params = ops::request(request)?;
+        let completed = tokio::select! {
+            result = client.exchange(FollowRequest::META.method, params, false, |event| {
+                cursor = event["seq"].as_i64().unwrap_or(cursor);
+                count += 1;
+                write_ndjson(&event)
+            }) => result?,
+            _ = tokio::signal::ctrl_c() => json!({"type":"done", "reason":"interrupted", "next_since":cursor,"count":count}),
+        };
+        write_ndjson(&completed)?;
+        let code = match completed["reason"].as_str() {
+            Some("server_stopping") => 2,
+            Some("lagged") => 3,
+            Some("interrupted") => 4,
+            Some("timeout") if has_count => 4,
+            _ => 0,
+        };
+        Ok(Outcome::Exit(code))
+    }
+
+    async fn exec(
+        &self,
+        config: &Config,
+        input: Option<&std::path::Path>,
+        stop: bool,
+    ) -> Result<Outcome> {
+        if self.pretty || self.text {
+            return Err(Error::usage("streams require NDJSON output"));
+        }
+        let source = if let Some(path) = input {
+            std::fs::read_to_string(path)
+        } else {
+            let mut input = String::new();
+            io::stdin().read_to_string(&mut input).map(|_| input)
+        }
+        .map_err(|error| Error::usage(format!("cannot read batch: {error}")))?;
+        let mut lines = Vec::new();
+        for (index, line) in source.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let invalid =
+                |message: &str| Error::usage(format!("batch line {}: {message}", index + 1));
+            let words = shlex::split(line).ok_or_else(|| invalid("invalid quoting"))?;
+            if words
+                .iter()
+                .any(|word| word == "-" || word == "--follow" || word.ends_with("=-"))
+            {
+                return Err(invalid(
+                    "standard input and following are unavailable in a batch",
+                ));
+            }
+            let parsed = parse_cli_from(std::iter::once("memi".to_owned()).chain(words))
+                .map_err(|error| invalid(&error.to_string()))?;
+            if matches!(
+                parsed.command,
+                Cmd::Serve(_) | Cmd::Server { .. } | Cmd::Exec { .. }
+            ) {
+                return Err(invalid("command is unavailable in a batch"));
+            }
+            lines.push((index + 1, parsed));
+        }
+        let shared = if lines.is_empty() {
+            None
+        } else {
+            Some(std::sync::Arc::new(tokio::sync::Mutex::new(
+                self.connect(config).await?,
+            )))
+        };
+        let (mut succeeded, mut failed, mut code) = (0, 0, 0);
+        let mut reason = "complete";
+        for (line, mut cli) in lines {
+            cli.batch = shared.clone();
+            cli.no_touch |= self.no_touch;
+            cli.deadline = cli
+                .deadline
+                .or(self.deadline)
+                .or(Some(config.deadline.value));
+            cli.config = cli.config.or_else(|| self.config.clone());
+            if cli.scope.is_empty() {
+                cli.scope.clone_from(&self.scope);
+            }
+            let (mut result, abort) = match Box::pin(cli.run()).await {
+                Ok(outcome) => {
+                    succeeded += 1;
+                    let value = match outcome {
+                        Outcome::Result(_, result) => result,
+                        Outcome::Version => json!({"version":crate::VERSION,"build":crate::BUILD}),
+                        _ => unreachable!("streaming and server commands rejected up front"),
+                    };
+                    (render::ok(value), false)
+                }
+                Err(error) => {
+                    failed += 1;
+                    if code == 0 {
+                        code = error.exit_code();
+                    }
+                    let connection_broken =
+                        matches!(error.code.as_str(), "timeout" | "connection_lost");
+                    (render::error(&error), stop || connection_broken)
+                }
+            };
+            result["line"] = json!(line);
+            write_ndjson(&result)?;
+            if abort {
+                reason = "error";
+                break;
+            }
+        }
+        write_ndjson(
+            &json!({"type":"done", "reason":reason, "succeeded":succeeded, "failed":failed}),
+        )?;
+        Ok(Outcome::Exit(code))
+    }
+
+    async fn operation<T: Operation>(&self, config: &Config, params: T) -> Result<Value> {
+        self.request(
+            config,
+            T::META.method,
+            ops::request(params)?,
+            !T::META.read_only,
+        )
+        .await
+    }
+
+    async fn request(
+        &self,
+        config: &Config,
+        method: &str,
+        params: Value,
+        mutation: bool,
+    ) -> Result<Value> {
+        if let Some(shared) = &self.batch {
+            return shared
+                .lock()
+                .await
+                .request(
+                    method,
+                    params,
+                    tokio::time::Instant::now() + config.deadline.value,
+                    self.no_touch,
+                    mutation,
+                )
+                .await;
+        }
+        let call = || {
+            client::call(
+                &config.paths.socket,
+                method,
+                params.clone(),
+                config.deadline.value,
+                self.no_touch,
+                mutation,
+            )
+        };
+        match call().await {
+            Err(error) if config.start_server.value && error.code == "daemon_unavailable" => {
+                lifecycle::start(
+                    &config.paths,
+                    &self.serve_args(&ServeOptions::default())?,
+                    Duration::from_secs(10),
+                )
+                .await?;
+                call().await
+            }
+            result => result,
+        }
+    }
+}
+
+enum Outcome {
+    Version,
+    Silent,
+    Exit(u8),
+    Result(&'static str, Value),
+}
+
+fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
+    args: impl IntoIterator<Item = T>,
+) -> std::result::Result<Cli, clap::Error> {
+    // `update --text` edits the body; elsewhere `--text` selects the output renderer.
+    fn add_render_flag(mut command: Command) -> Command {
+        let subcommands = command
+            .get_subcommands()
+            .map(|sub| sub.get_name().to_owned())
+            .collect::<Vec<_>>();
+        for name in subcommands {
+            command = command.mut_subcommand(&name, |sub| {
+                let sub = add_render_flag(sub);
+                if name == "update" {
+                    sub
+                } else {
+                    sub.arg(
+                        Arg::new("render_text")
+                            .long("text")
+                            .action(ArgAction::SetTrue)
+                            .help("Render human-readable output"),
+                    )
+                }
+            });
+        }
+        command
+    }
+    fn render_flag(matches: &ArgMatches) -> bool {
+        matches.subcommand().is_some_and(|(_, sub)| {
+            sub.try_get_one::<bool>("render_text")
+                .ok()
+                .flatten()
+                .copied()
+                .unwrap_or(false)
+                || render_flag(sub)
+        })
+    }
+    let matches = add_render_flag(Cli::command()).try_get_matches_from(args)?;
+    let mut cli = Cli::from_arg_matches(&matches)?;
+    cli.text |= render_flag(&matches);
+    if cli.text && cli.pretty {
+        return Err(clap::Error::raw(
+            ErrorKind::ArgumentConflict,
+            "--pretty and --text cannot be used together",
+        ));
+    }
+    Ok(cli)
+}
+
+pub async fn main() -> ExitCode {
+    let mut cli = match parse_cli_from(std::env::args_os()) {
+        Ok(cli) => cli,
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::DisplayHelp
+                    | ErrorKind::DisplayVersion
+                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) =>
+        {
+            let code = error.exit_code();
+            let _ = error.print();
+            return ExitCode::from(code as u8);
+        }
+        Err(error) => return fail(&Error::usage(error.to_string()), false, false),
+    };
+    // Load logging only after clap has handled help/version; enable no logging on quiet clients.
+    let serving = matches!(cli.command, Cmd::Serve(_));
+    if serving {
+        cli.quiet = false;
+    }
+    init_logs(serving, cli.quiet, cli.verbose, cli.log_format);
+    match cli.run().await {
+        Ok(Outcome::Silent) => ExitCode::SUCCESS,
+        Ok(Outcome::Exit(code)) => ExitCode::from(code),
+        Ok(Outcome::Version) => {
+            println!("memi {}", crate::VERSION_DISPLAY);
+            ExitCode::SUCCESS
+        }
+        Ok(Outcome::Result(method, result)) => {
+            if cli.text {
+                println!("{}", render::text(method, &result));
+            } else {
+                print_json(&render::ok(result), cli.pretty, io::stdout().lock());
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(&error, cli.pretty, serving),
+    }
+}
+
+fn fail(error: &Error, pretty: bool, serving: bool) -> ExitCode {
+    if serving {
+        print_json(&render::error(error), false, io::stderr().lock());
+    } else {
+        print_json(&render::error(error), pretty, io::stdout().lock());
+    }
+    ExitCode::from(error.exit_code())
+}
+
+fn write_ndjson(value: &Value) -> Result<()> {
+    let mut out = io::stdout().lock();
+    let error = |_| Error::new("connection_lost", "could not write stream output");
+    serde_json::to_writer(&mut out, value).map_err(error)?;
+    out.write_all(b"\n")
+        .and_then(|_| out.flush())
+        .map_err(|_| Error::new("connection_lost", "could not write stream output"))
+}
+
+fn print_json(value: &Value, pretty: bool, mut out: impl Write) {
+    let written = if pretty {
+        serde_json::to_writer_pretty(&mut out, value)
+    } else {
+        serde_json::to_writer(&mut out, value)
+    };
+    if written.is_ok() {
+        let _ = writeln!(out);
+    }
+}
+
+fn init_logs(serving: bool, quiet: bool, verbosity: u8, format: Option<LogFormat>) {
+    if quiet {
+        return;
+    }
+    let level = match verbosity {
+        0 if !serving => "warn",
+        0 | 1 => "info",
+        _ => "debug",
+    };
+    let mut filter = ["MEMI_LOG", "RUST_LOG"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .and_then(|value| EnvFilter::try_new(value).ok())
+        .unwrap_or_else(|| EnvFilter::new(level));
+    if verbosity > 0 {
+        filter = filter.add_directive(level.parse().expect("valid level"));
+    }
+    let logger = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(io::stderr)
+        .with_ansi(false);
+    match format.unwrap_or(LogFormat::Text) {
+        LogFormat::Text => {
+            let _ = logger.try_init();
+        }
+        LogFormat::Json => {
+            let _ = logger.json().try_init();
+        }
+    }
+}

@@ -1,0 +1,213 @@
+use std::collections::{BTreeMap, HashSet};
+
+use rusqlite::params;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{
+    Metadata, Operation, Toolset,
+    changes::{MemoriesResult, get_required, write_meta},
+    read::validate_ids,
+};
+use crate::{
+    config::parse_duration,
+    error::{Error, Result},
+    model,
+    server::Server,
+};
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ForgetRequest {
+    pub ids: Vec<String>,
+    pub reason: Option<String>,
+}
+
+impl Operation for ForgetRequest {
+    type Output = MemoriesResult;
+    const META: Metadata = write_meta("forget", &["forget"], "memory_forget", true);
+}
+
+pub(crate) async fn forget(server: &Server, request: ForgetRequest) -> Result<MemoriesResult> {
+    validate_ids(&request.ids)?;
+    let policy = server.policy.clone();
+    let now = model::timestamp(model::now());
+    server.store.write(move |tx, outbox| {
+        let mut seen = HashSet::new();
+        let mut memories = Vec::new();
+        for id in request.ids.into_iter().filter(|id| seen.insert(id.clone())) {
+            let memory = get_required(tx, &id, &now, &policy)?;
+            if memory.state == "forgotten" {
+                memories.push(memory);
+                continue;
+            }
+            let scope = tx.query_row("UPDATE memories SET status_before_forget=status,status='forgotten',
+                forgotten_at=?2,status_reason=?3,updated_at=?2 WHERE public_id=?1 RETURNING scope_id",
+                params![id, now, request.reason], |r| r.get::<_, i64>(0))?;
+            tx.execute("UPDATE scopes SET updated_at=?2 WHERE id=?1", params![scope, now])?;
+            outbox.append(tx, &now, "memory.forgotten", Some(scope), vec![id.clone()], json!({"state":"forgotten"}))?;
+            memories.push(get_required(tx, &id, &now, &policy)?);
+        }
+        Ok(MemoriesResult { memories })
+    }).await
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PurgeRequest {
+    #[serde(default)]
+    pub ids: Vec<String>,
+    pub scope: Option<String>,
+    pub forgotten_before: Option<String>,
+    #[serde(default)]
+    pub confirm: bool,
+    #[serde(default)]
+    pub vacuum: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PurgeResult {
+    pub ids: Vec<String>,
+    pub vacuumed: bool,
+}
+
+impl Operation for PurgeRequest {
+    type Output = PurgeResult;
+    const META: Metadata = Metadata {
+        destructive: true,
+        toolset: Toolset::Admin,
+        ..write_meta("purge", &["purge"], "memory_purge", true)
+    };
+}
+
+pub(crate) async fn purge(server: &Server, request: PurgeRequest) -> Result<PurgeResult> {
+    if !request.confirm {
+        return Err(Error::new(
+            "confirmation_required",
+            "purge requires confirmation",
+        ));
+    }
+    let instant = model::now();
+    let now = model::timestamp(instant);
+    let cutoff = if let Some(age) = &request.forgotten_before {
+        if !request.ids.is_empty() {
+            return Err(Error::usage("specify IDs or forgotten_before, not both"));
+        }
+        let age = chrono::Duration::from_std(parse_duration(age)?)
+            .map_err(|_| Error::usage("age is out of range"))?;
+        Some(model::timestamp(
+            instant
+                .checked_sub_signed(age)
+                .ok_or_else(|| Error::usage("age is out of range"))?,
+        ))
+    } else {
+        validate_ids(&request.ids)?;
+        None
+    };
+    if let Some(scope) = &request.scope {
+        model::validate_scope(scope)?;
+        server.policy.check(scope)?;
+    }
+    let policy = server.policy.clone();
+    let ids = server
+        .store
+        .write(move |tx, outbox| {
+            let mut ids = Vec::new();
+            if let Some(cutoff) = cutoff {
+                let mut stmt = tx.prepare(
+                    "SELECT m.public_id,s.name FROM memories m JOIN scopes s ON s.id=m.scope_id
+                WHERE m.status='forgotten' AND m.forgotten_at < ?1 AND (?2 IS NULL OR s.name=?2)
+                ORDER BY m.forgotten_at,m.public_id",
+                )?;
+                for row in stmt.query_map(params![cutoff, request.scope], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })? {
+                    let (id, scope) = row?;
+                    if policy.allows(&scope) {
+                        ids.push(id);
+                    }
+                }
+            } else {
+                let mut seen = HashSet::new();
+                for id in request.ids.into_iter().filter(|id| seen.insert(id.clone())) {
+                    let memory = get_required(tx, &id, &now, &policy)?;
+                    if request
+                        .scope
+                        .as_ref()
+                        .is_some_and(|scope| scope != &memory.scope)
+                    {
+                        return Err(Error::new("not_found", "memory not found in scope"));
+                    }
+                    if memory.state != "forgotten" {
+                        return Err(Error::new(
+                            "invalid_state",
+                            "only forgotten memories can be purged",
+                        )
+                        .with_details(json!({"id":id,"state":memory.state})));
+                    }
+                    ids.push(id);
+                }
+            }
+            let has_vectors: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='memory_vectors')",
+                [],
+                |r| r.get(0),
+            )?;
+            let mut events = BTreeMap::<i64, Vec<String>>::new();
+            for id in &ids {
+                let (rowid, scope): (i64, i64) = tx.query_row(
+                    "SELECT id,scope_id FROM memories WHERE public_id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                tx.execute("DELETE FROM memories_fts WHERE rowid=?1", [rowid])?;
+                if has_vectors {
+                    tx.execute("DELETE FROM memory_vectors WHERE memory_id=?1", [rowid])?;
+                }
+                tx.execute("DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1", [id])?;
+                tx.execute(
+                    "DELETE FROM links WHERE from_id=?1 OR (to_id=?1 AND relation<>'derived_from')",
+                    [id],
+                )?;
+                tx.execute("DELETE FROM memories WHERE id=?1", [rowid])?;
+                events.entry(scope).or_default().push(id.clone());
+            }
+            for (scope, ids) in events {
+                tx.execute(
+                    "UPDATE scopes SET updated_at=?2 WHERE id=?1",
+                    params![scope, now],
+                )?;
+                outbox.append(tx, &now, "memory.purged", Some(scope), ids, json!({}))?;
+            }
+            Ok(ids)
+        })
+        .await?;
+    if request.vacuum {
+        let result = server
+            .store
+            .on_writer(|conn| {
+                let truncate = |conn: &rusqlite::Connection| -> Result<()> {
+                    let busy: i64 =
+                        conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+                    if busy != 0 {
+                        return Err(Error::new(
+                            "store_busy",
+                            "cannot truncate the write-ahead log",
+                        ));
+                    }
+                    Ok(())
+                };
+                truncate(conn)?;
+                conn.execute_batch("VACUUM")?;
+                truncate(conn)
+            })
+            .await;
+        if let Err(mut error) = result {
+            error.recovery = Some(json!({"outcome":"committed","ids":ids}));
+            return Err(error);
+        }
+    }
+    Ok(PurgeResult {
+        ids,
+        vacuumed: request.vacuum,
+    })
+}

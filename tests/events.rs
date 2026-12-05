@@ -1,0 +1,315 @@
+mod support;
+
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Child, Stdio},
+    time::{Duration, Instant},
+};
+use support::server::{TestServer, fault};
+
+fn remember(server: &TestServer, text: &str) -> String {
+    server.ok(&["remember", text])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn consolidate(server: &TestServer, ids: &[&str]) -> Value {
+    let mut args = vec![
+        "consolidate",
+        "--summary",
+        "summary",
+        "--insight",
+        "insight",
+    ];
+    for id in ids {
+        args.extend(["--source", id]);
+    }
+    server.ok(&args)
+}
+
+#[test]
+fn remember_emits_one_event() {
+    let server = TestServer::new();
+    let prev = server.ok(&["events"])["next_since"].to_string();
+    let id = remember(&server, "x");
+    let events = server.ok(&["events", "--since", &prev]);
+    assert_eq!(events["events"].as_array().unwrap().len(), 1);
+    let event = &events["events"][0];
+    assert_eq!(event["kind"], "memory.created");
+    assert_eq!(event["ids"], json!([id]));
+    assert_eq!(event["scope"], "global");
+}
+
+#[test]
+fn consolidation_event() {
+    let server = TestServer::new();
+    let a = remember(&server, "first");
+    let b = remember(&server, "second");
+    let c = remember(&server, "third");
+    let result = consolidate(&server, &[&a, &b, &c]);
+    let events = server.ok(&["events", "--kind", "insight.created"]);
+    assert_eq!(events["events"].as_array().unwrap().len(), 1);
+    assert_eq!(events["events"][0]["ids"][0], result["memory"]["id"]);
+    assert_eq!(
+        events["events"][0]["data"]["derived_from"],
+        json!([a, b, c])
+    );
+}
+
+#[test]
+fn rejected_write_emits_nothing() {
+    let server = TestServer::new();
+    let known = remember(&server, "first");
+    let before = server.ok(&["events"]);
+    fault(
+        &server.run(&[
+            "consolidate",
+            "--source",
+            &known,
+            "--source",
+            "00000000-0000-7000-8000-000000000000",
+            "--summary",
+            "s",
+            "--insight",
+            "i",
+        ]),
+        1,
+        "invalid_argument",
+    );
+    assert_eq!(server.ok(&["events"]), before);
+}
+
+#[test]
+fn no_content_in_events() {
+    let server = TestServer::new();
+    let text = "zebra-canary-42";
+    let id = remember(&server, text);
+    server.ok(&["update", &id, "--summary", text]);
+    server.ok(&["forget", &id, "--reason", text]);
+    let events = server.ok(&["events"]);
+    assert_eq!(events["events"].as_array().unwrap().len(), 3);
+    assert!(!events.to_string().contains(text));
+}
+
+#[test]
+fn paging_through_the_feed() {
+    let server = TestServer::new();
+    for i in 1..=150 {
+        remember(&server, &format!("memory {i}"));
+    }
+    let first = server.ok(&["events", "--since", "0"]);
+    assert_eq!(first["events"].as_array().unwrap().len(), 100);
+    assert_eq!(first["events"][0]["seq"], 1);
+    assert_eq!(first["next_since"], 100);
+    let last = server.ok(&["events", "--since", &first["next_since"].to_string()]);
+    assert_eq!(last["events"].as_array().unwrap().len(), 50);
+    assert_eq!(last["events"][0]["seq"], 101);
+    assert_eq!(last["next_since"], 150);
+}
+
+#[test]
+fn kind_filter() {
+    let server = TestServer::new();
+    let id = remember(&server, "first");
+    server.ok(&["update", &id, "--pin"]);
+    let result = server.ok(&["events", "--kind", "memory.created", "--limit", "1"]);
+    assert_eq!(result["events"].as_array().unwrap().len(), 1);
+    assert_eq!(result["events"][0]["kind"], "memory.created");
+    assert_eq!(result["next_since"], 2);
+}
+
+struct Follower {
+    child: Child,
+    output: PathBuf,
+}
+
+impl Follower {
+    fn start(server: &TestServer, args: &[&str]) -> Self {
+        let output = server.home.path().join("follower.out");
+        let mut command = server.home.command(&[
+            "events",
+            "--follow",
+            "--since",
+            "0",
+            "--kind",
+            "memory.created",
+        ]);
+        let child = command
+            .args(args)
+            .stdout(fs::File::create(&output).unwrap())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        Self { child, output }
+    }
+
+    fn lines(&self) -> Vec<Value> {
+        let text = fs::read_to_string(&self.output).unwrap();
+        text.split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn wait_lines(&self, len: usize, timeout: Duration) -> Vec<Value> {
+        let until = Instant::now() + timeout;
+        loop {
+            let lines = self.lines();
+            if lines.len() >= len {
+                return lines;
+            }
+            assert!(Instant::now() < until, "follower reports {lines:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn finish(mut self, code: i32) -> Vec<Value> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(code), "{:?}", self.lines());
+                return self.lines();
+            }
+            assert!(Instant::now() < until, "follower failed to exit");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for Follower {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        let _ = self.child.kill();
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until && self.child.try_wait().ok().flatten().is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn wait_for_ten_new_memories() {
+    let server = TestServer::new();
+    remember(&server, "first backlog event");
+    let follower = Follower::start(&server, &["--timeout", "600", "--until-count", "10"]);
+    follower.wait_lines(1, Duration::from_secs(2));
+    for i in 1..10 {
+        remember(&server, &format!("fresh memory {i}"));
+    }
+    let lines = follower.finish(0);
+    assert_eq!(lines.len(), 11);
+    for (i, event) in lines[..10].iter().enumerate() {
+        assert_eq!(event["seq"], i + 1);
+        assert_eq!(event["kind"], "memory.created");
+    }
+    assert_eq!(
+        lines[10],
+        json!({"type":"done","reason":"count","next_since":10,"count":10})
+    );
+}
+
+#[test]
+fn events_arrive_promptly() {
+    let server = TestServer::new();
+    remember(&server, "backlog");
+    let follower = Follower::start(&server, &["--timeout", "30", "--until-count", "2"]);
+    follower.wait_lines(1, Duration::from_secs(2));
+    let id = remember(&server, "live");
+    assert_eq!(
+        follower.wait_lines(2, Duration::from_secs(1))[1]["ids"],
+        json!([id])
+    );
+    follower.finish(0);
+}
+
+#[test]
+fn count_not_reached_in_time() {
+    let server = TestServer::new();
+    remember(&server, "backlog");
+    let follower = Follower::start(&server, &["--timeout", "1s", "--until-count", "10"]);
+    follower.wait_lines(1, Duration::from_secs(1));
+    remember(&server, "live a");
+    remember(&server, "live b");
+    let lines = follower.finish(4);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(lines[3]["reason"], "timeout");
+}
+
+#[test]
+fn time_window_without_a_count() {
+    let server = TestServer::new();
+    let follower = Follower::start(&server, &["--timeout", "200ms"]);
+    let lines = follower.finish(0);
+    assert_eq!(
+        lines,
+        [json!({"type":"done","reason":"timeout","next_since":0,"count":0})]
+    );
+}
+
+#[test]
+fn pretty_output_on_a_stream() {
+    let server = TestServer::new();
+    let output = server.run(&["--pretty", "events", "--follow", "--timeout", "1"]);
+    fault(&output, 1, "invalid_argument");
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(envelope.get("kind").is_none());
+}
+
+#[test]
+fn follower_is_told() {
+    let mut server = TestServer::new();
+    remember(&server, "backlog");
+    let follower = Follower::start(&server, &["--timeout", "0"]);
+    follower.wait_lines(1, Duration::from_secs(2));
+    server.stop();
+    let lines = follower.finish(2);
+    assert_eq!(lines[1]["reason"], "server_stopping");
+}
+
+#[cfg(feature = "test-hooks")]
+fn with_pruned_events() -> TestServer {
+    let home = support::server::TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[events]\nmax_events = 2\n",
+    )
+    .unwrap();
+    let server = TestServer::start(home, &[], &[("MEMI_TEST_SCALE", "0.001")]);
+    for n in 0..5 {
+        remember(&server, &format!("event {n}"));
+    }
+    let bound = Instant::now() + Duration::from_secs(3);
+    loop {
+        if server.ok(&["events"])["events"][0]["seq"] == 4 {
+            return server;
+        }
+        assert!(Instant::now() < bound, "event retention did not run");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn expired_cursor() {
+    let server = with_pruned_events();
+    assert_eq!(
+        fault(
+            &server.run(&["events", "--since", "1"]),
+            3,
+            "cursor_expired"
+        )["details"]["oldest_seq"],
+        4
+    );
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn no_cursor_starts_at_the_oldest_kept_event() {
+    let server = with_pruned_events();
+    assert_eq!(server.ok(&["events"])["events"][0]["seq"], 4);
+}

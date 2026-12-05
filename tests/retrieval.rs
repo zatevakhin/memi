@@ -1,0 +1,453 @@
+mod support;
+
+use serde_json::{Value, json};
+use support::server::{TestHome, TestServer, fault};
+
+fn remember(server: &TestServer, text: &str, flags: &[&str]) -> String {
+    let mut args = vec!["remember", text];
+    args.extend(flags);
+    server.ok(&args)["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn recall(server: &TestServer, query: &str, flags: &[&str]) -> Value {
+    let mut args = vec!["recall", "--mode", "keyword", query];
+    args.extend(flags);
+    server.ok(&args)["results"].clone()
+}
+
+fn ids(results: &Value) -> Vec<&str> {
+    results
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn inflections_match() {
+    let server = TestServer::new();
+    let old = remember(&server, "configuration of the build", &[]);
+    assert_eq!(ids(&recall(&server, "configuring", &[])), [&old]);
+    server.ok(&[
+        "update",
+        &old,
+        "--text",
+        "revised vocabulary",
+        "--summary",
+        "new summary",
+    ]);
+    assert!(ids(&recall(&server, "configuring", &[])).is_empty());
+    assert_eq!(ids(&recall(&server, "vocabulary", &[])), [&old]);
+}
+
+#[test]
+fn operator_words_are_plain_text() {
+    let server = TestServer::new();
+    let id = remember(&server, "the operator is NEAR", &[]);
+    remember(&server, "unrelated memory", &[]);
+    assert_eq!(
+        ids(&recall(&server, "NOT NEAR \"unbalanced (quote", &[])),
+        [&id]
+    );
+}
+
+#[test]
+fn blank_query() {
+    let server = TestServer::new();
+    let a = remember(&server, "first", &[]);
+    let b = remember(&server, "second", &[]);
+    let c = remember(&server, "third", &[]);
+    assert_eq!(ids(&recall(&server, "   ", &[])), [&c, &b, &a]);
+    // DEV-8: the recent fallback is for blank queries only, not for stop-word-only ones.
+    assert!(ids(&recall(&server, "the a an", &[])).is_empty());
+}
+
+#[test]
+fn default_recall_includes_global() {
+    let server = TestServer::start(TestHome::new(), &["--scope", "project:/a"], &[]);
+    let a = remember(&server, "marker", &["--scope", "project:/a"]);
+    let global = remember(&server, "marker", &["--scope", "global"]);
+    remember(&server, "marker", &["--scope", "project:/b"]);
+    let results = recall(&server, "marker", &[]);
+    assert_eq!(ids(&results), [&global, &a]);
+}
+
+#[test]
+fn default_recall_skips_disallowed_defaults() {
+    let server = TestServer::start(
+        TestHome::new(),
+        &["--scope", "project:/a", "--allow-scope", "project:*"],
+        &[],
+    );
+    let a = remember(&server, "marker", &["--scope", "project:/a"]);
+    let b = remember(&server, "marker", &["--scope", "project:/b"]);
+    assert_eq!(ids(&recall(&server, "marker", &[])), [&a]);
+    // The CLI's MEMI_SCOPE is an implicit default too.
+    let output = server
+        .home
+        .command(&["recall", "--mode", "keyword", "marker"])
+        .env("MEMI_SCOPE", "project:/b")
+        .output()
+        .unwrap();
+    assert_eq!(ids(&support::server::ok(&output)["results"]), [&b]);
+    // Explicitly requested disallowed scopes still fail.
+    fault(
+        &server.run(&[
+            "recall",
+            "--scope",
+            "project:/a",
+            "--scope",
+            "global",
+            "marker",
+        ]),
+        3,
+        "permission_denied",
+    );
+}
+
+#[test]
+fn no_allowed_default_scope() {
+    let server = TestServer::start(TestHome::new(), &["--allow-scope", "project:*"], &[]);
+    fault(&server.run(&["recall", "marker"]), 3, "permission_denied");
+    fault(&server.run(&["context"]), 3, "permission_denied");
+}
+
+#[test]
+fn explicit_scopes() {
+    let server = TestServer::new();
+    let a = remember(&server, "marker", &["--scope", "project:/a"]);
+    let b = remember(&server, "marker", &["--scope", "project:/b"]);
+    remember(&server, "marker", &[]);
+    assert_eq!(
+        ids(&recall(&server, "marker", &["--scope", "project:/b"])),
+        [&b]
+    );
+    assert_eq!(
+        ids(&recall(
+            &server,
+            "marker",
+            &["--scope", "project:/a", "--scope", "project:/b"]
+        )),
+        [&b, &a]
+    );
+}
+
+fn correction(server: &TestServer) -> (String, String) {
+    let old = remember(server, "User lives in Berlin", &["--kind", "fact"]);
+    let replaced = server.ok(&["supersede", &old, "User lives in Paris"]);
+    (old, replaced["memory"]["id"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn superseded_fact_is_hidden() {
+    let server = TestServer::new();
+    let (_, new) = correction(&server);
+    assert_eq!(
+        ids(&recall(&server, "where does the user live", &[])),
+        [&new]
+    );
+}
+
+#[test]
+fn superseded_fact_on_request() {
+    let server = TestServer::new();
+    let (old, new) = correction(&server);
+    let results = recall(
+        &server,
+        "where does the user live",
+        &["--include", "superseded"],
+    );
+    assert_eq!(ids(&results), [&new, &old]);
+    assert_eq!(results[1]["state"], "superseded");
+}
+
+#[test]
+fn kind_filter() {
+    let server = TestServer::new();
+    let preferred = remember(&server, "editor", &["--kind", "preference"]);
+    remember(&server, "editor", &["--allow-duplicate"]);
+    assert_eq!(
+        ids(&recall(&server, "editor", &["--kind", "preference"])),
+        [&preferred]
+    );
+}
+
+#[test]
+fn result_shape() {
+    let server = TestServer::new();
+    let text = format!("{} postgres notes", "é ".repeat(200));
+    let id = remember(&server, &text, &["--summary", "database"]);
+    let results = recall(&server, "postgres", &[]);
+    let hit = &results[0];
+    assert_eq!(hit["id"], id);
+    assert_eq!(hit["scope"], "global");
+    assert_eq!(hit["summary"], "database");
+    assert_eq!(hit["importance"], 0.5);
+    assert_eq!(hit["matched_by"], json!(["keyword"]));
+    assert!(hit["score"].is_number());
+    assert!(hit.get("text").is_none());
+    let snippet = hit["snippet"].as_str().unwrap();
+    assert!(snippet.contains("postgres") && snippet.chars().count() <= 300);
+    assert_eq!(
+        recall(&server, "postgres", &["--include-text"])[0]["text"],
+        text
+    );
+}
+
+#[test]
+fn limit_out_of_range() {
+    let server = TestServer::new();
+    fault(
+        &server.run(&["recall", "--limit", "0", "marker"]),
+        1,
+        "invalid_argument",
+    );
+}
+
+fn insight(server: &TestServer, scope: &str) -> (String, String, String) {
+    let a = remember(server, "first source", &["--scope", scope]);
+    let b = remember(server, "second source", &["--scope", scope]);
+    let result = server.ok(&[
+        "consolidate",
+        "--source",
+        &a,
+        "--source",
+        &b,
+        "--summary",
+        "synthesis",
+        "--insight",
+        "combined procedure",
+    ]);
+    (result["memory"]["id"].as_str().unwrap().to_owned(), a, b)
+}
+
+#[test]
+fn insight_result_lists_sources() {
+    let server = TestServer::new();
+    let (insight, a, b) = insight(&server, "global");
+    server.ok(&["invalidate", &a]);
+    let results = recall(&server, "synthesis", &[]);
+    assert_eq!(ids(&results), [&insight]);
+    assert_eq!(
+        results[0]["derived_from"],
+        json!([{"id":a,"state":"invalidated"},{"id":b,"state":"live"}])
+    );
+}
+
+#[test]
+fn insights_excluded() {
+    let server = TestServer::new();
+    insight(&server, "global");
+    let note = remember(&server, "synthesis", &[]);
+    assert_eq!(
+        ids(&recall(&server, "synthesis", &["--no-insights"])),
+        [&note]
+    );
+}
+
+#[test]
+fn importance_breaks_a_relevance_tie() {
+    let server = TestServer::new();
+    let high = remember(&server, "marker", &["--importance", "0.9"]);
+    let low = remember(
+        &server,
+        "marker",
+        &["--importance", "0.2", "--allow-duplicate"],
+    );
+    assert_eq!(ids(&recall(&server, "marker", &[])), [&high, &low]);
+}
+
+#[test]
+fn irrelevant_important_memory_is_not_recalled() {
+    let server = TestServer::new();
+    let relevant = remember(&server, "marker", &[]);
+    remember(&server, "unrelated", &["--importance", "1.0", "--pin"]);
+    assert_eq!(ids(&recall(&server, "marker", &[])), [&relevant]);
+}
+
+#[cfg(feature = "test-hooks")]
+fn at(db: &std::path::Path, date: &str) -> TestServer {
+    TestServer::start(
+        TestHome::new(),
+        &["--db", db.to_str().unwrap()],
+        &[("MEMI_TEST_NOW", date), ("MEMI_TEST_SCALE", "0.01")],
+    )
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn used_memory_outranks_an_unused_one() {
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let mut initial = at(&db, "2026-03-02T00:00:00Z");
+    let used = remember(&initial, "marker", &[]);
+    let unused = remember(&initial, "marker", &["--allow-duplicate"]);
+    initial.stop();
+    let mut past = at(&db, "2026-04-28T00:00:00Z");
+    for _ in 0..5 {
+        past.ok(&["used", &used]);
+    }
+    past.stop();
+    let server = at(&db, "2026-05-01T00:00:00Z");
+    assert_eq!(ids(&recall(&server, "marker", &[])), [&used, &unused]);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn unused_memory_fades() {
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let mut initial = at(&db, "2025-07-05T00:00:00Z");
+    let old = remember(&initial, "marker", &[]);
+    initial.stop();
+    let mut past = at(&db, "2026-04-30T00:00:00Z");
+    let new = remember(&past, "marker", &["--allow-duplicate"]);
+    past.stop();
+    let server = at(&db, "2026-05-01T00:00:00Z");
+    let results = recall(&server, "marker", &["--explain"]);
+    assert_eq!(ids(&results), [&new, &old]);
+    assert!(activation(&results[0]) > activation(&results[1]));
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn an_old_memory_used_again_recovers() {
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let mut initial = at(&db, "2025-07-05T00:00:00Z");
+    let old = remember(&initial, "marker", &[]);
+    initial.stop();
+    let mut past = at(&db, "2026-04-01T00:00:00Z");
+    let new = remember(&past, "marker", &["--allow-duplicate"]);
+    past.stop();
+    let mut today = at(&db, "2026-05-01T00:00:00Z");
+    today.ok(&["get", &old]);
+    today.stop();
+    let server = at(&db, "2026-05-01T00:00:00Z");
+    assert_eq!(ids(&recall(&server, "marker", &[])), [&old, &new]);
+}
+
+#[cfg(feature = "test-hooks")]
+fn activation(row: &Value) -> f64 {
+    row["explain"]["activation"]["value"].as_f64().unwrap()
+}
+
+#[cfg(feature = "test-hooks")]
+fn feedback(enabled: bool) -> (f64, f64) {
+    let home = TestHome::new();
+    std::fs::write(
+        home.path().join("config.toml"),
+        format!("[retrieval]\nrecall_counts_as_use = {enabled}\n"),
+    )
+    .unwrap();
+    let server = TestServer::start(
+        home,
+        &[],
+        &[
+            ("MEMI_TEST_NOW", "2026-05-01T00:00:00Z"),
+            ("MEMI_TEST_SCALE", "0.01"),
+        ],
+    );
+    let called = remember(&server, "marker", &["--scope", "called"]);
+    let uncalled = remember(&server, "marker", &["--scope", "uncalled"]);
+    for _ in 0..10 {
+        assert_eq!(
+            ids(&recall(&server, "marker", &["--scope", "called"])),
+            [&called]
+        );
+    }
+    let bound = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let seen = recall(&server, "marker", &["--scope", "called", "--explain"]);
+        if seen[0]["usage"]["recall_count"] == 10 {
+            let unseen = recall(&server, "marker", &["--scope", "uncalled", "--explain"]);
+            assert_eq!(ids(&unseen), [&uncalled]);
+            assert_eq!(unseen[0]["usage"]["recall_count"], 0);
+            return (activation(&seen[0]), activation(&unseen[0]));
+        }
+        assert!(
+            std::time::Instant::now() < bound,
+            "recall counters did not flush"
+        );
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn appearances_do_not_boost_by_default() {
+    let (called, uncalled) = feedback(false);
+    assert_eq!(called, uncalled);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn appearances_boost_when_enabled() {
+    let (called, uncalled) = feedback(true);
+    assert!(called > uncalled);
+}
+
+#[test]
+fn probes_leave_no_trace() {
+    let store_home = TestHome::new();
+    let db = store_home.path().join("memi.db");
+    let args = ["--db", db.to_str().unwrap()];
+    let mut server = TestServer::start(TestHome::new(), &args, &[]);
+    let id = remember(&server, "marker", &[]);
+    recall(&server, "marker", &["--no-touch"]);
+    server.ok(&["get", &id, "--no-touch"]);
+    server.stop();
+    let server = TestServer::start(TestHome::new(), &args, &[]);
+    let row = &server.ok(&["get", &id, "--no-touch"])["memories"][0]["usage"];
+    for key in ["access_count", "use_count", "recall_count"] {
+        assert_eq!(row[key], 0);
+    }
+}
+
+#[test]
+fn repeated_recall_is_stable() {
+    let server = TestServer::new();
+    for _ in 0..4 {
+        remember(&server, "marker", &["--allow-duplicate"]);
+    }
+    let a = recall(&server, "marker", &["--no-touch"]);
+    let b = recall(&server, "marker", &["--no-touch"]);
+    assert_eq!(ids(&a), ids(&b));
+}
+
+#[test]
+fn pinned_memories_come_first() {
+    let server = TestServer::new();
+    let pinned = remember(&server, "pinned marker", &["--scope", "s", "--pin"]);
+    let (insight, _, _) = insight(&server, "s");
+    let recent = remember(
+        &server,
+        "recent marker",
+        &["--scope", "s", "--importance", "high"],
+    );
+    let result = server.ok(&["context", "--scope", "s", "--query", "marker"]);
+    let items = &result["items"];
+    assert_eq!(ids(items), [&pinned, &insight, &recent]);
+    assert_eq!(items[0]["section"], "pinned");
+    assert_eq!(items[1]["section"], "insights");
+    assert_eq!(items[2]["section"], "recent");
+}
+
+#[test]
+fn budget_is_respected() {
+    let server = TestServer::new();
+    for n in 0..50 {
+        remember(
+            &server,
+            &format!("a new memory number {n}"),
+            &["--scope", "s", "--pin"],
+        );
+    }
+    let result = server.ok(&["context", "--scope", "s", "--budget", "500"]);
+    let text = result["text"].as_str().unwrap();
+    assert!(text.chars().count() <= 500 && !text.is_empty());
+    assert_eq!(result["truncated"], true);
+}

@@ -1,0 +1,252 @@
+use std::{path::Path, sync::OnceLock, thread, time::Duration};
+
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, auto_extension};
+use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
+
+pub mod events;
+pub(crate) mod records;
+use events::{Event, Outbox};
+
+use crate::error::{Error, Result};
+
+pub const SCHEMA: u32 = 1;
+const READERS: usize = 4;
+type Job = Box<dyn FnOnce(&mut Connection) + Send>;
+
+pub struct Store {
+    writer: mpsc::UnboundedSender<Job>,
+    thread: thread::JoinHandle<()>,
+    readers: Mutex<mpsc::UnboundedReceiver<Connection>>,
+    return_reader: mpsc::UnboundedSender<Connection>,
+    events: broadcast::Sender<Event>,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        register_vec()?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let mut writer = Connection::open_with_flags(path, flags)?;
+        writer.busy_timeout(Duration::from_secs(5))?;
+        let version: u32 = writer.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version > SCHEMA {
+            return Err(Error::new(
+                "schema_too_new",
+                format!("store schema {version} is newer than supported schema {SCHEMA}"),
+            ));
+        }
+        writer.pragma_update(None, "journal_mode", "WAL")?;
+        setup(&writer)?;
+        if version == 0 {
+            let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute_batch(include_str!("store/schema.sql"))?;
+            tx.execute(
+                "INSERT INTO meta (key,value) VALUES ('store_id',?1), ('creator_version',?2)",
+                (uuid::Uuid::now_v7().to_string(), crate::VERSION),
+            )?;
+            tx.pragma_update(None, "user_version", SCHEMA)?;
+            tx.commit()?;
+            tracing::info!(schema = SCHEMA, "store migrated");
+        }
+        let (return_reader, readers) = mpsc::unbounded_channel();
+        for _ in 0..READERS {
+            let reader = Connection::open_with_flags(
+                path,
+                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )?;
+            setup(&reader)?;
+            reader.pragma_update(None, "query_only", true)?;
+            return_reader.send(reader).map_err(|_| closed())?;
+        }
+        let (sender, mut receiver) = mpsc::unbounded_channel::<Job>();
+        let thread = thread::Builder::new()
+            .name("memi-writer".into())
+            .spawn(move || {
+                while let Some(job) = receiver.blocking_recv() {
+                    job(&mut writer);
+                }
+                if writer
+                    .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+                    .is_err()
+                {
+                    tracing::warn!("WAL checkpoint failed");
+                }
+            })
+            .map_err(|error| {
+                Error::new("store_unavailable", format!("cannot start writer: {error}"))
+            })?;
+        Ok(Self {
+            writer: sender,
+            thread,
+            readers: Mutex::new(readers),
+            return_reader,
+            events: broadcast::channel(256).0,
+        })
+    }
+
+    pub async fn read<T: Send + 'static>(
+        &self,
+        query: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let reader = self.readers.lock().await.recv().await.ok_or_else(closed)?;
+        let reader = Reader {
+            reader: Some(reader),
+            pool: self.return_reader.clone(),
+        };
+        tokio::task::spawn_blocking(move || {
+            query(reader.reader.as_ref().expect("reader checked out"))
+        })
+        .await
+        .map_err(|_| closed())?
+    }
+
+    pub async fn write<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&Transaction<'_>, &mut Outbox) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let feed = self.events.clone();
+        self.submit(move |writer, cancelled| {
+            let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if cancelled() {
+                return Err(crate::protocol::deadline_error());
+            }
+            let mut outbox = Outbox::default();
+            let result = action(&tx, &mut outbox)?;
+            if cancelled() {
+                return Err(crate::protocol::deadline_error());
+            }
+            tx.commit()?;
+            for event in outbox.0 {
+                let _ = feed.send(event);
+            }
+            Ok(result)
+        })
+        .await
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.events.subscribe()
+    }
+
+    pub async fn on_writer<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&mut Connection) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.submit(move |writer, _| action(writer)).await
+    }
+
+    async fn submit<T: Send + 'static>(
+        &self,
+        action: impl FnOnce(&mut Connection, &dyn Fn() -> bool) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (reply, result) = oneshot::channel();
+        self.writer
+            .send(Box::new(move |writer| {
+                if !reply.is_closed() {
+                    let output = action(writer, &|| reply.is_closed());
+                    let _ = reply.send(output);
+                }
+            }))
+            .map_err(|_| closed())?;
+        result.await.map_err(|_| closed())?
+    }
+
+    pub async fn close(self) -> Result<()> {
+        let Self {
+            writer,
+            thread,
+            readers,
+            return_reader,
+            events: _,
+        } = self;
+        drop(readers);
+        drop(return_reader);
+        drop(writer);
+        tokio::task::spawn_blocking(move || thread.join().map_err(|_| closed()))
+            .await
+            .map_err(|_| closed())?
+    }
+}
+
+struct Reader {
+    reader: Option<Connection>,
+    pool: mpsc::UnboundedSender<Connection>,
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        if let Some(reader) = self.reader.take() {
+            let _ = self.pool.send(reader);
+        }
+    }
+}
+
+fn closed() -> Error {
+    Error::new("store_unavailable", "store is closed")
+}
+
+fn setup(conn: &Connection) -> Result<()> {
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON;")?;
+    Ok(())
+}
+
+fn register_vec() -> Result<()> {
+    static REGISTERED: OnceLock<Result<()>> = OnceLock::new();
+    REGISTERED
+        .get_or_init(|| {
+            // sqlite-vec's Rust declaration omits parameters; the C entry point uses
+            // SQLite's RawAutoExtension signature and does not open or close the DB.
+            unsafe {
+                let init = std::mem::transmute::<*const (), auto_extension::RawAutoExtension>(
+                    sqlite_vec::sqlite3_vec_init as *const (),
+                );
+                auto_extension::register_auto_extension(init)?;
+            }
+            Ok(())
+        })
+        .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn rolled_back_write_leaves_no_event() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::open(&home.path().join("memi.db")).unwrap();
+        let mut feed = store.subscribe();
+        let error = store
+            .write::<()>(|tx, outbox| {
+                tx.execute(
+                    "INSERT INTO scopes (name,created_at,updated_at) VALUES ('s','now','now')",
+                    [],
+                )?;
+                outbox.append(
+                    tx,
+                    "now",
+                    "memory.created",
+                    Some(tx.last_insert_rowid()),
+                    vec!["public-id".into()],
+                    json!({}),
+                )?;
+                Err(Error::usage("refused"))
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        let counts = store.read(|conn| {
+            Ok(conn.query_row("SELECT (SELECT count(*) FROM scopes), (SELECT count(*) FROM events), vec_version()", [], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?)))?)
+        }).await.unwrap();
+        assert_eq!((counts.0, counts.1), (0, 0));
+        assert_eq!(counts.2, "v0.1.9");
+        assert!(matches!(
+            feed.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+        store.close().await.unwrap();
+    }
+}

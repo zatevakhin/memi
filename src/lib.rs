@@ -1,0 +1,20 @@
+pub mod cli;
+pub mod client;
+pub mod config;
+pub mod error;
+pub mod lifecycle;
+pub mod model;
+pub mod ops;
+pub mod paths;
+pub mod protocol;
+pub mod render;
+pub mod retrieval;
+pub mod server;
+pub mod store;
+pub mod text;
+mod usage;
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const BUILD: &str = env!("MEMI_BUILD_SHA");
+pub const VERSION_DISPLAY: &str =
+    concat!(env!("CARGO_PKG_VERSION"), " (", env!("MEMI_BUILD_SHA"), ")");

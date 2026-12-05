@@ -46,17 +46,25 @@ Keyword recall SHALL drop the stop words of the query's detected language, falli
 
 When a query has no keywords left after stop-word removal and is empty or whitespace, keyword recall SHALL return the most recent live memories of the searched scopes, newest first. In hybrid mode such a query SHALL NOT be sent to the embedding endpoint.
 
-#### Scenario: Stop-word-only query
-- **WHEN** `memi recall --mode keyword "the a an"` runs on a scope holding three memories
+#### Scenario: Blank query
+- **WHEN** `memi recall --mode keyword "   "` runs on a scope holding three memories
 - **THEN** the three memories are returned newest first
 
 ### Requirement: Recall searches several scopes
 
-`recall` SHALL search every scope given with `scope` (repeatable). Without one, it SHALL search the default scope and `global`, once each. Every result SHALL carry its memory's scope. The access policy SHALL apply to each requested scope.
+`recall` SHALL search every scope given with `scope` (repeatable). Without one, it SHALL search the default scope and `global`, once each. Every result SHALL carry its memory's scope. The access policy SHALL apply to each requested scope. Without a requested scope, recall SHALL search only the members of that default set that the policy allows, and SHALL fail with `permission_denied` when the policy allows none of them.
 
 #### Scenario: Default recall includes global
 - **WHEN** the default scope is `project:/a`, memories exist in `project:/a`, `global` and `project:/b`, and `memi recall "x"` runs
 - **THEN** results come only from `project:/a` and `global`
+
+#### Scenario: Default recall skips disallowed defaults
+- **WHEN** the policy allows `project:*`, the default scope is `project:/a`, and `memi recall "x"` runs
+- **THEN** memi exits 0, and results come only from `project:/a`
+
+#### Scenario: No allowed default scope
+- **WHEN** the policy allows `project:*`, the default scope is `global`, and `memi recall "x"` runs
+- **THEN** memi exits 3 with error code `permission_denied`
 
 #### Scenario: Explicit scopes
 - **WHEN** `memi recall --scope project:/b "x"` runs

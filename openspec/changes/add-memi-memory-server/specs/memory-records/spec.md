@@ -326,7 +326,7 @@ Every source of a consolidation SHALL exist, be live, and be in the insight's sc
 
 ### Requirement: An access policy restricts scopes
 
-When the configuration or server flags set allowed scope patterns (an exact scope, or a prefix ending in `*`), every operation that reads or writes a scope outside them SHALL fail with `permission_denied`. It SHALL disclose nothing about that scope. Listings SHALL omit disallowed scopes.
+When the configuration or server flags set allowed scope patterns (an exact scope, or a prefix ending in `*`), every operation that reads or writes a scope outside them SHALL fail with `permission_denied`. It SHALL disclose nothing about that scope. Listings SHALL omit disallowed scopes. An operation that falls back to a default set of scopes SHALL skip its disallowed members (memory-retrieval).
 
 #### Scenario: Disallowed scope is refused
 - **WHEN** the policy allows `project:*` and `memi recall --scope global "x"` runs

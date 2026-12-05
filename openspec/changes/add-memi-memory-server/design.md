@@ -465,7 +465,9 @@ Notes:
 
 ```text
 recall(query, scopes, filters, mode, limit, no_touch):
-  scopes   <- given or default scope + global; policy-checked
+  scopes   <- given: each policy-checked (permission_denied if any is disallowed)
+              none:  default scope + global, keeping only the allowed ones
+                     (permission_denied if none is allowed)
   N        <- max(4 * limit, 40)
   keywords <- text::extract_keywords(query)             # QueryMT: detect, stop words, stem
   if keywords is empty and query is blank: return recent(scopes, filters, limit)
@@ -491,6 +493,11 @@ Why:
 - Priors only re-rank what relevance found. This fixes the QueryMT case where `5·importance`
   outranked relevance.
 - Structured matches keep QueryMT's union branch (`sqlite.rs:1048-1066`), at half weight.
+- Default scopes under a restricted policy: scopes the caller names must all be allowed, but the implicit
+  default set only narrows to its allowed members, so a policy without `global` still lets
+  `memi recall "x"` search the default scope. `context` resolves its default (the default scope alone)
+  the same way. The CLI sends a `MEMI_SCOPE` default as the request's `default_scope`, not as `scopes`,
+  so it stays implicit.
 
 **Activation (memory decay).** It follows ACT-R's base-level learning, where each use of a memory
 adds strength that fades as a power law of time, `B = ln Σ t_j^-d` with `d = 0.5`. memi stores
@@ -704,16 +711,20 @@ socket_path = "/run/user/1000/memi/mcp.sock"   # absolute; `memi server status` 
   drops broadcast items the backlog already covered, so no event is missed or repeated. Delivery is
   immediate, which is what lets memory-events promise one second.
 - **Pruning.** The maintenance task deletes events older than 30 days or beyond 100,000, in batches.
+- **Restricted policies.** Each event stores one scope. Under a restricted access policy, the feed also
+  omits `memory.superseded`, `link.added` and `link.removed` events whose referenced IDs do not all
+  resolve to allowed scopes (including IDs since purged), so an allowed-scope event never discloses a
+  memory of a disallowed scope (DEV-10).
 - **Example: a threshold trigger** (what QueryMT does with in-process events), as a script that wakes
-  an agent session after every 10 new memories:
+  an agent session after every 10 new memories. The first follow has no `--since`, so it starts at the
+  current tail (`events --limit 1` would return the oldest kept event, not the tail; DEV-9):
 
   ```sh
-  cursor=$(memi --quiet events --limit 1 | jq '.next_since')
-  while out=$(memi --quiet events --follow --since "$cursor" --kind memory.created \
-                --until-count 10 --timeout 0); do
-    cursor=$(printf '%s\n' "$out" | tail -n1 | jq '.next_since')
+  while out=$(memi --quiet events --follow ${cursor:+--since "$cursor"} --scope myapp \
+                --kind memory.created --until-count 10 --timeout 0); do
+    cursor=$(printf '%s\n' "$out" | tail -n1 | jq -er '.next_since')
     qmacp --quiet prompt "$SESSION_ID" \
-      'Run a memory consolidation cycle with the memi consolidate prompt for scope myapp.'
+      'Run a memory consolidation cycle with the memi consolidate prompt for scope myapp.' || break
   done
   ```
 
@@ -756,6 +767,7 @@ mcp = false                      # --mcp
 # mcp_port = 3040                # --mcp-port, MEMI_MCP_PORT; enables MCP over TCP
 # mcp_token = "…"                # --mcp-token, MEMI_MCP_TOKEN; prefer the env var
 read_only = false
+max_text_bytes = 262144          # largest accepted memory text (memory-records; DEV-4)
 
 [client]                         # read by every other command
 # socket = "/run/user/1000/memi/memi.sock"   # --socket, MEMI_SOCKET; default: platform socket
@@ -775,6 +787,10 @@ semantic_budget_ms = 1500
 near_duplicate_threshold = 0.92
 recall_counts_as_use = false
 weights = { relevance = 0.70, importance = 0.15, activation = 0.10, pinned = 0.05 }
+
+[events]                         # feed retention (memory-events: both configurable)
+retention_days = 30
+max_events = 100000
 
 [policy]
 # allowed_scopes = ["work:*", "global"]

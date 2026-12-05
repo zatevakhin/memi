@@ -1,0 +1,24 @@
+# Control protocol (version 1)
+
+Connect to the control Unix socket, not to an MCP endpoint. Resolve it with `memi server status` or use `$MEMI_HOME/run/memi.sock` in an isolated store. Send UTF-8 JSON-RPC 2.0, one object per newline. The first request on every connection is `hello`; a version mismatch is reported and the connection closes.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":1,"client":{"name":"example","version":"1"}}}
+{"jsonrpc":"2.0","id":2,"method":"remember","params":{"scope":"notes","text":"Deploys run on Fridays","idempotency_key":"deploy-day","_meta":{"timeout_ms":3000}}}
+{"jsonrpc":"2.0","id":3,"method":"events.follow","params":{"since":0,"scope":"notes","until_count":1,"timeout_ms":3000}}
+```
+
+Send these in order, waiting for the reply to each request before submitting the next. The first reply has `result.protocol` and `result.server`; the write has `result.created` and `result.memory`. The follow request emits a `stream` notification with `params.id` equal to 3 and the event in `params.item`. It then replies once to ID 3 with a `result` whose `type` is `done` and whose `reason` is `count`. `next_since` is the cursor for the next request.
+
+Server operations use the CLI command names (`get`, `stats`, `recall`); groups use dots (`link.add`, `server.status`). Responses echo request IDs and contain either `result` or `error`. Domain failures use JSON-RPC code `-32000`; `error.data` contains memi's stable `code`, `retryable`, and optional `details` and `recovery`. Unknown methods use `-32601`. The CLI adds its own `ok` envelope; it is not part of this protocol.
+
+Set `_meta.timeout_ms` on ordinary requests for a relative deadline (the CLI defaults to 30 seconds). `_meta.no_touch` suppresses usage recording. Cancel a request by sending this notification with the in-flight request's ID:
+
+```json
+{"jsonrpc":"2.0","id":4,"method":"events.follow","params":{"timeout_ms":0}}
+{"jsonrpc":"2.0","method":"cancel","params":{"id":4}}
+```
+
+The cancelled request receives error code `interrupted`. A closed connection cancels outstanding work but does not roll back a write that already committed. Retry a lost `remember` or `consolidate` reply with the same idempotency key rather than assuming it failed.
+
+There are at most 32 in-flight requests per connection and 256 connections. Responses can arrive out of order across IDs. The line limit is 8 MiB and the write timeout is 30 seconds. A slow follower can receive `done` with reason `lagged`; resume with its `next_since` cursor.

@@ -1,0 +1,220 @@
+use schemars::{JsonSchema, Schema, schema_for};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::Value;
+
+pub mod changes;
+pub mod feed;
+use feed::{EventsRequest, FollowRequest};
+pub mod read;
+pub mod records;
+pub mod retention;
+use changes::{
+    HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest, RestoreRequest,
+    SupersedeRequest, UpdateRequest,
+};
+use read::{GetRequest, ListRequest, ScopesRequest, UsedRequest};
+use records::{ConsolidateRequest, RememberRequest};
+use retention::{ForgetRequest, PurgeRequest};
+
+use crate::{
+    error::{Error, Result},
+    protocol::RequestContext,
+    retrieval::{self, ContextRequest, RecallRequest},
+    server::Server,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Toolset {
+    Agent,
+    Admin,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Metadata {
+    pub method: &'static str,
+    pub cli_path: &'static [&'static str],
+    pub tool: &'static str,
+    pub toolset: Toolset,
+    pub read_only: bool,
+    pub destructive: bool,
+    pub idempotent: bool,
+    pub streaming: bool,
+}
+
+pub trait Operation: Serialize + DeserializeOwned + JsonSchema {
+    type Output: Serialize + DeserializeOwned + JsonSchema;
+    const META: Metadata;
+}
+
+pub fn schemas<T: Operation>() -> (Schema, Schema) {
+    (schema_for!(T), schema_for!(T::Output))
+}
+
+pub fn request<T: Operation>(request: T) -> Result<Value> {
+    serde_json::to_value(request).map_err(|_| Error::usage("cannot encode operation parameters"))
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct StatsRequest {
+    pub scope: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct StatsResult {
+    #[serde(flatten)]
+    pub counts: read::Counts,
+    pub scopes: std::collections::BTreeMap<String, read::Counts>,
+}
+
+impl Operation for StatsRequest {
+    type Output = StatsResult;
+    const META: Metadata = Metadata {
+        method: "stats",
+        cli_path: &["stats"],
+        tool: "memory_stats",
+        toolset: Toolset::Agent,
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        streaming: false,
+    };
+}
+
+pub const CATALOG: &[Metadata] = &[
+    StatsRequest::META,
+    ScopesRequest::META,
+    RememberRequest::META,
+    GetRequest::META,
+    UsedRequest::META,
+    ListRequest::META,
+    UpdateRequest::META,
+    HistoryRequest::META,
+    SupersedeRequest::META,
+    InvalidateRequest::META,
+    RestoreRequest::META,
+    ForgetRequest::META,
+    PurgeRequest::META,
+    LinkAddRequest::META,
+    LinkRemoveRequest::META,
+    ConsolidateRequest::META,
+    RecallRequest::META,
+    ContextRequest::META,
+    EventsRequest::META,
+    FollowRequest::META,
+];
+
+pub(crate) fn decode<T: Operation>(params: Value) -> Result<T> {
+    serde_json::from_value(params).map_err(|error| {
+        // Serde's full error can quote user-provided data. Report the operation instead.
+        let _ = error;
+        Error::usage(format!("invalid {} parameters", T::META.method))
+    })
+}
+
+pub(crate) fn encode<T: Serialize>(result: T) -> Result<Value> {
+    serde_json::to_value(result)
+        .map_err(|_| Error::new("internal_error", "cannot encode operation result"))
+}
+
+pub async fn dispatch(
+    server: &Server,
+    method: &str,
+    params: Value,
+    context: RequestContext,
+) -> Result<Value> {
+    let metadata = CATALOG
+        .iter()
+        .find(|entry| entry.method == method)
+        .ok_or_else(|| Error::new("method_not_found", "unknown method"))?;
+    if server.read_only && !metadata.read_only {
+        return Err(Error::new("read_only", "server is read-only"));
+    }
+    match method {
+        method if method == StatsRequest::META.method => {
+            encode(read::stats(server, decode(params)?).await?)
+        }
+        method if method == ScopesRequest::META.method => {
+            encode(read::scopes(server, decode(params)?).await?)
+        }
+        method if method == RememberRequest::META.method => {
+            let result = records::remember(server, decode(params)?).await?;
+            #[cfg(feature = "test-hooks")]
+            if result.created
+                && std::env::var("MEMI_TEST_FAULT").as_deref() == Ok("crash_after_commit:remember")
+            {
+                // Exit without shutdown after the durable commit, before sending a reply.
+                std::process::exit(99);
+            }
+            encode(result)
+        }
+        method if method == GetRequest::META.method => {
+            encode(read::get(server, decode(params)?, context.meta.no_touch).await?)
+        }
+        method if method == UsedRequest::META.method => {
+            encode(read::used(server, decode(params)?, context.meta.no_touch).await?)
+        }
+        method if method == ListRequest::META.method => {
+            encode(read::list(server, decode(params)?).await?)
+        }
+        method if method == UpdateRequest::META.method => {
+            encode(changes::update(server, decode(params)?).await?)
+        }
+        method if method == HistoryRequest::META.method => {
+            encode(changes::history(server, decode(params)?).await?)
+        }
+        method if method == SupersedeRequest::META.method => {
+            encode(changes::supersede(server, decode(params)?).await?)
+        }
+        method if method == InvalidateRequest::META.method => {
+            let request: InvalidateRequest = decode(params)?;
+            encode(changes::transition(server, request.ids, true, request.reason).await?)
+        }
+        method if method == RestoreRequest::META.method => {
+            let request: RestoreRequest = decode(params)?;
+            encode(changes::transition(server, request.ids, false, None).await?)
+        }
+        method if method == ForgetRequest::META.method => {
+            encode(retention::forget(server, decode(params)?).await?)
+        }
+        method if method == PurgeRequest::META.method => {
+            encode(retention::purge(server, decode(params)?).await?)
+        }
+        method if method == LinkAddRequest::META.method => {
+            let request: LinkAddRequest = decode(params)?;
+            encode(changes::change_link(server, request.link, true).await?)
+        }
+        method if method == LinkRemoveRequest::META.method => {
+            let request: LinkRemoveRequest = decode(params)?;
+            encode(changes::change_link(server, request.link, false).await?)
+        }
+        method if method == ConsolidateRequest::META.method => {
+            encode(records::consolidate(server, decode(params)?).await?)
+        }
+        method if method == RecallRequest::META.method => {
+            encode(retrieval::recall(server, decode(params)?, context.meta.no_touch).await?)
+        }
+        method if method == ContextRequest::META.method => {
+            encode(retrieval::context(server, decode(params)?).await?)
+        }
+        method if method == EventsRequest::META.method => {
+            encode(feed::events(server, decode(params)?).await?)
+        }
+        method if method == FollowRequest::META.method => {
+            encode(feed::follow(server, decode(params)?, context).await?)
+        }
+        _ => unreachable!("catalog entry without a handler"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_exposes_deserializable_request_and_result_schemas() {
+        let (input, output) = schemas::<StatsRequest>();
+        let schema = |s: Schema| serde_json::to_value(s).unwrap();
+        assert!(schema(input)["properties"]["scope"].is_object());
+        assert_eq!(schema(output)["properties"]["total"]["type"], "integer");
+    }
+}

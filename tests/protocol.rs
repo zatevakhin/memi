@@ -1,0 +1,331 @@
+mod support;
+
+use std::{
+    io::{BufRead, BufReader, Write},
+    net::Shutdown,
+    os::unix::net::{UnixListener, UnixStream},
+    time::Duration,
+};
+
+use serde_json::Value;
+use support::server::{TestHome, TestServer, fault};
+
+fn connect(server: &TestServer) -> BufReader<UnixStream> {
+    let stream = UnixStream::connect(server.home.socket()).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    BufReader::new(stream)
+}
+
+fn read(stream: &mut BufReader<UnixStream>) -> Value {
+    let mut line = String::new();
+    assert!(stream.read_line(&mut line).unwrap() > 0);
+    serde_json::from_str(&line).unwrap()
+}
+
+#[test]
+fn old_server_after_an_upgrade() {
+    let server = TestServer::new();
+    let mut stream = connect(&server);
+    writeln!(stream.get_mut(), r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2,"client":{{"name":"raw","version":"2"}}}}}}"#).unwrap();
+    let reply = read(&mut stream);
+    assert_eq!(reply["error"]["data"]["code"], "protocol_mismatch");
+    assert_eq!(reply["error"]["data"]["details"]["peer"], 2);
+    assert_eq!(stream.read_line(&mut String::new()).unwrap(), 0);
+
+    // Exercise the real CLI's half of the same version check without changing its build version.
+    let home = TestHome::new().with_socket("other.sock");
+    let listener = UnixListener::bind(home.socket()).unwrap();
+    let handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        assert_eq!(read(&mut stream)["params"]["protocol"], 1);
+        writeln!(
+            stream.get_mut(),
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2}}}}"#
+        )
+        .unwrap();
+    });
+    let error = fault(
+        &home.run(&["--deadline", "2s", "stats"]),
+        2,
+        "protocol_mismatch",
+    );
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("local 1, peer 2"));
+    assert!(message.contains("memi server restart"));
+    handle.join().unwrap();
+}
+
+#[test]
+fn request_before_hello() {
+    let server = TestServer::new();
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"stats","params":{{}}}}"#
+    )
+    .unwrap();
+    assert_eq!(read(&mut stream)["error"]["data"]["code"], "hello_required");
+    assert_eq!(stream.read_line(&mut String::new()).unwrap(), 0);
+}
+
+#[test]
+fn oversized_line() {
+    let server = TestServer::new();
+    let mut stream = connect(&server);
+    let mut writer = stream.get_ref().try_clone().unwrap();
+    let write = std::thread::spawn(move || {
+        let bytes = vec![b'x'; 9 * 1024 * 1024];
+        let _ = writer
+            .write_all(&bytes)
+            .and_then(|()| writer.write_all(b"\n"));
+        let _ = writer.shutdown(Shutdown::Write);
+    });
+    assert_eq!(
+        read(&mut stream)["error"]["data"]["code"],
+        "frame_too_large"
+    );
+    assert!(match stream.read_line(&mut String::new()) {
+        Ok(value) => value == 0,
+        Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
+    });
+    write.join().unwrap();
+    assert_eq!(server.ok(&["server", "status"])["state"], "running");
+}
+
+#[test]
+fn catalog_protocol_and_cli_parity() {
+    let server = TestServer::new();
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":1}}}}"#
+    )
+    .unwrap();
+    assert_eq!(read(&mut stream)["result"]["protocol"], 1);
+    let remembered = server.ok(&["remember", "fixture for get"]);
+    let memory_id = remembered["memory"]["id"].as_str().unwrap();
+    for (index, operation) in memi::ops::CATALOG.iter().enumerate() {
+        let (args, params) = match operation.method {
+            "stats" => (vec!["stats"], serde_json::json!({})),
+            "scopes" => (vec!["scopes"], serde_json::json!({})),
+            "list" => (vec!["list"], serde_json::json!({})),
+            "recall" => (
+                vec!["recall", "unmatched-query"],
+                serde_json::json!({"query":"unmatched-query"}),
+            ),
+            "context" => (vec!["context"], serde_json::json!({})),
+            "events" => (vec!["events"], serde_json::json!({})),
+            "events.follow" => (
+                vec!["events", "--follow", "--timeout", "10ms"],
+                serde_json::json!({"timeout_ms":10}),
+            ),
+            method @ ("get" | "used") => (
+                vec![method, "--no-touch", memory_id],
+                serde_json::json!({"ids":[memory_id], "_meta":{"no_touch":true}}),
+            ),
+            "history" => (
+                vec!["history", memory_id],
+                serde_json::json!({"id":memory_id}),
+            ),
+            "update" => (
+                vec!["update", memory_id, "--pin"],
+                serde_json::json!({"id":memory_id, "pinned":true}),
+            ),
+            "remember" => {
+                let args = vec!["remember", "--key", "parity", "test parity"];
+                server.ok(&args); // Seed the replay so the two outputs are identical.
+                (
+                    args,
+                    serde_json::json!({"text":"test parity", "idempotency_key":"parity"}),
+                )
+            }
+            "consolidate" => {
+                let args = vec![
+                    "consolidate",
+                    "--source",
+                    memory_id,
+                    "--summary",
+                    "s",
+                    "--insight",
+                    "i",
+                    "--key",
+                    "parity-insight",
+                ];
+                server.ok(&args);
+                (
+                    args,
+                    serde_json::json!({"source_ids":[memory_id], "summary":"s", "insight":"i", "idempotency_key":"parity-insight"}),
+                )
+            }
+            "purge" => (
+                vec!["purge", "--yes", "00000000-0000-7000-8000-000000000000"],
+                serde_json::json!({"ids":["00000000-0000-7000-8000-000000000000"],"confirm":true}),
+            ),
+            method @ ("supersede" | "invalidate" | "restore" | "forget") => {
+                let missing = "00000000-0000-7000-8000-000000000000";
+                let params = if method == "supersede" {
+                    serde_json::json!({"id":missing})
+                } else {
+                    serde_json::json!({"ids":[missing]})
+                };
+                (vec![method, missing], params)
+            }
+            method @ ("link.add" | "link.remove") => {
+                let missing = "00000000-0000-7000-8000-000000000000";
+                let (_, action) = method.split_once('.').unwrap();
+                (
+                    vec!["link", action, memory_id, missing, "--relation", "related"],
+                    serde_json::json!({"from":memory_id,"to":missing,"relation":"related"}),
+                )
+            }
+            _ => panic!("missing parity fixture for {}", operation.method),
+        };
+        assert!(args.starts_with(operation.cli_path));
+        let fault_fixture = matches!(
+            operation.method,
+            "supersede"
+                | "invalidate"
+                | "restore"
+                | "forget"
+                | "purge"
+                | "link.add"
+                | "link.remove"
+        );
+        let mut cli = if fault_fixture {
+            fault(&server.run(&args), 3, "not_found")
+        } else if operation.streaming {
+            let output = server.run(&args);
+            assert!(output.status.success());
+            serde_json::from_slice(&output.stdout).unwrap()
+        } else {
+            let mut value = server.ok(&args);
+            value.as_object_mut().unwrap().remove("ok");
+            value
+        };
+        let id = index + 2;
+        writeln!(
+            stream.get_mut(),
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0", "id":id, "method":operation.method,"params":params})
+        )
+        .unwrap();
+        let mut answer = read(&mut stream);
+        assert_eq!(answer["id"], id);
+        if fault_fixture {
+            let mut error = answer["error"]["data"].clone();
+            error["message"] = answer["error"]["message"].clone();
+            assert_eq!(cli, error);
+            continue;
+        }
+        if operation.method == "update" {
+            assert_eq!(
+                answer["result"]["memory"]["version"],
+                cli["memory"]["version"].as_i64().unwrap() + 1
+            );
+            for field in ["version", "updated_at"] {
+                answer["result"]["memory"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+                cli["memory"].as_object_mut().unwrap().remove(field);
+            }
+        }
+        assert_eq!(answer["result"], cli);
+    }
+}
+
+#[test]
+fn errors_use_json_rpc_error_objects() {
+    let server = TestServer::new();
+    let unknown = "00000000-0000-7000-8000-000000000000";
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":1}}}}"#
+    )
+    .unwrap();
+    read(&mut stream);
+    writeln!(
+        stream.get_mut(),
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"get","params":{"ids":[unknown]}})
+    )
+    .unwrap();
+    let reply = read(&mut stream);
+    let cli = fault(&server.run(&["get", unknown]), 3, "not_found");
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["error"]["code"], -32000);
+    assert_eq!(reply["error"]["data"]["code"], "not_found");
+    assert_eq!(reply["error"]["message"], cli["message"]);
+}
+
+#[test]
+fn third_party_client() {
+    let server = TestServer::new();
+    server.ok(&["remember", "fixture"]);
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":1}}}}"#
+    )
+    .unwrap();
+    assert_eq!(read(&mut stream)["result"]["protocol"], 1);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":2,"method":"stats","params":{{}}}}"#
+    )
+    .unwrap();
+    let reply = read(&mut stream);
+    let mut cli = server.ok(&["--quiet", "stats"]);
+    cli.as_object_mut().unwrap().remove("ok");
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["result"], cli);
+}
+
+#[test]
+fn protocol_documented_examples() {
+    let server = TestServer::new();
+    let mut stream = connect(&server);
+    let doc = include_str!("../docs/protocol.md");
+    let blocks: Vec<_> = doc
+        .split("```json\n")
+        .skip(1)
+        .map(|block| block.split_once("```").unwrap().0)
+        .collect();
+    assert_eq!(blocks.len(), 2);
+    let mut lines = blocks[0].lines();
+    let send = |stream: &mut BufReader<UnixStream>, line: &str| {
+        writeln!(stream.get_mut(), "{line}").unwrap()
+    };
+    send(&mut stream, lines.next().unwrap());
+    assert_eq!(read(&mut stream)["result"]["protocol"], 1);
+    send(&mut stream, lines.next().unwrap());
+    let created = read(&mut stream);
+    assert_eq!(created["result"]["created"], true);
+    send(&mut stream, lines.next().unwrap());
+    assert!(lines.next().is_none());
+    let event = read(&mut stream);
+    assert_eq!(event["method"], "stream");
+    assert_eq!(event["params"]["id"], 3);
+    assert_eq!(
+        event["params"]["item"]["ids"][0],
+        created["result"]["memory"]["id"]
+    );
+    let done = read(&mut stream);
+    assert_eq!(done["id"], 3);
+    assert_eq!(done["result"]["reason"], "count");
+    assert_eq!(done["result"]["next_since"], event["params"]["item"]["seq"]);
+    stream.get_mut().write_all(blocks[1].as_bytes()).unwrap();
+    let interrupted = read(&mut stream);
+    assert_eq!(interrupted["id"], 4);
+    assert_eq!(interrupted["error"]["data"]["code"], "interrupted");
+}

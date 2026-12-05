@@ -1,0 +1,278 @@
+use chrono::{DateTime, SecondsFormat, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    config::parse_duration,
+    error::{Error, Result},
+};
+
+pub const MAX_TEXT_BYTES: usize = 256 * 1024;
+
+pub fn validate_scope(scope: &str) -> Result<()> {
+    if scope.is_empty() || scope.len() > 512 || scope.chars().any(char::is_control) {
+        return Err(Error::usage(
+            "scope must contain 1 to 512 UTF-8 bytes with no control characters",
+        ));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Note,
+    Fact,
+    Preference,
+    Procedure,
+    Event,
+    Insight,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Note => "note",
+            Self::Fact => "fact",
+            Self::Preference => "preference",
+            Self::Procedure => "procedure",
+            Self::Event => "event",
+            Self::Insight => "insight",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Importance {
+    Score(f64),
+    Level(String),
+}
+
+impl Importance {
+    // Named levels adapted from QueryMT's dotagents memory normalization.
+    pub fn score(&self) -> Result<f64> {
+        let score = match self {
+            Self::Score(n) => Some(*n),
+            Self::Level(name) => match name.trim().to_ascii_lowercase().as_str() {
+                "trivial" | "lowest" => Some(0.1),
+                "low" | "minor" => Some(0.3),
+                "normal" | "medium" | "moderate" => Some(0.5),
+                "high" | "major" => Some(0.8),
+                "critical" | "highest" | "urgent" => Some(1.0),
+                value => value.parse().ok(),
+            },
+        };
+        score
+            .filter(|n| (0.0..=1.0).contains(n))
+            .ok_or_else(|| Error::usage("importance must be a named level or number from 0 to 1"))
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Fields {
+    pub summary: Option<String>,
+    pub source: Option<String>,
+    pub kind: Option<Kind>,
+    pub entities: Option<Vec<String>>,
+    pub topics: Option<Vec<String>>,
+    pub connections: Option<Vec<String>>,
+    pub importance: Option<Importance>,
+    pub pinned: Option<bool>,
+    pub ttl: Option<String>,
+    pub expires_at: Option<String>,
+    pub metadata: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Memory {
+    pub id: String,
+    pub scope: String,
+    pub kind: Kind,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    pub source: String,
+    pub entities: Vec<String>,
+    pub topics: Vec<String>,
+    pub connections: Vec<String>,
+    pub importance: f64,
+    pub pinned: bool,
+    pub state: String,
+    pub status_reason: Option<String>,
+    pub version: i64,
+    pub metadata: Value,
+    pub managed: Option<Managed>,
+    pub embedding: Embedding,
+    pub usage: Usage,
+    pub created_at: String,
+    pub updated_at: String,
+    pub consolidated_at: Option<String>,
+    pub expires_at: Option<String>,
+    pub invalidated_at: Option<String>,
+    pub forgotten_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Managed {
+    pub source: String,
+    pub layer: Option<String>,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Embedding {
+    pub state: String,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Usage {
+    pub access_count: i64,
+    pub last_accessed_at: Option<String>,
+    pub use_count: i64,
+    pub last_used_at: Option<String>,
+    pub recall_count: i64,
+    pub last_recalled_at: Option<String>,
+}
+
+impl Fields {
+    pub fn validate(&self) -> Result<()> {
+        self.importance
+            .as_ref()
+            .map(Importance::score)
+            .transpose()?;
+        for (field, values) in [("topics", &self.topics), ("entities", &self.entities)] {
+            if values
+                .as_ref()
+                .is_some_and(|v| v.len() > 32 || v.iter().any(|s| s.chars().count() > 128))
+            {
+                return Err(Error::usage(format!(
+                    "{field} allow up to 32 entries of at most 128 characters"
+                )));
+            }
+        }
+        if self
+            .metadata
+            .as_ref()
+            .is_some_and(|m| !m.is_object() || m.to_string().len() > 16 * 1024)
+        {
+            return Err(Error::usage(
+                "metadata must be a JSON object of at most 16 KiB",
+            ));
+        }
+        if self.ttl.is_some() && self.expires_at.is_some() {
+            return Err(Error::usage("specify ttl or expires_at, not both"));
+        }
+        Ok(())
+    }
+
+    pub fn expiry(&self, now: DateTime<Utc>) -> Result<Option<String>> {
+        if let Some(ttl) = &self.ttl {
+            let ttl = chrono::Duration::from_std(parse_duration(ttl)?)
+                .map_err(|_| Error::usage("ttl is too large"))?;
+            return now
+                .checked_add_signed(ttl)
+                .map(timestamp)
+                .map(Some)
+                .ok_or_else(|| Error::usage("ttl is too large"));
+        }
+        self.expires_at.as_deref().map(parse_timestamp).transpose()
+    }
+
+    pub fn differences(&self, prepared: &Memory, stored: &Memory) -> Value {
+        let mut fields = serde_json::Map::new();
+        macro_rules! field {
+            ($name:ident) => {
+                if self.$name.is_some() && prepared.$name != stored.$name {
+                    fields.insert(stringify!($name).to_owned(), json!({"stored":stored.$name,"requested":prepared.$name}));
+                }
+            };
+        }
+        field!(summary);
+        field!(kind);
+        field!(source);
+        field!(topics);
+        field!(entities);
+        field!(connections);
+        field!(importance);
+        field!(pinned);
+        field!(metadata);
+        if (self.ttl.is_some() || self.expires_at.is_some())
+            && prepared.expires_at != stored.expires_at
+        {
+            fields.insert(
+                "expires_at".into(),
+                json!({"stored":stored.expires_at,"requested":prepared.expires_at}),
+            );
+        }
+        Value::Object(fields)
+    }
+}
+
+pub fn validate_text(text: &str, max_bytes: usize) -> Result<()> {
+    if text.trim().is_empty() || text.len() > max_bytes {
+        return Err(Error::usage(format!(
+            "text must be nonempty and at most {max_bytes} bytes"
+        )));
+    }
+    Ok(())
+}
+
+pub fn text_hash(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.trim().as_bytes()))
+}
+
+pub fn default_summary(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut summary = chars.by_ref().take(200).collect::<String>();
+    if chars.next().is_some() {
+        summary.push('\u{2026}');
+    }
+    summary
+}
+
+pub fn now() -> DateTime<Utc> {
+    #[cfg(feature = "test-hooks")]
+    if let Ok(value) = std::env::var("MEMI_TEST_NOW") {
+        if let Ok(fixed) = DateTime::parse_from_rfc3339(&value) {
+            return fixed.with_timezone(&Utc);
+        }
+        if let Some((sign, value)) = value.split_at_checked(1)
+            && let Ok(offset) = parse_duration(value)
+            && let Ok(offset) = chrono::Duration::from_std(offset)
+        {
+            let date = Utc::now();
+            if sign == "+"
+                && let Some(date) = date.checked_add_signed(offset)
+            {
+                return date;
+            }
+            if sign == "-"
+                && let Some(date) = date.checked_sub_signed(offset)
+            {
+                return date;
+            }
+        }
+    }
+    Utc::now()
+}
+
+pub fn timestamp(date: DateTime<Utc>) -> String {
+    date.to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
+pub fn parse_timestamp(value: &str) -> Result<String> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|d| timestamp(d.with_timezone(&Utc)))
+        .map_err(|_| Error::usage("expected an RFC 3339 timestamp"))
+}
+
+pub fn effective_state(status: &str, expires_at: Option<&str>, now: &str) -> String {
+    if status == "live" && expires_at.is_some_and(|expires_at| expires_at <= now) {
+        "expired".into()
+    } else {
+        status.to_owned()
+    }
+}

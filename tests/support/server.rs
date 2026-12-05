@@ -1,0 +1,293 @@
+#![allow(dead_code)] // Integration test crates use different parts of the harness.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Output, Stdio},
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+use tempfile::TempDir;
+
+pub struct TestHome {
+    root: TempDir,
+    xdg: bool,
+    socket: Option<PathBuf>,
+}
+
+impl TestHome {
+    pub fn new() -> Self {
+        // Socket paths must fit macOS's 104-byte sockaddr_un even if TMPDIR is long.
+        Self {
+            root: tempfile::Builder::new()
+                .prefix("memi-")
+                .tempdir_in("/tmp")
+                .unwrap(),
+            xdg: false,
+            socket: None,
+        }
+    }
+
+    pub fn xdg() -> Self {
+        let mut home = Self::new();
+        home.xdg = true;
+        home
+    }
+
+    pub fn with_socket(mut self, filename: &str) -> Self {
+        self.socket = Some(self.path().join(filename));
+        self
+    }
+
+    pub fn path(&self) -> &Path {
+        self.root.path()
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        self.socket.clone().unwrap_or_else(|| {
+            self.path().join(if self.xdg {
+                "runtime/memi/memi.sock"
+            } else {
+                "run/memi.sock"
+            })
+        })
+    }
+
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_memi"));
+        command
+            .env_clear()
+            .env("HOME", self.path())
+            .current_dir(self.path())
+            .args(args)
+            .stdin(Stdio::null());
+        if self.xdg {
+            for (env, dir) in [
+                ("XDG_DATA_HOME", "data"),
+                ("XDG_CONFIG_HOME", "config"),
+                ("XDG_STATE_HOME", "state"),
+                ("XDG_RUNTIME_DIR", "runtime"),
+            ] {
+                command.env(env, self.path().join(dir));
+            }
+        } else {
+            command.env("MEMI_HOME", self.path());
+        }
+        if let Some(socket) = &self.socket {
+            command.env("MEMI_SOCKET", socket);
+        }
+        command
+    }
+
+    pub fn run(&self, args: &[&str]) -> Output {
+        self.run_bounded(args, Duration::from_secs(12))
+            .unwrap_or_else(|| panic!("command timed out: {args:?}"))
+    }
+
+    fn run_bounded(&self, args: &[&str], timeout: Duration) -> Option<Output> {
+        self.capture(self.command(args), timeout)
+    }
+
+    pub fn run_script(&self, script: &str) -> Output {
+        let mut command = Command::new("bash");
+        command
+            .env_clear()
+            .env("HOME", self.path())
+            .env("MEMI_HOME", self.path())
+            .env("MEMI_BIN", env!("CARGO_BIN_EXE_memi"))
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .current_dir(self.path())
+            .args(["-ec", script]);
+        self.capture(command, Duration::from_secs(12))
+            .expect("doc script timed out")
+    }
+
+    fn capture(&self, mut command: Command, timeout: Duration) -> Option<Output> {
+        use std::io::{Read, Seek};
+
+        let mut stdout = tempfile::tempfile_in(self.path()).unwrap();
+        let mut stderr = tempfile::tempfile_in(self.path()).unwrap();
+        let mut child = command
+            .stdout(stdout.try_clone().unwrap())
+            .stderr(stderr.try_clone().unwrap())
+            .spawn()
+            .unwrap();
+        let Some(status) = wait_bounded(&mut child, timeout) else {
+            terminate(&mut child);
+            return None;
+        };
+        let mut output = Output {
+            status,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        stdout.rewind().unwrap();
+        stderr.rewind().unwrap();
+        stdout.read_to_end(&mut output.stdout).unwrap();
+        stderr.read_to_end(&mut output.stderr).unwrap();
+        Some(output)
+    }
+}
+
+fn wait_bounded(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
+    let end = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        if Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn terminate(child: &mut Child) -> Option<ExitStatus> {
+    let _ = child.kill();
+    wait_bounded(child, Duration::from_secs(1))
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        if self.socket().exists() {
+            let _ = self.run_bounded(
+                &["--deadline", "500ms", "server", "stop", "--timeout", "1s"],
+                Duration::from_secs(2),
+            );
+        }
+    }
+}
+
+pub struct TestServer {
+    pub home: TestHome,
+    child: Child,
+}
+
+impl TestServer {
+    pub fn new() -> Self {
+        Self::start(TestHome::new(), &[], &[])
+    }
+
+    pub fn start(home: TestHome, args: &[&str], env: &[(&str, &str)]) -> Self {
+        let mut command = home.command(&["serve"]);
+        command.args(args).envs(env.iter().copied());
+        for (file, stdout) in [("stdout.log", true), ("stderr.log", false)] {
+            let log = fs::File::create(home.path().join(file)).unwrap();
+            if stdout {
+                command.stdout(log);
+            } else {
+                command.stderr(log);
+            }
+        }
+        let child = command.spawn().unwrap();
+        let mut server = Self { home, child };
+        let until = Instant::now() + Duration::from_secs(8);
+        loop {
+            if let Some(status) = server.child.try_wait().unwrap() {
+                panic!("server exited {status}: {}", server.stderr());
+            }
+            if server.home.socket().exists()
+                && let Some(output) = server.home.run_bounded(
+                    &["--deadline", "250ms", "server", "status"],
+                    Duration::from_millis(500),
+                )
+                && output.status.success()
+                && value(&output)["pid"] == server.pid()
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "server failed readiness: {}",
+                server.stderr()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        server
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+    pub fn run(&self, args: &[&str]) -> Output {
+        self.home.run(args)
+    }
+    pub fn ok(&self, args: &[&str]) -> Value {
+        ok(&self.run(args))
+    }
+    pub fn stderr(&self) -> String {
+        fs::read_to_string(self.home.path().join("stderr.log")).unwrap()
+    }
+    pub fn stdout(&self) -> String {
+        fs::read_to_string(self.home.path().join("stdout.log")).unwrap()
+    }
+
+    pub fn stop(&mut self) -> ExitStatus {
+        self.ok(&["server", "stop", "--timeout", "2s"]);
+        self.wait(Duration::from_secs(2))
+    }
+
+    pub fn kill(&mut self) -> ExitStatus {
+        terminate(&mut self.child).expect("server did not exit after kill")
+    }
+
+    fn wait(&mut self, duration: Duration) -> ExitStatus {
+        wait_bounded(&mut self.child, duration).expect("child did not exit")
+    }
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        if self.child.try_wait().ok().flatten().is_some() {
+            return;
+        }
+        let _ = self.home.run_bounded(
+            &["--deadline", "500ms", "server", "stop", "--timeout", "1s"],
+            Duration::from_secs(2),
+        );
+        let _ = terminate(&mut self.child);
+    }
+}
+
+pub fn ok(output: &Output) -> Value {
+    assert!(
+        output.status.success(),
+        "{output:?}; stdout: {}; stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value = value(output);
+    assert_eq!(value["ok"], true);
+    value
+}
+
+pub fn value(output: &Output) -> Value {
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+pub fn fault(output: &Output, code: i32, error: &str) -> Value {
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "stdout: {}; stderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: Value = if output.stdout.is_empty() {
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .rev()
+            .find_map(|line| {
+                serde_json::from_str::<Value>(line)
+                    .ok()
+                    .filter(|v| v["ok"] == false)
+            })
+            .unwrap()
+    } else {
+        value(output)
+    };
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["error"]["code"], error);
+    value["error"].clone()
+}

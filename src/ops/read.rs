@@ -1,0 +1,597 @@
+use rusqlite::{Connection, params_from_iter, types::Value as Sql};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{Metadata, Operation, Toolset};
+use crate::{
+    error::{Error, Result},
+    model::{self, Kind, Memory},
+    server::{ScopePolicy, Server},
+    store::records::{self, SELECT_MEMORY, Stored},
+    text::normalize_term,
+    usage::Signal,
+};
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct GetRequest {
+    pub ids: Vec<String>,
+    #[serde(default)]
+    pub include_forgotten: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct GetResult {
+    pub memories: Vec<MemoryWithLinks>,
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryWithLinks {
+    #[serde(flatten)]
+    pub memory: Memory,
+    pub links: Links,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub derived_from: Option<Vec<crate::retrieval::Source>>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Links {
+    pub outgoing: Vec<Link>,
+    pub incoming: Vec<Link>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+    pub relation: String,
+    pub created_at: String,
+}
+
+impl Operation for GetRequest {
+    type Output = GetResult;
+    const META: Metadata = read_meta("get", &["get"], "memory_get");
+}
+
+pub(crate) const fn read_meta(
+    method: &'static str,
+    cli_path: &'static [&'static str],
+    tool: &'static str,
+) -> Metadata {
+    Metadata {
+        method,
+        cli_path,
+        tool,
+        toolset: Toolset::Agent,
+        read_only: true,
+        destructive: false,
+        idempotent: true,
+        streaming: false,
+    }
+}
+
+pub(crate) fn validate_ids(ids: &[String]) -> Result<()> {
+    if ids.is_empty() || ids.len() > 100 {
+        return Err(Error::usage("specify 1 to 100 memory IDs"));
+    }
+    Ok(())
+}
+
+pub(crate) fn links(conn: &Connection, id: &str, policy: &ScopePolicy) -> Result<Links> {
+    let mut statement = conn.prepare_cached(
+        "SELECT l.from_id,l.to_id,l.relation,l.created_at,s.name FROM links l
+        LEFT JOIN memories m ON m.public_id=CASE WHEN l.from_id=?1 THEN l.to_id ELSE l.from_id END
+        LEFT JOIN scopes s ON s.id=m.scope_id
+        WHERE l.from_id=?1 OR l.to_id=?1 ORDER BY l.from_id,l.to_id,l.relation",
+    )?;
+    let mut links = Links::default();
+    for row in statement.query_map([id], |r| {
+        Ok((
+            Link {
+                from: r.get(0)?,
+                to: r.get(1)?,
+                relation: r.get(2)?,
+                created_at: r.get(3)?,
+            },
+            r.get::<_, Option<String>>(4)?,
+        ))
+    })? {
+        let (link, scope) = row?;
+        if scope.as_ref().is_some_and(|scope| !policy.allows(scope)) {
+            continue;
+        }
+        if link.from == id && link.to == id {
+            links.outgoing.push(Link {
+                from: link.from.clone(),
+                to: link.to.clone(),
+                relation: link.relation.clone(),
+                created_at: link.created_at.clone(),
+            });
+            links.incoming.push(link);
+        } else if link.from == id {
+            links.outgoing.push(link);
+        } else {
+            links.incoming.push(link);
+        }
+    }
+    Ok(links)
+}
+
+pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) -> Result<GetResult> {
+    validate_ids(&request.ids)?;
+    let policy = server.policy.clone();
+    let now = model::timestamp(model::now());
+    let result = server
+        .store
+        .read(move |conn| {
+            let mut result = GetResult {
+                memories: Vec::new(),
+                missing: Vec::new(),
+            };
+            let single = request.ids.len() == 1;
+            let mut seen = std::collections::HashSet::new();
+            for id in request.ids.into_iter().filter(|id| seen.insert(id.clone())) {
+                let found = records::by_id(conn, &id, &now)?;
+                if let Some(record) = &found {
+                    policy.check(&record.memory.scope)?;
+                }
+                if let Some(record) = found
+                    && (request.include_forgotten || record.memory.state != "forgotten")
+                {
+                    result.memories.push(MemoryWithLinks {
+                        links: links(conn, &id, &policy)?,
+                        derived_from: if record.memory.kind == Kind::Insight {
+                            Some(crate::retrieval::sources(conn, &id, &now)?)
+                        } else {
+                            None
+                        },
+                        memory: record.memory,
+                    });
+                } else if single {
+                    return Err(Error::new("not_found", "memory not found"));
+                } else {
+                    result.missing.push(id);
+                }
+            }
+            Ok(result)
+        })
+        .await?;
+    if !no_touch {
+        server.usage.record(
+            result.memories.iter().map(|m| m.memory.id.as_str()),
+            Signal::Access,
+        );
+    }
+    Ok(result)
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct UsedRequest {
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct UsedResult {
+    pub ids: Vec<String>,
+    pub missing: Vec<String>,
+}
+
+impl Operation for UsedRequest {
+    type Output = UsedResult;
+    const META: Metadata = Metadata {
+        idempotent: false,
+        ..read_meta("used", &["used"], "memory_used")
+    };
+}
+
+pub(crate) async fn used(
+    server: &Server,
+    request: UsedRequest,
+    no_touch: bool,
+) -> Result<UsedResult> {
+    validate_ids(&request.ids)?;
+    let policy = server.policy.clone();
+    let now = model::timestamp(model::now());
+    let result = server
+        .store
+        .read(move |conn| {
+            let mut result = UsedResult {
+                ids: Vec::new(),
+                missing: Vec::new(),
+            };
+            let mut seen = std::collections::HashSet::new();
+            for id in request.ids.into_iter().filter(|id| seen.insert(id.clone())) {
+                if let Some(record) = records::by_id(conn, &id, &now)? {
+                    policy.check(&record.memory.scope)?;
+                    result.ids.push(id);
+                } else {
+                    result.missing.push(id);
+                }
+            }
+            if result.ids.is_empty() {
+                return Err(Error::new("not_found", "none of the memories were found"));
+            }
+            Ok(result)
+        })
+        .await?;
+    if !no_touch {
+        server
+            .usage
+            .record(result.ids.iter().map(String::as_str), Signal::Use);
+    }
+    Ok(result)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Filters {
+    pub kind: Option<Kind>,
+    #[serde(default)]
+    pub topics: Vec<String>,
+    #[serde(default)]
+    pub entities: Vec<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub pinned: Option<bool>,
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    #[default]
+    Newest,
+    Oldest,
+    #[value(name = "last_used")]
+    LastUsed,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ListRequest {
+    pub scope: Option<String>,
+    #[serde(flatten)]
+    pub filters: Filters,
+    pub unconsolidated: Option<bool>,
+    pub state: Option<String>,
+    pub source: Option<String>,
+    pub managed_source: Option<String>,
+    #[serde(default)]
+    pub order: Order,
+    pub stale: Option<String>,
+    pub limit: Option<u32>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ListResult {
+    pub memories: Vec<Memory>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+impl Operation for ListRequest {
+    type Output = ListResult;
+    const META: Metadata = read_meta("list", &["list"], "memory_list");
+}
+
+#[derive(Default)]
+pub(crate) struct Conditions {
+    pub clauses: Vec<String>,
+    pub values: Vec<Sql>,
+}
+
+impl Conditions {
+    pub fn add(&mut self, sql: &str, values: impl IntoIterator<Item = Sql>) {
+        self.clauses.push(sql.into());
+        self.values.extend(values);
+    }
+    pub fn filters(&mut self, filters: Filters) -> Result<()> {
+        if let Some(kind) = filters.kind {
+            self.add("m.kind=?", [kind.as_str().to_owned().into()]);
+        }
+        if let Some(pinned) = filters.pinned {
+            self.add("m.pinned=?", [i64::from(pinned).into()]);
+        }
+        if let Some(since) = filters.since {
+            self.add("m.created_at>=?", [model::parse_timestamp(&since)?.into()]);
+        }
+        if let Some(until) = filters.until {
+            self.add("m.created_at<=?", [model::parse_timestamp(&until)?.into()]);
+        }
+        for (field, values) in [("topic", filters.topics), ("entity", filters.entities)] {
+            if !values.is_empty() {
+                self.add(&format!("EXISTS(SELECT 1 FROM memory_terms t WHERE t.memory_id=m.id AND t.field=? AND t.normalized IN ({}))", placeholders(values.len())),
+                    std::iter::once(Sql::Text(field.into())).chain(values.iter().map(|value| Sql::Text(normalize_term(value)))));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn where_sql(&self) -> String {
+        self.clauses.join(" AND ")
+    }
+}
+
+pub(crate) fn placeholders(count: usize) -> String {
+    vec!["?"; count].join(",")
+}
+
+pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListResult> {
+    let scope = request
+        .scope
+        .unwrap_or_else(|| server.default_scope.clone());
+    model::validate_scope(&scope)?;
+    server.policy.check(&scope)?;
+    let instant = model::now();
+    let now = model::timestamp(instant);
+    let limit = request.limit.unwrap_or(20);
+    if !(1..=100).contains(&limit) {
+        return Err(Error::usage("limit must be from 1 to 100"));
+    }
+    let mut conditions = Conditions::default();
+    conditions.add("s.name=?", [scope.into()]);
+    conditions.filters(request.filters)?;
+    match request.state.as_deref().unwrap_or("live") {
+        "live" => conditions.add(
+            "m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)",
+            [now.clone().into()],
+        ),
+        "expired" => conditions.add("m.status='live' AND m.expires_at<=?", [now.clone().into()]),
+        state @ ("superseded" | "invalidated" | "inactive" | "forgotten") => {
+            conditions.add("m.status=?", [state.to_owned().into()])
+        }
+        _ => return Err(Error::usage("unknown memory state")),
+    }
+    if let Some(source) = request.source {
+        conditions.add("m.source=?", [source.into()]);
+    }
+    if let Some(source) = request.managed_source {
+        conditions.add("m.managed_source=?", [source.into()]);
+    }
+    if let Some(unconsolidated) = request.unconsolidated {
+        conditions.add(
+            if unconsolidated {
+                "m.consolidated_at IS NULL AND m.kind<>'insight'"
+            } else {
+                "m.consolidated_at IS NOT NULL"
+            },
+            [],
+        );
+    }
+    let appearances = if server.recall_counts_as_use {
+        ",coalesce(m.last_recalled_at,'')"
+    } else {
+        ""
+    };
+    let last_use = format!(
+        "max(m.created_at,m.updated_at,coalesce(m.last_accessed_at,''),coalesce(m.last_used_at,''){appearances})"
+    );
+    if let Some(stale) = request.stale {
+        let duration = chrono::Duration::from_std(crate::config::parse_duration(&stale)?)
+            .map_err(|_| Error::usage("stale duration is out of range"))?;
+        let cutoff = instant
+            .checked_sub_signed(duration)
+            .ok_or_else(|| Error::usage("stale duration is out of range"))?;
+        conditions.add(
+            &format!("{last_use} < ?"),
+            [model::timestamp(cutoff).into()],
+        );
+    }
+    let (direction, operator, order_by) = match request.order {
+        Order::Newest => ("DESC", "<", "m.created_at"),
+        Order::Oldest => ("ASC", ">", "m.created_at"),
+        Order::LastUsed => ("DESC", "<", last_use.as_str()),
+    };
+    if let Some(cursor) = request.cursor {
+        let (time, id) = cursor
+            .split_once('|')
+            .ok_or_else(|| Error::usage("invalid list cursor"))?;
+        let time = model::parse_timestamp(time).map_err(|_| Error::usage("invalid list cursor"))?;
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err(Error::usage("invalid list cursor"));
+        }
+        conditions.add(
+            &format!("({order_by},m.public_id) {operator} (?,?)"),
+            [time.into(), id.to_owned().into()],
+        );
+    }
+    let sql = format!(
+        "{SELECT_MEMORY} WHERE {} ORDER BY {order_by} {direction},m.public_id {direction} LIMIT ?",
+        conditions.where_sql()
+    );
+    conditions.values.push(i64::from(limit + 1).into());
+    let server_recall = server.recall_counts_as_use;
+    server
+        .store
+        .read(move |conn| {
+            let mut statement = conn.prepare(&sql)?;
+            let mut memories = statement
+                .query_map(params_from_iter(conditions.values), |row| {
+                    Ok(Stored::from_row(row, &now)?.memory)
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let next_cursor = if memories.len() > limit as usize {
+                memories.pop();
+                let last = memories.last().expect("nonempty result page");
+                let mut time = last.created_at.as_str();
+                if matches!(request.order, Order::LastUsed) {
+                    time = [
+                        Some(time),
+                        Some(last.updated_at.as_str()),
+                        last.usage.last_accessed_at.as_deref(),
+                        last.usage.last_used_at.as_deref(),
+                        server_recall
+                            .then_some(last.usage.last_recalled_at.as_deref())
+                            .flatten(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .max()
+                    .expect("created_at");
+                }
+                Some(format!("{}|{}", time, last.id))
+            } else {
+                None
+            };
+            Ok(ListResult {
+                memories,
+                next_cursor,
+            })
+        })
+        .await
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Counts {
+    pub total: i64,
+    pub states: std::collections::BTreeMap<String, i64>,
+    pub kinds: std::collections::BTreeMap<String, i64>,
+    pub embedding: std::collections::BTreeMap<String, i64>,
+    pub unconsolidated: i64,
+    pub insights: i64,
+    pub pinned: i64,
+    pub never_used: i64,
+    pub latest_memory_at: Option<String>,
+    pub latest_insight_at: Option<String>,
+}
+
+impl Default for Counts {
+    fn default() -> Self {
+        let zeros = |keys: &[&str]| keys.iter().map(|key| ((*key).to_owned(), 0)).collect();
+        Self {
+            total: 0,
+            states: zeros(&[
+                "live",
+                "superseded",
+                "invalidated",
+                "inactive",
+                "forgotten",
+                "expired",
+            ]),
+            kinds: zeros(&[
+                "note",
+                "fact",
+                "preference",
+                "procedure",
+                "event",
+                "insight",
+            ]),
+            embedding: zeros(&["embedded", "pending", "failed"]),
+            unconsolidated: 0,
+            insights: 0,
+            pinned: 0,
+            never_used: 0,
+            latest_memory_at: None,
+            latest_insight_at: None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct CountGroup {
+    scope: String,
+    state: String,
+    kind: String,
+    embedding: Option<String>,
+    count: i64,
+    unconsolidated: i64,
+    pinned: i64,
+    never_used: i64,
+    latest: String,
+}
+
+impl Counts {
+    fn add(&mut self, group: &CountGroup) {
+        self.total += group.count;
+        *self.states.entry(group.state.clone()).or_default() += group.count;
+        *self.kinds.entry(group.kind.clone()).or_default() += group.count;
+        if let Some(state) = &group.embedding {
+            *self.embedding.entry(state.clone()).or_default() += group.count;
+        }
+        self.unconsolidated += group.unconsolidated;
+        self.pinned += group.pinned;
+        self.never_used += group.never_used;
+        let set_latest = |latest: &mut Option<String>| {
+            if latest.as_ref().is_none_or(|date| group.latest > *date) {
+                *latest = Some(group.latest.clone());
+            }
+        };
+        set_latest(&mut self.latest_memory_at);
+        if group.kind == "insight" {
+            self.insights += group.count;
+            set_latest(&mut self.latest_insight_at);
+        }
+    }
+}
+
+pub(crate) async fn stats(
+    server: &Server,
+    request: super::StatsRequest,
+) -> Result<super::StatsResult> {
+    if let Some(scope) = &request.scope {
+        model::validate_scope(scope)?;
+        server.policy.check(scope)?;
+    }
+    let policy = server.policy.clone();
+    let now = model::timestamp(model::now());
+    server.store.read(move |conn| {
+        let mut stmt = conn.prepare("SELECT name FROM scopes WHERE ?1 IS NULL OR name=?1")?;
+        let mut scopes = stmt.query_map([&request.scope], |r| r.get::<_, String>(0))?
+            .map(|r| r.map(|name| (name, Counts::default())))
+            .collect::<rusqlite::Result<std::collections::BTreeMap<_,_>>>()?;
+        scopes.retain(|name, _| policy.allows(name));
+        let mut counts = Counts::default();
+        let mut stmt = conn.prepare("SELECT s.name, CASE WHEN m.status='live' AND m.expires_at <= ?1 THEN 'expired' ELSE m.status END AS effective_state,
+            m.kind,e.state,count(*),sum(CASE WHEN m.kind <> 'insight' AND m.consolidated_at IS NULL AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1) THEN 1 ELSE 0 END),
+            sum(m.pinned),sum(CASE WHEN m.access_count=0 AND m.use_count=0 THEN 1 ELSE 0 END),max(m.created_at)
+            FROM memories m JOIN scopes s ON s.id=m.scope_id LEFT JOIN memory_embeddings e ON e.memory_id=m.id
+            WHERE ?2 IS NULL OR s.name=?2 GROUP BY s.name,effective_state,m.kind,e.state")?;
+        for group in stmt.query_map(rusqlite::params![now, request.scope], |r| Ok(CountGroup {
+            scope:r.get(0)?, state:r.get(1)?, kind:r.get(2)?, embedding:r.get(3)?, count:r.get(4)?, unconsolidated:r.get(5)?, pinned:r.get(6)?, never_used:r.get(7)?, latest:r.get(8)?,
+        }))? {
+            let group = group?;
+            if let Some(scope_counts) = scopes.get_mut(&group.scope) {
+                scope_counts.add(&group);
+                counts.add(&group);
+            }
+        }
+        Ok(super::StatsResult { counts, scopes })
+    }).await
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ScopesRequest {
+    pub prefix: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ScopeInfo {
+    pub scope: String,
+    pub live: i64,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ScopesResult {
+    pub scopes: Vec<ScopeInfo>,
+}
+
+impl Operation for ScopesRequest {
+    type Output = ScopesResult;
+    const META: Metadata = read_meta("scopes", &["scopes"], "memory_scopes");
+}
+
+pub(crate) async fn scopes(server: &Server, request: ScopesRequest) -> Result<ScopesResult> {
+    let policy = server.policy.clone();
+    let now = model::timestamp(model::now());
+    server.store.read(move |conn| {
+        let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at FROM scopes s
+            LEFT JOIN memories m ON m.scope_id=s.id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1)
+            WHERE ?2 IS NULL OR instr(s.name,?2)=1 GROUP BY s.id ORDER BY s.name")?;
+        let mut scopes = stmt.query_map(rusqlite::params![now, request.prefix], |r| Ok(ScopeInfo {
+            scope:r.get(0)?, live:r.get(1)?, updated_at:r.get(2)?,
+        }))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        scopes.retain(|row| policy.allows(&row.scope));
+        Ok(ScopesResult { scopes })
+    }).await
+}

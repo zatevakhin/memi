@@ -1,0 +1,234 @@
+use chrono::{DateTime, Utc};
+use rusqlite::params;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{Metadata, Operation, Toolset};
+use crate::{
+    error::{Error, Result},
+    model::{self, Embedding, Fields, Kind, Memory},
+    server::Server,
+    store::records,
+};
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RememberRequest {
+    pub text: String,
+    pub scope: Option<String>,
+    pub idempotency_key: Option<String>,
+    #[serde(default)]
+    pub allow_duplicate: bool,
+    #[serde(flatten)]
+    pub fields: Fields,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RememberResult {
+    pub created: bool,
+    pub memory: Memory,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub differences: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_matches: Option<bool>,
+}
+
+impl Operation for RememberRequest {
+    type Output = RememberResult;
+    const META: Metadata = Metadata {
+        method: "remember",
+        cli_path: &["remember"],
+        tool: "memory_remember",
+        toolset: Toolset::Agent,
+        read_only: false,
+        destructive: false,
+        idempotent: false,
+        streaming: false,
+    };
+}
+
+pub(crate) fn prepare_memory(
+    text: String,
+    fields: &Fields,
+    scope: String,
+    kind: Kind,
+    now: DateTime<Utc>,
+    max_text_bytes: usize,
+) -> Result<Memory> {
+    model::validate_text(&text, max_text_bytes)?;
+    model::validate_scope(&scope)?;
+    fields.validate()?;
+    let expires_at = fields.expiry(now)?;
+    let now = model::timestamp(now);
+    let summary = fields
+        .summary
+        .clone()
+        .unwrap_or_else(|| model::default_summary(&text));
+    let state = model::effective_state("live", expires_at.as_deref(), &now);
+    Ok(Memory {
+        id: uuid::Uuid::now_v7().to_string(),
+        scope,
+        kind,
+        summary,
+        text,
+        source: fields.source.clone().unwrap_or_else(|| "cli".into()),
+        entities: fields.entities.clone().unwrap_or_default(),
+        topics: fields.topics.clone().unwrap_or_default(),
+        connections: fields.connections.clone().unwrap_or_default(),
+        importance: fields
+            .importance
+            .as_ref()
+            .map(model::Importance::score)
+            .transpose()?
+            .unwrap_or(0.5),
+        pinned: fields.pinned.unwrap_or_default(),
+        state,
+        status_reason: None,
+        version: 1,
+        metadata: fields.metadata.clone().unwrap_or_else(|| json!({})),
+        managed: None,
+        embedding: Embedding {
+            state: "disabled".into(),
+        },
+        usage: Default::default(),
+        created_at: now.clone(),
+        updated_at: now,
+        consolidated_at: None,
+        expires_at,
+        invalidated_at: None,
+        forgotten_at: None,
+    })
+}
+
+pub(crate) async fn remember(server: &Server, request: RememberRequest) -> Result<RememberResult> {
+    let scope = request
+        .scope
+        .unwrap_or_else(|| server.default_scope.clone());
+    model::validate_scope(&scope)?;
+    server.policy.check(&scope)?;
+    let kind = request.fields.kind.unwrap_or(Kind::Note);
+    if kind == Kind::Insight {
+        return Err(Error::usage("kind insight is reserved for consolidation"));
+    }
+    let prepared = prepare_memory(
+        request.text,
+        &request.fields,
+        scope,
+        kind,
+        model::now(),
+        server.max_text_bytes,
+    )?;
+    server.store.write(move |tx, outbox| {
+        let now = &prepared.created_at;
+        if let Some(key) = &request.idempotency_key
+            && let Some(stored) = records::find(tx, now, "WHERE s.name=?1 AND m.idempotency_key=?2", params![prepared.scope, key])?
+        {
+            return Ok(RememberResult { created: false, content_matches: Some(stored.memory.text == prepared.text), memory: stored.memory, reason: None, differences: None });
+        }
+        if !request.allow_duplicate
+            && let Some(stored) = records::find(tx, now,
+                "WHERE s.name=?1 AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at > ?2) AND m.text_hash=?3 ORDER BY m.id LIMIT 1",
+                params![prepared.scope, now, model::text_hash(&prepared.text)])?
+            && prepared.text.trim() == stored.memory.text.trim()
+        {
+            let differences = request.fields.differences(&prepared, &stored.memory);
+            return Ok(RememberResult { created: false, memory: stored.memory, reason: Some("exact_duplicate".into()), differences: Some(differences), content_matches: None });
+        }
+        let scope_id = records::insert(tx, &prepared, request.fields.summary.is_none(), request.idempotency_key.as_deref())?;
+        outbox.append(tx, now, "memory.created", Some(scope_id), vec![prepared.id.clone()], json!({}))?;
+        Ok(RememberResult { created: true, memory: prepared, reason: None, differences: None, content_matches: None })
+    }).await
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ConsolidateRequest {
+    pub source_ids: Vec<String>,
+    pub scope: Option<String>,
+    pub idempotency_key: Option<String>,
+    pub summary: String,
+    pub insight: String,
+    #[serde(default)]
+    pub topics: Vec<String>,
+    #[serde(default)]
+    pub entities: Vec<String>,
+    #[serde(default)]
+    pub connections: Vec<String>,
+    pub importance: Option<model::Importance>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ConsolidateResult {
+    pub created: bool,
+    pub memory: Memory,
+}
+
+impl Operation for ConsolidateRequest {
+    type Output = ConsolidateResult;
+    const META: Metadata =
+        super::changes::write_meta("consolidate", &["consolidate"], "memory_consolidate", false);
+}
+
+pub(crate) async fn consolidate(
+    server: &Server,
+    request: ConsolidateRequest,
+) -> Result<ConsolidateResult> {
+    super::read::validate_ids(&request.source_ids)?;
+    if let Some(scope) = &request.scope {
+        model::validate_scope(scope)?;
+        server.policy.check(scope)?;
+    }
+    let policy = server.policy.clone();
+    let instant = model::now();
+    let now = model::timestamp(instant);
+    let default_scope = server.default_scope.clone();
+    let max_text_bytes = server.max_text_bytes;
+    server.store.write(move |tx, outbox| {
+        let mut sources = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for id in request.source_ids.into_iter().filter(|id| seen.insert(id.clone())) {
+            let memory = records::by_id(tx, &id, &now)?.map(|s| s.memory);
+            if let Some(memory) = &memory { policy.check(&memory.scope)?; }
+            sources.push((id, memory));
+        }
+        let scope = request.scope.or_else(|| sources.iter().find_map(|(_, m)| m.as_ref().map(|m| m.scope.clone()))).unwrap_or(default_scope);
+        policy.check(&scope)?;
+        if let Some(key) = &request.idempotency_key
+            && let Some(stored) = records::find(tx, &now, "WHERE s.name=?1 AND m.idempotency_key=?2", params![scope, key])?
+        {
+            if stored.memory.kind != Kind::Insight {
+                return Err(Error::new("conflict", "idempotency key already belongs to a non-insight memory"));
+            }
+            return Ok(ConsolidateResult { created: false, memory: stored.memory });
+        }
+        let invalid = sources.iter().filter_map(|(id, memory)| {
+            let code = match memory {
+                None => "not_found",
+                Some(m) if m.scope != scope => "scope_mismatch",
+                Some(m) if m.state != "live" => "invalid_state",
+                Some(_) => return None,
+            };
+            Some(json!({"id": id, "code": code}))
+        }).collect::<Vec<_>>();
+        if !invalid.is_empty() {
+            return Err(Error::usage("consolidation has invalid sources").with_details(json!({"sources": invalid})));
+        }
+        let fields = Fields {
+            summary: Some(request.summary), topics: Some(request.topics), entities: Some(request.entities),
+            connections: Some(request.connections), importance: request.importance, pinned: Some(request.pinned),
+            ..Default::default()
+        };
+        let memory = prepare_memory(request.insight, &fields, scope, Kind::Insight, instant, max_text_bytes)?;
+        let scope_id = records::insert(tx, &memory, false, request.idempotency_key.as_deref())?;
+        let ids = sources.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        for id in &ids {
+            tx.execute("INSERT INTO links (from_id,to_id,relation,created_at) VALUES (?1,?2,'derived_from',?3)", params![memory.id, id, now])?;
+            tx.execute("UPDATE memories SET consolidated_at=?1 WHERE public_id=?2 AND consolidated_at IS NULL", params![now, id])?;
+        }
+        outbox.append(tx, &now, "insight.created", Some(scope_id), vec![memory.id.clone()], json!({"derived_from": ids}))?;
+        Ok(ConsolidateResult { created: true, memory })
+    }).await
+}

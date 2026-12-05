@@ -1,0 +1,207 @@
+mod support;
+
+use serde_json::json;
+#[cfg(feature = "test-hooks")]
+use support::server::TestHome;
+use support::server::{TestServer, fault};
+
+fn remember(server: &TestServer, text: &str, options: &[&str]) -> String {
+    let mut args = vec!["remember", text];
+    args.extend(options);
+    server.ok(&args)["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn forget_then_restore() {
+    let server = TestServer::new();
+    let id = remember(&server, "orchard memo", &[]);
+    let before = server.ok(&["get", &id])["memories"][0]["embedding"].clone();
+    server.ok(&["forget", &id, "--reason", "wrong project"]);
+    assert_eq!(server.ok(&["recall", "orchard"])["results"], json!([]));
+    let forgotten = server.ok(&["get", &id, "--include-forgotten"]);
+    assert_eq!(forgotten["memories"][0]["state"], "forgotten");
+    assert_eq!(forgotten["memories"][0]["status_reason"], "wrong project");
+    server.ok(&["restore", &id]);
+    let restored = server.ok(&["recall", "orchard"]);
+    assert_eq!(restored["results"][0]["id"], id);
+    assert_eq!(restored["results"][0]["state"], "live");
+    assert_eq!(restored["results"][0]["embedding"], before);
+    server.ok(&["invalidate", &id]);
+    server.ok(&["forget", &id]);
+    assert_eq!(
+        server.ok(&["restore", &id])["memories"][0]["state"],
+        "invalidated"
+    );
+}
+
+#[test]
+fn forgetting_an_unknown_memory() {
+    let server = TestServer::new();
+    fault(
+        &server.run(&["forget", "00000000-0000-7000-8000-000000000000"]),
+        3,
+        "not_found",
+    );
+}
+
+#[test]
+fn purge_needs_confirmation() {
+    let server = TestServer::new();
+    let id = remember(&server, "purge me", &[]);
+    server.ok(&["forget", &id]);
+    fault(&server.run(&["purge", &id]), 1, "confirmation_required");
+    assert_eq!(
+        server.ok(&["get", "--include-forgotten", &id])["memories"][0]["id"],
+        id
+    );
+}
+
+#[test]
+fn live_memory_cannot_be_purged() {
+    let server = TestServer::new();
+    let id = remember(&server, "retain me", &[]);
+    fault(&server.run(&["purge", &id, "--yes"]), 3, "invalid_state");
+    assert_eq!(server.ok(&["get", &id])["memories"][0]["state"], "live");
+}
+
+#[cfg(feature = "test-hooks")]
+fn at(db: &std::path::Path, date: &str) -> TestServer {
+    TestServer::start(
+        TestHome::new(),
+        &["--db", db.to_str().unwrap()],
+        &[("MEMI_TEST_NOW", date)],
+    )
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn purge_by_age() {
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let mut old = at(&db, "2026-03-22T00:00:00Z");
+    let a = remember(&old, "first", &[]);
+    let b = remember(&old, "second", &[]);
+    let c = remember(&old, "third", &[]);
+    old.ok(&["forget", &a, &b]);
+    old.stop();
+    let mut recent = at(&db, "2026-04-26T00:00:00Z");
+    recent.ok(&["forget", &c]);
+    recent.stop();
+    let server = at(&db, "2026-05-01T00:00:00Z");
+    let result = server.ok(&["purge", "--forgotten-before", "30d", "--yes"]);
+    assert_eq!(result["ids"], json!([a, b]));
+    assert_eq!(
+        server.ok(&["list", "--state", "forgotten"])["memories"][0]["id"],
+        c
+    );
+}
+
+#[test]
+fn vacuumed_purge() {
+    let server = TestServer::new();
+    let text = "zebra-canary-42";
+    let id = remember(&server, text, &[]);
+    server.ok(&["update", &id, "--text", "edited"]);
+    server.ok(&["forget", &id]);
+    assert_eq!(
+        server.ok(&["purge", &id, "--yes", "--vacuum"])["vacuumed"],
+        true
+    );
+    for name in ["memi.db", "memi.db-wal"] {
+        let data = match std::fs::read(server.home.path().join(name)) {
+            Ok(data) => data,
+            Err(e) if name.ends_with("-wal") && e.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Err(e) => panic!("read {name}: {e}"),
+        };
+        assert!(!data.windows(text.len()).any(|s| s == text.as_bytes()));
+    }
+}
+
+#[test]
+fn purged_memory_is_gone_everywhere() {
+    let server = TestServer::new();
+    let id = remember(&server, "canary", &["--key", "old-key"]);
+    server.ok(&["update", &id, "--pin"]);
+    server.ok(&["forget", &id]);
+    server.ok(&["purge", &id, "--yes"]);
+    fault(
+        &server.run(&["get", "--include-forgotten", &id]),
+        3,
+        "not_found",
+    );
+    fault(&server.run(&["history", &id]), 3, "not_found");
+    assert_eq!(server.ok(&["recall", "canary"])["results"], json!([]));
+    assert_ne!(remember(&server, "new record", &["--key", "old-key"]), id);
+}
+
+#[test]
+fn purged_source_remains_cited() {
+    let server = TestServer::new();
+    let a = remember(&server, "first", &[]);
+    let b = remember(&server, "second", &[]);
+    let i = server.ok(&[
+        "consolidate",
+        "--source",
+        &a,
+        "--source",
+        &b,
+        "--summary",
+        "summary",
+        "--insight",
+        "orchard memo",
+    ]);
+    let id = i["memory"]["id"].as_str().unwrap();
+    server.ok(&["forget", &a]);
+    server.ok(&["purge", &a, "--yes"]);
+    let expected = json!([{"id":a,"state":"purged"}, {"id":b,"state":"live"}]);
+    assert_eq!(
+        server.ok(&["get", id])["memories"][0]["derived_from"],
+        expected
+    );
+    assert_eq!(
+        server.ok(&["recall", "orchard"])["results"][0]["derived_from"],
+        expected
+    );
+    assert!(server.ok(&["get", &b])["memories"][0]["consolidated_at"].is_string());
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn short_lived_note() {
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let mut initial = at(&db, "2026-05-01T00:00:00Z");
+    let id = remember(&initial, "temp token rotated", &["--ttl", "1s"]);
+    assert_eq!(initial.ok(&["recall", "token"])["results"][0]["id"], id);
+    initial.stop();
+    let expired = at(&db, "2026-05-01T00:00:02Z");
+    assert_eq!(expired.ok(&["recall", "token"])["results"], json!([]));
+    assert_eq!(expired.ok(&["get", &id])["memories"][0]["state"], "expired");
+    assert_eq!(
+        expired.ok(&["update", &id, "--expires-at", "none"])["memory"]["state"],
+        "live"
+    );
+}
+
+#[test]
+fn expired_memories_can_be_cleaned_up() {
+    let server = TestServer::new();
+    let a = remember(&server, "first", &["--expires-at", "2020-01-01T00:00:00Z"]);
+    let b = remember(&server, "second", &["--expires-at", "2020-01-01T00:00:00Z"]);
+    assert_eq!(server.ok(&["list"])["memories"], json!([]));
+    assert_eq!(
+        server.ok(&["list", "--state", "expired"])["memories"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    server.ok(&["forget", &a, &b]);
+    assert_eq!(server.ok(&["purge", &a, &b, "--yes"])["ids"], json!([a, b]));
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+}

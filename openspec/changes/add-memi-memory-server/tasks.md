@@ -22,7 +22,7 @@ embeddings.
 
 ## 1. Repository scaffold
 
-- [ ] 1.1 Create the package on top of the existing scaffold. `main` already holds the output of
+- [x] 1.1 Create the package on top of the existing scaffold. `main` already holds the output of
   `nix flake init -t github:zatevakhin/nix-templates#rust`: `flake.nix` (flake-parts devShell with the
   rust-overlay toolchain, `pkg-config` and `openssl`), `rust-toolchain.toml` (`stable`), `.envrc`,
   `.gitignore` and a placeholder `README.md`. Steps:
@@ -34,7 +34,8 @@ embeddings.
     rule from `openspec/config.yaml`, the validation commands).
 
   Verify: `nix develop -c cargo check` passes on a stub `main`, and `nix build` produces `memi`.
-- [ ] 1.2 Add the pinned dependencies:
+  - Local verification: `nix develop -c cargo check` and `nix develop -c nix build --no-link --print-out-paths` passed (2 commands, 0 failed on final configuration); the Nix output contained `bin/memi`.
+- [x] 1.2 Add the pinned dependencies:
   - rusqlite 0.43 `bundled`, and sqlite-vec `=0.1.9`;
   - rmcp 3.12 with `server`, `macros`, `transport-async-rw`, `transport-io`,
     `transport-streamable-http-server`, `transport-streamable-http-server-session` and `skills-fs`;
@@ -45,32 +46,37 @@ embeddings.
 
   Add a `build.rs` that records the short git SHA. Verify: `cargo tree -d` shows a single rusqlite and
   a single libsqlite3-sys, and `memi --version` prints `memi 0.1.0 (<sha>)`.
+  - Local verification: `nix develop -c cargo tree -d` and inverse trees for `rusqlite` and `libsqlite3-sys` passed (3 commands, 0 failed), showing one version each. `nix develop -c cargo run --quiet -- --version` passed (1 command, 0 failed), printing `memi 0.1.0 (5d9611a)`.
 - [ ] 1.3 Add `.github/workflows/ci.yml`: `cargo fmt --check`, `cargo clippy --all-targets -- -D
   warnings` and `cargo test --features test-hooks` on `ubuntu-latest` and `macos-latest`, plus
-  `nix build` on Ubuntu. Verify: the workflow passes on the scaffold.
+   `nix build` on Ubuntu. Verify: the workflow passes on the scaffold.
+   - Workflow implemented. Local Linux verification: `nix develop -c cargo fmt --check`, `nix develop -c cargo clippy --all-targets -- -D warnings`, `nix develop -c cargo test --features test-hooks` (0 passed, 0 failed on scaffold), and `nix develop -c nix build --no-link --print-out-paths` passed. GitHub Actions (including macOS) not verified here.
 
 ## 2. Server foundation and client
 
-- [ ] 2.1 Resolve paths (`MEMI_HOME`, XDG, macOS, `--db`, `--config`, `--socket`, `MEMI_SOCKET`).
+- [x] 2.1 Resolve paths (`MEMI_HOME`, XDG, macOS, `--db`, `--config`, `--socket`, `MEMI_SOCKET`).
   Create the runtime directory with mode 0700, set sockets to 0600, and check the socket path length.
   Tests in `tests/server.rs`:
   - `memory-server / Default path and modes`
   - `memory-server / Path too long`
-- [ ] 2.2 Take the `fs2` locks on the store and the socket path (`daemon_running`), and replace stale
+  - `nix develop -c cargo test --features test-hooks`: 2 named tests passed, 0 failed.
+- [x] 2.2 Take the `fs2` locks on the store and the socket path (`daemon_running`), and replace stale
   sockets after taking the lock. Open the store with the D7 pragmas, the sqlite-vec auto extension, the
   writer thread and the reader pool. Run migration v1 with the D8 schema, forward only, with
   `schema_too_new`. Tests in `tests/server.rs`:
   - `memory-server / Second server refused`
   - `memory-server / Stale socket after a crash`
   - `memory-server / Newer store is refused`
-- [ ] 2.3 Implement the control protocol (design D3): JSON-RPC 2.0 over newline-delimited JSON with
+  - `nix develop -c cargo test --features test-hooks`: 3 named tests passed, 0 failed; sqlite-vec also verified by the store unit test in 2.8.
+- [x] 2.3 Implement the control protocol (design D3): JSON-RPC 2.0 over newline-delimited JSON with
   the 8 MiB line bound, `hello` with the protocol number and `hello_required`, `stream`
   notifications, the `cancel` notification, per-connection concurrency, the connection limit and the
   write timeout. Tests in `tests/protocol.rs`, over a raw `UnixStream`:
   - `memory-server / Old server after an upgrade`
   - `memory-server / Request before hello`
   - `memory-server / Oversized line`
-- [ ] 2.4 Build the client library and CLI skeleton: connecting with `hello` and
+  - `nix develop -c cargo test --features test-hooks`: 3 named tests passed, 0 failed (see DEV-2 for the version mismatch fixture).
+- [x] 2.4 Build the client library and CLI skeleton: connecting with `hello` and
   `daemon_unavailable`, the `--deadline` bound, the `{ok, …}` envelope, error objects with `recovery`,
   exit codes 0 to 4, the global options from design D12, and duration parsing. Tests in
   `tests/cli.rs`:
@@ -78,7 +84,8 @@ embeddings.
   - `memory-cli / Socket path override`
   - `memory-cli / Unknown flag`
   - `memory-cli / Help without a server`
-- [ ] 2.5 Build the `TestServer` harness. Implement `memi serve` in the foreground: the startup order
+  - `nix develop -c cargo test --features test-hooks`: 4 named tests passed, 0 failed.
+- [x] 2.5 Build the `TestServer` harness. Implement `memi serve` in the foreground: the startup order
   of D4, readiness, graceful shutdown on signals and `server.stop`, socket and PID-hint cleanup.
   Set up logging (D4): stderr only, `MEMI_LOG` or `RUST_LOG`, `-v` and `-vv`, `--log-format`, request
   spans at `debug` without content. Tests in `tests/server.rs`:
@@ -86,14 +93,16 @@ embeddings.
   - `memory-server / Logs stay off stdout`
   - `memory-server / JSON logs`
   - `memory-server / Quiet by default for commands`
-- [ ] 2.6 Load the configuration (flags > env > file > defaults) for the server at start and for the
+  - `nix develop -c cargo test --features test-hooks`: 4 named tests passed, 0 failed.
+- [x] 2.6 Load the configuration (flags > env > file > defaults) for the server at start and for the
   client, and validate templates. Implement `config show` (with sources, secrets redacted),
   `config path` and `config init`. Tests in `tests/cli.rs`:
   - `memory-cli / Flag beats environment`
   - `memory-cli / Init with the EmbeddingGemma 2 preset`
   - `memory-server / Invalid configuration`
   - `embedding-pipeline / Template without placeholder`
-- [ ] 2.7 Implement `server status`, `server start` (detached, readiness, `server.log` and
+  - `nix develop -c cargo test --features test-hooks`: 4 named tests passed, 0 failed.
+- [x] 2.7 Implement `server status`, `server start` (detached, readiness, `server.log` and
   `server.log.1`), `server stop` (protocol, lock release) and `server restart` (options from status),
   and `--start-server` in the client. Tests in `tests/lifecycle.rs`:
   - `memory-server / Status never starts a server`
@@ -102,21 +111,25 @@ embeddings.
   - `memory-server / Does not hold the terminal`
   - `memory-server / Stale PID file`
   - `memory-server / One previous run is kept`
-- [ ] 2.8 Add the operation catalog skeleton (request and result types with `JsonSchema`, metadata
+  - `nix develop -c cargo test --features test-hooks`: 6 named tests passed, 0 failed.
+- [x] 2.8 Add the operation catalog skeleton (request and result types with `JsonSchema`, metadata
   flags, protocol dispatch, the shared `render` module, a parity test harness that later groups
   extend) and the event outbox helper used by every write. Verify: `cargo test catalog_` passes, and a
   unit test shows that a rolled-back write leaves no event.
+  - `nix develop -c cargo test --features test-hooks catalog_`: 2 passed, 0 failed. `nix develop -c cargo test --features test-hooks`: 29 passed, 0 failed, including the rollback test.
 
 ## 3. Records and usage
 
-- [ ] 3.1 Implement scopes as opaque strings: validation and the default scope. Tests in
+- [x] 3.1 Implement scopes as opaque strings: validation and the default scope. Tests in
   `tests/records.rs`:
   - `memory-records / Default scope is used when none is given`
   - `memory-records / Environment selects the default scope`
   - `memory-records / Invalid scope is rejected`
   - `memory-records / Scopes are opaque`
-- [ ] 3.2 Copy QueryMT's `text_processing.rs` with its tests and an origin header naming the source
+  - `nix develop -c cargo test --features test-hooks`: 4 scope tests passed, 0 failed.
+- [x] 3.2 Copy QueryMT's `text_processing.rs` with its tests and an origin header naming the source
   commit, and use it to normalize terms into `memory_terms`. Verify: the copied unit tests pass.
+  - `nix develop -c cargo test --features test-hooks`: all 13 copied unit tests passed, 0 failed; `inflected_filter_matches` passed (1 passed, 0 failed). `cmp` verified byte identity after the origin header.
 - [ ] 3.3 Implement `remember`: validation and defaults, named importance levels and kinds, `-` for
   standard input, the exact-duplicate check with `differences`, idempotency keys, and the
   `memory.created` event. Tests in `tests/records.rs`, `tests/events.rs`, `tests/server.rs` and
@@ -140,7 +153,8 @@ embeddings.
   - `memory-server / Opt-in start`
   - `memory-server / Debug request lines`
   - `memory-cli / MEMI_HOME isolates everything`
-- [ ] 3.4 Implement `get` (batch, `missing`, `include_forgotten`) and `list` (filters, ordering,
+  - `nix develop -c cargo test --features test-hooks`: 19 scenario tests passed, 0 failed. The public-ID test covers remember/get/list/recall; its export assertion remains unverified until M4 (16.1), so this task is unticked.
+- [x] 3.4 Implement `get` (batch, `missing`, `include_forgotten`) and `list` (filters, ordering,
   cursors). Tests in `tests/records.rs`, `tests/cli.rs` and `tests/protocol.rs`:
   - `memory-records / Batch get reports missing IDs`
   - `memory-records / Single unknown ID is an error`
@@ -150,20 +164,24 @@ embeddings.
   - `memory-records / Kind is stored and filterable`
   - `memory-cli / Not found`
   - `memory-server / Errors use JSON-RPC error objects`
-- [ ] 3.5 Implement `update` (with `expected_version`) and `history`. Tests in `tests/records.rs`:
+  - `nix develop -c cargo test --features test-hooks --test records`, `--test cli`, and `--test protocol`: 8 named scenarios passed, 0 failed.
+- [x] 3.5 Implement `update` (with `expected_version`) and `history`. Tests in `tests/records.rs`:
   - `memory-records / Stale version is refused`
   - `memory-records / History shows the previous text`
   - `memory-records / Pin through update`
-- [ ] 3.6 Implement `supersede`, `invalidate`, and `restore` of invalidated memories. Tests in
+  - `nix develop -c cargo test --features test-hooks`: 3 named tests passed, 0 failed.
+- [x] 3.6 Implement `supersede`, `invalidate`, and `restore` of invalidated memories. Tests in
   `tests/records.rs`:
   - `memory-records / Fact is corrected`
   - `memory-records / Superseded memory cannot be superseded again`
   - `memory-records / Invalidate and restore`
   - `memory-records / State reflects the lifecycle`
-- [ ] 3.7 Implement `link add` and `link remove`, with reserved relations. Tests in `tests/records.rs`:
+  - `nix develop -c cargo test --features test-hooks`: 4 named tests passed, 0 failed.
+- [x] 3.7 Implement `link add` and `link remove`, with reserved relations. Tests in `tests/records.rs`:
   - `memory-records / Link appears on both ends`
   - `memory-records / Reserved relation is refused`
-- [ ] 3.8 Implement `consolidate`: atomic checks, the insight, `derived_from` links, `consolidated_at`,
+  - `nix develop -c cargo test --features test-hooks`: 2 named tests passed, 0 failed.
+- [x] 3.8 Implement `consolidate`: atomic checks, the insight, `derived_from` links, `consolidated_at`,
   the idempotency key and `insight.created`. Tests in `tests/records.rs` and `tests/events.rs`:
   - `memory-records / Consolidation marks sources`
   - `memory-records / Insights can be consolidated again`
@@ -172,19 +190,22 @@ embeddings.
   - `memory-records / Retried consolidation`
   - `memory-events / Consolidation event`
   - `memory-events / Rejected write emits nothing`
-- [ ] 3.9 Implement `stats` and `scopes`. Tests in `tests/records.rs`, `tests/protocol.rs` and
+  - `nix develop -c cargo test --features test-hooks --test records` and `--test events`: 7 named scenarios passed, 0 failed.
+- [x] 3.9 Implement `stats` and `scopes`. Tests in `tests/records.rs`, `tests/protocol.rs` and
   `tests/cli.rs`:
   - `memory-records / Scope counts`
   - `memory-records / Prefix filter`
   - `memory-server / Third-party client`
   - `memory-cli / Machine-readable success`
   - `memory-cli / Hung server` (a test listener that accepts and never answers)
-- [ ] 3.10 Implement the server-wide access policy and read-only mode in the operation layer. Tests
+  - `nix develop -c cargo test --features test-hooks --test records`, `--test protocol`, and `--test cli`: 5 named scenarios passed, 0 failed.
+- [x] 3.10 Implement the server-wide access policy and read-only mode in the operation layer. Tests
   in `tests/records.rs`:
   - `memory-records / Disallowed scope is refused`
   - `memory-records / Listings hide disallowed scopes`
   - `memory-records / Remember in read-only mode`
-- [ ] 3.11 Implement usage tracking (design D9): the usage columns, the in-memory accumulator with the
+  - `nix develop -c cargo test --features test-hooks --test records`: 3 named scenarios passed, 0 failed, including recall policy.
+- [x] 3.11 Implement usage tracking (design D9): the usage columns, the in-memory accumulator with the
   2 s flush and the flush at shutdown, access on `get`, the `used` operation, `no_touch`, recording in
   read-only mode, `list --stale` and `list --order last_used`. Tests in `tests/usage.rs`:
   - `memory-records / Get records an access`
@@ -192,26 +213,32 @@ embeddings.
   - `memory-records / Listing records nothing`
   - `memory-records / Marking memories used`
   - `memory-records / Stale memories`
-- [ ] 3.12 Check concurrency and lost replies: parallel clients, `store_busy` under an external lock,
+  - `nix develop -c cargo test --features test-hooks --test usage`: 5 passed, 0 failed.
+- [x] 3.12 Check concurrency and lost replies: parallel clients, `store_busy` under an external lock,
   and `recovery.outcome: unknown` after a lost connection. Tests in `tests/server.rs` and
   `tests/cli.rs`, with `MEMI_TEST_FAULT=crash_after_commit:remember`:
   - `memory-server / Parallel writers`
   - `memory-cli / External lock on the store`
   - `memory-cli / Connection lost after sending`
-- [ ] 3.13 Write `docs/records.md`: the model, kinds, states, links, consolidation and usage. Verify:
+  - `nix develop -c cargo test --features test-hooks --test cli` and `--test server`: 3 named scenarios passed, 0 failed. The parallel-writers test drives the 8 × 50 CLI processes from 8 synchronized test threads (DEV-7).
+- [x] 3.13 Write `docs/records.md`: the model, kinds, states, links, consolidation and usage. Verify:
   every command example in it runs as written against a `TestServer`, through a doc test script.
+  - `nix develop -c cargo test --features test-hooks --test docs`: 1 script test passed, 0 failed.
 
 ## 4. Keyword retrieval, activation and context
 
-- [ ] 4.1 Maintain the FTS5 contentless table in every write transaction, and build the safe
+- [x] 4.1 Maintain the FTS5 contentless table in every write transaction, and build the safe
   quoted-`OR` query. Tests in `tests/retrieval.rs`:
   - `memory-retrieval / Inflections match`
   - `memory-retrieval / Operator words are plain text`
-  - `memory-retrieval / Stop-word-only query`
-- [ ] 4.2 Implement recall's candidates and filters: keyword and structured candidates, multiple
+  - `memory-retrieval / Blank query` (DEV-8: the recent fallback is for blank queries only)
+  - `nix develop -c cargo test --features test-hooks --test retrieval`: 3 named scenarios passed, 0 failed.
+- [x] 4.2 Implement recall's candidates and filters: keyword and structured candidates, multiple
   scopes, default exclusions and `include`, filters, the result shape and snippets, and the `--text`
   rendering. Tests in `tests/retrieval.rs` and `tests/cli.rs`:
   - `memory-retrieval / Default recall includes global`
+  - `memory-retrieval / Default recall skips disallowed defaults` (DEV-11)
+  - `memory-retrieval / No allowed default scope` (DEV-11)
   - `memory-retrieval / Explicit scopes`
   - `memory-retrieval / Superseded fact is hidden`
   - `memory-retrieval / Superseded fact on request`
@@ -221,7 +248,8 @@ embeddings.
   - `memory-retrieval / Insight result lists sources`
   - `memory-retrieval / Insights excluded`
   - `memory-cli / Text rendering of a recall`
-- [ ] 4.3 Implement RRF fusion with importance, activation (the D9 formula, with `MEMI_TEST_NOW` in
+  - `nix develop -c cargo test --features test-hooks --test retrieval` and `--test cli`: 12 named scenarios passed, 0 failed.
+- [x] 4.3 Implement RRF fusion with importance, activation (the D9 formula, with `MEMI_TEST_NOW` in
   tests) and pinning; recall-appearance counting with `recall_counts_as_use`; `no_touch`; and
   deterministic tie-breaks. Tests in `tests/retrieval.rs`:
   - `memory-retrieval / Importance breaks a relevance tie`
@@ -233,18 +261,21 @@ embeddings.
   - `memory-retrieval / Appearances boost when enabled`
   - `memory-retrieval / Probes leave no trace`
   - `memory-retrieval / Repeated recall is stable`
-- [ ] 4.4 Implement `context`: sections, removal of repeats, the budget, Markdown and items output, no
+  - `nix develop -c cargo test --features test-hooks --test retrieval`: 9 named scenarios passed, 0 failed.
+- [x] 4.4 Implement `context`: sections, removal of repeats, the budget, Markdown and items output, no
   usage recording. Tests in `tests/retrieval.rs`:
   - `memory-retrieval / Pinned memories come first`
   - `memory-retrieval / Budget is respected`
+  - `nix develop -c cargo test --features test-hooks --test retrieval`: 2 named scenarios passed, 0 failed.
 
 ## 5. Retention
 
-- [ ] 5.1 Implement `forget` and `restore` (back to the state before the forget). Tests in
+- [x] 5.1 Implement `forget` and `restore` (back to the state before the forget). Tests in
   `tests/retention.rs`:
   - `memory-retention / Forget then restore`
   - `memory-retention / Forgetting an unknown memory`
-- [ ] 5.2 Implement `purge` (by ID and by age, `--yes`, `--vacuum` with a WAL checkpoint, kept
+  - `nix develop -c cargo test --features test-hooks --test retention`: 2 named scenarios passed, 0 failed.
+- [x] 5.2 Implement `purge` (by ID and by age, `--yes`, `--vacuum` with a WAL checkpoint, kept
   `derived_from` links). Tests in `tests/retention.rs`:
   - `memory-retention / Purge needs confirmation`
   - `memory-retention / Live memory cannot be purged`
@@ -252,20 +283,23 @@ embeddings.
   - `memory-retention / Vacuumed purge`
   - `memory-retention / Purged memory is gone everywhere`
   - `memory-retention / Purged source remains cited`
-- [ ] 5.3 Implement expiry (`ttl`, `expires_at`, the derived `expired` state, `list --state expired`).
+  - `nix develop -c cargo test --features test-hooks --test retention`: 6 named scenarios passed, 0 failed.
+- [x] 5.3 Implement expiry (`ttl`, `expires_at`, the derived `expired` state, `list --state expired`).
   Tests in `tests/retention.rs`:
   - `memory-retention / Short-lived note`
   - `memory-retention / Expired memories can be cleaned up`
+  - `nix develop -c cargo test --features test-hooks --test retention`: 2 named scenarios passed, 0 failed.
 
 ## 6. Change feed and batches
 
-- [ ] 6.1 Emit every event kind listed in memory-events; publish committed events on the broadcast
+- [x] 6.1 Emit every event kind listed in memory-events; publish committed events on the broadcast
   channel; implement `events` (`since`, `limit`, kind and scope filters, `next_since`). Tests in
   `tests/events.rs`:
   - `memory-events / No content in events`
   - `memory-events / Paging through the feed`
   - `memory-events / Kind filter`
-- [ ] 6.2 Implement `events.follow`: broadcast then backlog without gaps or repeats, `--timeout` and
+  - `nix develop -c cargo test --features test-hooks --test events`: 3 named scenarios passed, 0 failed. Embedding and transfer operations add their own event kinds in later milestones.
+- [x] 6.2 Implement `events.follow`: broadcast then backlog without gaps or repeats, `--timeout` and
   `--until-count`, the NDJSON `done` line, the bounded queue with `lagged`, and the end on
   `server_stopping`. Tests in `tests/events.rs`, with writers in other processes:
   - `memory-events / Wait for ten new memories`
@@ -274,19 +308,24 @@ embeddings.
   - `memory-events / Time window without a count`
   - `memory-cli / Pretty output on a stream`
   - `memory-server / Follower is told`
-- [ ] 6.3 Implement event pruning in the maintenance task, and `cursor_expired`. Tests in
+  - `nix develop -c cargo test --features test-hooks --test events`: 6 named scenarios passed, 0 failed.
+- [x] 6.3 Implement event pruning in the maintenance task, and `cursor_expired`. Tests in
   `tests/events.rs`:
   - `memory-events / Expired cursor`
   - `memory-events / No cursor starts at the oldest kept event`
-- [ ] 6.4 Implement `exec` (parsing, up-front rejection, one connection, NDJSON results, `done`,
+  - `nix develop -c cargo test --features test-hooks --test events`: 2 named scenarios passed, 0 failed.
+- [x] 6.4 Implement `exec` (parsing, up-front rejection, one connection, NDJSON results, `done`,
   `--stop-on-error`) and the standard-input rule. Tests in `tests/cli.rs`:
   - `memory-cli / Two stdin arguments`
   - `memory-cli / Batch of reads and writes`
   - `memory-cli / Forbidden line is rejected up front`
   - `memory-cli / Failure inside a batch`
-- [ ] 6.5 Write `docs/protocol.md` and `docs/events.md` (with the D14 watcher). Verify: every protocol
+  - `nix develop -c cargo test --features test-hooks --test cli`: 4 named scenarios passed, 0 failed.
+- [x] 6.5 Write `docs/protocol.md` and `docs/events.md` (with the D14 watcher). Verify: every protocol
   example runs over a raw socket in `tests/protocol.rs`, and the watcher runs against a `TestServer`
   with a fake `qmacp` script on `PATH`.
+  - `nix develop -c cargo test --features test-hooks --test protocol` and `--test docs`: 2 named documentation tests passed, 0 failed.
+  - Review: the watcher now starts at the current tail when no cursor is given (DEV-9); its test seeds 3 older memories and asserts they are not counted. `nix develop -c cargo test --features test-hooks --test docs`: 2 passed, 0 failed (watcher test 5 consecutive runs, 0 failed).
 
 # Milestone M2: Semantic
 

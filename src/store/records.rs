@@ -1,0 +1,168 @@
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, types::Type};
+use serde::de::DeserializeOwned;
+
+use crate::{
+    error::Result,
+    model::{self, Embedding, Kind, Managed, Memory, Usage},
+    text::{extract_keywords, normalize_term, stem_keywords},
+};
+
+pub(crate) const SELECT_MEMORY: &str =
+    "SELECT m.id, m.public_id, s.name, m.kind, m.summary, m.text, m.source,
+    m.entities_json, m.topics_json, m.connections_json, m.importance, m.pinned, m.status,
+    m.status_reason, m.version, m.metadata_json, m.managed_source, m.managed_layer, m.managed_key,
+    COALESCE(e.state, 'disabled'), m.created_at, m.updated_at, m.consolidated_at, m.expires_at,
+    m.invalidated_at, m.forgotten_at, m.access_count, m.last_accessed_at, m.use_count,
+    m.last_used_at, m.recall_count, m.last_recalled_at
+    FROM memories m JOIN scopes s ON s.id=m.scope_id
+    LEFT JOIN memory_embeddings e ON e.memory_id=m.id";
+
+pub(crate) struct Stored {
+    pub memory: Memory,
+}
+
+impl Stored {
+    pub fn from_row(row: &Row<'_>, now: &str) -> rusqlite::Result<Self> {
+        let kind = match row.get_ref(3)?.as_str()? {
+            "note" => Kind::Note,
+            "fact" => Kind::Fact,
+            "preference" => Kind::Preference,
+            "procedure" => Kind::Procedure,
+            "event" => Kind::Event,
+            "insight" => Kind::Insight,
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        let expires_at: Option<String> = row.get(23)?;
+        let state = model::effective_state(row.get_ref(12)?.as_str()?, expires_at.as_deref(), now);
+        let managed = match row.get::<_, Option<String>>(16)? {
+            Some(source) => Some(Managed {
+                source,
+                layer: row.get(17)?,
+                key: row.get(18)?,
+            }),
+            None => None,
+        };
+        Ok(Self {
+            memory: Memory {
+                id: row.get(1)?,
+                scope: row.get(2)?,
+                kind,
+                summary: row.get(4)?,
+                text: row.get(5)?,
+                source: row.get(6)?,
+                entities: json_column(row, 7)?,
+                topics: json_column(row, 8)?,
+                connections: json_column(row, 9)?,
+                importance: row.get(10)?,
+                pinned: row.get(11)?,
+                state,
+                status_reason: row.get(13)?,
+                version: row.get(14)?,
+                metadata: json_column(row, 15)?,
+                managed,
+                embedding: Embedding {
+                    state: row.get(19)?,
+                },
+                created_at: row.get(20)?,
+                updated_at: row.get(21)?,
+                consolidated_at: row.get(22)?,
+                expires_at,
+                invalidated_at: row.get(24)?,
+                forgotten_at: row.get(25)?,
+                usage: Usage {
+                    access_count: row.get(26)?,
+                    last_accessed_at: row.get(27)?,
+                    use_count: row.get(28)?,
+                    last_used_at: row.get(29)?,
+                    recall_count: row.get(30)?,
+                    last_recalled_at: row.get(31)?,
+                },
+            },
+        })
+    }
+}
+
+fn json_column<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
+    serde_json::from_str(row.get_ref(index)?.as_str()?).map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(error))
+    })
+}
+
+pub(crate) fn find(
+    conn: &Connection,
+    now: &str,
+    clause: &str,
+    params: impl rusqlite::Params,
+) -> Result<Option<Stored>> {
+    Ok(conn
+        .query_row(&format!("{SELECT_MEMORY} {clause}"), params, |row| {
+            Stored::from_row(row, now)
+        })
+        .optional()?)
+}
+
+pub(crate) fn by_id(conn: &Connection, id: &str, now: &str) -> Result<Option<Stored>> {
+    find(conn, now, "WHERE m.public_id=?1", [id])
+}
+
+pub(crate) fn insert(
+    tx: &Transaction<'_>,
+    memory: &Memory,
+    summary_defaulted: bool,
+    key: Option<&str>,
+) -> Result<i64> {
+    let now = &memory.created_at;
+    let scope_id: i64 = tx.query_row(
+        "INSERT INTO scopes (name,created_at,updated_at) VALUES (?1,?2,?2)
+        ON CONFLICT(name) DO UPDATE SET updated_at=excluded.updated_at RETURNING id",
+        params![memory.scope, now],
+        |row| row.get(0),
+    )?;
+    tx.execute("INSERT INTO memories (public_id,scope_id,kind,summary,summary_defaulted,text,text_hash,source,
+        entities_json,topics_json,connections_json,metadata_json,importance,pinned,idempotency_key,created_at,updated_at,expires_at)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16,?17)", params![
+        memory.id, scope_id, memory.kind.as_str(), memory.summary, summary_defaulted, memory.text, model::text_hash(&memory.text), memory.source,
+        serde_json::json!(memory.entities).to_string(), serde_json::json!(memory.topics).to_string(),
+        serde_json::json!(memory.connections).to_string(), memory.metadata.to_string(), memory.importance, memory.pinned,
+        key, now, memory.expires_at])?;
+    write_index(tx, tx.last_insert_rowid(), memory)?;
+    Ok(scope_id)
+}
+
+pub(crate) fn write_index(tx: &Transaction<'_>, rowid: i64, memory: &Memory) -> Result<()> {
+    tx.execute("DELETE FROM memory_terms WHERE memory_id=?1", [rowid])?;
+    let mut statement = tx.prepare_cached(
+        "INSERT INTO memory_terms (memory_id,field,value,normalized) VALUES (?1,?2,?3,?4)",
+    )?;
+    for (field, values) in [("topic", &memory.topics), ("entity", &memory.entities)] {
+        for value in values {
+            statement.execute(params![rowid, field, value, normalize_term(value)])?;
+        }
+    }
+    tx.execute("DELETE FROM memories_fts WHERE rowid=?1", [rowid])?;
+    tx.execute("INSERT INTO memories_fts(rowid,summary,text,topics,entities,source) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![rowid, fts_column(&memory.summary), fts_column(&memory.text), fts_column(&memory.topics.join(" ")), fts_column(&memory.entities.join(" ")), fts_column(&memory.source)])?;
+    Ok(())
+}
+
+fn fts_column(text: &str) -> std::borrow::Cow<'_, str> {
+    let (words, language) = extract_keywords(text);
+    if language.stopword_code == "en" || language.stemmer_algorithm.is_none() {
+        return text.into();
+    }
+    // SQLite's porter tokenizer handles English; index extra stems for other languages.
+    let stems = stem_keywords(&words, &language)
+        .into_iter()
+        .zip(&words)
+        .filter_map(|(stem, word)| (stem != *word).then_some(stem))
+        .collect::<std::collections::BTreeSet<_>>();
+    if stems.is_empty() {
+        return text.into();
+    }
+    let mut indexed = text.to_owned();
+    for stem in stems {
+        indexed.push(' ');
+        indexed.push_str(&stem);
+    }
+    indexed.into()
+}

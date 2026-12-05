@@ -1,0 +1,431 @@
+use rusqlite::{Connection, params};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::{Metadata, Operation, Toolset, read::read_meta};
+use crate::{
+    error::{Error, Result},
+    model::{self, Fields, Kind, Memory},
+    server::{ScopePolicy, Server},
+    store::records,
+};
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct UpdateRequest {
+    pub id: String,
+    pub expected_version: Option<i64>,
+    pub text: Option<String>,
+    #[serde(flatten)]
+    pub fields: Fields,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryResult {
+    pub memory: Memory,
+}
+
+pub(crate) const fn write_meta(
+    method: &'static str,
+    cli_path: &'static [&'static str],
+    tool: &'static str,
+    idempotent: bool,
+) -> Metadata {
+    Metadata {
+        method,
+        cli_path,
+        tool,
+        toolset: Toolset::Agent,
+        read_only: false,
+        destructive: false,
+        idempotent,
+        streaming: false,
+    }
+}
+
+impl Operation for UpdateRequest {
+    type Output = MemoryResult;
+    const META: Metadata = write_meta("update", &["update"], "memory_update", false);
+}
+
+pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<MemoryResult> {
+    request.fields.validate()?;
+    if let Some(text) = &request.text {
+        model::validate_text(text, server.max_text_bytes)?;
+    }
+    let now = model::now();
+    let clear_expiry = request.fields.expires_at.as_deref() == Some("none");
+    let expiry = if clear_expiry {
+        None
+    } else {
+        request.fields.expiry(now)?
+    };
+    let now = model::timestamp(now);
+    let policy = server.policy.clone();
+    server.store.write(move |tx, outbox| {
+        let mut memory = get_required(tx, &request.id, &now, &policy)?;
+        if let Some(expected) = request.expected_version && expected != memory.version {
+            return Err(Error::new("conflict", "memory version changed").with_details(json!({"expected_version":expected, "version":memory.version})));
+        }
+        if let Some(kind) = request.fields.kind && (kind == Kind::Insight) != (memory.kind == Kind::Insight) {
+            return Err(Error::usage("kind cannot become or stop being insight"));
+        }
+        let (rowid, scope_id, mut summary_defaulted): (i64, i64, bool) = tx.query_row(
+            "SELECT id,scope_id,summary_defaulted FROM memories WHERE public_id=?1", [&memory.id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        tx.execute("INSERT INTO memory_versions (memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)",
+            params![rowid, memory.version, json!(memory).to_string(), now])?;
+        let mut fields = request.fields;
+        let content_changed = request.text.as_ref().is_some_and(|text| text != &memory.text) || fields.summary.as_ref().is_some_and(|summary| summary != &memory.summary);
+        if let Some(text) = request.text { memory.text = text; }
+        if let Some(summary) = fields.summary.take() {
+            memory.summary = summary;
+            summary_defaulted = false;
+        }
+        macro_rules! apply { ($field:ident) => { if let Some(value) = fields.$field { memory.$field = value; } }; }
+        apply!(source); apply!(kind); apply!(entities); apply!(topics); apply!(connections); apply!(pinned); apply!(metadata);
+        if let Some(importance) = fields.importance { memory.importance = importance.score()?; }
+        if expiry.is_some() || clear_expiry {
+            memory.expires_at = expiry;
+            if memory.state == "expired" { memory.state = "live".into(); }
+            memory.state = model::effective_state(&memory.state, memory.expires_at.as_deref(), &now);
+        }
+        memory.updated_at = now.clone();
+        memory.version += 1;
+        tx.execute("UPDATE memories SET kind=?1,summary=?2,summary_defaulted=?3,text=?4,text_hash=?5,source=?6,
+            entities_json=?7,topics_json=?8,connections_json=?9,metadata_json=?10,importance=?11,pinned=?12,
+            updated_at=?13,expires_at=?14,version=?15 WHERE id=?16", params![memory.kind.as_str(), memory.summary,
+            summary_defaulted, memory.text, model::text_hash(&memory.text), memory.source, json!(memory.entities).to_string(),
+            json!(memory.topics).to_string(), json!(memory.connections).to_string(), memory.metadata.to_string(),
+            memory.importance, memory.pinned, now, memory.expires_at, memory.version, rowid])?;
+        if content_changed && memory.embedding.state != "disabled" {
+            tx.execute("UPDATE memory_embeddings SET state='pending',attempts=0,next_attempt_at=NULL,error_code=NULL,error_message=NULL,updated_at=?2 WHERE memory_id=?1", params![rowid, now])?;
+            memory.embedding.state = "pending".into();
+        }
+        tx.execute("UPDATE scopes SET updated_at=?2 WHERE id=?1", params![scope_id, now])?;
+        records::write_index(tx, rowid, &memory)?;
+        outbox.append(tx, &now, "memory.updated", Some(scope_id), vec![memory.id.clone()], json!({"version":memory.version}))?;
+        Ok(MemoryResult { memory })
+    }).await
+}
+
+pub(crate) fn get_required(
+    conn: &Connection,
+    id: &str,
+    now: &str,
+    policy: &ScopePolicy,
+) -> Result<Memory> {
+    let memory = records::by_id(conn, id, now)?
+        .ok_or_else(|| Error::new("not_found", "memory not found"))?
+        .memory;
+    policy.check(&memory.scope)?;
+    Ok(memory)
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryRequest {
+    pub id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct HistoryResult {
+    pub id: String,
+    pub versions: Vec<PreviousVersion>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct PreviousVersion {
+    pub version: i64,
+    pub replaced_at: String,
+    pub snapshot: Memory,
+}
+
+impl Operation for HistoryRequest {
+    type Output = HistoryResult;
+    const META: Metadata = read_meta("history", &["history"], "memory_history");
+}
+
+pub(crate) async fn history(server: &Server, request: HistoryRequest) -> Result<HistoryResult> {
+    let policy = server.policy.clone();
+    server
+        .store
+        .read(move |conn| {
+            get_required(conn, &request.id, &model::timestamp(model::now()), &policy)?;
+            let mut stmt = conn.prepare_cached(
+                "SELECT v.version, v.replaced_at, v.snapshot_json FROM memory_versions v
+            JOIN memories m ON m.id=v.memory_id WHERE m.public_id=?1 ORDER BY v.version DESC",
+            )?;
+            let mut versions = Vec::new();
+            for row in stmt.query_map([&request.id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))
+            })? {
+                let (version, replaced_at, data) = row?;
+                let snapshot = serde_json::from_str(&data)
+                    .map_err(|_| Error::new("store_unavailable", "invalid version snapshot"))?;
+                versions.push(PreviousVersion {
+                    version,
+                    replaced_at,
+                    snapshot,
+                });
+            }
+            Ok(HistoryResult {
+                id: request.id,
+                versions,
+            })
+        })
+        .await
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SupersedeRequest {
+    pub id: String,
+    pub text: Option<String>,
+    pub scope: Option<String>,
+    #[serde(flatten)]
+    pub fields: Fields,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SupersedeResult {
+    pub previous: Memory,
+    pub memory: Memory,
+}
+
+impl Operation for SupersedeRequest {
+    type Output = SupersedeResult;
+    const META: Metadata = write_meta("supersede", &["supersede"], "memory_supersede", true);
+}
+
+pub(crate) async fn supersede(
+    server: &Server,
+    request: SupersedeRequest,
+) -> Result<SupersedeResult> {
+    if let Some(scope) = &request.scope {
+        model::validate_scope(scope)?;
+        server.policy.check(scope)?;
+    }
+    let max_text_bytes = server.max_text_bytes;
+    let instant = model::now();
+    let now = model::timestamp(instant);
+    let policy = server.policy.clone();
+    server.store.write(move |tx, outbox| {
+        let mut previous = get_required(tx, &request.id, &now, &policy)?;
+        if previous.state != "live" {
+            let mut error = Error::new("invalid_state", "only a live memory can be superseded");
+            if previous.state == "superseded" {
+                let links = super::read::links(tx, &request.id, &policy)?;
+                if let Some(link) = links.incoming.into_iter().find(|link| link.relation == "supersedes") {
+                    error.message = format!("memory already superseded by {}", link.from);
+                    error.details = Some(json!({"superseded_by":link.from}));
+                }
+            }
+            return Err(error);
+        }
+        let text = request.text.ok_or_else(|| Error::usage("replacement text is required"))?;
+        let kind = request.fields.kind.unwrap_or(Kind::Note);
+        if kind == Kind::Insight { return Err(Error::usage("kind insight is reserved for consolidation")); }
+        let scope = request.scope.unwrap_or_else(|| previous.scope.clone());
+        let memory = super::records::prepare_memory(text, &request.fields, scope, kind, instant, max_text_bytes)?;
+        records::insert(tx, &memory, request.fields.summary.is_none(), None)?;
+        let scope_id = set_state(tx, &previous.id, &now, "superseded", None, None)?;
+        tx.execute("INSERT INTO links (from_id,to_id,relation,created_at) VALUES (?1,?2,'supersedes',?3)", params![memory.id, previous.id, now])?;
+        outbox.append(tx, &now, "memory.superseded", Some(scope_id), vec![previous.id.clone(), memory.id.clone()], json!({}))?;
+        previous.state = "superseded".into();
+        previous.updated_at = now;
+        Ok(SupersedeResult { previous, memory })
+    }).await
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct InvalidateRequest {
+    pub ids: Vec<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RestoreRequest {
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct MemoriesResult {
+    pub memories: Vec<Memory>,
+}
+
+impl Operation for InvalidateRequest {
+    type Output = MemoriesResult;
+    const META: Metadata = write_meta("invalidate", &["invalidate"], "memory_invalidate", true);
+}
+
+impl Operation for RestoreRequest {
+    type Output = MemoriesResult;
+    const META: Metadata = write_meta("restore", &["restore"], "memory_restore", true);
+}
+
+pub(crate) async fn transition(
+    server: &Server,
+    ids: Vec<String>,
+    invalidate: bool,
+    reason: Option<String>,
+) -> Result<MemoriesResult> {
+    super::read::validate_ids(&ids)?;
+    let policy = server.policy.clone();
+    let now = model::timestamp(model::now());
+    server
+        .store
+        .write(move |tx, outbox| {
+            let mut seen = std::collections::HashSet::new();
+            let mut memories = Vec::new();
+            for id in ids.into_iter().filter(|id| seen.insert(id.clone())) {
+                let memory = get_required(tx, &id, &now, &policy)?;
+                if !invalidate && memory.state == "forgotten" {
+                    let scope = tx.query_row(
+                        "UPDATE memories SET status=COALESCE(status_before_forget,'live'),
+                        status_before_forget=NULL,forgotten_at=NULL,status_reason=NULL,updated_at=?2
+                        WHERE public_id=?1 RETURNING scope_id",
+                        params![id, now],
+                        |r| r.get::<_, i64>(0),
+                    )?;
+                    tx.execute(
+                        "UPDATE scopes SET updated_at=?2 WHERE id=?1",
+                        params![scope, now],
+                    )?;
+                    let restored = get_required(tx, &id, &now, &policy)?;
+                    outbox.append(
+                        tx,
+                        &now,
+                        "memory.restored",
+                        Some(scope),
+                        vec![id],
+                        json!({"state":restored.state}),
+                    )?;
+                    memories.push(restored);
+                    continue;
+                }
+                let (before, after, event, invalidated_at) = if invalidate {
+                    (
+                        "live",
+                        "invalidated",
+                        "memory.invalidated",
+                        Some(now.as_str()),
+                    )
+                } else {
+                    ("invalidated", "live", "memory.restored", None)
+                };
+                if memory.state != before {
+                    return Err(Error::new(
+                        "invalid_state",
+                        format!("memory {id} must be {before}"),
+                    )
+                    .with_details(json!({"id":id,"state":memory.state})));
+                }
+                let scope = set_state(tx, &id, &now, after, reason.as_deref(), invalidated_at)?;
+                outbox.append(
+                    tx,
+                    &now,
+                    event,
+                    Some(scope),
+                    vec![id.clone()],
+                    json!({"state":after}),
+                )?;
+                memories.push(get_required(tx, &id, &now, &policy)?);
+            }
+            Ok(MemoriesResult { memories })
+        })
+        .await
+}
+
+fn set_state(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    now: &str,
+    state: &str,
+    reason: Option<&str>,
+    invalidated_at: Option<&str>,
+) -> Result<i64> {
+    let scope_id = tx.query_row("UPDATE memories SET status=?2,status_reason=?3,invalidated_at=?4,updated_at=?5 WHERE public_id=?1 RETURNING scope_id",
+        params![id, state, reason, invalidated_at, now], |row| row.get::<_, i64>(0))?;
+    tx.execute(
+        "UPDATE scopes SET updated_at=?2 WHERE id=?1",
+        params![scope_id, now],
+    )?;
+    Ok(scope_id)
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct LinkRequest {
+    pub from: String,
+    pub to: String,
+    pub relation: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct LinkAddRequest {
+    #[serde(flatten)]
+    pub link: LinkRequest,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct LinkRemoveRequest {
+    #[serde(flatten)]
+    pub link: LinkRequest,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct LinkResult {
+    pub changed: bool,
+}
+
+impl Operation for LinkAddRequest {
+    type Output = LinkResult;
+    const META: Metadata = write_meta("link.add", &["link", "add"], "memory_link", true);
+}
+
+impl Operation for LinkRemoveRequest {
+    type Output = LinkResult;
+    const META: Metadata = write_meta("link.remove", &["link", "remove"], "memory_link", true);
+}
+
+pub(crate) async fn change_link(
+    server: &Server,
+    request: LinkRequest,
+    add: bool,
+) -> Result<LinkResult> {
+    let relation = &request.relation;
+    if matches!(relation.as_str(), "derived_from" | "supersedes") {
+        return Err(Error::usage("relation is reserved"));
+    }
+    if relation.len() > 64
+        || relation.split('_').any(|part| {
+            part.is_empty()
+                || !part
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        })
+        || !relation
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_lowercase)
+    {
+        return Err(Error::usage(
+            "relation must be a lowercase snake_case token of at most 64 characters",
+        ));
+    }
+    let now = model::timestamp(model::now());
+    let policy = server.policy.clone();
+    server.store.write(move |tx, outbox| {
+        let from = get_required(tx, &request.from, &now, &policy)?;
+        let to = get_required(tx, &request.to, &now, &policy)?;
+        let changed = if add {
+            tx.execute("INSERT INTO links (from_id,to_id,relation,created_at) VALUES (?1,?2,?3,?4) ON CONFLICT DO NOTHING", params![request.from, request.to, request.relation, now])?
+        } else {
+            tx.execute("DELETE FROM links WHERE from_id=?1 AND to_id=?2 AND relation=?3", params![request.from, request.to, request.relation])?
+        } != 0;
+        if changed {
+            tx.execute("UPDATE scopes SET updated_at=?1 WHERE name IN (?2,?3)", params![now, from.scope, to.scope])?;
+            let scope = tx.query_row("SELECT id FROM scopes WHERE name=?1", [&from.scope], |row| row.get::<_, i64>(0))?;
+            outbox.append(tx, &now, if add { "link.added" } else { "link.removed" }, Some(scope), vec![request.from, request.to], json!({"relation":request.relation}))?;
+        }
+        Ok(LinkResult { changed })
+    }).await
+}

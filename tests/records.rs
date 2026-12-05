@@ -1,0 +1,750 @@
+mod support;
+
+use std::{io::Write, process::Stdio};
+
+use support::server::{TestServer, fault, ok};
+
+#[test]
+fn default_scope_is_used_when_none_is_given() {
+    let server = TestServer::new();
+    assert_eq!(
+        server.ok(&["remember", "Prefers dark mode"])["memory"]["scope"],
+        "global"
+    );
+}
+
+#[test]
+fn environment_selects_the_default_scope() {
+    let server = TestServer::new();
+    let result = server
+        .home
+        .command(&["remember", "Uses tokio"])
+        .env("MEMI_SCOPE", "project:demo")
+        .output()
+        .unwrap();
+    assert_eq!(ok(&result)["memory"]["scope"], "project:demo");
+}
+
+#[test]
+fn invalid_scope_is_rejected() {
+    let server = TestServer::new();
+    for scope in ["".to_owned(), "scope\nname".to_owned(), "é".repeat(257)] {
+        fault(
+            &server.run(&["remember", "--scope", &scope, "x"]),
+            1,
+            "invalid_argument",
+        );
+    }
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+}
+
+#[test]
+fn scopes_are_opaque() {
+    let server = TestServer::new();
+    for scope in ["./app", "@here", " A "] {
+        assert_eq!(
+            server.ok(&["remember", "--scope", scope, "x"])["memory"]["scope"],
+            scope
+        );
+    }
+}
+
+#[test]
+fn minimal_remember() {
+    let server = TestServer::new();
+    let text = "The staging database is Postgres 16";
+    let result = server.ok(&["remember", text]);
+    assert_eq!(result["created"], true);
+    assert_eq!(result["memory"]["kind"], "note");
+    assert_eq!(result["memory"]["importance"], 0.5);
+    assert_eq!(result["memory"]["summary"], text);
+    assert_eq!(result["memory"]["source"], "cli");
+}
+
+#[test]
+fn long_text_gets_a_truncated_summary() {
+    let server = TestServer::new();
+    let result = server.ok(&["remember", &"å".repeat(500)]);
+    assert_eq!(
+        result["memory"]["summary"],
+        format!("{}\u{2026}", "å".repeat(200))
+    );
+}
+
+#[test]
+fn text_from_standard_input() {
+    let server = TestServer::new();
+    let mut child = server
+        .home
+        .command(&["remember", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"one\ntwo\n")
+        .unwrap();
+    let result = ok(&child.wait_with_output().unwrap());
+    assert_eq!(result["memory"]["text"], "one\ntwo");
+}
+
+#[test]
+fn importance_out_of_range() {
+    let server = TestServer::new();
+    fault(
+        &server.run(&["remember", "--importance", "1.5", "x"]),
+        1,
+        "invalid_argument",
+    );
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+}
+
+#[test]
+fn insight_kind_is_reserved() {
+    let server = TestServer::new();
+    let error = fault(
+        &server.run(&["remember", "--kind", "insight", "x"]),
+        1,
+        "invalid_argument",
+    );
+    assert!(error["message"].as_str().unwrap().contains("kind"));
+}
+
+#[test]
+fn named_level_is_normalized() {
+    let server = TestServer::new();
+    let result = server.ok(&["remember", "--importance", "High", "Never force-push main"]);
+    assert_eq!(result["memory"]["importance"], 0.8);
+}
+
+#[test]
+fn repeated_key_returns_the_existing_memory() {
+    let server = TestServer::new();
+    let args = ["remember", "--key", "standup:2026-12-04", "Shipped search"];
+    let first = server.ok(&args);
+    let repeated = server.ok(&args);
+    assert_eq!(repeated["created"], false);
+    assert_eq!(repeated["memory"]["id"], first["memory"]["id"]);
+    assert_eq!(repeated["content_matches"], true);
+    assert_eq!(server.ok(&["stats"])["total"], 1);
+}
+
+#[test]
+fn same_key_in_another_scope_is_independent() {
+    let server = TestServer::new();
+    let a = server.ok(&["remember", "--scope", "a", "--key", "shared", "x"]);
+    let b = server.ok(&["remember", "--scope", "b", "--key", "shared", "x"]);
+    assert_eq!(a["memory"]["scope"], "a");
+    assert_eq!(b["memory"]["scope"], "b");
+    assert_ne!(a["memory"]["id"], b["memory"]["id"]);
+}
+
+#[test]
+fn duplicate_text_is_folded() {
+    let server = TestServer::new();
+    let a = server.ok(&["remember", "Uses pnpm"]);
+    let b = server.ok(&["remember", "\tUses pnpm\n"]);
+    assert_eq!(b["created"], false);
+    assert_eq!(b["reason"], "exact_duplicate");
+    assert_eq!(b["memory"]["id"], a["memory"]["id"]);
+    assert_eq!(b["differences"], serde_json::json!({}));
+}
+
+#[test]
+fn duplicates_can_be_forced() {
+    let server = TestServer::new();
+    let a = server.ok(&["remember", "Uses pnpm"]);
+    let b = server.ok(&["remember", "--allow-duplicate", "Uses pnpm"]);
+    assert_eq!(b["created"], true);
+    assert_ne!(b["memory"]["id"], a["memory"]["id"]);
+}
+
+#[test]
+fn ignored_fields_are_reported() {
+    let server = TestServer::new();
+    let a = server.ok(&["remember", "--importance", "0.5", "Uses pnpm"]);
+    let b = server.ok(&[
+        "remember",
+        "--importance",
+        "high",
+        "--topic",
+        "tooling",
+        "Uses pnpm",
+    ]);
+    assert_eq!(b["created"], false);
+    assert_eq!(
+        b["differences"]["importance"],
+        serde_json::json!({"stored":0.5,"requested":0.8})
+    );
+    assert_eq!(
+        b["differences"]["topics"],
+        serde_json::json!({"stored":[],"requested":["tooling"]})
+    );
+    assert_eq!(b["memory"], a["memory"]);
+}
+
+#[test]
+fn fields_are_present_on_a_fresh_memory() {
+    let server = TestServer::new();
+    let result = server.ok(&["remember", "Deploys run on Fridays"]);
+    let memory = &result["memory"];
+    assert_eq!(memory["kind"], "note");
+    assert_eq!(memory["state"], "live");
+    assert_eq!(memory["version"], 1);
+    assert_eq!(memory["pinned"], false);
+    assert_eq!(memory["consolidated_at"], serde_json::Value::Null);
+    assert!(chrono::DateTime::parse_from_rfc3339(memory["created_at"].as_str().unwrap()).is_ok());
+    for key in ["access_count", "use_count", "recall_count"] {
+        assert_eq!(memory["usage"][key], 0);
+    }
+}
+
+const MISSING: &str = "00000000-0000-7000-8000-000000000000";
+
+#[test]
+fn remember_returns_a_public_id() {
+    let server = TestServer::new();
+    let result = server.ok(&["remember", "x"]);
+    let id = result["memory"]["id"].as_str().unwrap();
+    assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 7);
+    assert_eq!(server.ok(&["get", id])["memories"][0]["id"], id);
+}
+
+#[test]
+fn batch_get_reports_missing_ids() {
+    let server = TestServer::new();
+    let remembered = server.ok(&["remember", "x"]);
+    let id = remembered["memory"]["id"].as_str().unwrap();
+    let reply = server.ok(&["get", id, MISSING]);
+    assert_eq!(reply["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["memories"][0]["id"], id);
+    assert_eq!(reply["missing"], serde_json::json!([MISSING]));
+}
+
+#[test]
+fn single_unknown_id_is_an_error() {
+    let server = TestServer::new();
+    fault(&server.run(&["get", MISSING]), 3, "not_found");
+}
+
+#[test]
+fn cursor_pages_through_results() {
+    let server = TestServer::new();
+    for i in 0..30 {
+        server.ok(&["remember", &format!("memory {i}")]);
+    }
+    let first = server.ok(&["list", "--limit", "20"]);
+    let next = first["next_cursor"].as_str().unwrap();
+    let second = server.ok(&["list", "--limit", "20", "--cursor", next]);
+    assert_eq!(first["memories"].as_array().unwrap().len(), 20);
+    assert_eq!(second["memories"].as_array().unwrap().len(), 10);
+    assert!(second.get("next_cursor").is_none());
+    let ids = first["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second["memories"].as_array().unwrap())
+        .map(|m| m["id"].as_str().unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(ids.len(), 30);
+}
+
+#[test]
+fn inflected_filter_matches() {
+    let server = TestServer::new();
+    server.ok(&["remember", "build", "--topic", "Configuration"]);
+    server.ok(&["remember", "coffee"]);
+    let found = server.ok(&["list", "--topic", "configuring"]);
+    assert_eq!(found["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        found["memories"][0]["topics"],
+        serde_json::json!(["Configuration"])
+    );
+}
+
+#[test]
+fn kind_is_stored_and_filterable() {
+    let server = TestServer::new();
+    let chosen = server.ok(&["remember", "prefers light mode", "--kind", "preference"]);
+    server.ok(&["remember", "ordinary note"]);
+    let listed = server.ok(&["list", "--kind", "preference"]);
+    assert_eq!(listed["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["memories"][0]["id"], chosen["memory"]["id"]);
+}
+
+#[test]
+fn stale_version_is_refused() {
+    let server = TestServer::new();
+    let original = server.ok(&["remember", "original"]);
+    let id = original["memory"]["id"].as_str().unwrap();
+    let new = server.ok(&["update", id, "--expected-version", "1", "--summary", "new"]);
+    assert_eq!(new["memory"]["version"], 2);
+    fault(
+        &server.run(&["update", id, "--expected-version", "1", "--summary", "y"]),
+        3,
+        "conflict",
+    );
+    let current = server.ok(&["get", id]);
+    assert_eq!(current["memories"][0]["summary"], "new");
+    assert_eq!(current["memories"][0]["version"], 2);
+}
+
+#[test]
+fn history_shows_the_previous_text() {
+    let server = TestServer::new();
+    let original = server.ok(&["remember", "A"]);
+    let id = original["memory"]["id"].as_str().unwrap();
+    let new = server.ok(&["update", id, "--text", "B"]);
+    assert_eq!(new["memory"]["text"], "B");
+    assert_eq!(new["memory"]["version"], 2);
+    let history = server.ok(&["history", id]);
+    assert_eq!(history["versions"][0]["version"], 1);
+    assert_eq!(history["versions"][0]["snapshot"]["text"], "A");
+    assert_eq!(
+        history["versions"][0]["replaced_at"],
+        new["memory"]["updated_at"]
+    );
+}
+
+#[test]
+fn pin_through_update() {
+    let server = TestServer::new();
+    let original = server.ok(&["remember", "x"]);
+    let id = original["memory"]["id"].as_str().unwrap();
+    let new = server.ok(&["update", id, "--pin"]);
+    assert_eq!(new["memory"]["version"], 2);
+    assert_eq!(new["memory"]["pinned"], true);
+    assert_eq!(new["memory"]["text"], original["memory"]["text"]);
+}
+
+#[test]
+fn fact_is_corrected() {
+    let server = TestServer::new();
+    let old = server.ok(&[
+        "remember",
+        "--scope",
+        "facts",
+        "--kind",
+        "fact",
+        "User lives in Berlin",
+    ]);
+    let old_id = old["memory"]["id"].as_str().unwrap();
+    let reply = server.ok(&["supersede", old_id, "User lives in Paris"]);
+    let new_id = reply["memory"]["id"].as_str().unwrap();
+    assert_eq!(reply["memory"]["state"], "live");
+    assert_eq!(reply["memory"]["scope"], "facts");
+    assert_eq!(reply["previous"]["state"], "superseded");
+    let new = server.ok(&["get", new_id]);
+    assert_eq!(
+        new["memories"][0]["links"]["outgoing"][0]["relation"],
+        "supersedes"
+    );
+    assert_eq!(new["memories"][0]["links"]["outgoing"][0]["to"], old_id);
+    assert_eq!(
+        server.ok(&["get", old_id])["memories"][0]["state"],
+        "superseded"
+    );
+}
+
+#[test]
+fn superseded_memory_cannot_be_superseded_again() {
+    let server = TestServer::new();
+    let old = server.ok(&["remember", "old fact"]);
+    let id = old["memory"]["id"].as_str().unwrap();
+    let new = server.ok(&["supersede", id, "new fact"]);
+    let error = fault(&server.run(&["supersede", id]), 3, "invalid_state");
+    assert_eq!(error["details"]["superseded_by"], new["memory"]["id"]);
+}
+
+#[test]
+fn invalidate_and_restore() {
+    let server = TestServer::new();
+    let stored = server.ok(&["remember", "uses deprecated API"]);
+    let id = stored["memory"]["id"].as_str().unwrap();
+    let reply = server.ok(&["invalidate", id, "--reason", "API removed"]);
+    assert_eq!(reply["memories"][0]["state"], "invalidated");
+    assert_eq!(reply["memories"][0]["status_reason"], "API removed");
+    let restored = server.ok(&["restore", id]);
+    assert_eq!(restored["memories"][0]["state"], "live");
+    assert!(restored["memories"][0]["invalidated_at"].is_null());
+}
+
+#[test]
+fn state_reflects_the_lifecycle() {
+    let server = TestServer::new();
+    let stored = server.ok(&["remember", "x"]);
+    let id = stored["memory"]["id"].as_str().unwrap();
+    server.ok(&["invalidate", id]);
+    let got = server.ok(&["get", id]);
+    assert_eq!(got["memories"][0]["state"], "invalidated");
+    assert!(got["memories"][0]["invalidated_at"].is_string());
+}
+
+#[test]
+fn link_appears_on_both_ends() {
+    let server = TestServer::new();
+    let a = server.ok(&["remember", "a"]);
+    let b = server.ok(&["remember", "b"]);
+    let a = a["memory"]["id"].as_str().unwrap();
+    let b = b["memory"]["id"].as_str().unwrap();
+    let args = ["link", "add", a, b, "--relation", "contradicts"];
+    assert_eq!(server.ok(&args)["changed"], true);
+    assert_eq!(server.ok(&args)["changed"], false);
+    let outgoing = &server.ok(&["get", a])["memories"][0]["links"]["outgoing"][0];
+    let incoming = &server.ok(&["get", b])["memories"][0]["links"]["incoming"][0];
+    assert_eq!(outgoing, incoming);
+    assert_eq!(outgoing["from"], a);
+    assert_eq!(outgoing["to"], b);
+    assert_eq!(outgoing["relation"], "contradicts");
+    assert_eq!(
+        server.ok(&["link", "remove", a, b, "--relation", "contradicts"])["changed"],
+        true
+    );
+    assert_eq!(
+        server.ok(&["get", a])["memories"][0]["links"]["outgoing"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn reserved_relation_is_refused() {
+    let server = TestServer::new();
+    let a = server.ok(&["remember", "a"]);
+    let b = server.ok(&["remember", "b"]);
+    let a = a["memory"]["id"].as_str().unwrap();
+    let b = b["memory"]["id"].as_str().unwrap();
+    fault(
+        &server.run(&["link", "add", a, b, "--relation", "derived_from"]),
+        1,
+        "invalid_argument",
+    );
+}
+
+fn remember_id(server: &TestServer, text: &str) -> String {
+    server.ok(&["remember", text])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn consolidate(server: &TestServer, ids: &[&str], extra: &[&str]) -> serde_json::Value {
+    let mut args = vec![
+        "consolidate",
+        "--summary",
+        "Prefs",
+        "--insight",
+        "User prefers terse output",
+    ];
+    for id in ids {
+        args.extend(["--source", id]);
+    }
+    args.extend(extra);
+    server.ok(&args)
+}
+
+#[test]
+fn consolidation_marks_sources() {
+    let server = TestServer::new();
+    let a = remember_id(&server, "a");
+    let b = remember_id(&server, "b");
+    let result = consolidate(&server, &[&a, &b], &[]);
+    assert_eq!(result["memory"]["kind"], "insight");
+    let insight = result["memory"]["id"].as_str().unwrap();
+    let fetched = server.ok(&["get", "--no-touch", insight, &a, &b]);
+    let links = fetched["memories"][0]["links"]["outgoing"]
+        .as_array()
+        .unwrap();
+    assert_eq!(links.len(), 2);
+    for (index, id) in [a, b].into_iter().enumerate() {
+        assert!(
+            links
+                .iter()
+                .any(|link| link["to"] == id && link["relation"] == "derived_from")
+        );
+        assert!(fetched["memories"][index + 1]["consolidated_at"].is_string());
+    }
+}
+
+#[test]
+fn insights_can_be_consolidated_again() {
+    let server = TestServer::new();
+    let a = remember_id(&server, "a");
+    let b = remember_id(&server, "b");
+    let first = consolidate(&server, &[&a], &[]);
+    let second = consolidate(&server, &[&b], &[]);
+    let a = first["memory"]["id"].as_str().unwrap();
+    let b = second["memory"]["id"].as_str().unwrap();
+    let top = consolidate(&server, &[a, b], &[]);
+    let fetched = server.ok(&["get", top["memory"]["id"].as_str().unwrap()]);
+    let outgoing = fetched["memories"][0]["links"]["outgoing"]
+        .as_array()
+        .unwrap();
+    for id in [a, b] {
+        assert!(
+            outgoing
+                .iter()
+                .any(|link| link["to"] == id && link["relation"] == "derived_from")
+        );
+    }
+}
+
+#[test]
+fn unknown_source_aborts_the_consolidation() {
+    let server = TestServer::new();
+    let a = remember_id(&server, "a");
+    let rejected = fault(
+        &server.run(&[
+            "consolidate",
+            "--source",
+            &a,
+            "--source",
+            MISSING,
+            "--summary",
+            "s",
+            "--insight",
+            "i",
+        ]),
+        1,
+        "invalid_argument",
+    );
+    assert_eq!(
+        rejected["details"]["sources"],
+        serde_json::json!([{"id": MISSING, "code": "not_found"}])
+    );
+    assert!(server.ok(&["get", &a])["memories"][0]["consolidated_at"].is_null());
+    assert_eq!(
+        server.ok(&["list", "--kind", "insight"])["memories"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn sources_from_another_scope_are_refused() {
+    let server = TestServer::new();
+    let a = remember_id(&server, "a");
+    let b = server.ok(&["remember", "--scope", "other", "b"]);
+    let b = b["memory"]["id"].as_str().unwrap();
+    let rejected = fault(
+        &server.run(&[
+            "consolidate",
+            "--scope",
+            "global",
+            "--source",
+            &a,
+            "--source",
+            b,
+            "--summary",
+            "s",
+            "--insight",
+            "i",
+        ]),
+        1,
+        "invalid_argument",
+    );
+    assert_eq!(
+        rejected["details"]["sources"],
+        serde_json::json!([{"id": b, "code": "scope_mismatch"}])
+    );
+    assert!(server.ok(&["get", &a])["memories"][0]["consolidated_at"].is_null());
+}
+
+#[test]
+fn retried_consolidation() {
+    let server = TestServer::new();
+    let a = remember_id(&server, "a");
+    let b = remember_id(&server, "b");
+    let first = consolidate(&server, &[&a, &b], &["--key", "weekly-1"]);
+    let retry = consolidate(&server, &[&a, &b], &["--key", "weekly-1"]);
+    assert_eq!(first["created"], true);
+    assert_eq!(retry["created"], false);
+    assert_eq!(retry["memory"]["id"], first["memory"]["id"]);
+    assert_eq!(
+        server.ok(&["list", "--kind", "insight"])["memories"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn unconsolidated_memories_oldest_first() {
+    let server = TestServer::new();
+    let a = remember_id(&server, "a");
+    let b = remember_id(&server, "b");
+    let c = remember_id(&server, "c");
+    consolidate(&server, &[&b], &[]);
+    let result = server.ok(&["list", "--unconsolidated", "--order", "oldest"]);
+    let ids = result["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, [a, c]);
+}
+
+#[test]
+fn scope_counts() {
+    let server = TestServer::new();
+    let notes: Vec<_> = ["a", "b", "c"]
+        .map(|text| {
+            server.ok(&["remember", "--scope", "s", text])["memory"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .into();
+    let insight = consolidate(&server, &[&notes[0], &notes[1]], &[]);
+    remember_id(&server, "outside s");
+    let result = server.ok(&["stats", "--scope", "s"]);
+    assert_eq!(result["states"]["live"], 4);
+    assert_eq!(result["kinds"]["note"], 3);
+    assert_eq!(result["unconsolidated"], 1);
+    assert_eq!(result["insights"], 1);
+    assert_eq!(result["latest_insight_at"], insight["memory"]["created_at"]);
+    assert_eq!(server.ok(&["stats"])["total"], 5);
+}
+
+#[test]
+fn prefix_filter() {
+    let server = TestServer::new();
+    for scope in ["project:/a", "project:/b", "global"] {
+        server.ok(&["remember", "--scope", scope, "x"]);
+    }
+    let result = server.ok(&["scopes", "--prefix", "project:"]);
+    let scopes = result["scopes"].as_array().unwrap();
+    assert_eq!(scopes.len(), 2);
+    for (row, scope) in scopes.iter().zip(["project:/a", "project:/b"]) {
+        assert_eq!(row["scope"], scope);
+        assert_eq!(row["live"], 1);
+        assert!(row["updated_at"].is_string());
+    }
+}
+
+#[test]
+fn listings_hide_disallowed_scopes() {
+    use std::fs;
+    use support::server::TestHome;
+    let home = TestHome::new();
+    ok(&home.run(&["server", "start"]));
+    let hidden = ok(&home.run(&["remember", "private memory"]));
+    let visible = ok(&home.run(&["remember", "--scope", "project:a", "public memory"]));
+    let id = |memory: serde_json::Value| memory["memory"]["id"].as_str().unwrap().to_owned();
+    let hidden_id = id(hidden);
+    let visible_id = id(visible);
+    ok(&home.run(&[
+        "link",
+        "add",
+        &visible_id,
+        &hidden_id,
+        "--relation",
+        "related",
+    ]));
+    ok(&home.run(&["server", "stop"]));
+    fs::write(
+        home.path().join("config.toml"),
+        "[policy]\nallowed_scopes = ['project:*']\n",
+    )
+    .unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let scopes = server.ok(&["scopes"]);
+    assert_eq!(scopes["scopes"].as_array().unwrap().len(), 1);
+    assert_eq!(scopes["scopes"][0]["scope"], "project:a");
+    assert_eq!(server.ok(&["stats"])["total"], 1);
+    assert_eq!(
+        server.ok(&["get", &visible_id])["memories"][0]["links"]["outgoing"],
+        serde_json::json!([])
+    );
+    for args in [
+        vec!["get", &hidden_id],
+        vec!["remember", "--scope", "global", "x"],
+        vec!["stats", "--scope", "global"],
+    ] {
+        fault(&server.run(&args), 3, "permission_denied");
+    }
+}
+
+#[test]
+fn remember_in_read_only_mode() {
+    let home = support::server::TestHome::new();
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[server]\nread_only = true\n",
+    )
+    .unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    fault(&server.run(&["remember", "x"]), 3, "read_only");
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+}
+
+#[test]
+fn disallowed_scope_is_refused() {
+    let server = TestServer::start(
+        support::server::TestHome::new(),
+        &["--allow-scope", "project:*"],
+        &[],
+    );
+    fault(
+        &server.run(&["recall", "--scope", "global", "x"]),
+        3,
+        "permission_denied",
+    );
+}
+
+#[test]
+fn outputs_carry_no_row_identifiers() {
+    let server = TestServer::new();
+    let created = server.ok(&["remember", "public identity fixture"]);
+    let id = created["memory"]["id"].as_str().unwrap();
+    assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 7);
+    let get = server.ok(&["get", id]);
+    let list = server.ok(&["list"]);
+    let recall = server.ok(&["recall", "identity"]);
+    // Export is not available before M4 (16.1); assert every M1 surface here.
+    for memory in [
+        &created["memory"],
+        &get["memories"][0],
+        &list["memories"][0],
+        &recall["results"][0],
+    ] {
+        assert_eq!(memory["id"], id);
+        for field in [
+            "rowid",
+            "row_id",
+            "public_id",
+            "memory_id",
+            "scope_id",
+            "internal_id",
+        ] {
+            assert!(memory.get(field).is_none(), "unexpected field {field}");
+        }
+    }
+}
+
+#[test]
+fn configured_text_limit_is_enforced_in_bytes() {
+    let home = support::server::TestHome::new();
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[server]\nmax_text_bytes = 4\n",
+    )
+    .unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let short = server.ok(&["remember", "1234"]);
+    fault(&server.run(&["remember", "12345"]), 1, "invalid_argument");
+    fault(
+        &server.run(&[
+            "update",
+            short["memory"]["id"].as_str().unwrap(),
+            "--text",
+            "12345",
+        ]),
+        1,
+        "invalid_argument",
+    );
+    assert_eq!(server.ok(&["stats"])["total"], 1);
+}
