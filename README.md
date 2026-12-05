@@ -54,17 +54,19 @@ The bridge uses the running server's default agent profile. For administration, 
 
 ## Specification
 
-The proposal is in
-[`openspec/changes/add-memi-memory-server/`](openspec/changes/add-memi-memory-server/):
+The behaviour contracts for 9 capabilities are in [`openspec/specs/`](openspec/specs/):
+`memory-server`, `memory-records`, `memory-retrieval`, `embedding-pipeline`, `memory-retention`,
+`memory-sync`, `memory-events`, `memory-cli`, `memory-mcp`. To check them:
+`openspec validate --specs --strict`.
+
+The proposal that introduced them is archived in
+[`openspec/changes/archive/2026-12-05-add-memi-memory-server/`](openspec/changes/archive/2026-12-05-add-memi-memory-server/):
 
 | File | Contents |
 |---|---|
-| [`proposal.md`](openspec/changes/add-memi-memory-server/proposal.md) | Why, what changes, non-goals, capabilities, impact |
-| [`design.md`](openspec/changes/add-memi-memory-server/design.md) | Process model; endpoints; control protocol; lifecycle and logging; what is taken from QueryMT; storage and vector extension choice; schema; retrieval, usage and decay; embedding; bulk operations; CLI and MCP; deployment; testing; milestones; risks; follow-ups |
-| [`specs/`](openspec/changes/add-memi-memory-server/specs/) | Behaviour contracts for 9 capabilities: `memory-server`, `memory-records`, `memory-retrieval`, `embedding-pipeline`, `memory-retention`, `memory-sync`, `memory-events`, `memory-cli`, `memory-mcp` |
-| [`tasks.md`](openspec/changes/add-memi-memory-server/tasks.md) | Implementation plan in four milestones; each spec scenario maps to exactly one named test |
-
-To check the change: `openspec validate add-memi-memory-server --strict`.
+| [`proposal.md`](openspec/changes/archive/2026-12-05-add-memi-memory-server/proposal.md) | Why, what changes, non-goals, capabilities, impact |
+| [`design.md`](openspec/changes/archive/2026-12-05-add-memi-memory-server/design.md) | Process model; endpoints; control protocol; lifecycle and logging; what is taken from QueryMT; storage and vector extension choice; schema; retrieval, usage and decay; embedding; bulk operations; CLI and MCP; deployment; testing; milestones; risks; follow-ups |
+| [`tasks.md`](openspec/changes/archive/2026-12-05-add-memi-memory-server/tasks.md) | Implementation plan in four milestones; each spec scenario maps to exactly one named test |
 
 ## Lineage
 
