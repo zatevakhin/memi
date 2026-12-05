@@ -10,6 +10,8 @@ use feed::{EventsRequest, FollowRequest};
 pub mod read;
 pub mod records;
 pub mod retention;
+pub mod sources;
+pub mod transfer;
 pub mod wait;
 use changes::{
     HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest, RestoreRequest,
@@ -123,6 +125,10 @@ catalog!(
     FollowRequest,
     wait::WaitRequest,
     doctor::DoctorRequest,
+    sources::SyncRequest,
+    sources::SourcesListRequest,
+    transfer::ExportRequest,
+    transfer::import::ImportRequest,
 );
 
 pub(crate) fn decode<T: Operation>(params: Value) -> Result<T> {
@@ -152,6 +158,18 @@ pub async fn dispatch(
         return Err(Error::new("read_only", "server is read-only"));
     }
     match method {
+        method if method == transfer::import::ImportRequest::META.method => {
+            encode(transfer::import::import(server, decode(params)?).await?)
+        }
+        method if method == transfer::ExportRequest::META.method => {
+            encode(transfer::export(server, decode(params)?, context).await?)
+        }
+        method if method == sources::SyncRequest::META.method => {
+            encode(sources::sync(server, decode(params)?).await?)
+        }
+        method if method == sources::SourcesListRequest::META.method => {
+            encode(sources::list(server, decode(params)?).await?)
+        }
         method if method == embeddings::StatusRequest::META.method => {
             encode(embeddings::status(server, decode(params)?).await?)
         }
@@ -198,11 +216,14 @@ pub async fn dispatch(
         }
         method if method == InvalidateRequest::META.method => {
             let request: InvalidateRequest = decode(params)?;
-            encode(changes::transition(server, request.ids, true, request.reason).await?)
+            encode(
+                changes::transition(server, request.ids, true, request.reason, request.force)
+                    .await?,
+            )
         }
         method if method == RestoreRequest::META.method => {
             let request: RestoreRequest = decode(params)?;
-            encode(changes::transition(server, request.ids, false, None).await?)
+            encode(changes::transition(server, request.ids, false, None, false).await?)
         }
         method if method == ForgetRequest::META.method => {
             encode(retention::forget(server, decode(params)?).await?)

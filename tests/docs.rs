@@ -111,3 +111,46 @@ fn event_watcher_documented_example() {
     );
     assert!(args.contains("consolidate prompt for scope myapp"));
 }
+
+#[test]
+fn handwritten_export_format_example() {
+    let server = TestServer::new();
+    let doc = include_str!("../docs/export-format.md");
+    let (_, block) = doc.split_once("```jsonl\n").unwrap();
+    let (jsonl, tail) = block.split_once("```").unwrap();
+    let (_, block) = tail.split_once("```sh\n").unwrap();
+    let (command, _) = block.split_once("```").unwrap();
+    std::fs::write(server.home.path().join("notes.jsonl"), jsonl).unwrap();
+    let script = format!("memi() {{ \"$MEMI_BIN\" \"$@\"; }}\n{command}");
+    let output = server.home.run_script(&script);
+    assert_eq!(support::server::ok(&output)["imported"], 1);
+    let result = server.ok(&["list", "--scope", "notes"]);
+    assert_eq!(result["memories"][0]["text"], "Use short, focused commits.");
+    assert_eq!(result["memories"][0]["kind"], "preference");
+    let output = server.home.run_script("\"$MEMI_BIN\" import < notes.jsonl");
+    assert_eq!(support::server::ok(&output)["skipped"], 1);
+}
+
+#[test]
+fn readme_quickstart() {
+    let home = TestHome::new();
+    let doc = include_str!("../README.md");
+    let (_, block) = doc
+        .split_once("<!-- tested: quickstart -->\n```sh\n")
+        .unwrap();
+    let (commands, _) = block.split_once("```").unwrap();
+    let script = format!(
+        "memi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\ntrap 'memi server stop --timeout 2s >/dev/null 2>&1 || :' EXIT\n{commands}"
+    );
+    let out = home.run_script(&script);
+    assert!(out.status.success(), "{out:?}");
+    let results = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 6);
+    assert_eq!(results[2]["memory"]["scope"], "myapp");
+    assert_eq!(results[3]["results"][0]["id"], results[2]["memory"]["id"]);
+    assert_eq!(results[4]["total"], 1);
+}

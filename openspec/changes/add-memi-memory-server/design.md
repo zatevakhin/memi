@@ -488,6 +488,8 @@ recall(query, scopes, filters, mode, limit, no_touch):
     q <- in-memory query cache, or endpoint(query_template(query)) within the semantic budget;
          skipped while the circuit is open or nothing is configured -> degraded
     for each scope: KNN memory_vectors(partition = scope, k = N * overfetch); best chunk per memory
+                    filters apply to the KNN's rows afterwards; too few matches double k up to
+                    vec0's 4,096, then an exact scan of the filtered rows
     while re-embedding: degraded {signal: semantic, reason: reembedding}
   rrf(m)   = 1/(60 + rank_K) + 1/(60 + rank_V) + 0.5/(60 + rank_S)       # a missing rank adds 0
   rel(m)   = rrf(m) / max(rrf)

@@ -187,7 +187,7 @@ fn german_query_finds_an_english_memory() {
 
 #[test]
 #[ignore = "requires a second local llama-server with -ub 512"]
-fn llama_cpp_batch_limit() {
+fn live_llama_cpp_reduces_chunk_size_at_batch_limit() {
     let Some(_) = live_url() else { return };
     let url = std::env::var("MEMI_LIVE_SMALL_EMBEDDINGS_URL")
         .expect("set MEMI_LIVE_SMALL_EMBEDDINGS_URL to the second server with -ub 512");

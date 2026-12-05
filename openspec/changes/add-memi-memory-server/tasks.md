@@ -130,7 +130,7 @@ embeddings.
 - [x] 3.2 Copy QueryMT's `text_processing.rs` with its tests and an origin header naming the source
   commit, and use it to normalize terms into `memory_terms`. Verify: the copied unit tests pass.
   - `nix develop -c cargo test --features test-hooks`: all 13 copied unit tests passed, 0 failed; `inflected_filter_matches` passed (1 passed, 0 failed). `cmp` verified byte identity after the origin header.
-- [ ] 3.3 Implement `remember`: validation and defaults, named importance levels and kinds, `-` for
+- [x] 3.3 Implement `remember`: validation and defaults, named importance levels and kinds, `-` for
   standard input, the exact-duplicate check with `differences`, idempotency keys, and the
   `memory.created` event. Tests in `tests/records.rs`, `tests/events.rs`, `tests/server.rs` and
   `tests/cli.rs`:
@@ -153,7 +153,7 @@ embeddings.
   - `memory-server / Opt-in start`
   - `memory-server / Debug request lines`
   - `memory-cli / MEMI_HOME isolates everything`
-  - `nix develop -c cargo test --features test-hooks`: 19 scenario tests passed, 0 failed. The public-ID test covers remember/get/list/recall; its export assertion remains unverified until M4 (16.1), so this task is unticked.
+  - `nix develop -c cargo test --features test-hooks`: 19 scenario tests passed, 0 failed in M3. M4 checks export in `remember_returns_a_public_id` and `outputs_carry_no_row_identifiers`; `cargo test --offline --features test-hooks --test records`: 48 passed.
 - [x] 3.4 Implement `get` (batch, `missing`, `include_forgotten`) and `list` (filters, ordering,
   cursors). Tests in `tests/records.rs`, `tests/cli.rs` and `tests/protocol.rs`:
   - `memory-records / Batch get reports missing IDs`
@@ -438,7 +438,7 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
 
 ## 10. Waits and doctor
 
-- [ ] 10.1 Implement `--wait` on writes and the `wait` command (`--ids`, `--pending`), waiting in the
+- [x] 10.1 Implement `--wait` on writes and the `wait` command (`--ids`, `--pending`), waiting in the
   server, with timeouts, recovery, interruption and cancellation on disconnect. Tests in
   `tests/cli.rs` and `tests/server.rs`:
   - `memory-cli / Default wait bound` (with the default shortened through `MEMI_TEST_SCALE`)
@@ -450,9 +450,8 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-server / Client leaves during a wait`
   `cargo test --features test-hooks --test cli --test server -- --test-threads=8`: 45 passed, 0 failed.
   DEV-17 regression: `cargo test --features test-hooks --test cli wait_with_embeddings_disabled`:
-  1 passed, 0 failed. All named scenarios pass; `import --wait` depends on task 16.1 and is not
-  implemented (DEV-15).
-  10.1 stays unticked until 16.1 adds `import --wait`; tick it together with 16.1.
+   1 passed, 0 failed. Task 16.1 adds `import --wait`, checked by `different_model_re_embeds`
+   (`cargo test --offline --features test-hooks --test sync`: 19 passed).
 - [x] 10.2 Implement `doctor` with client-side and server-side checks. Tests in `tests/cli.rs`:
   - `memory-cli / Healthy store`
   - `memory-cli / Unreachable endpoint`
@@ -522,7 +521,7 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-mcp / Default toolset`
   - `memory-mcp / All tools`
   `cargo test --features test-hooks --quiet`: MCP 39 passed, 0 failed (catalog parity through M3).
-- [ ] 13.2 Implement structured results with a text block, tool errors, annotations, read-only
+- [x] 13.2 Implement structured results with a text block, tool errors, annotations, read-only
   sessions, inline export and import, absolute sync paths, purge confirmation, bounded
   `memory_wait`, cancellation and server instructions. Tests in `tests/mcp.rs`:
   - `memory-mcp / Recall result`
@@ -535,9 +534,8 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-mcp / Wait gives up`
   - `memory-mcp / Cancelled wait`
   - `memory-mcp / No embedding endpoint`
-  Existing-operation scenarios pass (`cargo test --features test-hooks --quiet`: MCP 39 passed,
-  0 failed). Inline export/import and absolute sync paths await tasks 15.1 and 16.1 (DEV-19); both
-  tasks now carry these tools and scenarios, and 16.1 says when to tick 13.2.
+  Verified with `cargo test --offline --features test-hooks --test mcp`: 41 passed, including
+  `relative_path_refused`, `inline_export` and the full admin catalog parity check.
 
 ## 14. MCP resources, prompts and skill
 
@@ -568,7 +566,7 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
 
 ## 15. Markdown sources
 
-- [ ] 15.1 Implement `sources sync`: client-side path resolution, the directory walk, frontmatter
+- [x] 15.1 Implement `sources sync`: client-side path resolution, the directory walk, frontmatter
   mapping, `<source>:<layer>:<id>` keys and fingerprints, reconciliation per (source, layer, scope),
   diagnostics and exit status, `--dry-run`, and `sources list`. Tests in `tests/sync.rs` and
   `tests/cli.rs`:
@@ -578,6 +576,7 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   - `memory-sync / Unchanged resync writes nothing`
   - `memory-sync / Edited document updates in place`
   - `memory-sync / Deleted file is deactivated, then reactivated`
+  - `memory-sync / Broken file defers removals`
   - `memory-sync / Layers do not deactivate each other`
   - `memory-sync / User memories survive a sync`
   - `memory-sync / One broken file`
@@ -590,14 +589,26 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   13.2 (DEV-19): `sync` takes an absolute directory path on the server's host and refuses a relative
   path with `invalid_argument`, saying that the path must be absolute. Test in `tests/mcp.rs`:
   - `memory-mcp / Relative path refused`
-- [ ] 15.2 Guard managed memories against direct edits (`managed_by_source`, `force`, pinning
+
+  Verified in `nix develop`: `cargo test --offline --test sync` (13 passed);
+  `cargo test --offline --test cli sync_` (2 passed);
+  `cargo test --offline --test mcp relative_path_refused` and `parity_check` (1 passed each).
+  See DEV-21 for missing-key reconciliation after an incomplete scan. Reviewer: the walk follows
+  linked documents and directories, each real directory once (`linked_documents_are_synced`).
+  DEV-21 (user decision (a)): a sync that skipped a document whose key is unknown deactivates
+  nothing as `removed`; `cargo test --offline --features test-hooks --test sync
+  broken_file_defers_removals` (1 passed).
+- [x] 15.2 Guard managed memories against direct edits (`managed_by_source`, `force`, pinning
   allowed). Tests in `tests/sync.rs`:
   - `memory-sync / Direct edit is refused`
   - `memory-sync / Pinning is allowed`
 
+  Verified in `nix develop`: `cargo test --offline --test sync` (15 passed), and
+  `cargo clippy --offline --all-targets -- -D warnings` with and without `--features test-hooks` (passed).
+
 ## 16. Export and import
 
-- [ ] 16.1 Implement `export` (streamed by the server, written by the CLI to stdout or `--out`) and
+- [x] 16.1 Implement `export` (streamed by the server, written by the CLI to stdout or `--out`) and
   `import` (read by the CLI from stdin or `--in`, sent in batches, `on_conflict`, vector reuse only for
   the same configuration). Also add `import --wait` (memory-cli / Writes can wait for their
   embeddings), deferred from 10.1 (DEV-15): attach the wait to the committed batches through the
@@ -619,30 +630,66 @@ Embeddings from an external endpoint, hybrid and semantic recall, re-embedding.
   check` must then list it. Test in `tests/mcp.rs`:
   - `memory-mcp / Inline export`
 
-  Tick 13.2 once this task and 15.1 have added their MCP tools and both scenarios pass.
-- [ ] 16.2 Document the export format in `docs/export-format.md`, so that one-off scripts can convert
+  `cargo test --offline --features test-hooks --test cli --test server --test sync --test records
+  --test mcp --test protocol -- --test-threads=8`: 170 passed, including the test-hooks-only SIGINT
+  recovery test. Carry-overs 3.3, 10.1 and 13.2 verified. See DEV-22 and DEV-23 for bulk edge cases.
+  Reviewer (DEV-23): a skip-mode rerun restores the versions and vectors of memories committed by
+  an interrupted run (`skip_replay_restores_versions_and_vectors`). DEV-22 (user decision (a)): the
+  requirement now queues every other imported live memory, as the code does (`different_model_re_embeds`).
+- [x] 16.2 Document the export format in `docs/export-format.md`, so that one-off scripts can convert
   other memory stores into memi JSONL. Verify: a hand-written JSONL file following the document
   imports with `memi import` against a `TestServer`.
+  `cargo test --offline --test docs handwritten_export_format_example`: 1 passed (file and stdin).
 
 ## 17. Deployment, docs and checks
 
-- [ ] 17.1 Add `contrib/systemd/memi.service` and the NixOS module `nixosModules.memi` (user and system
+- [x] 17.1 Add `contrib/systemd/memi.service` and the NixOS module `nixosModules.memi` (user and system
   modes, `mcp.enable`, `mcp.host`, `mcp.port`, `mcp.tokenFile`, `settings` rendered to TOML). Verify:
   `systemd-analyze verify` passes on the unit, and a `nixosTest` in `nix/tests/memi.nix` starts the
   user service and runs `memi stats` as that user with exit 0.
-- [ ] 17.2 Write the README's install, server, CLI and MCP sections and `docs/deploy.md` (systemd,
+  `systemd-analyze --user verify contrib/systemd/memi.service` (passed with an isolated `HOME`
+  containing the built binary); `nix build .#checks.x86_64-linux.memi-nixos --no-link -L`
+  (1 VM passed; service active, `stats` exit 0 as `alice`, MCP socket present). The VM passed again
+  under `nix flake check` at `567f850`.
+- [x] 17.2 Write the README's install, server, CLI and MCP sections and `docs/deploy.md` (systemd,
   NixOS, containers with `MEMI_MCP_*`, SSH tunnels). Verify: the README examples run through a doc
-  test script.
-- [ ] 17.3 Run an end-to-end check with a third-party MCP client: start `memi server start --mcp` in
+  test script. `cargo test --offline --test docs`: 7 passed, including `readme_quickstart`.
+- [x] 17.3 Run an end-to-end check with a third-party MCP client: start `memi server start --mcp` in
   a temporary `MEMI_HOME`; with the MCP Inspector CLI (`npx @modelcontextprotocol/inspector --cli
   memi mcp …`) list tools, call `memory_remember` and `memory_recall`; confirm the memory in
   `memi stats`. Verify: exit 0 and the expected counts. Never use the user's running servers.
-- [ ] 17.4 Run the perf smoke (`tests/perf.rs`, `#[ignore]`) through a `TestServer`: 50k memories at
+  Inspector 2.18.0 (`timeout 300 npx --yes --offline @modelcontextprotocol/inspector@2.18.0 --cli`,
+  stdin closed): list and both calls exited 0; 17 tools, one recall hit with the stored ID, and
+  `memi stats --scope inspector` reported total 1. Inspector's advisory schema portability diagnostics
+  did not prevent the calls.
+- [x] 17.4 Run the perf smoke (`tests/perf.rs`, `#[ignore]`) through a `TestServer`: 50k memories at
   256 and 768 dimensions. Verify: recall p50 and p95 are recorded under the task. If p95 exceeds
   150 ms at 256 dimensions, open a follow-up for ANN or quantization.
+  In `nix develop`, `MEMI_PERF_COUNT=1000 cargo test --offline --test perf perf_smoke -- --ignored
+  --nocapture` passed as a sizing trial. Separate bounded 50k runs with `MEMI_PERF_DIMS=256` and
+  `MEMI_PERF_DIMS=768` passed (1 test each). Debug-build semantic recall, 50 measured requests per
+  dimension: 256-d p50 550.35 ms / p95 560.99 ms; 768-d p50 625.69 ms / p95 634.77 ms. Debug builds
+  compile sqlite-vec and SQLite unoptimized, so the target is judged on the release build (reviewer,
+  `MEMI_PERF_DIMS=<d> cargo test --offline --release --test perf perf_smoke -- --ignored
+  --nocapture`): 256-d p50 170.01 ms / p95 174.52 ms; 768-d p50 198.03 ms / p95 204.09 ms. The
+  256-d p95 exceeded 150 ms. Removing the KNN's `rowid IN (…)` prefilter (an experiment only) gave
+  256-d p50 21.38 ms / p95 23.90 ms, so the cost was that filter, not the distance scan.
+  Fixed (user request): `nearest` (`src/retrieval/semantic.rs`), which also serves `similar` and
+  near-duplicate detection, now runs the KNN on the scope partition alone and filters its rows
+  afterwards, growing `k` and falling back to the exact scan as before (D9); test
+  `semantic_filters_apply_after_the_knn` (`tests/retrieval.rs`) passes before and after. Release
+  build after the fix: 256-d p50 21.70 ms / p95 24.62 ms; 768-d p50 49.33 ms / p95 53.46 ms (50
+  measured requests each, 1 test passed per run). The 150 ms target is met; no ANN or quantization
+  follow-up is needed beyond the existing "ANN indexes, once sqlite-vec 0.1.10 is stable".
 - [ ] 17.5 Run the full CI matrix on a pull request, `nix build` and `nix flake check`, the parity
   tests, `openspec validate add-memi-memory-server --strict`, and a check that every scenario in the
   specs has exactly one test named after it. Verify: all green, and no scenario lacks a test.
+  Local verification at `567f850`: `nix build --no-link -L` passed (301 tests passed, 5 ignored);
+  `nix flake check -L` passed (1 Linux VM check). `cargo test --features test-hooks` passed (314
+  passed, 5 ignored); both parity tests passed individually (1 each). Compared 265 spec scenarios
+  with `cargo test --features test-hooks -- --list`: each has one matching compiled test, with
+  repeated titles disambiguated by capability. `openspec validate add-memi-memory-server --strict`
+  passed. The remote CI matrix is still required for 17.5 and 1.3; no PR or Actions run was triggered.
 
 ## Workflow follow-up
 

@@ -113,9 +113,37 @@ fn catalog_protocol_and_cli_parity() {
     assert_eq!(read(&mut stream)["result"]["protocol"], 1);
     let remembered = server.ok(&["remember", "fixture for get"]);
     let memory_id = remembered["memory"]["id"].as_str().unwrap();
+    let source = server.home.path().join("parity-notes");
+    std::fs::create_dir(&source).unwrap();
+    let header = serde_json::json!({"type":"header","format":"memi-export","version":1,"schema":1,"exported_at":"2025-01-01T00:00:00Z"});
+    std::fs::write(
+        server.home.path().join("parity-import.jsonl"),
+        format!("{header}\n"),
+    )
+    .unwrap();
     for (index, operation) in memi::ops::CATALOG.iter().enumerate() {
         let (args, params) = match operation.method {
             "stats" => (vec!["stats"], serde_json::json!({})),
+            "sources.list" => (vec!["sources", "list"], serde_json::json!({})),
+            "sources.sync" => (
+                vec![
+                    "sources",
+                    "sync",
+                    "parity-notes",
+                    "--source",
+                    "fixture",
+                    "--dry-run",
+                ],
+                serde_json::json!({"path":source,"source":"fixture","dry_run":true}),
+            ),
+            "export" => (
+                vec!["export", "--out", "parity-export.jsonl"],
+                serde_json::json!({}),
+            ),
+            "import" => (
+                vec!["import", "--in", "parity-import.jsonl"],
+                serde_json::json!({"header":header,"records":[]}),
+            ),
             "embeddings.retry" => (
                 vec!["embeddings", "retry", "--failed"],
                 serde_json::json!({}),
@@ -214,7 +242,7 @@ fn catalog_protocol_and_cli_parity() {
         };
         let mut cli = if let Some((exit, code)) = fault_fixture {
             fault(&server.run(&args), exit, code)
-        } else if operation.streaming {
+        } else if operation.method == "events.follow" {
             let output = server.run(&args);
             assert!(output.status.success());
             serde_json::from_slice(&output.stdout).unwrap()
@@ -231,6 +259,15 @@ fn catalog_protocol_and_cli_parity() {
         )
         .unwrap();
         let mut answer = read(&mut stream);
+        if operation.method == "export" {
+            for _ in 0..100 {
+                if answer["method"] != "stream" {
+                    break;
+                }
+                assert_eq!(answer["params"]["id"], id);
+                answer = read(&mut stream);
+            }
+        }
         assert_eq!(answer["id"], id);
         if fault_fixture.is_some() {
             let mut error = answer["error"]["data"].clone();
@@ -286,6 +323,50 @@ fn errors_use_json_rpc_error_objects() {
     assert_eq!(reply["error"]["code"], -32000);
     assert_eq!(reply["error"]["data"]["code"], "not_found");
     assert_eq!(reply["error"]["message"], cli["message"]);
+}
+
+#[test]
+fn export_stream() {
+    let server = TestServer::new();
+    let ids = (0..3)
+        .map(|i| {
+            server.ok(&["remember", "--scope", "s", &format!("stream fixture {i}")])["memory"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    server.ok(&["link", "add", &ids[0], &ids[1], "--relation", "related"]);
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":1}}}}"#
+    )
+    .unwrap();
+    assert_eq!(read(&mut stream)["result"]["protocol"], 1);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":2,"method":"export","params":{{"scope":"s"}}}}"#
+    )
+    .unwrap();
+    for kind in ["header", "scope", "memory", "memory", "memory", "link"] {
+        let notice = read(&mut stream);
+        assert_eq!(notice["method"], "stream");
+        assert_eq!(notice["params"]["id"], 2);
+        assert_eq!(notice["params"]["item"]["type"], kind);
+    }
+    let reply = read(&mut stream);
+    assert_eq!(reply["id"], 2);
+    assert_eq!(
+        reply["result"],
+        serde_json::json!({"scopes":1,"memories":3,"versions":0,"links":1,"vectors":0})
+    );
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":3,"method":"stats","params":{{}}}}"#
+    )
+    .unwrap();
+    assert_eq!(read(&mut stream)["id"], 3);
 }
 
 #[test]

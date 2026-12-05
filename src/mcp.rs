@@ -585,7 +585,10 @@ fn tools() -> &'static BTreeMap<&'static str, Vec<&'static Metadata>> {
     static TOOLS: std::sync::LazyLock<BTreeMap<&'static str, Vec<&'static Metadata>>> =
         std::sync::LazyLock::new(|| {
             let mut tools = BTreeMap::<_, Vec<_>>::new();
-            for entry in ops::CATALOG.iter().filter(|entry| !entry.streaming) {
+            for entry in ops::CATALOG
+                .iter()
+                .filter(|entry| !entry.streaming || entry.method == "export")
+            {
                 tools.entry(entry.tool).or_default().push(entry);
             }
             tools
@@ -601,8 +604,16 @@ fn describe(name: &'static str, variants: &[&Metadata]) -> Tool {
     let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
     for entry in variants {
         let (input, output) = ops::operation_schemas(entry.method);
-        let mut input = input.to_value();
-        let mut output = output.to_value();
+        let mut input = if entry.method == "import" {
+            schemars::schema_for!(ops::transfer::import::InlineImport).to_value()
+        } else {
+            input.to_value()
+        };
+        let mut output = if entry.method == "export" {
+            schemars::schema_for!(ops::transfer::InlineExport).to_value()
+        } else {
+            output.to_value()
+        };
         if variants.len() > 1 {
             let action = entry.method.split_once('.').unwrap().1;
             input["properties"]["action"] = json!({"type":"string","const": action});
@@ -685,6 +696,19 @@ async fn execute(
             .ok_or_else(|| Error::usage("select a valid action"))?
             .method
     };
+    if method == "export" {
+        let request = ops::decode(Value::Object(args))?;
+        let mut result = ops::encode(ops::transfer::inline_export(server, request).await?)?;
+        result["ok"] = json!(true);
+        return Ok((method, result));
+    }
+    if method == "import" {
+        let input = serde_json::from_value(Value::Object(args))
+            .map_err(|_| Error::usage("memory_import requires a JSONL string"))?;
+        let mut result = ops::encode(ops::transfer::import::inline(server, input).await?)?;
+        result["ok"] = json!(true);
+        return Ok((method, result));
+    }
     let no_touch = args
         .remove("no_touch")
         .and_then(|v| v.as_bool())
@@ -744,6 +768,9 @@ fn render_tool(method: &str, value: &Value) -> String {
         value["memory"]["summary"].as_str(),
     ) {
         return format!("{id}\t{summary}");
+    }
+    if method == "export" {
+        return "Exported JSONL is in structuredContent.jsonl".into();
     }
     crate::render::text(method, value)
 }

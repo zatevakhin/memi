@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::{
     Metadata, Operation, Toolset,
-    changes::{MemoriesResult, get_required, write_meta},
+    changes::{MemoriesResult, check_managed, get_required, write_meta},
     read::validate_ids,
 };
 use crate::{
@@ -21,6 +21,8 @@ use crate::{
 pub struct ForgetRequest {
     pub ids: Vec<String>,
     pub reason: Option<String>,
+    #[serde(default)]
+    pub force: bool,
 }
 
 impl Operation for ForgetRequest {
@@ -40,6 +42,7 @@ pub(crate) async fn forget(server: &Server, request: ForgetRequest) -> Result<Me
         let mut memories = Vec::new();
         for id in request.ids.into_iter().filter(|id| seen.insert(id.clone())) {
             let memory = get_required(tx, &id, &now, &policy)?;
+            check_managed(&memory, request.force)?;
             if memory.state == "forgotten" {
                 memories.push(memory);
                 continue;

@@ -30,6 +30,11 @@ use crate::{
         read::{Filters, GetRequest, ListRequest, Order, ScopesRequest, UsedRequest},
         records::{ConsolidateRequest, RememberRequest},
         retention::{ForgetRequest, PurgeRequest},
+        sources::{SourcesListRequest, SyncRequest},
+        transfer::{
+            ExportRequest,
+            import::{BATCH_SIZE, Conflict, Header, ImportRequest, ImportResult, parse_record},
+        },
         wait::{self, WaitRequest},
     },
     paths::{Paths, absolute},
@@ -107,6 +112,11 @@ enum Cmd {
         #[command(subcommand)]
         action: EmbeddingsAction,
     },
+    /// Sync and inspect managed Markdown sources.
+    Sources {
+        #[command(subcommand)]
+        action: SourcesAction,
+    },
     /// List scopes and their live memory counts.
     Scopes {
         #[arg(long)]
@@ -142,6 +152,8 @@ enum Cmd {
         ids: Vec<String>,
         #[arg(long)]
         reason: Option<String>,
+        #[arg(long)]
+        force: bool,
     },
     /// Return invalidated memories to use. Requires a running memi server.
     Restore {
@@ -154,6 +166,8 @@ enum Cmd {
         ids: Vec<String>,
         #[arg(long)]
         reason: Option<String>,
+        #[arg(long)]
+        force: bool,
     },
     /// Permanently remove forgotten memories.
     Purge {
@@ -176,6 +190,24 @@ enum Cmd {
     },
     /// Page or follow the durable change feed.
     Events(EventsArgs),
+    /// Stream a portable JSONL export.
+    Export {
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        include_forgotten: bool,
+        #[arg(long)]
+        include_vectors: bool,
+    },
+    /// Import portable JSONL in committed batches.
+    Import {
+        #[arg(long = "in")]
+        input: Option<PathBuf>,
+        #[arg(long, value_enum, default_value_t = Conflict::Skip)]
+        on_conflict: Conflict,
+        #[arg(long, value_parser = positive_duration)]
+        wait: Option<Duration>,
+    },
     /// Execute a batch of commands over one connection.
     Exec {
         #[arg(long = "in")]
@@ -203,6 +235,22 @@ enum Cmd {
         #[arg(long)]
         budget: Option<u32>,
     },
+}
+
+#[derive(Subcommand)]
+enum SourcesAction {
+    /// Reconcile a Markdown directory with its managed memories.
+    Sync {
+        path: PathBuf,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        layer: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List managed sources and their memory counts.
+    List,
 }
 
 #[derive(Subcommand)]
@@ -396,6 +444,8 @@ struct UpdateArgs {
     id: String,
     #[arg(long)]
     expected_version: Option<i64>,
+    #[arg(long)]
+    force: bool,
     #[arg(long = "text", id = "update_text")]
     memory_text: Option<String>,
     #[arg(long, conflicts_with = "pin")]
@@ -412,6 +462,8 @@ struct SupersedeArgs {
     id: String,
     #[arg(value_name = "TEXT")]
     replacement: Option<String>,
+    #[arg(long)]
+    force: bool,
     #[command(flatten)]
     fields: FieldsArgs,
 }
@@ -546,6 +598,51 @@ enum ConfigAction {
         #[arg(long)]
         force: bool,
     },
+}
+
+fn read_import_input(
+    path: Option<PathBuf>,
+    limit: usize,
+) -> Result<tokio::sync::mpsc::Receiver<Result<String>>> {
+    use std::io::{BufRead, BufReader};
+    let (sender, receiver) = tokio::sync::mpsc::channel(4);
+    // A blocked stdin read must not hold up the CLI when an import is interrupted.
+    std::thread::Builder::new()
+        .name("memi-import-input".into())
+        .spawn(move || {
+            let read = || -> Result<()> {
+                let mut input: Box<dyn BufRead> = if let Some(path) = path {
+                    Box::new(BufReader::new(
+                        std::fs::File::open(path)
+                            .map_err(|e| Error::usage(format!("cannot open import: {e}")))?,
+                    ))
+                } else {
+                    Box::new(io::stdin().lock())
+                };
+                while !sender.is_closed() {
+                    let mut line = String::new();
+                    let bytes = (&mut input)
+                        .take(limit as u64)
+                        .read_line(&mut line)
+                        .map_err(|e| Error::usage(format!("cannot read import: {e}")))?;
+                    if bytes == 0 {
+                        break;
+                    }
+                    if bytes == limit {
+                        return Err(Error::usage("import record exceeds the frame limit"));
+                    }
+                    if sender.blocking_send(Ok(line)).is_err() {
+                        break;
+                    }
+                }
+                Ok(())
+            };
+            if let Err(error) = read() {
+                let _ = sender.blocking_send(Err(error));
+            }
+        })
+        .map_err(|e| Error::new("io_error", format!("cannot start import input reader: {e}")))?;
+    Ok(receiver)
 }
 
 fn wait_millis(duration: Duration) -> Result<u64> {
@@ -773,6 +870,84 @@ impl Cli {
                     lifecycle::start_with_token(&paths, &args, token, *timeout).await?,
                 )
             }
+            Cmd::Import {
+                input,
+                on_conflict,
+                wait,
+            } => {
+                return self
+                    .import(&config, input.as_deref(), *on_conflict, *wait)
+                    .await;
+            }
+            Cmd::Export {
+                out,
+                include_forgotten,
+                include_vectors,
+            } => {
+                return self
+                    .export(
+                        &config,
+                        out.as_deref(),
+                        ExportRequest {
+                            scope: self.scope.last().cloned(),
+                            include_forgotten: *include_forgotten,
+                            include_vectors: *include_vectors,
+                        },
+                    )
+                    .await;
+            }
+            Cmd::Sources { action } => match action {
+                SourcesAction::Sync {
+                    path,
+                    source,
+                    layer,
+                    dry_run,
+                } => {
+                    let path = absolute(path.clone())?
+                        .into_os_string()
+                        .into_string()
+                        .map_err(|_| Error::usage("source directory path must be UTF-8"))?;
+                    let result = self
+                        .operation(
+                            &config,
+                            SyncRequest {
+                                path,
+                                source: source.clone(),
+                                layer: layer.clone(),
+                                scope: Some(config.default_scope.value.clone()),
+                                dry_run: *dry_run,
+                            },
+                        )
+                        .await?;
+                    let skipped = result["skipped"].as_u64().unwrap_or_default();
+                    if !self.quiet {
+                        for diagnostic in result["diagnostics"].as_array().into_iter().flatten() {
+                            eprintln!(
+                                "{}: {}: {}",
+                                diagnostic["level"].as_str().unwrap_or_default(),
+                                diagnostic["path"].as_str().unwrap_or_default(),
+                                diagnostic["message"].as_str().unwrap_or_default()
+                            );
+                        }
+                    }
+                    if skipped != 0 {
+                        let mut result = result;
+                        result["ok"] = json!(false);
+                        return Ok(Outcome::DiagnosticFailure("sources.sync", result));
+                    }
+                    (SyncRequest::META.method, result)
+                }
+                SourcesAction::List => (
+                    SourcesListRequest::META.method,
+                    self.operation(
+                        &config,
+                        SourcesListRequest {
+                            scope: self.scope.last().cloned(),
+                        },
+                    )
+                    .await?,
+                ),
+            },
             Cmd::Embeddings { action } => match action {
                 EmbeddingsAction::Status => (
                     StatusRequest::META.method,
@@ -936,6 +1111,7 @@ impl Cli {
                         UpdateRequest {
                             id: args.id.clone(),
                             expected_version: args.expected_version,
+                            force: args.force,
                             text,
                             fields,
                         },
@@ -965,6 +1141,7 @@ impl Cli {
                         args.wait,
                         SupersedeRequest {
                             id: args.id.clone(),
+                            force: args.force,
                             scope,
                             text,
                             fields: fields.into(),
@@ -973,12 +1150,13 @@ impl Cli {
                     .await?,
                 )
             }
-            Cmd::Invalidate { ids, reason } => (
+            Cmd::Invalidate { ids, reason, force } => (
                 InvalidateRequest::META.method,
                 self.operation(
                     &config,
                     InvalidateRequest {
                         ids: ids.clone(),
+                        force: *force,
                         reason: reason.clone(),
                     },
                 )
@@ -989,12 +1167,13 @@ impl Cli {
                 self.operation(&config, RestoreRequest { ids: ids.clone() })
                     .await?,
             ),
-            Cmd::Forget { ids, reason } => (
+            Cmd::Forget { ids, reason, force } => (
                 ForgetRequest::META.method,
                 self.operation(
                     &config,
                     ForgetRequest {
                         ids: ids.clone(),
+                        force: *force,
                         reason: reason.clone(),
                     },
                 )
@@ -1180,7 +1359,7 @@ impl Cli {
                 "one or more health checks failed",
             ));
             error["checks"] = ops::encode(report.checks)?;
-            Ok(Outcome::DiagnosticFailure(error))
+            Ok(Outcome::DiagnosticFailure("doctor", error))
         } else {
             Ok(Outcome::Result("doctor", ops::encode(report)?))
         }
@@ -1204,6 +1383,242 @@ impl Cli {
                 connect().await
             }
             result => result,
+        }
+    }
+
+    async fn import(
+        &self,
+        config: &Config,
+        path: Option<&std::path::Path>,
+        conflict: Conflict,
+        wait: Option<Duration>,
+    ) -> Result<Outcome> {
+        use tokio::{
+            signal::unix::{SignalKind, signal},
+            time::{Instant, timeout_at},
+        };
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(wait_signal_error)?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(wait_signal_error)?;
+        let max_bytes = crate::protocol::MAX_FRAME - 1024;
+        let mut input = read_import_input(path.map(std::path::Path::to_path_buf), max_bytes)?;
+        let interrupted = || Error::new("interrupted", "import interrupted");
+        let header = tokio::select! {
+            biased;
+            _ = interrupt.recv() => return Err(interrupted()),
+            _ = terminate.recv() => return Err(interrupted()),
+            header = input.recv() => header.transpose()?.unwrap_or_default(),
+        };
+        let overhead = header.len();
+        let header = Header::parse(&header)?;
+        let (mut client, mut shared);
+        let connection = if let Some(batch) = &self.batch {
+            shared = batch.lock().await;
+            &mut *shared
+        } else {
+            client = self.connect(config).await?;
+            &mut client
+        };
+        let until = wait
+            .map(|delay| {
+                Instant::now()
+                    .checked_add(delay)
+                    .ok_or_else(|| Error::usage("wait is out of range"))
+            })
+            .transpose()?;
+        let mut total = ImportResult::default();
+        let mut carry = None;
+        let mut embedding = [0u64; 3];
+        let recovery = |mut error: Error, committed: usize| {
+            let mut data = error
+                .recovery
+                .take()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            data["committed"] =
+                json!(committed as u64 + data["committed"].as_u64().unwrap_or_default());
+            error.with_recovery(data)
+        };
+        loop {
+            let mut records = Vec::new();
+            let mut bytes = overhead;
+            if let Some((record, size)) = carry.take() {
+                records.push(record);
+                bytes += size;
+            }
+            while records.len() < BATCH_SIZE {
+                let line = tokio::select! {
+                    biased;
+                    _ = interrupt.recv() => return Err(recovery(interrupted(), total.committed)),
+                    _ = terminate.recv() => return Err(recovery(interrupted(), total.committed)),
+                    line = input.recv() => line.transpose().map_err(|e| recovery(e, total.committed))?,
+                };
+                let Some(line) = line else {
+                    break;
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let record = parse_record(&line).map_err(|e| recovery(e, total.committed))?;
+                let size = serde_json::to_string(&record)
+                    .expect("JSON Value encodes")
+                    .len()
+                    + 1;
+                if size + overhead > max_bytes {
+                    return Err(recovery(
+                        Error::usage("import record exceeds the frame limit"),
+                        total.committed,
+                    ));
+                }
+                if bytes + size > max_bytes {
+                    carry = Some((record, size));
+                    break;
+                }
+                records.push(record);
+                bytes += size;
+            }
+            if records.is_empty() {
+                break;
+            }
+            total.exclude_skipped(&mut records);
+            let mut params = ops::request(ImportRequest {
+                header: header.clone(),
+                records,
+                on_conflict: conflict,
+            })?;
+            let mut bound = config.deadline.value;
+            if let Some(until) = until {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(recovery(crate::protocol::deadline_error(), total.committed));
+                }
+                params["wait_ms"] = json!(wait_millis(left)?);
+                bound = bound.saturating_add(left);
+            }
+            params["_meta"] = json!({"timeout_ms":wait_millis(bound)?});
+            let deadline = Instant::now()
+                .checked_add(bound)
+                .ok_or_else(|| Error::usage("import deadline is out of range"))?;
+            let (response, stopped) = {
+                let committed = std::cell::RefCell::new(None);
+                let exchange = timeout_at(
+                    deadline,
+                    connection.exchange("import", params, true, |item| {
+                        if item["type"] == "committed" {
+                            *committed.borrow_mut() = item.get("recovery").cloned();
+                        }
+                        Ok(())
+                    }),
+                );
+                tokio::pin!(exchange);
+                let finished = tokio::select! {
+                    biased;
+                    _ = interrupt.recv() => None,
+                    _ = terminate.recv() => None,
+                    result = &mut exchange => Some(result),
+                };
+                if let Some(result) = finished {
+                    (result, false)
+                } else if let Some(data) = committed.borrow_mut().take() {
+                    return Err(recovery(interrupted().with_recovery(data), total.committed));
+                } else {
+                    // The write may already have committed; wait for its bounded reply.
+                    (exchange.await, true)
+                }
+            };
+            let reply = response
+                .map_err(|_| crate::protocol::deadline_error().unknown_outcome())
+                .and_then(|result| result)
+                .map_err(|error| recovery(error, total.committed))?;
+            for (counter, key) in embedding.iter_mut().zip(["embedded", "failed", "pending"]) {
+                *counter += reply["embeddings"][key].as_u64().unwrap_or_default();
+            }
+            let result: ImportResult = serde_json::from_value(reply)
+                .map_err(|_| Error::new("connection_lost", "invalid import result"))?;
+            total.add(result);
+            if stopped {
+                return Err(recovery(interrupted(), total.committed));
+            }
+            #[cfg(feature = "test-hooks")]
+            if total.committed == 3000
+                && std::env::var("MEMI_TEST_FAULT").as_deref() == Ok("pause_after_3000:import")
+            {
+                tokio::select! {
+                    _ = interrupt.recv() => return Err(recovery(interrupted(), total.committed)),
+                    _ = terminate.recv() => return Err(recovery(interrupted(), total.committed)),
+                    _ = tokio::time::sleep(Duration::from_secs(8)) => {},
+                }
+            }
+        }
+        total.ids.clear();
+        total.skipped_ids.clear();
+        let mut result = ops::encode(total)?;
+        if wait.is_some() {
+            result["embeddings"] =
+                json!({"embedded":embedding[0],"failed":embedding[1],"pending":embedding[2]});
+        }
+        Ok(Outcome::Result("import", result))
+    }
+
+    async fn export(
+        &self,
+        config: &Config,
+        path: Option<&std::path::Path>,
+        request: ExportRequest,
+    ) -> Result<Outcome> {
+        if path.is_none() && (self.pretty || self.text || self.batch.is_some()) {
+            return Err(Error::usage(
+                "export to stdout requires NDJSON output outside a batch",
+            ));
+        }
+        let deadline = tokio::time::Instant::now() + config.deadline.value;
+        let mut params = ops::request(request)?;
+        params["_meta"] = json!({"timeout_ms":wait_millis(config.deadline.value)?});
+        let exchange = async {
+            let (mut client, mut shared);
+            let connection = if let Some(batch) = &self.batch {
+                shared = batch.lock().await;
+                &mut *shared
+            } else {
+                client = self.connect(config).await?;
+                &mut client
+            };
+            let mut file = None;
+            let result = connection
+                .exchange("export", params, false, |item| {
+                    if let Some(path) = path {
+                        if file.is_none() {
+                            file = Some(io::BufWriter::new(std::fs::File::create(path).map_err(
+                                |error| {
+                                    Error::new(
+                                        "io_error",
+                                        format!("cannot create export file: {error}"),
+                                    )
+                                },
+                            )?));
+                        }
+                        let file = file.as_mut().unwrap();
+                        serde_json::to_writer(&mut *file, &item)
+                            .map_err(|e| Error::new("io_error", e.to_string()))?;
+                        writeln!(file).map_err(|e| Error::new("io_error", e.to_string()))
+                    } else {
+                        write_ndjson(&item)
+                    }
+                })
+                .await?;
+            if let Some(mut file) = file {
+                file.flush()
+                    .map_err(|e| Error::new("io_error", e.to_string()))?;
+            }
+            Ok::<_, Error>(result)
+        };
+        let result = tokio::select! {
+            result = tokio::time::timeout_at(deadline, exchange) => result.map_err(|_| crate::protocol::deadline_error())??,
+            _ = tokio::signal::ctrl_c() => return Err(Error::new("interrupted", "export interrupted")),
+        };
+        if path.is_some() {
+            Ok(Outcome::Result("export", result))
+        } else {
+            Ok(Outcome::Silent)
         }
     }
 
@@ -1272,7 +1687,12 @@ impl Cli {
                 .map_err(|error| invalid(&error.to_string()))?;
             if matches!(
                 parsed.command,
-                Cmd::Serve(_) | Cmd::Server { .. } | Cmd::Mcp { .. } | Cmd::Exec { .. }
+                Cmd::Serve(_)
+                    | Cmd::Server { .. }
+                    | Cmd::Mcp { .. }
+                    | Cmd::Exec { .. }
+                    | Cmd::Export { out: None, .. }
+                    | Cmd::Import { input: None, .. }
             ) {
                 return Err(invalid("command is unavailable in a batch"));
             }
@@ -1299,7 +1719,7 @@ impl Cli {
                 cli.scope.clone_from(&self.scope);
             }
             let (mut result, abort) = match Box::pin(cli.run()).await {
-                Ok(Outcome::DiagnosticFailure(result)) => {
+                Ok(Outcome::DiagnosticFailure(_, result)) => {
                     failed += 1;
                     if code == 0 {
                         code = 3;
@@ -1489,7 +1909,7 @@ enum Outcome {
     Silent,
     Exit(u8),
     Result(&'static str, Value),
-    DiagnosticFailure(Value),
+    DiagnosticFailure(&'static str, Value),
 }
 
 fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
@@ -1578,9 +1998,9 @@ pub async fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Ok(Outcome::DiagnosticFailure(result)) => {
+        Ok(Outcome::DiagnosticFailure(method, result)) => {
             if cli.text {
-                println!("{}", render::text("doctor", &result));
+                println!("{}", render::text(method, &result));
             } else {
                 print_json(&result, cli.pretty, io::stdout().lock());
             }

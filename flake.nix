@@ -10,6 +10,10 @@
   outputs = inputs:
     inputs.flake-parts.lib.mkFlake {inherit inputs;} {
       systems = inputs.nixpkgs.lib.systems.flakeExposed;
+      flake.nixosModules.memi = { lib, pkgs, ... }: {
+        imports = [ ./nix/module.nix ];
+        services.memi.package = lib.mkDefault inputs.self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      };
 
       perSystem = {system, ...}: let
         overlays = [inputs.rust-overlay.overlays.default];
@@ -36,6 +40,14 @@
           buildInputs = [pkgs.openssl];
           nativeCheckInputs = [pkgs.jq];
           meta.mainProgram = "memi";
+        };
+
+        checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          memi-nixos = import ./nix/tests/memi.nix {
+            inherit pkgs;
+            module = inputs.self.nixosModules.memi;
+            package = inputs.self.packages.${system}.default;
+          };
         };
 
         devShells.default = pkgs.mkShell {

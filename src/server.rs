@@ -173,7 +173,7 @@ impl Server {
         use crate::ops::wait;
         let until = if matches!(
             method.as_str(),
-            "remember" | "update" | "supersede" | "consolidate"
+            "remember" | "update" | "supersede" | "consolidate" | "import"
         ) && let Some(bound) = params
             .as_object_mut()
             .and_then(|params| params.remove("wait_ms"))
@@ -204,12 +204,20 @@ impl Server {
                 if self.embed.is_some()
                     && matches!(
                         method.as_str(),
-                        "remember" | "update" | "supersede" | "consolidate" | "restore"
+                        "remember"
+                            | "update"
+                            | "supersede"
+                            | "consolidate"
+                            | "restore"
+                            | "sources.sync"
                     )
                 {
                     self.embedding_worker.wake.notify_one();
                 }
                 match until {
+                    Some(until) if method == "import" => {
+                        wait::after_import(self, result, context, until).await
+                    }
                     Some(until) => wait::after_write(self, result, context, until).await,
                     None => Ok(result),
                 }

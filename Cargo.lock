@@ -1282,6 +1282,7 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "whatlang",
+ "yaml_serde",
 ]
 
 [[package]]

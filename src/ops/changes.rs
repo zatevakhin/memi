@@ -15,6 +15,8 @@ use crate::{
 pub struct UpdateRequest {
     pub id: String,
     pub expected_version: Option<i64>,
+    #[serde(default)]
+    pub force: bool,
     pub text: Option<String>,
     #[serde(flatten)]
     pub fields: Fields,
@@ -65,6 +67,9 @@ pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<Me
     let embed = server.embed.clone();
     server.store.write(move |tx, outbox| {
         let mut memory = get_required(tx, &request.id, &now, &policy)?;
+        if request.text.is_some() || has_non_pin_fields(&request.fields) {
+            check_managed(&memory, request.force)?;
+        }
         if let Some(expected) = request.expected_version && expected != memory.version {
             return Err(Error::new("conflict", "memory version changed").with_details(json!({"expected_version":expected, "version":memory.version})));
         }
@@ -114,6 +119,44 @@ pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<Me
         outbox.append(tx, &now, "memory.updated", Some(scope_id), vec![memory.id.clone()], json!({"version":memory.version}))?;
         Ok(MemoryResult { memory })
     }).await
+}
+
+fn has_non_pin_fields(fields: &Fields) -> bool {
+    let Fields {
+        summary,
+        source,
+        kind,
+        entities,
+        topics,
+        connections,
+        importance,
+        pinned: _,
+        ttl,
+        expires_at,
+        metadata,
+    } = fields;
+    summary.is_some()
+        || source.is_some()
+        || kind.is_some()
+        || entities.is_some()
+        || topics.is_some()
+        || connections.is_some()
+        || importance.is_some()
+        || ttl.is_some()
+        || expires_at.is_some()
+        || metadata.is_some()
+}
+
+pub(crate) fn check_managed(memory: &Memory, force: bool) -> Result<()> {
+    if !force && let Some(managed) = &memory.managed {
+        let key = managed.key.as_deref().unwrap_or(&managed.source);
+        return Err(Error::new(
+            "managed_by_source",
+            format!("memory is managed by source key {key}"),
+        )
+        .with_details(json!({"key": key})));
+    }
+    Ok(())
 }
 
 pub(crate) fn get_required(
@@ -186,6 +229,8 @@ pub(crate) async fn history(server: &Server, request: HistoryRequest) -> Result<
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct SupersedeRequest {
     pub id: String,
+    #[serde(default)]
+    pub force: bool,
     pub text: Option<String>,
     pub scope: Option<String>,
     #[serde(flatten)]
@@ -221,6 +266,7 @@ pub(crate) async fn supersede(
     let embed = server.embed.clone();
     server.store.write(move |tx, outbox| {
         let mut previous = get_required(tx, &request.id, &now, &policy)?;
+        check_managed(&previous, request.force)?;
         if previous.state != "live" {
             let mut error = Error::new("invalid_state", "only a live memory can be superseded");
             if previous.state == "superseded" {
@@ -251,6 +297,8 @@ pub(crate) async fn supersede(
 pub struct InvalidateRequest {
     pub ids: Vec<String>,
     pub reason: Option<String>,
+    #[serde(default)]
+    pub force: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -281,6 +329,7 @@ pub(crate) async fn transition(
     ids: Vec<String>,
     invalidate: bool,
     reason: Option<String>,
+    force: bool,
 ) -> Result<MemoriesResult> {
     super::read::validate_ids(&ids)?;
     let policy = server.policy.clone();
@@ -304,6 +353,9 @@ pub(crate) async fn transition(
             let mut memories = Vec::new();
             for id in ids.into_iter().filter(|id| seen.insert(id.clone())) {
                 let memory = get_required(tx, &id, &now, &policy)?;
+                if invalidate {
+                    check_managed(&memory, force)?;
+                }
                 if !invalidate && memory.state == "forgotten" {
                     let scope = tx.query_row(
                         "UPDATE memories SET status=COALESCE(status_before_forget,'live'),
@@ -416,15 +468,7 @@ impl Operation for LinkRemoveRequest {
     const META: Metadata = write_meta("link.remove", &["link", "remove"], "memory_link", true);
 }
 
-pub(crate) async fn change_link(
-    server: &Server,
-    request: LinkRequest,
-    add: bool,
-) -> Result<LinkResult> {
-    let relation = &request.relation;
-    if matches!(relation.as_str(), "derived_from" | "supersedes") {
-        return Err(Error::usage("relation is reserved"));
-    }
+pub(crate) fn validate_relation(relation: &str) -> Result<()> {
     if relation.len() > 64
         || relation.split('_').any(|part| {
             part.is_empty()
@@ -441,6 +485,18 @@ pub(crate) async fn change_link(
             "relation must be a lowercase snake_case token of at most 64 characters",
         ));
     }
+    Ok(())
+}
+
+pub(crate) async fn change_link(
+    server: &Server,
+    request: LinkRequest,
+    add: bool,
+) -> Result<LinkResult> {
+    if matches!(request.relation.as_str(), "derived_from" | "supersedes") {
+        return Err(Error::usage("relation is reserved"));
+    }
+    validate_relation(&request.relation)?;
     let now = model::timestamp(model::now());
     let policy = server.policy.clone();
     server.store.write(move |tx, outbox| {

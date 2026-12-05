@@ -15,7 +15,46 @@ sqlite-vec vectors, the embedding queue and the change feed. Recall ranks by rel
 pinning and activation, a decay model where memories that get used stay strong and unused ones fade. Embeddings come from an external
 OpenAI-compatible endpoint, for example llama.cpp serving EmbeddingGemma 2. memi itself runs no model.
 
-**Status:** specification under review, with no code yet. The proposal is in
+## Install
+
+From this checkout, run `nix build` and use `./result/bin/memi`, or run `nix profile add .`
+to install it in your profile. With the Rust toolchain from `rust-toolchain.toml`, `cargo install --path . --locked` also works. memi targets Linux and macOS.
+
+## Server
+
+Run `memi serve` in the foreground or use `memi server start` for a detached server. The CLI does not start one automatically unless you pass `--start-server`. For a managed service, see [Deployment](docs/deploy.md).
+
+Keyword search works without an embedder. To enable semantic search, configure an OpenAI-compatible embedding endpoint (see `memi config init --help`). Your server owns the SQLite store; the CLI talks only to its private Unix socket.
+
+<!-- tested: quickstart -->
+```sh
+memi server start --mcp
+memi server status
+memi remember --scope myapp --kind preference 'Prefer focused commits'
+memi recall --scope myapp --mode keyword 'focused commits'
+memi stats --scope myapp
+memi server stop
+```
+
+## CLI
+
+Use `memi <command> --help` for flags. Results are JSON on stdout; diagnostics go to stderr. Use `--pretty` for formatted JSON, `--text` for human-readable output where supported, and `--deadline 10s` to bound a request. Scopes are caller-chosen strings. `forget` is reversible; `purge` permanently deletes forgotten records after explicit confirmation.
+
+Sync Markdown explicitly with `memi sources sync ./notes --source notes --scope myapp --dry-run`, then omit `--dry-run` to apply it. Use `memi sources list` to inspect managed sources. For backup and transfer, see the [JSONL format](docs/export-format.md).
+
+## MCP
+
+With `--mcp` enabled, register `memi mcp` as a stdio command in your client:
+
+```json
+{"command":"memi","args":["mcp"]}
+```
+
+The bridge uses the running server's default agent profile. For administration, pass `--profile admin`. The server also listens on the private `mcp.sock`; `memi server status` reports its path. To connect over TCP, configure a listener and use the `/mcp` endpoint. See [MCP configuration](docs/mcp.md) and [deployment examples](docs/deploy.md).
+
+## Specification
+
+The proposal is in
 [`openspec/changes/add-memi-memory-server/`](openspec/changes/add-memi-memory-server/):
 
 | File | Contents |

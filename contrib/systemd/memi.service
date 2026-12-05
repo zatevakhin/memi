@@ -1,0 +1,9 @@
+[Unit]
+Description=memi memory server
+
+[Service]
+ExecStart=%h/.nix-profile/bin/memi serve --mcp
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

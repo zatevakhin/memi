@@ -143,6 +143,21 @@ pub(super) fn nearest(
         return Ok(Vec::new());
     }
     let mut results = Vec::new();
+    let filter = conditions.where_sql();
+    // D9: KNN over the scope's partition, over-fetched, then filtered. Filtering inside the KNN
+    // (`rowid IN (…)`) would build the scope's whole filtered vector list on every query (17.4).
+    // Every row of the KNN is returned, with `keep` telling whether its memory passes the filter,
+    // so that `found < k` still means the partition is exhausted.
+    let knn = format!(
+        "WITH nearest AS MATERIALIZED (
+            SELECT memory_id,chunk,distance FROM memory_vectors
+            WHERE embedding MATCH ? AND k=? AND scope_id=?
+        ) SELECT m.id,nearest.distance,nearest.chunk,m.created_at,m.public_id,
+            CASE WHEN m.id IS NOT NULL AND ({filter}) THEN 1 ELSE 0 END AS keep
+          FROM nearest LEFT JOIN memories m ON m.id=nearest.memory_id
+          LEFT JOIN scopes s ON s.id=m.scope_id
+          ORDER BY nearest.distance,m.created_at DESC,m.public_id DESC,nearest.chunk"
+    );
     for scope in scopes {
         let Some(scope_id) = conn
             .query_row("SELECT id FROM scopes WHERE name=?1", [scope], |r| {
@@ -153,33 +168,27 @@ pub(super) fn nearest(
             continue;
         };
         let mut k = (limit * 4).min(4096);
-        let filter = conditions.where_sql();
         loop {
-            let sql = format!(
-                "WITH nearest AS MATERIALIZED (
-                SELECT rowid,memory_id,chunk,distance FROM memory_vectors
-                WHERE embedding MATCH ? AND k=? AND scope_id=? AND rowid IN (
-                    SELECT v.rowid FROM memory_vectors v JOIN memories m ON m.id=v.memory_id
-                    JOIN scopes s ON s.id=m.scope_id WHERE v.scope_id=? AND {filter}
-                ) ORDER BY distance
-            ) SELECT m.id,nearest.distance,nearest.chunk,m.created_at,m.public_id
-              FROM nearest JOIN memories m ON m.id=nearest.memory_id
-              ORDER BY nearest.distance,m.created_at DESC,m.public_id DESC,nearest.chunk"
-            );
-            let mut stmt = conn.prepare(&sql)?;
+            let mut stmt = conn.prepare_cached(&knn)?;
             let args = [
                 Sql::Blob(query.vector.clone()),
                 Sql::Integer(k as i64),
                 Sql::Integer(scope_id),
-                Sql::Integer(scope_id),
             ]
             .into_iter()
             .chain(conditions.values.iter().cloned());
-            let hits = stmt
-                .query_map(params_from_iter(args), hit)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let found = hits.len();
+            let mut found = 0;
+            let mut hits = Vec::new();
+            let mut rows = stmt.query(params_from_iter(args))?;
+            while let Some(row) = rows.next()? {
+                found += 1;
+                if row.get::<_, i64>(5)? == 1 {
+                    hits.push(hit(row)?);
+                }
+            }
             let best = unique(hits, limit);
+            // Rows beyond the KNN are no closer than its last row, so `limit` filtered memories
+            // are final; with fewer, `found < k` means the partition has no more rows.
             if best.len() >= limit || found < k {
                 results.extend(best);
                 break;

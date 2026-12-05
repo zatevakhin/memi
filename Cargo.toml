@@ -42,6 +42,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1", features = ["v7", "serde"] }
 whatlang = "0.18"
+yaml_serde = "0.10"
 
 [dev-dependencies]
 rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-unix-socket", "transport-streamable-http-client-reqwest"] }

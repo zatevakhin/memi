@@ -243,6 +243,7 @@ fn remember_returns_a_public_id() {
     let id = result["memory"]["id"].as_str().unwrap();
     assert_eq!(uuid::Uuid::parse_str(id).unwrap().get_version_num(), 7);
     assert_eq!(server.ok(&["get", id])["memories"][0]["id"], id);
+    assert_public_id_only(&exported_memory(&server), id);
 }
 
 #[test]
@@ -736,24 +737,39 @@ fn outputs_carry_no_row_identifiers() {
     let get = server.ok(&["get", id]);
     let list = server.ok(&["list"]);
     let recall = server.ok(&["recall", "identity"]);
-    // Export is not available before M4 (16.1); assert every M1 surface here.
     for memory in [
+        &exported_memory(&server),
         &created["memory"],
         &get["memories"][0],
         &list["memories"][0],
         &recall["results"][0],
     ] {
-        assert_eq!(memory["id"], id);
-        for field in [
-            "rowid",
-            "row_id",
-            "public_id",
-            "memory_id",
-            "scope_id",
-            "internal_id",
-        ] {
-            assert!(memory.get(field).is_none(), "unexpected field {field}");
-        }
+        assert_public_id_only(memory, id);
+    }
+}
+
+fn exported_memory(server: &TestServer) -> serde_json::Value {
+    let export = server.run(&["export"]);
+    assert!(export.status.success(), "{export:?}");
+    String::from_utf8(export.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|record| record["type"] == "memory")
+        .unwrap()
+}
+
+fn assert_public_id_only(memory: &serde_json::Value, id: &str) {
+    assert_eq!(memory["id"], id);
+    for field in [
+        "rowid",
+        "row_id",
+        "public_id",
+        "memory_id",
+        "scope_id",
+        "internal_id",
+    ] {
+        assert!(memory.get(field).is_none(), "unexpected field {field}");
     }
 }
 

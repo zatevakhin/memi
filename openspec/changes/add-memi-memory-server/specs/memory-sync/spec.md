@@ -51,7 +51,7 @@ For every document, sync SHALL do exactly one thing:
 
 ### Requirement: Removed and disabled documents are deactivated
 
-Sync SHALL deactivate each managed memory of the same source name, layer and scope whose document is missing or has `enabled: false`. A deactivated memory SHALL have `state` `inactive`: it is kept for reactivation and left out of recall and default listings. The result SHALL list each deactivated ID with its reason, `removed` or `disabled`.
+Sync SHALL deactivate each managed memory of the same source name, layer and scope whose document is missing or has `enabled: false`, except as limited by Removals wait for a complete scan. A deactivated memory SHALL have `state` `inactive`: it is kept for reactivation and left out of recall and default listings. The result SHALL list each deactivated ID with its reason, `removed` or `disabled`.
 
 #### Scenario: Deleted file is deactivated, then reactivated
 - **WHEN** `style.md` is deleted and the directory is synced, then the file is restored and synced again
@@ -60,6 +60,14 @@ Sync SHALL deactivate each managed memory of the same source name, layer and sco
 #### Scenario: Layers do not deactivate each other
 - **WHEN** `~/.agents/memories` is synced with `--source dotagents --layer global --scope s`, then `.agents/memories` with `--source dotagents --layer workspace --scope s`
 - **THEN** the memories of both layers are live, and the second sync deactivates none of the first sync's memories
+
+### Requirement: Removals wait for a complete scan
+
+A sync that skipped a document whose key is unknown, because the document (or a directory holding it) could not be read or parsed, SHALL deactivate nothing as `removed` in that run, since the skipped document may own any missing key. It SHALL still deactivate documents with `enabled: false`, and still report the broken file in its diagnostics and exit status.
+
+#### Scenario: Broken file defers removals
+- **WHEN** `style.md` and `keep.md` were synced, then `style.md` is deleted, `keep.md` gets `enabled: false`, a `bad.md` with unterminated frontmatter is added, and the directory is synced
+- **THEN** only `keep.md`'s memory is deactivated, with reason `disabled`, `style.md`'s memory stays live, the result lists an error diagnostic for `bad.md`, and memi exits 3; after `bad.md` is removed, the next sync deactivates `style.md`'s memory with reason `removed`
 
 ### Requirement: Sync touches only its own source
 
@@ -123,7 +131,7 @@ A document that cannot be read or parsed, or that has neither body nor `content`
 
 ### Requirement: Imported vectors are reused only for the same configuration
 
-An import with vectors SHALL store them only when they were made by the same model, dimension and templates as the store's embedding configuration. Every other imported memory SHALL be queued for embedding as `pending`.
+An import with vectors SHALL store them only when they were made by the same model, dimension and templates as the store's embedding configuration. Every other imported live memory SHALL be queued for embedding as `pending`, as the re-embedding reset does. A memory imported in another state is queued when it becomes live again (restore or reactivation).
 
 #### Scenario: Different model re-embeds
 - **WHEN** an export with `embeddinggemma-2` vectors at 768 dimensions is imported into a store configured for 256 dimensions

@@ -119,6 +119,60 @@ pub(crate) async fn after_write(
     Ok(result)
 }
 
+pub(crate) async fn after_import(
+    server: &Server,
+    mut result: Value,
+    context: RequestContext,
+    until: Instant,
+) -> Result<Value> {
+    let mut ids = Vec::new();
+    if let Some(items) = result["ids"].as_array() {
+        ids.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
+    }
+    if ids.is_empty() {
+        return Ok(result);
+    }
+    let recovery = json!({"ids":ids,"committed":result["committed"]});
+    context.committed(recovery.clone());
+    let request = WaitRequest {
+        ids,
+        pending: false,
+        scopes: Vec::new(),
+        timeout_ms: None,
+    };
+    let observed = observe(server, request, context, Some(until))
+        .await
+        .map_err(|error| error.with_recovery(recovery.clone()))?;
+    if observed.failed != 0 {
+        let mut recovery = recovery;
+        let now = crate::model::timestamp(crate::model::now());
+        let policy = server.policy.clone();
+        let failed = observed
+            .memories
+            .iter()
+            .filter(|m| m.embedding.state == "failed")
+            .map(|m| m.id.clone())
+            .collect::<Vec<_>>();
+        let memories = server
+            .store
+            .read(move |conn| {
+                failed
+                    .iter()
+                    .map(|id| get_required(conn, id, &now, &policy))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .await?;
+        recovery["memories"] = super::encode(memories)?;
+        return Err(Error::new(
+            "embedding_failed",
+            "import was committed but embeddings failed",
+        )
+        .with_recovery(recovery));
+    }
+    result["embeddings"] = super::encode(observed)?;
+    Ok(result)
+}
+
 async fn observe(
     server: &Server,
     request: WaitRequest,

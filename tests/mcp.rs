@@ -452,7 +452,7 @@ async fn parity_check() {
     let tools = tools(&client).await;
     let want = memi::ops::CATALOG
         .iter()
-        .filter(|op| !op.streaming)
+        .filter(|op| !op.streaming || op.method == "export")
         .map(|op| op.tool)
         .collect::<std::collections::BTreeSet<_>>();
     let names = tools
@@ -465,6 +465,84 @@ async fn parity_check() {
         assert_eq!(tool.input_schema["type"], "object");
         assert_eq!(tool.output_schema.as_ref().unwrap()["type"], "object");
     }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn relative_path_refused() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let reply = call(
+        &client,
+        "memory_sources",
+        json!({"action":"sync","path":"notes","source":"notes"}),
+    )
+    .await;
+    assert_eq!(reply.is_error, Some(true));
+    let result = reply.structured_content.unwrap();
+    assert_eq!(result["error"]["code"], "invalid_argument");
+    assert!(
+        result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("must be absolute")
+    );
+    let root = server.home.path().join("notes");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("note.md"), "server-side document").unwrap();
+    let reply = call(
+        &client,
+        "memory_sources",
+        json!({"action":"sync","path":root,"source":"notes"}),
+    )
+    .await;
+    assert_eq!(reply.structured_content.unwrap()["created"], 1);
+    let reply = call(&client, "memory_sources", json!({"action":"list"})).await;
+    assert_eq!(
+        reply.structured_content.unwrap()["sources"][0]["name"],
+        "notes"
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn inline_export() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let target = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    server.ok(&["remember", "portable data", "--scope", "s"]);
+    let files = || {
+        std::fs::read_dir(server.home.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = files();
+    let client = unix(&server.home, "/mcp/admin").await;
+    let result = call(&client, "memory_export", json!({"scope":"s"}))
+        .await
+        .structured_content
+        .unwrap();
+    let jsonl = result["jsonl"].as_str().unwrap();
+    assert!(jsonl.lines().any(|line| line.contains("portable data")));
+    assert_eq!(files(), before);
+    let target_client = unix(&target.home, "/mcp/admin").await;
+    let result = call(&target_client, "memory_import", json!({"jsonl":jsonl}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(result["imported"], 1);
+    assert_eq!(target.ok(&["stats", "--scope", "s"])["total"], 1);
+    let oversized = call(
+        &target_client,
+        "memory_import",
+        json!({"jsonl":"x".repeat(5 * 1024 * 1024 + 1)}),
+    )
+    .await;
+    assert_eq!(
+        oversized.structured_content.unwrap()["error"]["code"],
+        "invalid_argument"
+    );
+    cancel(target_client).await;
     cancel(client).await;
 }
 

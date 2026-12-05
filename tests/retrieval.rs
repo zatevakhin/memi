@@ -280,6 +280,77 @@ fn near_duplicates_within_one_batch() {
     assert_eq!(events["events"].as_array().unwrap().len(), 1);
 }
 
+/// D9: the KNN over-fetches the scope's partition and filters afterwards. A filter that matches
+/// only distant memories must still find them, both by growing `k` and, past vec0's cap of 4,096,
+/// through the exact scan.
+#[test]
+fn semantic_filters_apply_after_the_knn() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "dims = 256");
+    let server = TestServer::start(home, &[], &[]);
+    let probe = remember(&server, "configuration probe", &["--scope", "seed"]);
+    server.wait_embedding(&probe, "embedded");
+    let seed = server.run(&["export", "--scope", "seed", "--include-vectors"]);
+    assert!(seed.status.success(), "{seed:?}");
+    let identity = String::from_utf8(seed.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["type"] == "vectors")
+        .unwrap()["embedding"]
+        .clone();
+    let mut jsonl = json!({"type":"header","format":"memi-export","version":1,"schema":1,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
+    let mut record = |id: String, kind: &str, text: &str, created_at: &str| {
+        // The server truncates the endpoint's 768-d vectors to 256 and normalizes them (D10).
+        let mut vector = fake_embedder::vector(text, 768);
+        vector.truncate(256);
+        let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+        vector.iter_mut().for_each(|x| *x /= norm);
+        jsonl.push('\n');
+        jsonl.push_str(&json!({"type":"memory","id":id,"scope":"filtered","kind":kind,"text":text,"created_at":created_at}).to_string());
+        jsonl.push('\n');
+        jsonl.push_str(
+            &json!({"type":"vectors","id":id,"embedding":identity,"chunks":[vector]}).to_string(),
+        );
+    };
+    let notes = 4200;
+    for i in 0..notes {
+        record(
+            format!("01940000-0000-7000-8000-{i:012x}"),
+            "note",
+            &format!("automobile model{i}"),
+            "2025-01-01T00:00:00Z",
+        );
+    }
+    let near = "01940000-0000-7000-9000-000000000001";
+    let far = "01940000-0000-7000-9000-000000000002";
+    record(near.into(), "fact", "automobile", "2025-01-02T00:00:00Z");
+    record(
+        far.into(),
+        "procedure",
+        "recipe soup",
+        "2025-01-02T00:00:00Z",
+    );
+    jsonl.push('\n');
+    std::fs::write(server.home.path().join("filtered.jsonl"), jsonl).unwrap();
+    let imported = server.ok(&["--deadline", "60s", "import", "--in", "filtered.jsonl"]);
+    assert_eq!(imported["imported"], notes + 2);
+
+    let semantic = |flags: &[&str]| {
+        let mut args = vec!["recall", "--mode", "semantic", "--scope", "filtered"];
+        args.extend(flags);
+        args.push("automobile");
+        server.ok(&args)["results"].clone()
+    };
+    // Unfiltered: the exact match ranks first among the closest notes.
+    assert_eq!(ids(&semantic(&["--limit", "3"]))[0], near);
+    // Fewer `fact` memories than the limit: k grows to vec0's cap, then the exact scan runs.
+    assert_eq!(ids(&semantic(&["--kind", "fact"])), [near]);
+    // The only `procedure` is far from the query and still found.
+    assert_eq!(ids(&semantic(&["--kind", "procedure"])), [far]);
+}
+
 fn remember(server: &TestServer, text: &str, flags: &[&str]) -> String {
     let mut args = vec!["remember", text];
     args.extend(flags);

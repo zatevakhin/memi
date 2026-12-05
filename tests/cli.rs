@@ -396,6 +396,124 @@ fn not_found() {
 }
 
 #[test]
+fn export_file_is_written_by_the_cli() {
+    let server = TestServer::new();
+    server.ok(&["remember", "exported memory", "--scope", "s"]);
+    let out = server.home.run_script(
+        r#"
+        set -eu
+        mkdir work
+        cd work
+        "$MEMI_BIN" export --scope s --out ./s.jsonl
+        test -f s.jsonl
+        test ! -e ../s.jsonl
+    "#,
+    );
+    assert_eq!(ok(&out)["memories"], 1);
+    let content = fs::read_to_string(server.home.path().join("work/s.jsonl")).unwrap();
+    assert!(content.contains("exported memory"));
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn interrupted_import_keeps_committed_batches() {
+    use serde_json::json;
+    use std::{
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+    use support::server::wait_bounded;
+
+    let server = TestServer::new();
+    let file = server.home.path().join("big.jsonl");
+    let header = json!({"type":"header","format":"memi-export","version":1,"schema":1,"exported_at":"2025-01-01T00:00:00Z"});
+    let mut jsonl = format!("{header}\n");
+    for i in 0..5000 {
+        let record = json!({"type":"memory","id":format!("01940000-0000-7000-8000-{i:012x}"),"scope":"s","text":"x","created_at":"2025-01-01T00:00:00Z"});
+        jsonl.push_str(&format!("{record}\n"));
+    }
+    fs::write(file, jsonl).unwrap();
+    let mut child = server
+        .home
+        .command(&["import", "--in", "big.jsonl"])
+        .env("MEMI_TEST_FAULT", "pause_after_3000:import")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(25);
+    loop {
+        let stats = server.ok(&["stats"]);
+        if stats["total"] == 3000 {
+            break;
+        }
+        if child.try_wait().unwrap().is_some() {
+            panic!(
+                "import exited before committing: {:?}",
+                child.wait_with_output().unwrap()
+            );
+        }
+        if Instant::now() >= until {
+            let _ = child.kill();
+            panic!("the third import batch did not commit: {stats}");
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+    if wait_bounded(&mut child, Duration::from_secs(4)).is_none() {
+        let _ = child.kill();
+        panic!("interrupted import did not exit");
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        fault(&output, 4, "interrupted")["recovery"]["committed"],
+        3000
+    );
+    assert_eq!(server.ok(&["stats"])["total"], 3000);
+    let replay = server
+        .home
+        .run_bounded(&["import", "--in", "big.jsonl"], Duration::from_secs(25))
+        .expect("import replay timed out");
+    let result = ok(&replay);
+    assert_eq!(result["skipped"], 3000);
+    assert_eq!(result["imported"], 2000);
+    assert_eq!(server.ok(&["stats"])["total"], 5000);
+}
+
+#[test]
+fn sync_from_another_directory() {
+    let server = TestServer::new();
+    let out = server.home.run_script(
+        r#"
+        set -eu
+        mkdir -p app/notes
+        printf 'relative document' > app/notes/example.md
+        cd app
+        "$MEMI_BIN" sources sync ./notes --source notes
+    "#,
+    );
+    assert_eq!(ok(&out)["created"], 1);
+    assert_eq!(
+        server.ok(&["list"])["memories"][0]["text"],
+        "relative document"
+    );
+}
+
+#[test]
+fn sync_result_inline() {
+    let server = TestServer::new();
+    let root = server.home.path().join("notes");
+    std::fs::create_dir(&root).unwrap();
+    for i in 0..3 {
+        std::fs::write(root.join(format!("{i}.md")), "notes").unwrap();
+    }
+    let out = server.run(&["sources", "sync", "./notes", "--source", "notes"]);
+    assert_eq!(ok(&out)["created"], 3);
+    assert!(out.stderr.is_empty());
+}
+
+#[test]
 fn machine_readable_success() {
     let server = TestServer::new();
     let output = server.run(&["--quiet", "stats"]);

@@ -93,6 +93,16 @@ impl RequestContext {
     }
 
     /// A follower can finish with `lagged` if the connection's queue is full.
+    pub(crate) async fn stream(&mut self, item: Value) -> crate::error::Result<()> {
+        tokio::select! {
+            biased;
+            _ = self.stopping.wait_for(|stopping| *stopping) => Err(Error::new("server_stopping", "server is stopping")),
+            sent = self.output.send(json!({"jsonrpc":"2.0", "method":"stream", "params":{"id":self.id, "item":item}})) => {
+                sent.map_err(|_| Error::new("connection_lost", "export connection closed"))
+            }
+        }
+    }
+
     pub fn try_stream(&self, item: Value) -> bool {
         self.output
             .try_send(
