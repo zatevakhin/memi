@@ -16,6 +16,7 @@ fn fixture(extra: &str) -> (TestHome, FakeEmbedder, Client) {
     let endpoint = FakeEmbedder::start();
     home.embedding_config(&endpoint.url, extra);
     let http = Client::builder()
+        .tls_certs_only([]) // Plain HTTP; the Nix build sandbox has no CA certificates.
         .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()
@@ -40,6 +41,7 @@ async fn embedded_page_and_catalog_reads() {
     server.ok(&["remember", "browser inspection"]);
     let url = server.ui_url();
     let http = Client::builder()
+        .tls_certs_only([]) // Plain HTTP; the Nix build sandbox has no CA certificates.
         .no_proxy()
         .timeout(Duration::from_secs(3))
         .default_headers(

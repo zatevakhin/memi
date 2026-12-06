@@ -18,6 +18,7 @@ pub struct TestSse {
 impl TestSse {
     pub async fn connect(url: &str, since: Option<i64>) -> Self {
         let http = reqwest::Client::builder()
+            .tls_certs_only([]) // Plain HTTP; the Nix build sandbox has no CA certificates.
             .no_proxy()
             .connect_timeout(Duration::from_secs(2))
             .build()

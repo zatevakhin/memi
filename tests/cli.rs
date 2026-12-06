@@ -442,6 +442,64 @@ fn not_found() {
 }
 
 #[test]
+fn remember_parses_metadata_as_a_json_object() {
+    let server = TestServer::new();
+    let result = server.ok(&[
+        "remember",
+        "with metadata",
+        "--metadata",
+        r#"{"k":"v","n":1}"#,
+    ]);
+    let id = result["memory"]["id"].as_str().unwrap();
+    let memory = &server.ok(&["get", id])["memories"][0];
+    assert_eq!(memory["metadata"], serde_json::json!({"k": "v", "n": 1}));
+}
+
+#[test]
+fn update_and_supersede_parse_metadata_as_a_json_object() {
+    let server = TestServer::new();
+    let id = server.ok(&["remember", "original"])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server.ok(&["update", &id, "--metadata", r#"{"k":["a","b"]}"#]);
+    let memory = &server.ok(&["get", &id])["memories"][0];
+    assert_eq!(memory["metadata"], serde_json::json!({"k": ["a", "b"]}));
+    let replacement = server.ok(&[
+        "supersede",
+        &id,
+        "replacement",
+        "--metadata",
+        r#"{"r":true}"#,
+    ]);
+    let new_id = replacement["memory"]["id"].as_str().unwrap();
+    let memory = &server.ok(&["get", new_id])["memories"][0];
+    assert_eq!(memory["metadata"], serde_json::json!({"r": true}));
+}
+
+#[test]
+fn invalid_metadata_json_is_a_usage_error() {
+    let server = TestServer::new();
+    let error = fault(
+        &server.run(&["remember", "x", "--metadata", "{not json"]),
+        1,
+        "invalid_argument",
+    );
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("metadata must be valid JSON")
+    );
+    // Valid JSON that is not an object is still rejected by validation.
+    fault(
+        &server.run(&["remember", "x", "--metadata", r#""just a string""#]),
+        1,
+        "invalid_argument",
+    );
+}
+
+#[test]
 fn export_file_is_written_by_the_cli() {
     let server = TestServer::new();
     server.ok(&["remember", "exported memory", "--scope", "s"]);

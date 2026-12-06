@@ -16,6 +16,7 @@ async fn embedded_assets_need_no_runtime_frontend() {
     let status = server.ok(&["server", "status"]);
     let url = status["ui"]["url"].as_str().unwrap();
     let http = reqwest::Client::builder()
+        .tls_certs_only([]) // Plain HTTP; the Nix build sandbox has no CA certificates.
         .no_proxy()
         .timeout(std::time::Duration::from_secs(3))
         .build()
@@ -97,6 +98,7 @@ async fn assets_are_served_compressed() {
     let url = server.ui_url();
     // No automatic decompression: the test sets and inspects `Accept-Encoding` itself.
     let http = reqwest::Client::builder()
+        .tls_certs_only([]) // Plain HTTP; the Nix build sandbox has no CA certificates.
         .no_proxy()
         .timeout(std::time::Duration::from_secs(3))
         .build()

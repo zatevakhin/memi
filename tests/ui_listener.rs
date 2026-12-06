@@ -27,6 +27,7 @@ fn address(status: &Value) -> reqwest::Url {
 
 async fn reachable(status: &Value) {
     let response = reqwest::Client::builder()
+        .tls_certs_only([]) // Plain HTTP; the Nix build sandbox has no CA certificates.
         .no_proxy()
         .timeout(Duration::from_secs(2))
         .build()

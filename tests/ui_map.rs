@@ -55,6 +55,7 @@ fn seed_axes(server: &TestServer, endpoint: &FakeEmbedder) -> [String; 3] {
 async fn project(server: &TestServer, query: Option<&str>) -> Value {
     let body = query.map_or_else(|| json!({}), |query| json!({"query":query}));
     let response = reqwest::Client::builder()
+        .tls_certs_only([]) // Plain HTTP; the Nix build sandbox has no CA certificates.
         .no_proxy()
         .timeout(Duration::from_secs(3))
         .build()

@@ -497,8 +497,16 @@ struct FieldsArgs {
     ttl: Option<String>,
     #[arg(long)]
     expires_at: Option<String>,
-    #[arg(long)]
+    /// A JSON object, e.g. '{"k":"v"}'.
+    #[arg(long, value_parser = parse_metadata)]
     metadata: Option<Value>,
+}
+
+/// Parses `--metadata` as JSON. Without an explicit parser clap would take
+/// the raw input as a JSON string (`From<String>` wins over `FromStr`).
+fn parse_metadata(input: &str) -> Result<Value> {
+    serde_json::from_str(input)
+        .map_err(|error| Error::usage(format!("metadata must be valid JSON: {error}")))
 }
 
 fn parse_kind(input: &str) -> Result<Kind> {
