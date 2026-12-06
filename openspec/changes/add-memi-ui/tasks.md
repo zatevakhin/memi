@@ -524,7 +524,7 @@ snake_case in the file given.
 
 ## 11. Map settings, colours and space
 
-- [ ] 11.1 Persist projection and colour-by in `localStorage` (`memi.map.projection`,
+- [x] 11.1 Persist projection and colour-by in `localStorage` (`memi.map.projection`,
   `memi.map.color`) and restore them before the first draw; add the Scope group grouping; cap
   colours at 8 (beyond 8 groups the 7 largest get the non-grey colours, the rest one `Other` in
   `--muted`); the legend of D4.4 with expandable `Other` and no silent clipping; the canvas filling
@@ -544,12 +544,55 @@ snake_case in the file given.
   Screenshot gate: PCA and UMAP, coloured by scope group and by scope, with `Other` expanded,
   and with the detail open.
 
+  Done: `readMapSettings`/`saveMapSetting` (`web/ui/src/map.ts`) read `memi.map.projection` and
+  `memi.map.color` in the Map's first render and write them on change; unknown, missing or throwing
+  storage gives PCA and Scope group. Colour by offers Scope group (prefix to the first colon, or the
+  bare scope), Scope, Kind and State. `groupRows` ranks groups by count then name; up to 8 take the
+  palette in rank order, beyond 8 the 7 largest take the non-slate colours and the rest are `OTHER`,
+  drawn first in `--muted`. The legend lists the coloured groups, then `Other (N groups)` with its
+  count as a disclosure button (Enter/Space toggle, Escape closes and returns focus) that lists its
+  groups with counts in place; it is a 220px column with at most 8 rows closed, and a wrapping row
+  above the plot with the detail open at 1200px and wider. The plot fills the viewport height below
+  the toolbar (minimum 480px) and the main column; `fitViewport` fits the 2nd to 98th percentile per
+  axis with equal axis scale, centred, 5 % margin; the `Fit all` toggle (`aria-pressed`, not saved)
+  fits the full extent and releasing it restores the first fit. Rework Map tests run on `reworkData`
+  with `mapData`, and the fit test adds three far rows (DEV-17); legend and control details in DEV-18.
+  Verified inside `nix develop -c`: `npm --prefix web/ui run test` 99 passed (32 in `map.test.ts`:
+  settings validation and storage failures, ranking and colours to 8, 7 plus Other beyond 8, no slate
+  for a named group beyond 8, colour stability under row order and ties, legend sums, percentile
+  extent, bulk fit with equal scale, Fit all); `npm --prefix web/ui run test:e2e -- map.spec.ts
+  --reporter=line` 7 passed (the five scenarios above, the overlay and the unavailable states; the
+  Other contrast against `--surface` is asserted at least 3:1 in light and dark in
+  `map_colours_stay_distinct_beyond_eight_groups`); all e2e specs headless 26 passed; `cargo fmt
+  --check`, `cargo clippy --all-targets -- -D warnings` and with `--features test-hooks` clean.
+  Captures (1000px viewport), reviewed against D6:
+  `web/ui/artifacts/map-pca-group-{light,dark}-{1440,1024}.png` (PCA by scope group),
+  `map-pca-scope-*` (PCA by scope, Other closed), `map-other-open-*` (Other expanded),
+  `map-umap-*` (UMAP by scope group), `map-detail-*` (detail open; legend row above the plot at
+  1440, drawer at 1024), plus the unchanged `map-pca-overlay-*` and `map-umap-overlay-*`. Review
+  fixes (DEV-18): the slate grey is the palette's last entry, so up to 7 groups use no grey; in Scope
+  group colouring the legend adds `fleet: holds the fleet:* scopes.` and the legend row mutes its
+  counts; D4.4 amended to match.
+
 # Docs (rework)
 
 ## 12. User guide
 
-- [ ] 12.1 Update `docs/ui.md` for the scope picker and patterns, the Overview blocks, the saved Map
+- [x] 12.1 Update `docs/ui.md` for the scope picker and patterns, the Overview blocks, the saved Map
   settings and their `localStorage` keys, colour grouping with `Other`, and the detail view.
 
   Verify: `cargo test --features test-hooks --test docs` and a reviewer read of the guide against
   D4; no new command is documented.
+
+  Done: `docs/ui.md` has new sections `Scope picker` (groups, live counts, folded scopes, search,
+  `p:*`/`*`/exact names, single and multi mode, Escape), `Overview` (totals line, Needs attention,
+  Newest memories, Scopes, Embeddings and server) and `Detail view` (placement, order, closing,
+  links); `Views` describes the toolbar row and the Memories and Recall controls; `Map` names Scope
+  group as the default, the saved keys `memi.map.projection` and `memi.map.color` with their
+  fallback, the 8-colour cap with `Other`, the legend, the percentile fit and `Fit all`. The `Start
+  it` examples and every command are unchanged. Review fix: `Map` states that `fleet:` holds the
+  `fleet:*` scopes and a bare `fleet` is its own group; the Overview state and kind rows reworded. Verified inside `nix develop -c`: `cargo test
+  --features test-hooks --test docs` 9 passed; `cargo test --features test-hooks --no-fail-fast`
+  396 passed, 0 failed, 5 ignored; `cargo test --no-default-features --target-dir
+  target/no-default-features --test ui_build` 3 passed; `cargo test --features test-hooks --test
+  ui_build_support` 6 passed; `openspec validate add-memi-ui --strict` valid.

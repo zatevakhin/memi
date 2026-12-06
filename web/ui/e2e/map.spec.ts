@@ -1,6 +1,8 @@
 import type { Locator, Page, Request } from '@playwright/test';
 import { expect, recallForm, screenshots, test } from './fixture';
-import { decodeMap, fitViewport, groupRows, paletteColors, type Grouping, type MapResponse } from '../src/map';
+import {
+  decodeMap, fitViewport, groupRows, OTHER, palette, paletteColors, SLATE, type Grouped, type Grouping, type MapResponse, type MapRow,
+} from '../src/map';
 
 test.use({ mapData: true });
 
@@ -91,8 +93,14 @@ async function ready(page: Page) {
   await expect.poll(() => painted(page).catch(() => 0), { timeout: 30_000 }).toBeGreaterThan(0);
 }
 
-const legendItems = async (page: Page) => legend(page).locator('ul').first().locator('li').evaluateAll(
-  (items) => items.map((item) => [...item.querySelectorAll('span:not(.swatch)')].map((span) => span.textContent).join(' ')));
+/** The rows of the first legend list, as `label count`; the Other row reads `Other (N groups) count`. */
+const legendItems = async (page: Page) => legend(page).locator('ul.legend-groups').first().locator(':scope > li').evaluateAll(
+  (items) => items.map((item) => [...item.querySelectorAll('span:not(.swatch):not(.marker)')].map((span) => span.textContent).join(' ')));
+const count = (value: number) => new Intl.NumberFormat('en-US').format(value);
+const legendText = (grouped: Grouped) => [
+  ...grouped.groups.map((group) => `${group.label} ${count(group.count)}`),
+  ...(grouped.other.length ? [`Other (${grouped.other.length} groups) ${count(grouped.otherCount)}`] : []),
+];
 
 function watch(page: Page) {
   const maps: Request[] = [];
@@ -100,10 +108,20 @@ function watch(page: Page) {
   return { maps };
 }
 
-const groupColors = (rows: Awaited<ReturnType<typeof mapRows>>['rows'], by: Grouping, theme: 'light' | 'dark' = 'light') => {
-  const { groups } = groupRows(rows, by);
-  return { groups, colors: groups.map((group) => paletteColors(theme)[group.color]) };
-};
+/**
+ * The colours of a grouping as drawn in the page's current theme: `colors` has each named group's palette colour,
+ * then `Other` in `--muted` when there is one; `drawn[category]` is the colour of a row's category.
+ */
+async function groupColors(page: Page, rows: MapRow[], by: Grouping) {
+  const theme = await page.locator('html').getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+  const grouped = groupRows(rows, by), muted = await tokenColor(page, 'muted');
+  const drawn = [...paletteColors(theme), muted];
+  return {
+    grouped, groups: grouped.groups, muted, drawn,
+    colors: [...grouped.groups.map((group) => drawn[group.color]), ...(grouped.other.length ? [muted] : [])],
+  };
+}
+const near = (pixel: Rgb, color: string, within = 3) => Math.hypot(...rgb(color).map((v, k) => v - pixel[k]) as Rgb) < within;
 
 test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) => {
   const { maps } = watch(page);
@@ -117,16 +135,23 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   await expect(status(page)).toHaveText(`${api.rows.length} points, PCA of 32 components`);
   await ready(page);
   await expect(plot(page)).toHaveAttribute('data-projection', 'pca');
+  await expect(plot(page)).toHaveAttribute('data-grouping', 'group');
 
-  // The legend lists exactly the scopes of the response, with their counts, in the palette colours.
-  let { groups, colors: swatches } = groupColors(api.rows, 'scope');
-  await expect(legend(page).getByRole('heading', { name: 'Scope' })).toBeVisible();
-  expect(await legendItems(page)).toEqual(groups.map((group) => `${group.label} ${group.count}`));
-  let pca = await colors(page, swatches);
-  pca.forEach((found, index) => expect(found.count, `${groups[index].label} is drawn`).toBeGreaterThan(10));
+  // The default grouping is the scope group: the legend lists the groups of the response, largest first, with
+  // their counts, in the palette colours.
+  let { grouped, groups, colors: swatches, drawn } = await groupColors(page, api.rows, 'group');
+  await expect(legend(page).getByRole('heading', { name: 'Scope group' })).toBeVisible();
+  expect(await legendItems(page)).toEqual(legendText(grouped));
+  expect(groups.map((group) => group.label)).toContain('work:');
+  // A label ending in a colon is a picker group: the legend names the pattern it stands for.
+  const prefix = [...grouped.groups, ...grouped.other].find((group) => group.label.endsWith(':'))!.label;
+  await expect(legend(page).locator('.group-hint')).toHaveText(`${prefix} holds the ${prefix}* scopes.`);
+  const pca = await colors(page, swatches);
+  pca.forEach((found, index) => expect(found.count, `${groups[index]?.label ?? 'Other'} is drawn`).toBeGreaterThan(10));
 
-  // PCA positions: the view starts fitted to the decoded coordinates, so every row has a known pixel inside the plot,
-  // the points span most of the plot along one axis, and each scope's strongest pixel sits on one of its own rows.
+  // PCA positions: the view starts fitted to the bulk of the decoded coordinates, so the rows inside it have a known
+  // pixel in the plot, the points span most of the plot along one axis, and each group's strongest pixel sits on one
+  // of its own rows.
   const frame = (await page.locator('.map-frame').boundingBox())!, outer = (await plot(page).boundingBox())!;
   const [width, height] = [Math.floor(frame.width), Math.floor(frame.height)];
   const view = fitViewport(api.x, api.y, width, height);
@@ -134,30 +159,25 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   const expected = api.rows.map((_, i) => ({
     x: frame.x - outer.x + width / 2 + (api.x[i] - view.x) * perUnit, y: frame.y - outer.y + height / 2 - (api.y[i] - view.y) * perUnit,
   }));
-  for (const point of expected) {
-    expect(point.x).toBeGreaterThan(0); expect(point.x).toBeLessThan(outer.width);
-    expect(point.y).toBeGreaterThan(0); expect(point.y).toBeLessThan(outer.height);
-  }
+  const inside = expected.flatMap((p, i) => p.x > 2 && p.x < outer.width - 2 && p.y > 2 && p.y < outer.height - 2 ? [i] : []);
+  expect(inside.length / expected.length, 'the bulk of the points is in view').toBeGreaterThan(0.9);
   const extent = (values: number[]) => Math.max(...values) - Math.min(...values);
-  expect(Math.max(extent(expected.map((p) => p.x)) / width, extent(expected.map((p) => p.y)) / height), 'the view fits the data').toBeGreaterThan(0.8);
+  expect(Math.max(extent(inside.map((i) => expected[i].x)) / width, extent(inside.map((i) => expected[i].y)) / height), 'the view fits the data').toBeGreaterThan(0.8);
   groups.forEach((group, index) => {
-    const nearest = Math.min(...expected.flatMap((p, i) => api.rows[i].scope === group.label
-      ? [Math.hypot(p.x - pca[index].best.x, p.y - pca[index].best.y)] : []));
+    const nearest = Math.min(...inside.flatMap((i) => grouped.category[i] === group.color
+      ? [Math.hypot(expected[i].x - pca[index].best.x, expected[i].y - pca[index].best.y)] : []));
     expect(nearest, `${group.label} is drawn at its PCA coordinates`).toBeLessThan(8);
   });
-  // Every row is drawn where the decoded data puts it: the pixel there has a palette colour, and the row's own
+  // Every row in view is drawn where the decoded data puts it: the pixel there has a group colour, and the row's own
   // colour when no other point is within 6 px of it.
-  const light = paletteColors('light'), scopeOf = groupRows(api.rows, 'scope').category;
-  const pixels = await sample(page, expected);
-  const alone = expected.flatMap((p, i) => expected.every((q, j) => j === i || Math.hypot(p.x - q.x, p.y - q.y) > 6) ? [i] : []);
+  let pixels = await sample(page, inside.map((i) => expected[i]));
+  const alone = inside.flatMap((i, k) => inside.every((j) => j === i || Math.hypot(expected[i].x - expected[j].x, expected[i].y - expected[j].y) > 6) ? [k] : []);
   expect(alone.length, 'enough isolated points to check').toBeGreaterThan(10);
-  for (const i of alone) expect(pixels[i], `row ${i} is drawn in its colour`).toEqual(rgb(light[scopeOf[i]]));
-  pixels.forEach((pixel, i) => expect(light.some((color) => Math.hypot(...rgb(color).map((v, k) => v - pixel[k]) as Rgb) < 3), `row ${i} is on a point`).toBe(true));
+  for (const k of alone) expect(pixels[k], `row ${inside[k]} is drawn in its colour`).toEqual(rgb(drawn[grouped.category[inside[k]]]));
+  pixels.forEach((pixel, k) => expect(drawn.some((color) => near(pixel, color)), `row ${inside[k]} is on a point`).toBe(true));
 
   // Hovering a point shows its summary in a plain tooltip; moving away hides it.
-  const canvasBox = (await plot(page).locator('canvas').boundingBox())!;
-  const origin = { x: canvasBox.x - outer.x, y: canvasBox.y - outer.y };
-  const hovered = alone[Math.floor(alone.length / 2)];
+  const hovered = inside[alone[Math.floor(alone.length / 2)]];
   await page.mouse.move(outer.x + expected[hovered].x + 1, outer.y + expected[hovered].y + 1);
   await expect(page.getByRole('tooltip')).toHaveText(api.rows[hovered].summary);
   await page.mouse.move(outer.x + 2, outer.y + 2);
@@ -166,10 +186,11 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   // Color by kind regroups the same points.
   await page.getByLabel('Color by').selectOption('kind');
   await expect(plot(page)).toHaveAttribute('data-grouping', 'kind');
-  ({ groups, colors: swatches } = groupColors(api.rows, 'kind'));
+  const kind = await groupColors(page, api.rows, 'kind');
   await expect(legend(page).getByRole('heading', { name: 'Kind' })).toBeVisible();
-  expect(await legendItems(page)).toEqual(groups.map((group) => `${group.label} ${group.count}`));
-  await expect.poll(async () => (await colors(page, swatches)).every((found) => found.count > 5)).toBe(true);
+  expect(await legendItems(page)).toEqual(legendText(kind.grouped));
+  await expect(legend(page).locator('.group-hint')).toHaveCount(0);
+  await expect.poll(async () => (await colors(page, kind.colors)).every((found) => found.count > 5)).toBe(true);
   const requestsBefore = maps.length;
 
   // UMAP is computed in the browser from the components of the same response: no new request, new positions.
@@ -178,14 +199,13 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   await expect(status(page)).toHaveText(`${api.rows.length} points, UMAP of the PCA components`, { timeout: 60_000 });
   expect(maps.length).toBe(requestsBefore);
   await expect(plot(page)).toHaveAttribute('data-ready', 'true');
-  await page.getByLabel('Color by').selectOption('scope');
-  ({ groups, colors: swatches } = groupColors(api.rows, 'scope'));
+  await page.getByLabel('Color by').selectOption('group');
   await expect.poll(async () => (await colors(page, swatches)).every((found) => found.count > 5)).toBe(true);
   const umap = await colors(page, swatches);
   const span = (values: number[]) => Math.max(...values) - Math.min(...values);
   const normal = (found: typeof pca, axis: 'x' | 'y') => found.map((f) => (f[axis] - Math.min(...found.map((g) => g[axis]))) / span(found.map((g) => g[axis])));
   const moved = Math.max(...(['x', 'y'] as const).flatMap((axis) => normal(pca, axis).map((v, i) => Math.abs(v - normal(umap, axis)[i]))));
-  expect(moved, 'the scope centroids change with the projection').toBeGreaterThan(0.05);
+  expect(moved, 'the group centroids change with the projection').toBeGreaterThan(0.05);
 
   // Back in PCA the positions return.
   await page.getByLabel('Projection').selectOption('pca');
@@ -195,10 +215,16 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
     return Math.max(...again.map((found, i) => Math.abs(found.x - pca[i].x) + Math.abs(found.y - pca[i].y)));
   }, { timeout: 10_000 }).toBeLessThan(6);
 
-  // Clicking a point opens that memory's detail.
+  // Color by scope; clicking a point opens that memory's detail.
+  await page.getByLabel('Color by').selectOption('scope');
+  ({ grouped, groups, colors: swatches, drawn } = await groupColors(page, api.rows, 'scope'));
+  await expect(legend(page).getByRole('heading', { name: 'Scope', exact: true })).toBeVisible();
+  expect(await legendItems(page)).toEqual(legendText(grouped));
   const target = groups.findIndex((group) => group.label === 'work:security');
-  const found = (await colors(page, swatches))[target];
-  await plot(page).click({ position: found.best });
+  expect(target).toBeGreaterThanOrEqual(0);
+  let found: Found | undefined;
+  await expect.poll(async () => { found = (await colors(page, swatches))[target]; return found.count; }).toBeGreaterThan(5);
+  await plot(page).click({ position: found!.best });
   await expect(page).toHaveURL(/#map\/.+/);
   const id = decodeURIComponent(new URL(page.url()).hash.slice('#map/'.length));
   const row = api.rows.find((candidate) => candidate.id === id)!;
@@ -211,7 +237,6 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   await expect(detailHeading).toBeFocused();
   expect(await detailHeading.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe('none');
   await expect(plot(page)).toHaveAttribute('data-projection', 'pca');
-  await screenshots(page, 'map-pca-detail');
   await detail.getByRole('link', { name: 'Close' }).click();
   await expect(page).toHaveURL(/#map$/);
 
@@ -220,19 +245,20 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   await page.getByLabel('Theme').selectOption({ label: 'Light' });
   await expect(plot(page)).toHaveAttribute('data-theme-resolved', 'light');
   await expect(plot(page)).toHaveAttribute('data-projection', 'pca');
+  ({ grouped, drawn } = await groupColors(page, api.rows, 'scope'));
   let last = '';
   await expect.poll(async () => { const now = JSON.stringify(await plot(page).locator('canvas').boundingBox()); const same = now === last; last = now; return same; }).toBe(true);
   const box = (await plot(page).locator('canvas').boundingBox())!, top = (await plot(page).boundingBox())!;
-  const inside = { x: box.x - top.x, y: box.y - top.y };
+  const offset = { x: box.x - top.x, y: box.y - top.y };
   const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
   const fitted2 = fitViewport(api.x, api.y, Math.floor(box.width), Math.floor(box.height));
   const unit = fitted2.scale * Math.max(Math.floor(box.width), Math.floor(box.height)) / 2;
-  const at = (i: number) => ({ x: inside.x + box.width / 2 + (api.x[i] - fitted2.x) * unit, y: inside.y + box.height / 2 - (api.y[i] - fitted2.y) * unit });
-  const own = (i: number) => rgb(light[scopeOf[i]]);
+  const at = (i: number) => ({ x: offset.x + box.width / 2 + (api.x[i] - fitted2.x) * unit, y: offset.y + box.height / 2 - (api.y[i] - fitted2.y) * unit });
+  const own = (i: number) => rgb(drawn[grouped.category[i]]);
   const isolated = api.rows.flatMap((_, i) => api.rows.every((__, j) => j === i || Math.hypot(at(i).x - at(j).x, at(i).y - at(j).y) > 40) ? [i] : []);
   expect(isolated.length).toBeGreaterThan(1);
   // The probe row ends up near the plot centre after the drag, so it stays inside the plot after the zoom as well.
-  const middle = { x: inside.x + box.width / 2, y: inside.y + box.height / 2 };
+  const middle = { x: offset.x + box.width / 2, y: offset.y + box.height / 2 };
   const probe = isolated.reduce((best, i) => Math.hypot(at(i).x + 80 - middle.x, at(i).y + 40 - middle.y) < Math.hypot(at(best).x + 80 - middle.x, at(best).y + 40 - middle.y) ? i : best);
   expect(Math.hypot(at(probe).x + 80 - middle.x, at(probe).y + 40 - middle.y)).toBeLessThan(Math.min(box.width, box.height) / 4);
   await page.mouse.move(start.x, start.y);
@@ -242,7 +268,7 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   await expect(page).toHaveURL(/#map$/);
   const moved1 = { x: at(probe).x + 80, y: at(probe).y + 40 };
   await expect.poll(async () => (await sample(page, [moved1]))[0]).toEqual(own(probe));
-  const factor = Math.exp(300 * 0.0015), centre = { x: box.width / 2 + inside.x, y: box.height / 2 + inside.y };
+  const factor = Math.exp(300 * 0.0015), centre = { x: box.width / 2 + offset.x, y: box.height / 2 + offset.y };
   await page.mouse.move(start.x, start.y);
   await page.mouse.wheel(0, -300);
   const zoomed = { x: centre.x + (moved1.x - centre.x) * factor, y: centre.y + (moved1.y - centre.y) * factor };
@@ -251,11 +277,14 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   await expect(plot(page)).toHaveAttribute('data-grouping', 'kind');
   await expect.poll(async () => {
     const [pixel] = await sample(page, [zoomed]);
-    return light.some((color) => Math.hypot(...rgb(color).map((v, k) => v - pixel[k]) as Rgb) < 3);
+    return drawn.some((color) => near(pixel, color));
   }, { message: 'the view is kept after regrouping' }).toBe(true);
 
-  // The canvas takes keyboard focus with a visible ring, and the arrow keys pan.
+  // The canvas takes keyboard focus with a visible ring, and the arrow keys pan. Tab goes from the controls
+  // (Projection, Color by, Fit all) to the canvas.
   await page.getByLabel('Color by').focus();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Fit all' })).toBeFocused();
   await page.keyboard.press('Tab');
   const canvas = plot(page).locator('canvas');
   await expect(canvas).toBeFocused();
@@ -308,7 +337,7 @@ test('map_overlays_the_latest_playground_results', async ({ page, fixtureUrl }) 
   await expect(legend(page).getByText('Query: certificate rotation')).toBeVisible();
 
   const resultColor = await tokenColor(page, 'text'), queryColor = await tokenColor(page, 'bad');
-  const swatches = groupColors(api.rows, 'scope').colors;
+  const swatches = (await groupColors(page, api.rows, 'group')).colors;
   const [results, query] = await colors(page, [resultColor, queryColor]);
   expect(results.count, 'result points are drawn').toBeGreaterThan(20);
   expect(query.count, 'the query marker is drawn').toBeGreaterThan(20);
@@ -333,11 +362,11 @@ test('map_overlays_the_latest_playground_results', async ({ page, fixtureUrl }) 
   await page.getByLabel('Projection').selectOption('pca');
   await page.getByLabel('Theme').selectOption({ label: 'Dark' });
   await expect(plot(page)).toHaveAttribute('data-theme-resolved', 'dark');
-  await expect.poll(async () => (await colors(page, groupColors(api.rows, 'scope', 'dark').colors)).every((found) => found.count > 5)).toBe(true);
+  await expect.poll(async () => (await colors(page, (await groupColors(page, api.rows, 'group')).colors)).every((found) => found.count > 5)).toBe(true);
   expect(await plot(page).evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(await tokenColor(page, 'surface'));
   await page.getByLabel('Theme').selectOption({ label: 'Light' });
   await expect(plot(page)).toHaveAttribute('data-theme-resolved', 'light');
-  await expect.poll(async () => (await colors(page, groupColors(api.rows, 'scope', 'light').colors)).every((found) => found.count > 5)).toBe(true);
+  await expect.poll(async () => (await colors(page, (await groupColors(page, api.rows, 'group')).colors)).every((found) => found.count > 5)).toBe(true);
 
   // A keyword run has no query vector: the map asks for none and says why there is no marker.
   await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Recall' }).click();
@@ -414,5 +443,325 @@ test.describe('unavailable', () => {
     await expect(page.getByRole('alert')).toHaveText('UMAP cannot separate points that have identical embeddings.');
     await page.getByLabel('Projection').selectOption('pca');
     await ready(page);
+  });
+});
+
+/** Where each row is drawn with the initial fit (or Fit all), in CSS pixels from the top left of `.map-plot`, and which rows are in view. */
+async function positions(page: Page, api: Awaited<ReturnType<typeof mapRows>>, all = false) {
+  const frame = (await page.locator('.map-frame').boundingBox())!, outer = (await plot(page).boundingBox())!;
+  const [width, height] = [Math.floor(frame.width), Math.floor(frame.height)];
+  const view = fitViewport(api.x, api.y, width, height, { all });
+  const perUnit = view.scale * Math.max(width, height) / 2;
+  const at = api.rows.map((_, i) => ({
+    x: frame.x - outer.x + width / 2 + (api.x[i] - view.x) * perUnit, y: frame.y - outer.y + height / 2 - (api.y[i] - view.y) * perUnit,
+  }));
+  const left = frame.x - outer.x, top = frame.y - outer.y;
+  const isInside = (p: { x: number; y: number }) => p.x >= left && p.x <= left + width && p.y >= top && p.y <= top + height;
+  return { at, width, height, isInside, inside: at.flatMap((p, i) => isInside(p) ? [i] : []) };
+}
+
+/** Waits until the canvas stops changing size (the plot height follows the viewport). */
+async function settled(page: Page) {
+  let last = '';
+  await expect.poll(async () => {
+    const now = JSON.stringify(await plot(page).locator('canvas').boundingBox());
+    const same = now === last && now !== 'null';
+    last = now;
+    return same;
+  }).toBe(true);
+}
+
+/** The bounding box of the painted canvas pixels, as a share of the canvas side on each axis. */
+const paintedBox = (page: Page) => plot(page).locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
+  const { data, width, height } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+  let [left, right, top, bottom] = [width, -1, height, -1];
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      if (data[(y * width + x) * 4 + 3] === 0) continue;
+      left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
+    }
+  }
+  return { x: (right - left + 1) / width, y: (bottom - top + 1) / height };
+});
+const canvasImage = (page: Page) => plot(page).locator('canvas').evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL());
+
+const luminance = (color: string) => {
+  const linear = rgb(color).map((n) => n / 255).map((n) => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4);
+  return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
+};
+const contrast = (a: string, b: string) => {
+  const [x, y] = [luminance(a), luminance(b)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+};
+
+/** Records, from the first render of each document, every projection, grouping and ready state of the plot. */
+function recordDraws() {
+  const seen: string[] = [];
+  (window as unknown as { mapDraws: string[] }).mapDraws = seen;
+  new MutationObserver(() => {
+    const element = document.querySelector<HTMLElement>('.map-plot');
+    if (!element) return;
+    const state = `${element.dataset.projection}/${element.dataset.grouping}/${element.dataset.ready ?? 'waiting'}`;
+    if (seen.at(-1) !== state) seen.push(state);
+  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-projection', 'data-grouping', 'data-ready'] });
+}
+const draws = (page: Page) => page.evaluate(() => (window as unknown as { mapDraws: string[] }).mapDraws);
+const saved = (page: Page) => page.evaluate(() => [localStorage.getItem('memi.map.projection'), localStorage.getItem('memi.map.color')]);
+
+test('map_settings_survive_reload', async ({ page, context, fixtureUrl }) => {
+  test.setTimeout(180_000);
+  await context.addInitScript(recordDraws);
+  const api = await mapRows(page, fixtureUrl);
+  await page.goto(`${fixtureUrl}/#map`);
+  await ready(page);
+  // Nothing saved: PCA coloured by scope group, and nothing is written until the user changes a setting.
+  await expect(plot(page)).toHaveAttribute('data-projection', 'pca');
+  await expect(plot(page)).toHaveAttribute('data-grouping', 'group');
+  expect(await saved(page)).toEqual([null, null]);
+
+  await page.getByLabel('Projection').selectOption('umap');
+  await page.getByLabel('Color by').selectOption('kind');
+  await expect(status(page)).toHaveText(`${api.rows.length} points, UMAP of the PCA components`, { timeout: 60_000 });
+  expect(await saved(page)).toEqual(['umap', 'kind']);
+
+  // A reload and a new tab both start in UMAP coloured by kind: the plot never exists in PCA or another grouping.
+  const second = await context.newPage();
+  for (const [tab, open] of [[page, () => page.reload()], [second, () => second.goto(`${fixtureUrl}/#map`)]] as const) {
+    await open();
+    await expect(status(tab)).toHaveText(`${api.rows.length} points, UMAP of the PCA components`, { timeout: 60_000 });
+    await ready(tab);
+    await expect(tab.getByLabel('Projection')).toHaveValue('umap');
+    await expect(tab.getByLabel('Color by')).toHaveValue('kind');
+    await expect(legend(tab).getByRole('heading', { name: 'Kind' })).toBeVisible();
+    const seen = await draws(tab);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const state of seen) expect(state, `drawn states: ${seen.join(', ')}`).toMatch(/^umap\/kind\//);
+  }
+  await second.close();
+});
+
+test('invalid_map_settings_fall_back', async ({ page, context, fixtureUrl }) => {
+  test.setTimeout(180_000);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('seeded')) return;
+    sessionStorage.setItem('seeded', '1');
+    localStorage.setItem('memi.map.projection', 'tsne');
+    localStorage.setItem('memi.map.color', 'colour');
+  });
+  const api = await mapRows(page, fixtureUrl);
+  await page.goto(`${fixtureUrl}/#map`);
+  await ready(page);
+  await expect(status(page)).toHaveText(`${api.rows.length} points, PCA of 32 components`);
+  await expect(plot(page)).toHaveAttribute('data-projection', 'pca');
+  await expect(plot(page)).toHaveAttribute('data-grouping', 'group');
+  await expect(page.getByLabel('Projection')).toHaveValue('pca');
+  await expect(page.getByLabel('Color by')).toHaveValue('group');
+  await expect(legend(page).getByRole('heading', { name: 'Scope group' })).toBeVisible();
+  expect(await legendItems(page)).toEqual(legendText(groupRows(api.rows, 'group')));
+  // It keeps working: a change applies and replaces the unknown value.
+  await page.getByLabel('Projection').selectOption('umap');
+  await expect(status(page)).toHaveText(`${api.rows.length} points, UMAP of the PCA components`, { timeout: 60_000 });
+  expect(await saved(page)).toEqual(['umap', 'colour']);
+
+  // Storage that throws on every read and write: the defaults, and the controls still work.
+  const blocked = await context.newPage();
+  blocked.on('pageerror', (error) => errors.push(error.message));
+  await blocked.addInitScript(() => {
+    Storage.prototype.getItem = () => { throw new DOMException('blocked', 'SecurityError'); };
+    Storage.prototype.setItem = () => { throw new DOMException('blocked', 'SecurityError'); };
+  });
+  await blocked.goto(`${fixtureUrl}/#map`);
+  await ready(blocked);
+  await expect(plot(blocked)).toHaveAttribute('data-projection', 'pca');
+  await expect(plot(blocked)).toHaveAttribute('data-grouping', 'group');
+  await blocked.getByLabel('Color by').selectOption('kind');
+  await expect(plot(blocked)).toHaveAttribute('data-grouping', 'kind');
+  await expect(legend(blocked).getByRole('heading', { name: 'Kind' })).toBeVisible();
+  await blocked.close();
+  expect(errors).toEqual([]);
+});
+
+test.describe('rework data', () => {
+  // The rework scopes plus the Map topics; `mapData` also spreads the 22 base-seed near-duplicates into a cluster
+  // instead of one stacked point of identical vectors far from every other memory.
+  test.use({ mapData: true, reworkData: true });
+
+  test('map_colours_stay_distinct_beyond_eight_groups', async ({ page, fixtureUrl }) => {
+    test.setTimeout(240_000);
+    const api = await mapRows(page, fixtureUrl);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(`${fixtureUrl}/#map`);
+    await ready(page);
+    await page.getByLabel('Color by').selectOption('scope');
+    await expect(plot(page)).toHaveAttribute('data-grouping', 'scope');
+    await expect(legend(page).getByRole('heading', { name: 'Scope', exact: true })).toBeVisible();
+    await settled(page);
+
+    for (const theme of ['Light', 'Dark']) {
+      await page.getByLabel('Theme').selectOption({ label: theme });
+      await expect(plot(page)).toHaveAttribute('data-theme-resolved', theme.toLowerCase());
+      const { grouped, colors: swatches, muted, drawn } = await groupColors(page, api.rows, 'scope');
+      // The seven largest scopes have seven distinct non-grey colours; the rest share Other.
+      expect(grouped.groups).toHaveLength(7);
+      expect(grouped.other.length).toBeGreaterThan(5);
+      const named = swatches.slice(0, 7);
+      expect(new Set(named).size).toBe(7);
+      expect(named).not.toContain(paletteColors(theme === 'Dark' ? 'dark' : 'light')[SLATE]);
+      // Named colours have a hue; Other is the one grey.
+      const chroma = (color: string) => Math.max(...rgb(color)) - Math.min(...rgb(color));
+      for (const color of named) expect(chroma(color), `${color} is not grey`).toBeGreaterThan(48);
+      expect(chroma(muted)).toBeLessThan(24);
+      await expect.poll(async () => (await colors(page, swatches)).every((found) => found.count > 5)).toBe(true);
+      // Other is the theme's --muted, at least 3:1 against the plot surface, in the legend and on the plot.
+      const surface = await tokenColor(page, 'surface');
+      expect(await plot(page).evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(surface);
+      expect(contrast(muted, surface), `${theme}: Other against the plot`).toBeGreaterThanOrEqual(3);
+      expect(await legend(page).locator('.legend-other .swatch').evaluate((element) => getComputedStyle(element).backgroundColor)).toBe(muted);
+      // Isolated rows of Other's scopes are drawn in that grey, and the named scopes' rows in their own colour.
+      const { at, inside } = await positions(page, api);
+      const alone = inside.filter((i) => inside.every((j) => j === i || Math.hypot(at[i].x - at[j].x, at[i].y - at[j].y) > 6));
+      const pixels = await sample(page, alone.map((i) => at[i]));
+      const otherRows = alone.filter((i) => grouped.category[i] === OTHER);
+      expect(otherRows.length, 'isolated Other rows to check').toBeGreaterThan(3);
+      alone.forEach((i, k) => expect(pixels[k], `row ${i}`).toEqual(rgb(drawn[grouped.category[i]])));
+    }
+
+    // The legend: one row per coloured scope, then Other with its count; the counts sum to the point count, and
+    // nothing is clipped while Other is closed.
+    const grouped = groupRows(api.rows, 'scope');
+    expect(await legendItems(page)).toEqual(legendText(grouped));
+    const numbers = (await legendItems(page)).map((item) => Number(item.split(' ').at(-1)!.replace(/,/g, '')));
+    expect(numbers.reduce((sum, value) => sum + value, 0)).toBe(api.rows.length);
+    await expect(status(page)).toHaveText(`${api.rows.length} points, PCA of 32 components`);
+    expect(await legend(page).evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+    const toggle = legend(page).getByRole('button', { name: `Other (${grouped.other.length} groups)` });
+    const otherList = legend(page).getByRole('list', { name: 'Other groups' });
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(otherList).toBeHidden();
+    await screenshots(page, 'map-pca-scope');
+
+    // Other expands in place from the keyboard: Enter opens, Escape closes and keeps focus on the button, Space opens.
+    await toggle.focus();
+    await page.keyboard.press('Enter');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(otherList).toBeVisible();
+    expect(await otherList.locator('li').evaluateAll((items) => items.map((item) => item.textContent))).toEqual(
+      grouped.other.map((group) => `${group.label}${count(group.count)}`));
+    await page.keyboard.press('Escape');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    // Every scope is listed with its count: the coloured ones and Other's.
+    const listed = [...await legendItems(page), ...await otherList.locator('li').evaluateAll((items) => items.map((item) =>
+      [...item.querySelectorAll('span')].map((span) => span.textContent).join(' ')))];
+    expect(listed).toHaveLength(grouped.groups.length + 1 + grouped.other.length);
+    await screenshots(page, 'map-other-open');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  test('map_fits_the_plot_area', async ({ page, fixtureUrl }) => {
+    test.setTimeout(300_000);
+    const response = await page.request.post(`${fixtureUrl}/api/map`, { data: {} });
+    const raw = await response.json() as MapResponse;
+    const real = decodeMap(raw);
+    // The fixture's outlier probes are far from every topic in the embedding, but not on the first two PCA axes,
+    // where a few points cannot carry much variance. The second pass adds three rows far outside the PCA extent.
+    expect(real.rows.filter((row) => row.summary.startsWith('Outlier probe'))).toHaveLength(3);
+    const far = (() => {
+      const [minX, maxX] = [Math.min(...real.x), Math.max(...real.x)], [minY, maxY] = [Math.min(...real.y), Math.max(...real.y)];
+      const [spanX, spanY] = [maxX - minX, maxY - minY];
+      const extra = [[maxX + 4 * spanX, minY], [minX - 3 * spanX, maxY + 3 * spanY], [minX, minY - 5 * spanY]];
+      const f32 = (values: ArrayLike<number>) => Buffer.from(new Uint8Array(Float32Array.from(values).buffer)).toString('base64');
+      const rows = [...raw.rows, ...extra.map((_, k) => ({ id: `far${k}`, scope: 'global', kind: 'note', state: 'live', summary: `Far outlier ${k}` }))];
+      const xy = [...Array.from(real.x, (x, i) => [x, real.y[i]]).flat(), ...extra.flat()];
+      const components = [...real.components, ...extra.flatMap(([x, y]) => [x, y, ...Array(real.dim - 2).fill(0)])];
+      return { ...raw, rows, xy_f32le: f32(xy), components_f32le: f32(components) } satisfies MapResponse;
+    })();
+    const fitAll = page.getByRole('button', { name: 'Fit all' });
+    for (const pass of ['rework', 'far outliers'] as const) {
+      if (pass === 'far outliers') await page.route('**/api/map', (route) => route.fulfill({ json: far }));
+      const api = pass === 'rework' ? real : decodeMap(far);
+      const added = pass === 'rework' ? [] : [0, 1, 2].map((k) => real.rows.length + k);
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      if (pass === 'rework') await page.goto(`${fixtureUrl}/#map`); else await page.reload();
+      await expect(status(page)).toHaveText(`${api.rows.length} points, PCA of 32 components`, { timeout: 30_000 });
+      await ready(page);
+      for (const width of [1440, 1024]) {
+        await page.setViewportSize({ width, height: 1000 });
+        await settled(page);
+        // The canvas fills the space below the toolbar down to the page gutter, and the main column beside the
+        // 220px legend.
+        const toolbar = (await page.locator('.toolbar').first().boundingBox())!;
+        const box = (await plot(page).boundingBox())!, side = (await legend(page).boundingBox())!;
+        expect(box.y - (toolbar.y + toolbar.height), 'the plot starts below the toolbar').toBeLessThanOrEqual(16);
+        expect(Math.abs(box.y + box.height - (1000 - 24)), 'the plot reaches the bottom gutter').toBeLessThanOrEqual(1);
+        expect(Math.abs(box.x - 16)).toBeLessThanOrEqual(1);
+        expect(Math.abs(side.x - (box.x + box.width + 16))).toBeLessThanOrEqual(1);
+        expect(Math.abs(side.width - 220)).toBeLessThanOrEqual(1);
+        expect(Math.abs(side.x + side.width - (width - 16))).toBeLessThanOrEqual(1);
+
+        // The bulk of the points (2nd to 98th percentile per axis) spans most of the canvas along one axis, in the
+        // fit and in the drawn pixels; added far outliers are outside it.
+        const bulk = await positions(page, api);
+        expect(bulk.inside.length / api.rows.length).toBeGreaterThan(0.95);
+        const extent = (values: number[]) => Math.max(...values) - Math.min(...values);
+        expect(Math.max(extent(bulk.inside.map((i) => bulk.at[i].x)) / bulk.width, extent(bulk.inside.map((i) => bulk.at[i].y)) / bulk.height),
+          `${pass}: the bulk spans the plot`).toBeGreaterThan(0.85);
+        const painted = await paintedBox(page);
+        expect(Math.max(painted.x, painted.y), `${pass}: drawn span ${JSON.stringify(painted)}`).toBeGreaterThan(0.85);
+        for (const i of added) expect(bulk.isInside(bulk.at[i]), `row ${api.rows[i].id} is outside the first fit`).toBe(false);
+        const first = await canvasImage(page);
+
+        // Fit all: every point is inside the canvas and drawn.
+        await expect(fitAll).toHaveAttribute('aria-pressed', 'false');
+        await fitAll.click();
+        await expect(fitAll).toHaveAttribute('aria-pressed', 'true');
+        await expect(plot(page)).toHaveAttribute('data-fit', 'all');
+        const all = await positions(page, api, true);
+        expect(all.inside).toHaveLength(api.rows.length);
+        await expect.poll(() => canvasImage(page)).not.toBe(first);
+        const surface = await tokenColor(page, 'surface');
+        for (const pixel of await sample(page, added.map((i) => all.at[i]))) expect(near(pixel, surface, 20), 'a far outlier is drawn').toBe(false);
+
+        // Releasing it restores the first fit exactly.
+        await fitAll.press('Space');
+        await expect(fitAll).toHaveAttribute('aria-pressed', 'false');
+        await expect(plot(page)).toHaveAttribute('data-fit', 'percentile');
+        await expect.poll(() => canvasImage(page)).toBe(first);
+      }
+    }
+    await page.unroute('**/api/map');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.reload();
+    await ready(page);
+    const api = real;
+
+    // Captures: PCA by scope group (the default), UMAP, and PCA with the detail open.
+    await screenshots(page, 'map-pca-group');
+    await page.getByLabel('Projection').selectOption('umap');
+    await expect(status(page)).toHaveText(`${api.rows.length} points, UMAP of the PCA components`, { timeout: 60_000 });
+    await ready(page);
+    await screenshots(page, 'map-umap');
+    await page.getByLabel('Projection').selectOption('pca');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.getByLabel('Theme').selectOption({ label: 'Light' });
+    await ready(page);
+    await settled(page);
+    const { at, inside } = await positions(page, api);
+    const outer = (await plot(page).boundingBox())!;
+    const pick = inside.find((i) => api.rows[i].scope.startsWith('fleet:') && inside.every((j) => j === i || Math.hypot(at[i].x - at[j].x, at[i].y - at[j].y) > 8))!;
+    expect(pick).toBeDefined();
+    await page.mouse.click(outer.x + at[pick].x, outer.y + at[pick].y);
+    await expect(page).toHaveURL(new RegExp(`#map/${encodeURIComponent(api.rows[pick].id)}$`));
+    // With the detail beside it at 1440 the legend is a row above the plot, and the plot still reaches the gutter.
+    await settled(page);
+    const box = (await plot(page).boundingBox())!, row = (await legend(page).boundingBox())!;
+    expect(row.y + row.height).toBeLessThanOrEqual(box.y);
+    expect(Math.abs(box.y + box.height - (1000 - 24))).toBeLessThanOrEqual(1);
+    expect(box.height).toBeGreaterThanOrEqual(480);
+    await screenshots(page, 'map-detail');
   });
 });

@@ -45,40 +45,87 @@ export function decodeMap(response: MapResponse): Projection {
   return { rows: response.rows, dim, x, y, components, query, queryUnavailable: response.query_unavailable };
 }
 
-export const groupings = ['scope', 'kind', 'state'] as const;
+export const groupings = ['group', 'scope', 'kind', 'state'] as const;
 export type Grouping = typeof groupings[number];
+export const groupingLabel: Record<Grouping, string> = { group: 'Scope group', scope: 'Scope', kind: 'Kind', state: 'State' };
 export const projections = ['pca', 'umap'] as const;
 export type ProjectionMode = typeof projections[number];
+
+/** The `localStorage` keys of the two saved Map settings (design D4.4). */
+export const PROJECTION_KEY = 'memi.map.projection';
+export const COLOR_KEY = 'memi.map.color';
+export type MapSettings = { projection: ProjectionMode; color: Grouping };
+
+/** A saved projection, or PCA for a missing or unknown value. */
+export const parseProjection = (value: unknown): ProjectionMode =>
+  (projections as readonly unknown[]).includes(value) ? value as ProjectionMode : 'pca';
+/** A saved colour grouping, or Scope group for a missing or unknown value. */
+export const parseGrouping = (value: unknown): Grouping =>
+  (groupings as readonly unknown[]).includes(value) ? value as Grouping : 'group';
+
+type SettingsStorage = Pick<Storage, 'getItem' | 'setItem'>;
+const browserStorage = (): SettingsStorage => window.localStorage;
+
+/** The saved Map settings. Storage that is blocked or throws reads as nothing saved. */
+export function readMapSettings(storage: () => SettingsStorage = browserStorage): MapSettings {
+  const read = (key: string) => { try { return storage().getItem(key); } catch { return null; } };
+  return { projection: parseProjection(read(PROJECTION_KEY)), color: parseGrouping(read(COLOR_KEY)) };
+}
+
+/** Saves one Map setting; a storage failure is ignored and the choice still applies to this page. */
+export function saveMapSetting(key: typeof PROJECTION_KEY | typeof COLOR_KEY, value: string, storage: () => SettingsStorage = browserStorage) {
+  try { storage().setItem(key, value); } catch { /* Storage can be blocked or full. */ }
+}
 
 /**
  * Flat categorical colours for the points, (light, dark). They carry data only. No indigo, purple or
  * violet, and none of the status red or the overlay colours, so a highlighted point is never confused
- * with a category.
+ * with a category. The last entry, `SLATE`, is the one grey colour: only an 8th group of exactly 8 gets it,
+ * and it is skipped when `Other` is drawn in `--muted`, so grey means `Other` whenever there is one.
  */
 export const palette: readonly (readonly [string, string])[] = [
   ['#2f6f9f', '#6fb0e0'], ['#c2651a', '#f0a050'], ['#3f8a4f', '#7fcf8f'], ['#1f8a8a', '#5fcfcf'],
-  ['#a8860f', '#e0c050'], ['#8a5a3c', '#c99a78'], ['#6b7a8c', '#a0b0c4'], ['#b0506a', '#e890a8'],
+  ['#a8860f', '#e0c050'], ['#8a5a3c', '#c99a78'], ['#b0506a', '#e890a8'], ['#6b7a8c', '#a0b0c4'],
 ];
+export const SLATE = 7;
+/** The category of the rows in `Other`, drawn in `--muted`. */
+export const OTHER = palette.length;
 export const paletteColors = (theme: 'light' | 'dark') => palette.map(([light, dark]) => theme === 'dark' ? dark : light);
 
+/** `color` is a palette position, or `OTHER`. */
 export type Group = { label: string; count: number; color: number };
-export type Grouped = { groups: Group[]; category: Uint8Array<ArrayBuffer> };
+/**
+ * `groups` have their own colours, largest first; `other` holds the rest, largest first, drawn as one `Other`.
+ * `category[i]` is the colour of row `i`: a palette position or `OTHER`.
+ */
+export type Grouped = { groups: Group[]; other: Group[]; otherCount: number; category: Uint8Array<ArrayBuffer> };
+
+/** The value a row is grouped by. A scope group is the prefix up to the first colon (`fleet:`), or the bare scope. */
+export function groupKey(row: MapRow, by: Grouping) {
+  if (by !== 'group') return row[by];
+  const colon = row.scope.indexOf(':');
+  return colon < 0 ? row.scope : row.scope.slice(0, colon + 1);
+}
+
+const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
- * One group per distinct value, sorted by label. The category of a row is its group's position in the
- * palette; once the palette is used up colours repeat, and no row is dropped.
+ * Groups ranked by point count, ties by name. Up to 8 groups each get the palette colour of their rank. With
+ * more, the 7 largest get the 7 non-grey colours in rank order and the rest are one `Other`, so colours never
+ * repeat and no row is dropped. The result depends only on the rows' values, not on their order.
  */
 export function groupRows(rows: MapRow[], by: Grouping): Grouped {
-  const labels = [...new Set(rows.map((row) => row[by]))].sort();
-  const position = new Map(labels.map((label, index) => [label, index]));
-  const groups = labels.map((label, index) => ({ label, count: 0, color: index % palette.length }));
-  const category = new Uint8Array(rows.length);
-  rows.forEach((row, index) => {
-    const group = groups[position.get(row[by])!];
-    group.count += 1;
-    category[index] = group.color;
-  });
-  return { groups, category };
+  const counts = new Map<string, number>();
+  for (const row of rows) { const key = groupKey(row, by); counts.set(key, (counts.get(key) ?? 0) + 1); }
+  const ranked = [...counts].map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count || byName(a.label, b.label));
+  const many = ranked.length > palette.length;
+  const colors = palette.map((_, index) => index).filter((index) => !many || index !== SLATE);
+  const groups = ranked.slice(0, colors.length).map((group, rank) => ({ ...group, color: colors[rank] }));
+  const other = ranked.slice(colors.length).map((group) => ({ ...group, color: OTHER }));
+  const colorOf = new Map([...groups, ...other].map((group) => [group.label, group.color]));
+  const category = Uint8Array.from(rows, (row) => colorOf.get(groupKey(row, by))!);
+  return { groups, other, otherCount: other.reduce((sum, group) => sum + group.count, 0), category };
 }
 
 /** Row positions of the latest playground results that this map has points for, in result order. */
@@ -157,18 +204,29 @@ function nth(values: Float32Array, rank: number) {
   return Float32Array.from(values).sort()[rank];
 }
 
+/** The fit percentiles: the bulk of the points, so a few far outliers do not shrink the rest. */
+export const FIT_PERCENTILES = [0.02, 0.98] as const;
+
+/** The extent of `values` from the `low` to the `high` percentile, by nearest rank rounded outward. */
+export function percentileExtent(values: Float32Array, low: number, high: number): [number, number] {
+  const last = values.length - 1;
+  return [nth(values, Math.floor(low * last)), nth(values, Math.ceil(high * last))];
+}
+
 /**
- * The viewport that fits the points (and any extra marker) into a `width` x `height` plot with a margin of
- * `margin` of the extent on each side. The most extreme 0.5% of points per side are left out of the extent
- * so a few outliers do not shrink the rest; with fewer than 200 points every point is inside.
+ * The viewport that fits the points into a `width` x `height` plot: the 2nd to 98th percentile extent of each
+ * axis, or with `all` the full extent, plus any `extra` marker, centred with `margin` of the extent on each
+ * side. The scale is the same on both axes, so distances keep their meaning. Points outside stay drawn and
+ * are reached by pan or zoom.
  */
 export function fitViewport(
-  x: Float32Array, y: Float32Array, width: number, height: number, extra?: { x: number; y: number }, margin = 0.06,
+  x: Float32Array, y: Float32Array, width: number, height: number,
+  { extra, all = false, margin = 0.05 }: { extra?: { x: number; y: number }; all?: boolean; margin?: number } = {},
 ): Viewport {
   const count = x.length;
   if (count === 0 || width <= 0 || height <= 0) return { x: 0, y: 0, scale: 1 };
-  const trim = Math.floor(count * 0.005);
-  let [minX, maxX, minY, maxY] = [nth(x, trim), nth(x, count - 1 - trim), nth(y, trim), nth(y, count - 1 - trim)];
+  const [low, high] = all ? [0, 1] : FIT_PERCENTILES;
+  let [minX, maxX] = percentileExtent(x, low, high), [minY, maxY] = percentileExtent(y, low, high);
   if (extra) {
     minX = Math.min(minX, extra.x); maxX = Math.max(maxX, extra.x);
     minY = Math.min(minY, extra.y); maxY = Math.max(maxY, extra.y);

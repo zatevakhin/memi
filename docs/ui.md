@@ -59,21 +59,52 @@ The Theme control has Auto, Light and Dark. Auto follows the operating system. T
 
 ## Views
 
-- **Overview**: store totals and per-scope counts by state and kind; embedding coverage, queue, endpoint health, last error and re-embedding progress; server and MCP status.
-- **Memories**: a table for one scope with kind, state, pinned, stale, near-duplicate and text filters, and cursor paging. A row opens the detail panel: text, metadata, saved versions, links and lineage, usage counts and timestamps, embedding state and managed source.
-- **Recall**: runs `recall` with the filters it supports and shows the server's ranks and score contributions. Absent signals, zero contributions and degraded semantic search are shown as different things.
+Each view starts with one toolbar row: controls on the left, a one-line summary on the right.
+
+- **Overview**: the store at a glance (below).
+- **Memories**: a table for the scope picker's selection, with Text contains, Order and a `Filters` section for kind, state, pinned, stale for and has near-duplicates. Controls apply on change; Text contains and Stale for apply on Enter or when they lose focus. Every change starts again at the first page. A Scope column appears when the selection is a pattern. Summaries are cut to two lines; a row opens the detail view.
+- **Recall**: Query, the scope picker, Mode and `Run` on one row; the other filters in `Filters` below it, whose closed label names the active ones, for example `Filters: kind fact, limit 20`. Enter in Query runs recall. Results show the server's ranks and score contributions. Absent signals, zero contributions and degraded semantic search are shown as different things.
 - **Activity**: a live log of the change feed, newest first, the last 200 events since you opened the page. Affected memories link to their detail. It reconnects after a dropped connection and says when events were lost.
 - **Map**: the embeddings in two dimensions (below).
+
+## Scope picker
+
+Recall and Memories choose scopes with one picker. It lists only the scopes the server allows.
+
+- A scope `p:rest` belongs to the group `p:`; a scope without a colon is ungrouped. A bare `fleet` is not in `fleet:`.
+- Each scope shows its live count; a group shows the sum. Scopes without live memories are folded into one row, `N scopes without live memories`.
+- The search box filters scope names (case-insensitive substring) and also finds folded scopes.
+- What is sent: a checked group is the pattern `p:*`, `All scopes` is `*`, anything else the exact names. Unchecking one member of a checked group sends the remaining names. With nothing checked the server default applies (`Default scopes`).
+- Recall checks several. Memories chooses one scope, one group or `All scopes`, and closes on the choice.
+- Escape or a click outside closes the picker and returns focus to its button.
+
+## Overview
+
+- **Totals line**: live memories, scopes with live memories, pinned, insights, and embedding coverage as embedded of embedded, pending and failed.
+- **Needs attention**: unconsolidated live memories; memories with near-duplicates (`50+` above 50), with `Show in Memories`, which opens Memories with that filter and `All scopes`; failed embeddings with the last error. A zero reads `None`.
+- **Newest memories**: the 8 newest live memories; a row opens the detail view. `Live changes` opens Activity.
+- **Scopes**: one row per group and ungrouped scope with Live, Unconsolidated, Pinned, Insights, Never used and Latest memory. A group row expands to its scopes; scopes without live memories are folded as in the picker. Below the table, one row with the count of each state and one with the count of each kind.
+- **Embeddings and server**: status, coverage, pending, failed, circuit, worker, last error, UI URL and MCP state. Paths, PID, protocol, schema, sizes, model and dimensions are under `More server details`.
+
+## Detail view
+
+Memories, Recall, Map, Activity and Overview open the same detail view. From 1200 px wide it is a column on the right that stays in view; narrower, it is a drawer over the right side. `Close`, Escape and the browser's Back close it; the URL is `#<view>/<id>`.
+
+From the top: scope, kind, state, `Pinned`, importance and version; created and updated dates; the ID. Then the summary (only when it is not the start of the text), the full text, topics and entities, and the status reason and lifecycle dates that are set. **Source and metadata** lists `source`, the managed source and every metadata key as stored. **Links** groups links by relation (Supersedes, Superseded by, Derived from, Derived into, then other relations by name) with up to 5 items each and `Show N more`. **Near-duplicates** lists similar memories with their similarity. `History`, `Usage` and `Embedding` are closed sections. Following a link replaces the record; Back returns to the previous one.
 
 ## Map
 
 PCA is computed by the server on each request, over every memory in the allowed scopes that has a usable embedding, whatever its state. A memory's point is the normalized mean of its chunk vectors. Memories without a usable vector (pending, disabled, failed) have no point. UMAP is computed in the browser from the leading PCA components; it can be slow on large stores and is unavailable for too few or degenerate points.
 
-- **Color by** scope, kind or state. The legend lists each group with its count; colors repeat when there are more groups than colors.
+- **Projection** PCA or UMAP, and **Color by** Scope group (the default), Scope, Kind or State. Both are saved in the browser (`localStorage`, keys `memi.map.projection` and `memi.map.color`) and restored on the next visit. A missing or unknown value means PCA and Scope group.
+- **Scope group** uses the picker's groups: `fleet:` holds every `fleet:*` scope, and a scope without a colon, such as `fleet`, is a group of its own.
+- **Colours**: groups are ranked by point count. Up to 8 groups each get their own colour. With more, the 7 largest get colours and the rest are drawn in grey as `Other`.
+- **Legend**: each coloured group with its count, then `Other (N groups)` with its count. `Other` expands to list its groups and counts.
+- **Fit**: the view fits the 2nd to 98th percentile of the points on each axis, with the same scale on both axes, so a few far points do not shrink the rest. Points outside stay drawn; pan or zoom to reach them. `Fit all` fits every point; press it again to return. It is not saved.
 - **Overlays**: the results of your latest Recall submission are marked and listed in the legend. In PCA, a semantic or hybrid query also shows a query marker. UMAP has no query marker.
-- Click a point to open the same detail panel as the other views.
+- Click a point to open the detail view.
 
-The Map is a flat Canvas 2D scatter that works in any current browser, with no GPU feature or browser flag. Drag to pan, scroll to zoom, hover a point for its summary. Tab to the plot to use the arrow keys to pan, `+` and `-` to zoom and `0` to refit.
+The Map is a flat Canvas 2D scatter that works in any current browser, with no GPU feature or browser flag. It fills the window height. Drag to pan, scroll to zoom, hover a point for its summary. Tab to the plot to use the arrow keys to pan, `+` and `-` to zoom and `0` to refit.
 
 A 2-D layout distorts distances. In PCA the axes are only the first two components. In UMAP, neighbourhoods are meaningful but distances between clusters and cluster sizes are not. Use Recall for ranking, not the picture.
 

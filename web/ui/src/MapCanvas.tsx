@@ -1,6 +1,6 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  bucketRows, fitViewport, hitTest, panViewport, zoomViewport, type MapRow, type Viewport,
+  bucketRows, fitViewport, hitTest, OTHER, panViewport, zoomViewport, type MapRow, type Viewport,
 } from './map';
 import { token, type Resolved } from './mapTheme';
 import type { Layout } from './mapUmap';
@@ -18,8 +18,12 @@ export class RendererBoundary extends Component<{ children: ReactNode }, { error
 type Marked = { x: Float32Array<ArrayBuffer>; y: Float32Array<ArrayBuffer> };
 
 export type CanvasProps = {
-  rows: MapRow[]; layout: Layout; category: Uint8Array<ArrayBuffer>; categoryColors: string[];
+  rows: MapRow[]; layout: Layout; category: Uint8Array<ArrayBuffer>;
+  /** One colour per category: the palette, then `Other` at position `OTHER`. */
+  categoryColors: string[];
   results?: Marked; query?: { x: number; y: number }; selected?: string; theme: Resolved;
+  /** Fit the full extent instead of the 2nd to 98th percentile. */
+  fitAll: boolean;
   onSelect: (id: string) => void;
 };
 
@@ -34,9 +38,14 @@ export type Scene = {
   resultColor: string; queryColor: string; selectedColor: string;
 };
 
+/** Category drawing order: `Other` first, so the named groups are drawn on top of it. */
+const drawOrder = (categories: number) => categories > OTHER
+  ? [OTHER, ...Array.from({ length: categories }, (_, i) => i).filter((i) => i !== OTHER)]
+  : Array.from({ length: categories }, (_, i) => i);
+
 /**
- * Draws one frame: flat square points per category, then outlined squares for the playground results, the
- * query and the selected row. `width` and `height` are CSS pixels; the canvas is `ratio` times larger.
+ * Draws one frame: flat square points per category (`Other` first), then outlined squares for the playground
+ * results, the query and the selected row. `width` and `height` are CSS pixels; the canvas is `ratio` times larger.
  */
 export function drawScatter(context: CanvasRenderingContext2D, width: number, height: number, ratio: number, view: Viewport, scene: Scene) {
   const { layout, buckets, colors } = scene;
@@ -46,7 +55,7 @@ export function drawScatter(context: CanvasRenderingContext2D, width: number, he
   const cx = width * ratio / 2 - view.x * px, cy = height * ratio / 2 + view.y * px;
   const size = Math.max(1, Math.round(POINT * ratio)), half = size / 2;
   const maxX = width * ratio + size, maxY = height * ratio + size;
-  for (let category = 0; category < colors.length; category += 1) {
+  for (const category of drawOrder(colors.length)) {
     context.fillStyle = colors[category];
     for (let at = buckets.starts[category]; at < buckets.starts[category + 1]; at += 1) {
       const row = buckets.order[at];
@@ -72,7 +81,7 @@ export function drawScatter(context: CanvasRenderingContext2D, width: number, he
 }
 
 /** The flat scatter of one projection: category points plus result and query layers, on a 2D canvas. */
-export function MapCanvas({ rows, layout, category, categoryColors, results, query, selected, theme, onSelect }: CanvasProps) {
+export function MapCanvas({ rows, layout, category, categoryColors, results, query, selected, theme, fitAll, onSelect }: CanvasProps) {
   const frame = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState<{ width: number; height: number }>();
@@ -88,12 +97,15 @@ export function MapCanvas({ rows, layout, category, categoryColors, results, que
     return () => observer.disconnect();
   }, []);
 
-  // Start fitted to the points (and the query marker); once the user pans or zooms, keep their view for this layout.
-  const fitted = useMemo(() => size && fitViewport(layout.x, layout.y, size.width, size.height, query),
-    [layout, size, query]);
+  // Start fitted to the bulk of the points (and the query marker), or to all of them with Fit all; once the user
+  // pans or zooms, keep their view for this layout until Fit all changes.
+  const fitted = useMemo(() => size && fitViewport(layout.x, layout.y, size.width, size.height, { extra: query, all: fitAll }),
+    [layout, size, query, fitAll]);
   const view = useRef<Viewport | undefined>(undefined);
   const home = useRef(1);
   const touched = useRef<Layout | undefined>(undefined);
+  const lastFitAll = useRef(fitAll);
+  if (lastFitAll.current !== fitAll) { lastFitAll.current = fitAll; touched.current = undefined; }
   if (fitted && touched.current !== layout) { view.current = fitted; home.current = fitted.scale; }
 
   const buckets = useMemo(() => bucketRows(category, Math.max(categoryColors.length, 1)), [category, categoryColors]);

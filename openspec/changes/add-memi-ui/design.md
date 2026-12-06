@@ -269,19 +269,29 @@ Scopes [fleet:*, global       v]
 - **Colours.** Groups are ranked by point count (ties by name). With up to 8 groups each gets
   its own colour of the 8-colour palette in rank order. With more, the 7 largest get the 7
   non-grey palette colours (the slate entry is skipped) and the rest are one `Other` drawn in
-  `--muted`, so `Other` is the only grey on the plot. `--muted` on `--surface` is 6.3:1 in light
-  and 7.0:1 in dark (at least the 3:1 of D6 for graphics). Colours never repeat within a
-  grouping, and a group keeps its colour while the grouping and data are unchanged.
-- **Legend.** One row per coloured group with its count, then `Other (N groups)` with its count,
-  expandable in place to list those groups with counts (no colour). At most 9 rows when `Other`
-  is closed, so nothing is clipped; with `Other` open the legend may scroll.
-- **Space.** The canvas fills the remaining viewport height (minimum 480px) and the main column
-  width; the legend is a 220px column to its right. With the detail open at 1440 the legend
-  moves above the canvas as a wrapping row of entries.
+  `--muted`, so `Other` is the only grey on the plot. The slate entry is the palette's last, so
+  with up to 7 groups no grey is used and with exactly 8 only the smallest group is slate (there is
+  no `Other` then). `Other` is drawn first, under the named groups. `--muted` on `--surface` is
+  6.3:1 in light and 7.0:1 in dark (at least the 3:1 of D6 for graphics). Colours never repeat
+  within a grouping, and a group's colour depends only on the data (counts and names), not on row
+  order.
+- **Legend.** One row per coloured group with its count, largest first, then `Other (N groups)`
+  with its count and a `--muted` swatch, expandable in place to list those groups with counts (no
+  colour). The `Other` row is a `<button aria-expanded>` with the plain triangle marker; Enter and
+  Space toggle it, Escape inside the legend closes it and returns focus to it. At most 8 group rows
+  when `Other` is closed, so nothing is clipped; with `Other` open the legend may scroll within the
+  plot height. In Scope group colouring one muted line names what a group label means, e.g.
+  `fleet: holds the fleet:* scopes.` (a bare scope such as `fleet` is its own group, as in D4.2).
+- **Space.** The canvas fills the remaining viewport height (minimum 480px, measured in script
+  from the plot's top, as notes and a legend row above it vary) and the main column width; the
+  legend is a 220px column to its right. With the detail open at 1200px and wider (the D4.5 side
+  column) the legend moves above the canvas as a wrapping row of entries with muted counts.
 - **Fit.** On load and on projection change fit the 2nd to 98th percentile extent of each axis
   to the canvas aspect, with uniform scale, centred, with a 5 % margin; points outside stay drawn
-  and reachable by pan or zoom. One toggle button `Fit all` (pressed state shown) fits the full
-  extent instead; releasing it restores the percentile fit. It is not saved.
+  and reachable by pan or zoom. One toggle button `Fit all` after Color by (shown when there are
+  points; pressed state in the accent with `aria-pressed`) fits the full extent instead; releasing
+  it restores the percentile fit. Toggling it discards the user's pan and zoom, and key `0` refits
+  to the current mode. It is not saved.
 
 ```
 +--------------------------------------------------------------------------------------+

@@ -233,29 +233,53 @@ button.picker-fold:hover { color: var(--text); }
 .activity-table tr[data-single]:hover .ids a { text-decoration: underline; }
 .activity-table .ids a[aria-current] { font-weight: 600; }
 
-/* Map */
+/* Map (D4.4): toolbar, then the plot filling the remaining height and a 220px legend column. */
 .map-controls { display: flex; align-items: end; gap: 8px; }
 .map-controls label { display: grid; gap: 4px; }
-.map-controls select { width: 112px; }
+.map-controls select { width: 128px; }
+.fit-toggle[aria-pressed=true] { color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .map-status { color: var(--muted); }
 .map-note { color: var(--muted); margin-bottom: 4px; }
-.map-body { display: grid; grid-template-columns: minmax(0, 1fr) 208px; gap: 16px; align-items: start; }
-.map-plot { position: relative; overflow: hidden; height: clamp(420px, calc(100vh - 140px), 760px); min-width: 0; background: var(--surface); border: 1px solid var(--border); }
+.map-body { display: grid; grid-template-columns: minmax(0, 1fr) 220px; gap: 16px; align-items: start; }
+.map-plot { position: relative; overflow: hidden; min-height: 480px; min-width: 0; background: var(--surface); border: 1px solid var(--border); }
 .map-plot > .notice { padding: 12px; }
 .map-frame { position: absolute; inset: 0; background: var(--surface); }
 .map-frame canvas { display: block; cursor: grab; touch-action: none; }
 .map-frame canvas:active { cursor: grabbing; }
 .map-frame canvas:focus-visible { outline-offset: -2px; }
 .map-tip { position: absolute; max-width: 320px; padding: 4px 8px; pointer-events: none; background: var(--surface); color: var(--text); border: 1px solid var(--border); overflow-wrap: anywhere; }
-.map-legend { min-width: 0; }
+/* At most 9 group rows with Other closed, so nothing is clipped; with Other open the legend scrolls within the plot height. */
+.map-legend { min-width: 0; max-height: var(--plot-height); overflow: auto; }
 .map-legend h2 { margin: 0 0 4px; }
-.map-legend ul { list-style: none; margin: 0 0 12px; padding: 0; border-top: 1px solid var(--border); max-height: 320px; overflow: auto; }
+.map-legend ul { list-style: none; margin: 0; padding: 0; }
+.map-legend .legend-section { margin-bottom: 12px; }
+.map-legend .legend-groups { border-top: 1px solid var(--border); }
 .map-legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 4px 0; min-height: 28px; }
 .map-legend .label { overflow-wrap: anywhere; }
+.map-legend .number { padding-right: 4px; }
 .map-legend .swatch { width: 12px; height: 12px; display: block; }
 .map-legend .swatch.result { border: 2px solid var(--text); }
 .map-legend .swatch.query { border: 3px solid var(--bad); }
-.map-legend .hint { font-size: 12px; line-height: 16px; margin-bottom: 12px; }
+.map-legend .legend-toggle { height: 20px; padding: 0; justify-self: start; max-width: 100%; color: var(--text); }
+.map-legend .legend-toggle:focus-visible { outline-offset: 0; }
+.map-legend .legend-other-groups li { grid-template-columns: minmax(0, 1fr) auto; padding-left: 20px; min-height: 24px; padding-block: 2px; }
+.map-legend .legend-other-groups li .label { color: var(--muted); }
+.map-legend .hint { font-size: 12px; line-height: 16px; }
+.map-legend .group-hint { margin-top: 4px; }
+/* With the detail beside it the legend is a wrapping row above the plot. */
+@media (min-width: 1200px) {
+  .with-detail .map-body { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .with-detail .map-legend { order: -1; max-height: none; overflow: visible; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
+  .with-detail .map-legend .legend-section { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; margin: 0; }
+  .with-detail .map-legend h2 { margin: 0; }
+  .with-detail .map-legend .legend-groups, .with-detail .map-legend .legend-other-groups:not([hidden]) { display: flex; flex-wrap: wrap; gap: 0 16px; border-top: 0; }
+  .with-detail .map-legend .legend-other-groups { flex-basis: 100%; }
+  .with-detail .map-legend .group-hint { margin-top: 0; }
+  .with-detail .map-legend li { grid-template-columns: 12px auto auto; min-height: 24px; padding: 2px 0; }
+  /* In a row the count is secondary, so `fleet: 119` does not read as a label and its value. */
+  .with-detail .map-legend .number { color: var(--muted); }
+  .with-detail .map-legend .legend-other-groups li { grid-template-columns: auto auto; padding-left: 0; }
+}
 
 /* Detail (D4.5) */
 .detail { min-width: 0; background: var(--surface); border: 1px solid var(--border); padding: 12px 16px 16px; overflow-wrap: anywhere; overflow: auto; overscroll-behavior: contain; }

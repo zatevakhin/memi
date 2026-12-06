@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
-  bucketRows, decodeF32, decodeMap, emptyText, fitViewport, groupRows, hitTest, nearestRow, panViewport, pixelsPerUnit, toData, toScreen, zoomViewport, overlayRows, paletteColors, queryNote, queryPoint, queryText,
-  umapUnavailable, wantsQuery, type MapResponse, type MapRow,
+  bucketRows, COLOR_KEY, decodeF32, decodeMap, emptyText, fitViewport, groupKey, groupRows, hitTest, nearestRow, OTHER, palette, panViewport,
+  parseGrouping, parseProjection, percentileExtent, pixelsPerUnit, PROJECTION_KEY, readMapSettings, saveMapSetting, SLATE, toData, toScreen,
+  zoomViewport, overlayRows, paletteColors, queryNote, queryPoint, queryText, umapUnavailable, wantsQuery, type MapResponse, type MapRow,
 } from './map';
 import type { Latest } from './recall';
 
@@ -55,34 +56,122 @@ describe('matrix decoding', () => {
 describe('grouping', () => {
   const rows = [row('a', 'work', 'fact', 'live'), row('b', 'global', 'note', 'live'), row('c', 'work', 'note', 'superseded')];
 
-  it('groups_rows_by_scope_kind_and_state', () => {
+  it('groups_rows_by_scope_kind_and_state_largest_first', () => {
     const scope = groupRows(rows, 'scope');
-    expect(scope.groups).toEqual([{ label: 'global', count: 1, color: 0 }, { label: 'work', count: 2, color: 1 }]);
-    expect([...scope.category]).toEqual([1, 0, 1]);
-    expect(groupRows(rows, 'kind').groups.map((group) => [group.label, group.count])).toEqual([['fact', 1], ['note', 2]]);
+    expect(scope.groups).toEqual([{ label: 'work', count: 2, color: 0 }, { label: 'global', count: 1, color: 1 }]);
+    expect(scope.other).toEqual([]);
+    expect([...scope.category]).toEqual([0, 1, 0]);
+    expect(groupRows(rows, 'kind').groups.map((group) => [group.label, group.count])).toEqual([['note', 2], ['fact', 1]]);
     expect(groupRows(rows, 'state').groups.map((group) => [group.label, group.count])).toEqual([['live', 2], ['superseded', 1]]);
   });
 
-  it('repeats_colors_without_dropping_rows_when_the_palette_runs_out', () => {
-    const many = Array.from({ length: 11 }, (_, i) => row(`m${i}`, `scope-${String(i).padStart(2, '0')}`));
-    const grouped = groupRows(many, 'scope');
-    expect(grouped.groups).toHaveLength(11);
-    expect(grouped.category).toHaveLength(11);
-    expect(grouped.groups.reduce((sum, group) => sum + group.count, 0)).toBe(11);
-    expect(grouped.groups[8].color).toBe(0);
-    expect(Math.max(...grouped.category)).toBeLessThan(paletteColors('light').length);
+  it('groups_scopes_by_the_prefix_before_the_first_colon', () => {
+    const scoped = [row('a', 'fleet:thor'), row('b', 'fleet:lstr:x'), row('c', 'fleet'), row('d', 'global'), row('e', 'project:memi')];
+    expect(scoped.map((item) => groupKey(item, 'group'))).toEqual(['fleet:', 'fleet:', 'fleet', 'global', 'project:']);
+    // A bare `fleet` is not in the `fleet:` group; ties rank by name.
+    expect(groupRows(scoped, 'group').groups.map((group) => [group.label, group.count])).toEqual(
+      [['fleet:', 2], ['fleet', 1], ['global', 1], ['project:', 1]]);
+  });
+
+  /** `n` groups `s00..`, group `i` with `n - i` rows, so the rank is the index. */
+  const ranked = (n: number) => Array.from({ length: n }, (_, i) => Array.from({ length: n - i }, (__, k) => row(`r${i}-${k}`, `s${String(i).padStart(2, '0')}`))).flat();
+
+  it('gives_up_to_eight_groups_each_its_own_colour_in_rank_order', () => {
+    const grouped = groupRows(ranked(8), 'scope');
+    expect(grouped.groups.map((group) => group.color)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(grouped.other).toEqual([]);
+    expect(Math.max(...grouped.category)).toBeLessThan(OTHER);
+    // The slate grey is the last colour: up to 7 groups never use it.
+    expect(SLATE).toBe(palette.length - 1);
+    for (const n of [1, 5, 7]) expect(groupRows(ranked(n), 'scope').groups.map((group) => group.color)).not.toContain(SLATE);
+  });
+
+  it('colours_the_seven_largest_and_folds_the_rest_into_other_beyond_eight', () => {
+    const many = ranked(20), grouped = groupRows(many, 'scope');
+    expect(grouped.groups.map((group) => group.label)).toEqual(['s00', 's01', 's02', 's03', 's04', 's05', 's06']);
+    const colours = grouped.groups.map((group) => group.color);
+    // Seven distinct colours, none of them the slate grey, which would look like Other.
+    expect(new Set(colours).size).toBe(7);
+    expect(colours).not.toContain(SLATE);
+    expect(colours.every((colour) => colour < palette.length)).toBe(true);
+    expect(grouped.other.map((group) => group.label)).toEqual(Array.from({ length: 13 }, (_, i) => `s${String(i + 7).padStart(2, '0')}`));
+    expect(grouped.other.every((group) => group.color === OTHER)).toBe(true);
+    // Every row has a colour: its group's, or Other.
+    many.forEach((item, i) => {
+      const named = grouped.groups.find((group) => group.label === item.scope);
+      expect(grouped.category[i]).toBe(named ? named.color : OTHER);
+    });
+  });
+
+  it('legend_counts_sum_to_the_point_count', () => {
+    for (const n of [1, 3, 8, 9, 20]) {
+      const many = ranked(n), grouped = groupRows(many, 'scope');
+      const named = grouped.groups.reduce((sum, group) => sum + group.count, 0);
+      expect(grouped.otherCount).toBe(grouped.other.reduce((sum, group) => sum + group.count, 0));
+      expect(named + grouped.otherCount).toBe(many.length);
+      // At most 8 rows with Other closed: 8 groups, or 7 and Other.
+      expect(grouped.groups.length + (grouped.other.length ? 1 : 0)).toBeLessThanOrEqual(8);
+      expect(grouped.groups.length + grouped.other.length).toBe(n);
+    }
+  });
+
+  it('keeps_a_group_colour_stable_for_the_same_data_in_any_order', () => {
+    const many = ranked(12), shuffled = [...many].reverse();
+    const colourOf = (rows: MapRow[]) => Object.fromEntries(groupRows(rows, 'scope').groups.map((group) => [group.label, group.color]));
+    expect(colourOf(shuffled)).toEqual(colourOf(many));
+    expect(groupRows(many, 'scope')).toEqual(groupRows(many, 'scope'));
+    // Equal counts rank by name, not by the order the rows arrive in.
+    const tied = [row('a', 'b'), row('b', 'a'), row('c', 'c')];
+    expect(groupRows(tied, 'scope').groups.map((group) => group.label)).toEqual(['a', 'b', 'c']);
+    expect(groupRows([...tied].reverse(), 'scope').groups.map((group) => [group.label, group.color])).toEqual([['a', 0], ['b', 1], ['c', 2]]);
   });
 
   it('keeps_category_colors_away_from_indigo_and_purple', () => {
     for (const theme of ['light', 'dark'] as const) {
-      for (const color of paletteColors(theme)) {
+      for (const [index, color] of paletteColors(theme).entries()) {
         const [r, g, b] = [1, 3, 5].map((at) => parseInt(color.slice(at, at + 2), 16));
         const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        // Only the slate entry, which Other replaces, is close to grey.
+        if (index !== SLATE) expect(max - min, `${color} is not grey`).toBeGreaterThan(48);
         if (max - min < 24) continue; // A grey has no hue.
         const hue = max === r ? 60 * (((g - b) / (max - min) + 6) % 6) : max === g ? 60 * ((b - r) / (max - min) + 2) : 60 * ((r - g) / (max - min) + 4);
         expect(hue < 240 || hue > 320, `${color} has hue ${Math.round(hue)}`).toBe(true);
       }
     }
+  });
+});
+
+describe('saved settings', () => {
+  const store = (values: Record<string, string>) => {
+    const saved = { ...values };
+    return { saved, storage: () => ({ getItem: (key: string) => saved[key] ?? null, setItem: (key: string, value: string) => { saved[key] = value; } }) };
+  };
+
+  it('validates_saved_values_and_falls_back_to_pca_and_scope_group', () => {
+    expect(parseProjection('umap')).toBe('umap');
+    expect(parseProjection('pca')).toBe('pca');
+    for (const bad of [null, undefined, '', 'UMAP', 'tsne', 1]) expect(parseProjection(bad)).toBe('pca');
+    for (const good of ['group', 'scope', 'kind', 'state']) expect(parseGrouping(good)).toBe(good);
+    for (const bad of [null, '', 'Scope', 'topic', 'summary', '__proto__']) expect(parseGrouping(bad)).toBe('group');
+  });
+
+  it('reads_and_writes_both_keys', () => {
+    const { saved, storage } = store({});
+    expect(readMapSettings(storage)).toEqual({ projection: 'pca', color: 'group' });
+    saveMapSetting(PROJECTION_KEY, 'umap', storage);
+    saveMapSetting(COLOR_KEY, 'kind', storage);
+    expect(saved).toEqual({ 'memi.map.projection': 'umap', 'memi.map.color': 'kind' });
+    expect(readMapSettings(storage)).toEqual({ projection: 'umap', color: 'kind' });
+    expect(readMapSettings(store({ 'memi.map.projection': 'umap', 'memi.map.color': 'hue' }).storage)).toEqual({ projection: 'umap', color: 'group' });
+  });
+
+  it('ignores_storage_that_throws', () => {
+    const blocked = () => { throw new Error('SecurityError'); };
+    expect(readMapSettings(blocked)).toEqual({ projection: 'pca', color: 'group' });
+    expect(() => saveMapSetting(COLOR_KEY, 'kind', blocked)).not.toThrow();
+    const failing = () => ({ getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('quota'); } });
+    expect(readMapSettings(failing)).toEqual({ projection: 'pca', color: 'group' });
+    expect(() => saveMapSetting(PROJECTION_KEY, 'umap', failing)).not.toThrow();
   });
 });
 
@@ -163,7 +252,7 @@ describe('fitViewport', () => {
 
   it('fills_the_plot_with_the_data_extent_and_a_margin', () => {
     const x = new Float32Array([-0.2, 0.1, 0.3]), y = new Float32Array([-0.05, 0, 0.05]);
-    const view = fitViewport(x, y, 1000, 600, undefined, 0.05);
+    const view = fitViewport(x, y, 1000, 600);
     // x is the binding axis: its extent spans the width less the two margins.
     expect(pixel(view, 1000, 600, -0.2, 0).x).toBeCloseTo(1000 * 0.05 / 1.1, 3);
     expect(pixel(view, 1000, 600, 0.3, 0).x).toBeCloseTo(1000 - 1000 * 0.05 / 1.1, 3);
@@ -176,7 +265,7 @@ describe('fitViewport', () => {
 
   it('keeps_an_extra_marker_in_view_and_survives_degenerate_input', () => {
     const x = new Float32Array([0, 1]), y = new Float32Array([0, 1]);
-    const view = fitViewport(x, y, 800, 800, { x: 3, y: -2 });
+    const view = fitViewport(x, y, 800, 800, { extra: { x: 3, y: -2 } });
     const p = pixel(view, 800, 800, 3, -2);
     expect(p.x).toBeLessThanOrEqual(800);
     expect(p.y).toBeLessThanOrEqual(800);
@@ -185,12 +274,47 @@ describe('fitViewport', () => {
     expect(Number.isFinite(single.scale) && single.scale > 0).toBe(true);
   });
 
-  it('ignores_rare_outliers_in_large_sets', () => {
-    const count = 1000, x = new Float32Array(count), y = new Float32Array(count);
-    for (let i = 0; i < count; i += 1) { x[i] = (i % 100) / 100; y[i] = Math.floor(i / 100) / 10; }
-    x[0] = 1000; y[1] = -1000;
-    const view = fitViewport(x, y, 800, 800);
-    expect(view.scale).toBeGreaterThan(1);
+  it('takes_the_2nd_to_98th_percentile_by_nearest_rank', () => {
+    const values = Float32Array.from({ length: 101 }, (_, i) => i);
+    expect(percentileExtent(values, 0.02, 0.98)).toEqual([2, 98]);
+    expect(percentileExtent(values, 0, 1)).toEqual([0, 100]);
+    // Fewer than 51 points: every point is inside.
+    const few = Float32Array.from([5, 1, 9, 3]);
+    expect(percentileExtent(few, 0.02, 0.98)).toEqual([1, 9]);
+  });
+
+  /** 300 points on a 3:1 grid in [0, 3] x [0, 1], and three far outliers. */
+  const bulk = () => {
+    const x = new Float32Array(303), y = new Float32Array(303);
+    for (let i = 0; i < 300; i += 1) { x[i] = (i % 30) / 10; y[i] = Math.floor(i / 30) / 9; }
+    [[40, 0], [0, -30], [-25, 25]].forEach(([px, py], k) => { x[300 + k] = px; y[300 + k] = py; });
+    return { x, y };
+  };
+
+  it('fits_the_bulk_to_the_plot_aspect_with_a_uniform_scale', () => {
+    const { x, y } = bulk(), [w, h] = [1200, 400];
+    const view = fitViewport(x, y, w, h);
+    // The bulk spans the width less the 5 % margins, so its 3:1 extent fills the 3:1 plot; outliers are outside.
+    const left = pixel(view, w, h, 0, 0), right = pixel(view, w, h, 2.9, 1);
+    expect(right.x - left.x).toBeGreaterThan(w * 0.85);
+    expect(left.y - right.y).toBeGreaterThan(h * 0.85);
+    expect(pixel(view, w, h, 40, 0).x).toBeGreaterThan(w);
+    // One unit is as many pixels across as up.
+    const unitX = pixel(view, w, h, 1, 0).x - pixel(view, w, h, 0, 0).x, unitY = pixel(view, w, h, 0, 0).y - pixel(view, w, h, 0, 1).y;
+    expect(unitX).toBeCloseTo(unitY, 6);
+  });
+
+  it('fits_every_point_with_all_and_restores_the_bulk_fit_without_it', () => {
+    const { x, y } = bulk(), [w, h] = [900, 600];
+    const all = fitViewport(x, y, w, h, { all: true });
+    for (let i = 0; i < x.length; i += 1) {
+      const p = pixel(all, w, h, x[i], y[i]);
+      expect(p.x).toBeGreaterThanOrEqual(0); expect(p.x).toBeLessThanOrEqual(w);
+      expect(p.y).toBeGreaterThanOrEqual(0); expect(p.y).toBeLessThanOrEqual(h);
+    }
+    const bulkView = fitViewport(x, y, w, h);
+    expect(bulkView.scale).toBeGreaterThan(all.scale * 5);
+    expect(fitViewport(x, y, w, h)).toEqual(bulkView);
   });
 });
 
