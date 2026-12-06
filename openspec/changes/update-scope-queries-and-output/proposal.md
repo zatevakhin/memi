@@ -102,7 +102,7 @@ None.
 - **MCP tools:**
   - inputs: `memory_recall`, `memory_context` and `memory_similar` (`scopes`), `memory_list` and
     `memory_stats` (`scope`) accept patterns; their input-schema descriptions say so.
-    `memory_list` gains the optional `default_scope` input (pending review, see Control protocol).
+    `memory_list` gains the optional `default_scope` input (approved by the owner, see Control protocol).
   - text blocks of `memory_recall`, `memory_list`, `memory_similar` and `memory_get` change as
     above. `structuredContent` is unchanged except for the `stats` and `scopes` counts above.
   - `memory_stats`, `memory_scopes` and `memory_embeddings` (`status`) results change as the CLI's.
@@ -113,7 +113,7 @@ None.
   forgotten memories. `{scope}` in resource URIs stays literal.
 - **Control protocol:** no new method. The `recall`, `context`, `similar`, `list` and `stats`
   request fields accept patterns; `stats`, `scopes` and `embeddings.status` results change as
-  above. One new optional request field, subject to review (design, Decisions for review, item 4):
+  above. One new optional request field, approved by the owner (design, Decisions for review, item 4):
   `default_scope` on `list`, as `recall`, `context` and `similar` already have, so that the CLI's
   `MEMI_SCOPE` default stays literal. `memory_list` advertises it as an optional input (parity
   rule). The protocol version is unchanged; clients that omit the field keep working.

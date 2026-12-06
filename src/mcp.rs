@@ -109,13 +109,8 @@ impl Profiles {
                 crate::model::validate_scope(scope)
                     .map_err(|error| Error::config(error.message))?;
             }
-            for pattern in profile
-                .scopes
-                .iter()
-                .flatten()
-                .filter(|pattern| *pattern != "*")
-            {
-                crate::model::validate_scope(pattern.strip_suffix('*').unwrap_or(pattern))
+            for pattern in profile.scopes.iter().flatten() {
+                crate::model::validate_scope_pattern(pattern)
                     .map_err(|error| Error::config(error.message))?;
             }
         }
@@ -862,7 +857,7 @@ fn render_tool(method: &str, value: &Value) -> String {
         value["memory"]["id"].as_str(),
         value["memory"]["summary"].as_str(),
     ) {
-        return format!("{id}\t{summary}");
+        return format!("{id}\t{}", crate::render::one_line(summary));
     }
     if method == "export" {
         return "Exported JSONL is in structuredContent.jsonl".into();

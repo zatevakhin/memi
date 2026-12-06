@@ -39,7 +39,7 @@ The settings may come from flags (`--mcp-host`, `--mcp-port`, `--mcp-token`), th
 
 ## Tool results
 
-Successful calls return `structuredContent` and a text block. Tool listings omit `outputSchema` by default to keep descriptions short in clients that append schemas. To advertise schemas, set `output_schema = true` under `[mcp]` in the server's `config.toml` and restart the server.
+Successful calls return `structuredContent` and a text block, for clients that show only text. In the text of `memory_recall`, `memory_list` and `memory_similar`, each memory is one line `<id>\t<scope>\t<kind>\t<summary>`. The text of `memory_get` shows each memory in full as labelled lines (`id:`, `scope:`, `kind:`, `state:`, `importance:`, `pinned:`, then `topics:`, `entities:`, `summary:`, `metadata:`, `link:` and the set timestamps, and last `text:` followed by the full text), memories separated by a blank line, then a `missing:` line for unknown IDs. Writes that return one memory have the text `<id>\t<summary>`. `memi --text` prints the same renderings, and the `consolidate` and `recall_answer` prompts embed the same rows. Tool listings omit `outputSchema` by default to keep descriptions short in clients that append schemas. To advertise schemas, set `output_schema = true` under `[mcp]` in the server's `config.toml` and restart the server.
 
 ## Profiles
 

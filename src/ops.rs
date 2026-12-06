@@ -61,7 +61,7 @@ pub fn request<T: Operation>(request: T) -> Result<Value> {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct StatsRequest {
-    /// Scope to summarize; omit for all allowed scopes.
+    /// Scope or pattern (`*`, `prefix*`) to summarize; omit for all allowed scopes.
     pub scope: Option<String>,
 }
 

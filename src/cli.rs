@@ -54,7 +54,11 @@ struct Cli {
     deadline: Option<Duration>,
     #[arg(long, global = true)]
     start_server: bool,
-    #[arg(long, global = true)]
+    #[arg(
+        long,
+        global = true,
+        help = "Scope (repeatable); reads also take patterns like 'fleet:*' (quote them), writes are literal"
+    )]
     scope: Vec<String>,
     #[arg(long, global = true)]
     no_touch: bool,
@@ -1114,7 +1118,12 @@ impl Cli {
                 self.operation(
                     &config,
                     ListRequest {
-                        scope: Some(config.default_scope.value.clone()),
+                        // --scope may be a pattern; the resolved default stays literal (D3).
+                        scope: self.scope.last().cloned(),
+                        default_scope: self
+                            .scope
+                            .is_empty()
+                            .then(|| config.default_scope.value.clone()),
                         filters: args.filters.clone().into(),
                         order: args.order,
                         stale: args.stale.clone(),

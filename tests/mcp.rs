@@ -1286,3 +1286,238 @@ async fn documented_connections() {
         );
     }
 }
+
+fn remember_in(server: &TestServer, scope: &str, text: &str, flags: &[&str]) -> String {
+    let mut args = vec!["remember", text, "--scope", scope];
+    args.extend(flags);
+    server.ok(&args)["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn sorted_ids(rows: &Value) -> Vec<String> {
+    let mut ids = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids
+}
+
+fn text_block(result: &CallToolResult) -> String {
+    assert_eq!(result.content.len(), 1);
+    result.content[0].as_text().unwrap().text.clone()
+}
+
+#[tokio::test]
+async fn patterns_work_over_mcp() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    for scope in ["fleet", "fleet:a", "fleet:b", "project:x"] {
+        remember_in(&server, scope, &format!("backup on {scope}"), &[]);
+    }
+    let client = unix(&server.home, "/mcp").await;
+    let recall = call(
+        &client,
+        "memory_recall",
+        json!({"scopes":["fleet:*"],"query":"backup"}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    let list = call(&client, "memory_list", json!({"scope":"fleet:*"}))
+        .await
+        .structured_content
+        .unwrap();
+    let cli_recall = server.ok(&["recall", "--scope", "fleet:*", "backup"]);
+    let cli_list = server.ok(&["list", "--scope", "fleet:*"]);
+    assert_eq!(sorted_ids(&recall["results"]).len(), 2);
+    assert_eq!(
+        sorted_ids(&recall["results"]),
+        sorted_ids(&cli_recall["results"])
+    );
+    assert_eq!(sorted_ids(&list["memories"]).len(), 2);
+    assert_eq!(
+        sorted_ids(&list["memories"]),
+        sorted_ids(&cli_list["memories"])
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn profile_narrows_a_pattern() {
+    let server = with_config("[mcp.profiles.notes]\nscopes = ['notes:*']\n");
+    remember_in(&server, "notes:a", "x marker notes", &[]);
+    remember_in(&server, "work:a", "x marker work", &[]);
+    let client = unix(&server.home, "/mcp/notes").await;
+    let result = call(
+        &client,
+        "memory_recall",
+        json!({"scopes":["*"],"query":"marker"}),
+    )
+    .await;
+    assert_ne!(result.is_error, Some(true));
+    let results = result.structured_content.unwrap()["results"].clone();
+    let results = results.as_array().unwrap();
+    assert_eq!(results.len(), 1);
+    assert!(results.iter().all(|row| row["scope"] == "notes:a"));
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn prompt_scope_is_literal() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let id = remember_in(&server, "fleet:a", "nightly backup", &[]);
+    let client = unix(&server.home, "/mcp").await;
+    let answer = prompt(
+        &client,
+        "recall_answer",
+        json!({"question":"backup","scope":"fleet:*"}),
+    )
+    .await;
+    let consolidate = prompt(&client, "consolidate", json!({"scope":"fleet:*"})).await;
+    assert!(!answer.contains(&id), "{answer}");
+    assert!(!consolidate.contains(&id), "{consolidate}");
+    // Sanity: the same prompts with the literal scope do show the memory.
+    let literal = prompt(&client, "consolidate", json!({"scope":"fleet:a"})).await;
+    assert!(literal.contains(&id), "{literal}");
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn recall_rows_carry_scope_and_kind() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let fact = remember_in(
+        &server,
+        "a",
+        "x tide fact",
+        &["--kind", "fact", "--summary", "Tide fact"],
+    );
+    let note = remember_in(&server, "b", "x tide note", &["--summary", "Tide note"]);
+    let client = unix(&server.home, "/mcp").await;
+    let recall = call(
+        &client,
+        "memory_recall",
+        json!({"scopes":["a","b"],"query":"tide"}),
+    )
+    .await;
+    let mut lines = text_block(&recall)
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    lines.sort_unstable();
+    let mut expected = vec![
+        format!("{fact}\ta\tfact\tTide fact"),
+        format!("{note}\tb\tnote\tTide note"),
+    ];
+    expected.sort_unstable();
+    assert_eq!(lines, expected);
+    let list = call(&client, "memory_list", json!({"scope":"a"})).await;
+    assert_eq!(text_block(&list), format!("{fact}\ta\tfact\tTide fact"));
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn write_results_keep_their_one_line_text() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp").await;
+    let result = call(
+        &client,
+        "memory_remember",
+        json!({"text":"kept line","summary":"Kept line","scope":"s"}),
+    )
+    .await;
+    let id = result.structured_content.as_ref().unwrap()["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(text_block(&result), format!("{id}\tKept line"));
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn prompts_show_the_same_rows() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let rows = ["first", "second", "third"].map(|summary| {
+        let id = remember_in(
+            &server,
+            "notes",
+            &format!("{summary} entry"),
+            &["--summary", summary],
+        );
+        format!("{id}\tnotes\tnote\t{summary}")
+    });
+    let client = unix(&server.home, "/mcp").await;
+    let text = prompt(&client, "consolidate", json!({"scope":"notes"})).await;
+    for row in rows {
+        assert!(text.lines().any(|line| line == row), "{row:?} in {text}");
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn get_text_shows_the_whole_memory() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let target = remember_in(&server, "s", "link target", &[]);
+    let client = unix(&server.home, "/mcp").await;
+    let stored = call(
+        &client,
+        "memory_remember",
+        json!({"scope":"s","text":"first line\nsecond line","summary":"Two lines",
+            "kind":"fact","topics":["tides"],"entities":["harbour"],"metadata":{"k":"v"}}),
+    )
+    .await;
+    let id = stored.structured_content.unwrap()["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server.ok(&["link", "add", &id, &target, "--relation", "related"]);
+    let result = call(&client, "memory_get", json!({"ids":[id],"no_touch":true})).await;
+    let text = text_block(&result);
+    for line in [
+        format!("id: {id}"),
+        "scope: s".into(),
+        "kind: fact".into(),
+        "state: live".into(),
+        "pinned: false".into(),
+        "topics: tides".into(),
+        "entities: harbour".into(),
+        "summary: Two lines".into(),
+        r#"metadata: {"k":"v"}"#.into(),
+        format!("link: related -> {target}"),
+        "first line".into(),
+        "second line".into(),
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line:?} in {text}");
+    }
+    assert!(
+        text.lines().any(|l| l.starts_with("importance: ")),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|l| l.starts_with("created_at: ")),
+        "{text}"
+    );
+    assert!(text.ends_with("text:\nfirst line\nsecond line"), "{text}");
+    let cli = server.ok(&["get", "--no-touch", &id]);
+    assert_eq!(result.structured_content.unwrap(), cli);
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn get_text_lists_missing_ids() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let id = remember_in(&server, "s", "known memory", &[]);
+    let unknown = "01890000-0000-7000-8000-000000000000";
+    let client = unix(&server.home, "/mcp").await;
+    let text = text_block(&call(&client, "memory_get", json!({"ids":[id, unknown]})).await);
+    assert!(text.starts_with(&format!("id: {id}\n")), "{text}");
+    assert!(text.contains("text:\nknown memory"), "{text}");
+    assert_eq!(
+        text.lines().last(),
+        Some(format!("missing: {unknown}").as_str())
+    );
+    cancel(client).await;
+}

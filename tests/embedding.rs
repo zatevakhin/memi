@@ -722,3 +722,23 @@ fn status_after_failures() {
     assert_eq!(status["failed"], 1);
     assert_eq!(status["last_error"]["message"], "invalid model");
 }
+
+#[test]
+fn forgotten_memories_are_not_covered() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let ids = remember_many(&server, 5);
+    for id in &ids {
+        server.wait_embedding(id, "embedded");
+    }
+    for id in &ids[..2] {
+        server.ok(&["forget", id]);
+    }
+    assert_eq!(server.ok(&["embeddings", "status"])["embedded"], 3);
+    assert_eq!(server.ok(&["server", "status"])["embedding"]["embedded"], 3);
+    let stats = server.ok(&["stats"]);
+    assert_eq!(stats["embedding"]["embedded"], 3);
+    assert_eq!(stats["states"]["forgotten"], 2);
+}

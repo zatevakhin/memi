@@ -109,10 +109,7 @@ impl ScopePolicy {
         self.0.as_ref().is_none_or(|patterns| {
             patterns
                 .iter()
-                .any(|pattern| match pattern.strip_suffix('*') {
-                    Some(prefix) => scope.starts_with(prefix),
-                    None => scope == pattern,
-                })
+                .any(|pattern| crate::model::scope_matches(pattern, scope))
         })
     }
 

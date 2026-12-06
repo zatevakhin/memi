@@ -240,10 +240,7 @@ impl Config {
             None,
         );
         for pattern in allowed_scopes.value.iter().flatten() {
-            let scope = pattern.strip_suffix('*').unwrap_or(pattern);
-            if pattern != "*" {
-                crate::model::validate_scope(scope).map_err(|e| Error::config(e.message))?;
-            }
+            crate::model::validate_scope_pattern(pattern).map_err(|e| Error::config(e.message))?;
         }
         let mcp = choose(flags.mcp.then_some(true), None, file.server.mcp, false);
         let mcp_host = choose(

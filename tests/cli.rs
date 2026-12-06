@@ -715,3 +715,110 @@ fn failure_inside_a_batch() {
     assert_eq!(values[2]["type"], "done");
     assert_eq!(values[2]["succeeded"], 1);
 }
+
+#[test]
+fn text_rendering_of_a_list() {
+    let server = TestServer::new();
+    let saved = server.ok(&[
+        "remember",
+        "Tides at noon",
+        "--scope",
+        "a",
+        "--kind",
+        "fact",
+        "--summary",
+        "Tide fact",
+    ]);
+    let output = server.run(&["--text", "list", "--scope", "a"]);
+    assert!(output.status.success());
+    let id = saved["memory"]["id"].as_str().unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!("{id}\ta\tfact\tTide fact\n")
+    );
+}
+
+/// The text block of an MCP `tools/call`, through the `memi mcp` stdio bridge.
+fn mcp_text(server: &TestServer, tool: &str, arguments: serde_json::Value) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let mut child = server
+        .home
+        .command(&["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    // Read the bridge on a thread so every wait below is bounded by one deadline.
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let (lines, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stdout.lines() {
+            let Ok(line) = line else { break };
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut reply = |id: u64| loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let line = match received.recv_timeout(left) {
+            Ok(line) => line,
+            Err(error) => {
+                child.kill().ok();
+                child.wait().ok();
+                panic!("no reply {id} from the bridge: {error}");
+            }
+        };
+        let message: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if message["id"] == id {
+            return message;
+        }
+    };
+    let initialize = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}});
+    writeln!(stdin, "{initialize}").unwrap();
+    reply(1);
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    let call = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":tool,"arguments":arguments}});
+    writeln!(stdin, "{call}").unwrap();
+    let message = reply(2);
+    drop(stdin);
+    child.kill().ok();
+    child.wait().ok();
+    message["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no text block: {message}"))
+        .to_owned()
+}
+
+#[test]
+fn text_rendering_of_a_get() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let saved = server.ok(&[
+        "remember",
+        "first line\nsecond line",
+        "--summary",
+        "Two lines",
+    ]);
+    let id = saved["memory"]["id"].as_str().unwrap();
+    let output = server.run(&["--text", "get", "--no-touch", id]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("text:\nfirst line\nsecond line"), "{text}");
+    let block = mcp_text(
+        &server,
+        "memory_get",
+        serde_json::json!({"ids":[id],"no_touch":true}),
+    );
+    assert_eq!(text, format!("{block}\n"));
+}

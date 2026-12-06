@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    scopes,
+    ScopeSelection,
     semantic::{self, Hit, Query},
 };
 use crate::{
@@ -26,7 +26,7 @@ pub struct SimilarRequest {
     pub id: Option<String>,
     /// Text to embed for comparison; use instead of an ID.
     pub text: Option<String>,
-    /// Scopes to search; empty uses the default scope and global, where allowed.
+    /// Scopes or patterns (`*`, `prefix*`) to search; empty uses the default scope and global.
     #[serde(default)]
     pub scopes: Vec<String>,
     /// Override the session's default scope when scopes is empty.
@@ -67,7 +67,7 @@ fn conditions(now: &str, exclude: Option<i64>) -> Conditions {
 }
 
 pub(crate) async fn similar(server: &Server, request: SimilarRequest) -> Result<SimilarResult> {
-    let names = scopes(
+    let selection = ScopeSelection::new(
         server,
         &request.scopes,
         request.default_scope.as_deref(),
@@ -97,6 +97,7 @@ pub(crate) async fn similar(server: &Server, request: SimilarRequest) -> Result<
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
+            let names = selection.resolve(&tx)?;
             let hits = if let Some(text) = text {
                 semantic::nearest(&tx, &text, &names, &conditions(&now, None), limit)?
             } else {

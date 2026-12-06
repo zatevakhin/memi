@@ -11,26 +11,141 @@ pub fn error(error: &Error) -> Value {
     json!({"ok":false,"error":error})
 }
 
+/// The concise text rendering of a result, shared by `--text`, MCP tool text blocks and prompts.
 pub fn text(method: &str, result: &Value) -> String {
     if let Some(text) = result["text"].as_str() {
         return text.to_owned();
+    }
+    if method == "get"
+        && let Some(memories) = result["memories"].as_array()
+    {
+        return get(memories, result["missing"].as_array());
     }
     let records = result["results"]
         .as_array()
         .or_else(|| result["memories"].as_array());
     if let Some(records) = records {
+        // Design D6: recall, list and similar rows carry scope and kind.
+        let rows = matches!(method, "recall" | "list" | "similar");
         return records
             .iter()
             .filter_map(|record| {
                 let memory = record.get("memory").unwrap_or(record);
-                Some(format!(
-                    "{}\t{}",
-                    memory["id"].as_str()?,
-                    memory["summary"].as_str()?
-                ))
+                let id = memory["id"].as_str()?;
+                let summary = one_line(memory["summary"].as_str()?);
+                Some(if rows {
+                    format!(
+                        "{id}\t{}\t{}\t{summary}",
+                        one_line(memory["scope"].as_str()?),
+                        one_line(memory["kind"].as_str()?)
+                    )
+                } else {
+                    format!("{id}\t{summary}")
+                })
             })
             .collect::<Vec<_>>()
             .join("\n");
     }
     format!("{method}: {result}")
+}
+
+/// A value for a one-line field: tabs, line breaks and other control characters become spaces,
+/// so a summary (by default the start of a multi-line text) cannot split a row or forge a label.
+pub(crate) fn one_line(value: &str) -> String {
+    value
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// Full labelled records, separated by a blank line, then the missing IDs (design D6).
+fn get(memories: &[Value], missing: Option<&Vec<Value>>) -> String {
+    let mut blocks = memories.iter().map(record).collect::<Vec<_>>();
+    let missing = missing
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        blocks.push(format!("missing: {}", missing.join(", ")));
+    }
+    blocks.join("\n\n")
+}
+
+fn record(memory: &Value) -> String {
+    let mut lines = Vec::new();
+    let mut line =
+        |label: &str, value: String| lines.push(format!("{label}: {}", one_line(&value)));
+    let field = |name: &str| match &memory[name] {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        value => value.to_string(),
+    };
+    let list = |name: &str| {
+        memory[name]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    for name in ["id", "scope", "kind", "state", "importance", "pinned"] {
+        line(name, field(name));
+    }
+    for name in ["topics", "entities"] {
+        let values = list(name);
+        if !values.is_empty() {
+            line(name, values);
+        }
+    }
+    line("summary", field("summary"));
+    if memory["metadata"]
+        .as_object()
+        .is_some_and(|metadata| !metadata.is_empty())
+    {
+        line("metadata", memory["metadata"].to_string());
+    }
+    for (direction, arrow, other) in [("outgoing", "->", "to"), ("incoming", "<-", "from")] {
+        for link in memory["links"][direction].as_array().into_iter().flatten() {
+            line(
+                "link",
+                format!(
+                    "{} {arrow} {}",
+                    link["relation"].as_str().unwrap_or_default(),
+                    link[other].as_str().unwrap_or_default()
+                ),
+            );
+        }
+    }
+    for name in [
+        "created_at",
+        "updated_at",
+        "consolidated_at",
+        "expires_at",
+        "invalidated_at",
+    ] {
+        let value = field(name);
+        if !value.is_empty() {
+            line(name, value);
+        }
+    }
+    lines.push(format!("text:\n{}", field("text")));
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn rows_stay_one_line() {
+        let memory = json!({"id":"m1","scope":"a","kind":"note","summary":"first\tline\nsecond",
+            "state":"live","importance":0.5,"pinned":false,"text":"first\tline\nsecond"});
+        let list = super::text("list", &json!({"memories":[memory.clone()]}));
+        assert_eq!(list, "m1\ta\tnote\tfirst line second");
+        let get = super::text("get", &json!({"memories":[memory],"missing":[]}));
+        assert!(get.contains("\nsummary: first line second\n"), "{get}");
+        assert!(get.ends_with("text:\nfirst\tline\nsecond"), "{get}");
+    }
 }

@@ -824,3 +824,239 @@ fn configured_text_limit_is_enforced_in_bytes() {
     );
     assert_eq!(server.ok(&["stats"])["total"], 1);
 }
+
+/// One memory per scope; returns the IDs in the order of `scopes`.
+fn seed(home_or_server: impl Fn(&[&str]) -> serde_json::Value, scopes: &[&str]) -> Vec<String> {
+    scopes
+        .iter()
+        .map(|scope| {
+            home_or_server(&["remember", "--scope", scope, &format!("backup on {scope}")])["memory"]
+                ["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn memory_ids(value: &serde_json::Value) -> Vec<String> {
+    let mut ids = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids
+}
+
+fn scope_keys(stats: &serde_json::Value) -> Vec<&str> {
+    stats["scopes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+/// Seeds memories with no policy, then restarts the server with `policy` as `--allow-scope`.
+fn with_policy(scopes: &[&str], policy: &[&str]) -> (TestServer, Vec<String>) {
+    let home = TestHome::new();
+    ok(&home.run(&["server", "start"]));
+    let ids = seed(|args| ok(&home.run(args)), scopes);
+    ok(&home.run(&["server", "stop"]));
+    let args = policy
+        .iter()
+        .flat_map(|scope| ["--allow-scope", scope])
+        .collect::<Vec<_>>();
+    (TestServer::start(home, &args, &[]), ids)
+}
+
+#[test]
+fn pattern_in_list_and_stats() {
+    let server = TestServer::new();
+    let ids = seed(
+        |args| server.ok(args),
+        &["fleet", "fleet:a", "fleet:b", "project:x"],
+    );
+    let list = server.ok(&["list", "--scope", "fleet:*"]);
+    let listed = list["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(listed, [ids[2].as_str(), ids[1].as_str()], "newest first");
+    let stats = server.ok(&["stats", "--scope", "fleet:*"]);
+    assert_eq!(scope_keys(&stats), ["fleet:a", "fleet:b"]);
+    assert_eq!(stats["total"], 2);
+    assert_eq!(stats["states"]["live"], 2);
+    assert_eq!(stats["kinds"]["note"], 2);
+}
+
+#[test]
+fn pattern_that_matches_nothing() {
+    let server = TestServer::new();
+    seed(|args| server.ok(args), &["global"]);
+    let recall = server.ok(&["recall", "--scope", "nope:*", "backup"]);
+    assert_eq!(recall["results"], serde_json::json!([]));
+    let list = server.ok(&["list", "--scope", "nope:*"]);
+    assert_eq!(list["memories"], serde_json::json!([]));
+    let stats = server.ok(&["stats", "--scope", "nope:*"]);
+    assert_eq!(stats["total"], 0);
+    assert_eq!(stats["scopes"], serde_json::json!({}));
+}
+
+#[test]
+fn pattern_under_a_narrowing_policy() {
+    let (server, ids) = with_policy(
+        &["fleet:a", "fleet:b", "project:x"],
+        &["fleet:a", "project:*"],
+    );
+    let recall = server.ok(&["recall", "--scope", "*", "backup"]);
+    let mut expected = vec![ids[0].clone(), ids[2].clone()];
+    expected.sort_unstable();
+    assert_eq!(memory_ids(&recall["results"]), expected);
+}
+
+#[test]
+fn pattern_discloses_no_disallowed_scope() {
+    let (with_home, _) = with_policy(&["home:a", "work:a"], &["work:*"]);
+    let (without_home, _) = with_policy(&["work:a"], &["work:*"]);
+    let mut results = [with_home, without_home].map(|server| {
+        let mut stats = server.ok(&["stats", "--scope", "home:*"]);
+        stats.as_object_mut().unwrap().remove("ok");
+        stats
+    });
+    assert_eq!(results[0], results[1]);
+    let stats = results[0].take();
+    assert_eq!(stats["total"], 0);
+    assert_eq!(stats["scopes"], serde_json::json!({}));
+}
+
+#[test]
+fn disallowed_literal_scope_beside_a_pattern() {
+    let server = TestServer::start(TestHome::new(), &["--allow-scope", "work:*"], &[]);
+    fault(
+        &server.run(&["recall", "--scope", "work:*", "--scope", "global", "x"]),
+        3,
+        "permission_denied",
+    );
+}
+
+#[test]
+fn writes_take_scopes_literally() {
+    let server = TestServer::new();
+    seed(|args| server.ok(args), &["fleet:a"]);
+    let written = server.ok(&["remember", "--scope", "fleet:*", "x"]);
+    assert_eq!(written["memory"]["scope"], "fleet:*");
+    assert_eq!(server.ok(&["stats", "--scope", "fleet:a"])["total"], 1);
+}
+
+#[test]
+fn default_scope_is_literal() {
+    let server = TestServer::new();
+    seed(|args| server.ok(args), &["fleet:a"]);
+    for args in [&["list"][..], &["recall", "backup"]] {
+        let output = server
+            .home
+            .command(args)
+            .env("MEMI_SCOPE", "fleet:*")
+            .output()
+            .unwrap();
+        let result = ok(&output);
+        let rows = result
+            .get("memories")
+            .or_else(|| result.get("results"))
+            .unwrap();
+        assert_eq!(rows, &serde_json::json!([]), "{args:?}");
+    }
+}
+
+/// Remembers and forgets `count` memories in `scope`.
+fn forgotten(server: &TestServer, scope: &str, count: usize) {
+    for index in 0..count {
+        let id =
+            server.ok(&["remember", "--scope", scope, &format!("old {index}")])["memory"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+        server.ok(&["forget", &id]);
+    }
+}
+
+#[test]
+fn forgotten_memories_count_only_as_forgotten() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let mut ids = ["first note", "second note"]
+        .map(|text| server.ok(&["remember", "--scope", "s", text])["memory"]["id"].clone())
+        .to_vec();
+    ids.push(
+        server.ok(&[
+            "remember", "--scope", "s", "--kind", "fact", "--pin", "a fact",
+        ])["memory"]["id"]
+            .clone(),
+    );
+    for id in &ids {
+        server.wait_embedding(id.as_str().unwrap(), "embedded");
+    }
+    server.ok(&["forget", "--force", ids[2].as_str().unwrap()]);
+    let stats = server.ok(&["stats"]);
+    for counts in [&stats, &stats["scopes"]["s"]] {
+        assert_eq!(counts["total"], 2);
+        assert_eq!(counts["states"]["forgotten"], 1);
+        assert_eq!(counts["kinds"]["note"], 2);
+        assert_eq!(counts["kinds"]["fact"], 0);
+        assert_eq!(counts["unconsolidated"], 2);
+        assert_eq!(counts["pinned"], 0);
+        assert_eq!(counts["never_used"], 2);
+        assert_eq!(counts["embedding"]["embedded"], 2);
+    }
+}
+
+#[test]
+fn forgotten_only_scope_is_left_out() {
+    let server = TestServer::new();
+    forgotten(&server, "old", 3);
+    seed(|args| server.ok(args), &["s"]);
+    let stats = server.ok(&["stats"]);
+    assert_eq!(scope_keys(&stats), ["s"]);
+    assert_eq!(stats["states"]["forgotten"], 3);
+    assert_eq!(stats["total"], 1);
+}
+
+#[test]
+fn named_forgotten_only_scope_still_reports() {
+    let server = TestServer::new();
+    forgotten(&server, "old", 3);
+    seed(|args| server.ok(args), &["s"]);
+    let stats = server.ok(&["stats", "--scope", "old"]);
+    assert_eq!(scope_keys(&stats), ["old"]);
+    assert_eq!(stats["scopes"]["old"]["states"]["forgotten"], 3);
+    assert_eq!(stats["scopes"]["old"]["total"], 0);
+}
+
+#[test]
+fn forgotten_only_scope_is_hidden() {
+    let server = TestServer::new();
+    forgotten(&server, "old", 2);
+    let [kept] = seed(|args| server.ok(args), &["kept"]).try_into().unwrap();
+    server.ok(&["supersede", &kept, "replacement", "--scope", "elsewhere"]);
+    let scopes = server.ok(&["scopes"]);
+    let rows = scopes["scopes"].as_array().unwrap();
+    let names = rows
+        .iter()
+        .map(|r| r["scope"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(!names.contains(&"old"), "{names:?}");
+    let kept_row = rows
+        .iter()
+        .find(|r| r["scope"] == "kept")
+        .expect("kept listed");
+    assert_eq!(kept_row["live"], 0);
+    let list = server.ok(&["list", "--scope", "old", "--state", "forgotten"]);
+    assert_eq!(list["memories"].as_array().unwrap().len(), 2);
+}

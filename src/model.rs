@@ -20,6 +20,29 @@ pub fn validate_scope(scope: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether a scope argument is a pattern: `*`, or a value ending in `*`.
+pub(crate) fn is_scope_pattern(value: &str) -> bool {
+    value.ends_with('*')
+}
+
+/// Validates a scope or a scope pattern: `*` is valid, and any other pattern is valid when the
+/// text before its trailing `*` is a valid scope.
+pub(crate) fn validate_scope_pattern(pattern: &str) -> Result<()> {
+    match pattern.strip_suffix('*') {
+        Some("") => Ok(()),
+        Some(prefix) => validate_scope(prefix),
+        None => validate_scope(pattern),
+    }
+}
+
+/// Whether `scope` matches `pattern`: a trailing `*` matches any rest; otherwise exact.
+pub(crate) fn scope_matches(pattern: &str, scope: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => scope.starts_with(prefix),
+        None => scope == pattern,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {

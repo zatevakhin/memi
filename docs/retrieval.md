@@ -4,7 +4,11 @@ Use `memi recall` when you have a question or phrase. Use `memi list` to browse
 without ranking by a query. By default recall searches the configured default
 scope and `global`, skipping implicit scopes disallowed by policy. Repeat
 `--scope` to choose the exact scopes to search. An explicitly disallowed scope
-makes the request fail.
+makes the request fail. A `--scope` value of `*` or ending in `*` is a pattern
+(quote it in a shell): `memi recall --scope 'fleet:*' backup` searches every
+allowed scope starting with `fleet:`, and no default scope or `global` unless
+named too. Patterns work the same in `context`, `similar`, `list` and `stats`;
+see [Records](records.md).
 
 ## Choose a mode
 

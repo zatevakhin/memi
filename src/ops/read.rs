@@ -6,6 +6,7 @@ use super::{Metadata, Operation, Toolset};
 use crate::{
     error::{Error, Result},
     model::{self, Kind, Memory},
+    retrieval::{ScopeSelection, add_scopes},
     server::{ScopePolicy, Server},
     store::records::{self, SELECT_MEMORY, Stored},
     text::normalize_term,
@@ -281,8 +282,11 @@ pub enum Order {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ListRequest {
-    /// Scope to list; defaults to the session scope.
+    /// Scope or pattern (`*`, `prefix*`) to list; defaults to the session scope.
     pub scope: Option<String>,
+    /// Override the session's default scope when scope is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_scope: Option<String>,
     #[serde(flatten)]
     pub filters: Filters,
     /// True selects unconsolidated non-insights; false selects consolidated entries.
@@ -364,11 +368,12 @@ pub(crate) fn placeholders(count: usize) -> String {
 }
 
 pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListResult> {
-    let scope = request
-        .scope
-        .unwrap_or_else(|| server.default_scope.clone());
-    model::validate_scope(&scope)?;
-    server.policy.check(&scope)?;
+    let selection = ScopeSelection::new(
+        server,
+        request.scope.as_slice(),
+        request.default_scope.as_deref(),
+        false,
+    )?;
     let instant = model::now();
     let now = model::timestamp(instant);
     let limit = request.limit.unwrap_or(20);
@@ -376,7 +381,6 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
         return Err(Error::usage("limit must be from 1 to 100"));
     }
     let mut conditions = Conditions::default();
-    conditions.add("s.name=?", [scope.into()]);
     conditions.filters(request.filters)?;
     match request.state.as_deref().unwrap_or("live") {
         "live" => conditions.add(
@@ -459,15 +463,17 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
             [time.into(), id.to_owned().into()],
         );
     }
-    let sql = format!(
-        "{SELECT_MEMORY} WHERE {} ORDER BY {order_by} {direction},m.public_id {direction} LIMIT ?",
-        conditions.where_sql()
-    );
-    conditions.values.push(i64::from(limit + 1).into());
+    let order_by = order_by.to_owned();
     let server_recall = server.recall_counts_as_use;
     server
         .store
         .read(move |conn| {
+            add_scopes(&mut conditions, &selection.resolve(conn)?);
+            let sql = format!(
+                "{SELECT_MEMORY} WHERE {} ORDER BY {order_by} {direction},m.public_id {direction} LIMIT ?",
+                conditions.where_sql()
+            );
+            conditions.values.push(i64::from(limit + 1).into());
             let mut statement = conn.prepare(&sql)?;
             let mut memories = statement
                 .query_map(params_from_iter(conditions.values), |row| {
@@ -565,16 +571,10 @@ struct CountGroup {
 }
 
 impl Counts {
+    /// Adds a group. A forgotten memory counts only in `states.forgotten` (design D4); the
+    /// latest times are not counts and still include it.
     fn add(&mut self, group: &CountGroup) {
-        self.total += group.count;
         *self.states.entry(group.state.clone()).or_default() += group.count;
-        *self.kinds.entry(group.kind.clone()).or_default() += group.count;
-        if let Some(state) = &group.embedding {
-            *self.embedding.entry(state.clone()).or_default() += group.count;
-        }
-        self.unconsolidated += group.unconsolidated;
-        self.pinned += group.pinned;
-        self.never_used += group.never_used;
         let set_latest = |latest: &mut Option<String>| {
             if latest.as_ref().is_none_or(|date| group.latest > *date) {
                 *latest = Some(group.latest.clone());
@@ -582,9 +582,29 @@ impl Counts {
         };
         set_latest(&mut self.latest_memory_at);
         if group.kind == "insight" {
-            self.insights += group.count;
             set_latest(&mut self.latest_insight_at);
         }
+        if group.state == "forgotten" {
+            return;
+        }
+        self.total += group.count;
+        *self.kinds.entry(group.kind.clone()).or_default() += group.count;
+        if let Some(state) = &group.embedding {
+            *self.embedding.entry(state.clone()).or_default() += group.count;
+        }
+        self.unconsolidated += group.unconsolidated;
+        self.pinned += group.pinned;
+        self.never_used += group.never_used;
+        if group.kind == "insight" {
+            self.insights += group.count;
+        }
+    }
+
+    /// Whether the scope holds no memory but forgotten ones.
+    fn forgotten_only(&self) -> bool {
+        self.states
+            .iter()
+            .all(|(state, count)| state == "forgotten" || *count == 0)
     }
 }
 
@@ -592,18 +612,31 @@ pub(crate) async fn stats(
     server: &Server,
     request: super::StatsRequest,
 ) -> Result<super::StatsResult> {
-    if let Some(scope) = &request.scope {
-        model::validate_scope(scope)?;
-        server.policy.check(scope)?;
-    }
+    let selection = request
+        .scope
+        .as_ref()
+        .map(|scope| ScopeSelection::new(server, std::slice::from_ref(scope), None, false))
+        .transpose()?;
+    stats_in(server, selection).await
+}
+
+/// Statistics over a validated scope selection, or every allowed scope without one.
+pub(crate) async fn stats_in(
+    server: &Server,
+    selection: Option<ScopeSelection>,
+) -> Result<super::StatsResult> {
     let policy = server.policy.clone();
     let now = model::timestamp(model::now());
     server.store.read(move |conn| {
-        let mut stmt = conn.prepare("SELECT name FROM scopes WHERE ?1 IS NULL OR name=?1")?;
-        let mut scopes = stmt.query_map([&request.scope], |r| r.get::<_, String>(0))?
+        let selected = selection.as_ref().map(|s| s.resolve(conn)).transpose()?;
+        let mut stmt = conn.prepare("SELECT name FROM scopes")?;
+        let mut scopes = stmt.query_map([], |r| r.get::<_, String>(0))?
             .map(|r| r.map(|name| (name, Counts::default())))
             .collect::<rusqlite::Result<std::collections::BTreeMap<_,_>>>()?;
-        scopes.retain(|name, _| policy.allows(name));
+        match &selected {
+            Some(selected) => scopes.retain(|name, _| selected.binary_search(name).is_ok()),
+            None => scopes.retain(|name, _| policy.allows(name)),
+        }
         let mut counts = Counts::default();
         let mut stmt = conn.prepare("SELECT s.name, CASE WHEN m.status='live' AND m.expires_at <= ?1 THEN 'expired' ELSE m.status END AS effective_state,
             m.kind,e.state,count(*),sum(CASE WHEN m.kind <> 'insight' AND m.consolidated_at IS NULL AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1) THEN 1 ELSE 0 END),
@@ -611,7 +644,9 @@ pub(crate) async fn stats(
             FROM memories m JOIN scopes s ON s.id=m.scope_id LEFT JOIN memory_embeddings e ON e.memory_id=m.id
               AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'
             WHERE ?2 IS NULL OR s.name=?2 GROUP BY s.name,effective_state,m.kind,e.state")?;
-        for group in stmt.query_map(rusqlite::params![now, request.scope], |r| Ok(CountGroup {
+        // A literal scope narrows the query; a pattern counts every scope, then keeps the selected.
+        let literal = selection.as_ref().and_then(ScopeSelection::single_literal);
+        for group in stmt.query_map(rusqlite::params![now, literal], |r| Ok(CountGroup {
             scope:r.get(0)?, state:r.get(1)?, kind:r.get(2)?, embedding:r.get(3)?, count:r.get(4)?, unconsolidated:r.get(5)?, pinned:r.get(6)?, never_used:r.get(7)?, latest:r.get(8)?,
         }))? {
             let group = group?;
@@ -620,6 +655,10 @@ pub(crate) async fn stats(
                 counts.add(&group);
             }
         }
+        // D5: a forgotten-only scope stays out of the per-scope map unless named literally; its
+        // forgotten memories stay in the totals.
+        let literals = selection.as_ref().map(ScopeSelection::literals).unwrap_or_default();
+        scopes.retain(|name, scope_counts| !scope_counts.forgotten_only() || literals.contains(name));
         Ok(super::StatsResult { counts, scopes })
     }).await
 }
@@ -653,7 +692,9 @@ pub(crate) async fn scopes(server: &Server, request: ScopesRequest) -> Result<Sc
     server.store.read(move |conn| {
         let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at FROM scopes s
             LEFT JOIN memories m ON m.scope_id=s.id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1)
-            WHERE ?2 IS NULL OR instr(s.name,?2)=1 GROUP BY s.id ORDER BY s.name")?;
+            WHERE (?2 IS NULL OR instr(s.name,?2)=1)
+              AND EXISTS(SELECT 1 FROM memories f WHERE f.scope_id=s.id AND f.status<>'forgotten')
+            GROUP BY s.id ORDER BY s.name")?;
         let mut scopes = stmt.query_map(rusqlite::params![now, request.prefix], |r| Ok(ScopeInfo {
             scope:r.get(0)?, live:r.get(1)?, updated_at:r.get(2)?,
         }))?.collect::<rusqlite::Result<Vec<_>>>()?;

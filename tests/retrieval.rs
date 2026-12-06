@@ -808,3 +808,80 @@ fn budget_is_respected() {
     assert!(text.chars().count() <= 500 && !text.is_empty());
     assert_eq!(result["truncated"], true);
 }
+
+/// Scopes `fleet`, `fleet:a`, `fleet:b` and `project:x`, each with one pinned memory matching
+/// "backup". Returns the IDs in that order.
+fn fleet(server: &TestServer) -> [String; 4] {
+    ["fleet", "fleet:a", "fleet:b", "project:x"].map(|scope| {
+        remember(
+            server,
+            &format!("backup on {scope}"),
+            &["--scope", scope, "--pin"],
+        )
+    })
+}
+
+fn scopes_of(results: &Value) -> std::collections::BTreeSet<&str> {
+    results
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["scope"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn prefix_pattern_in_recall() {
+    let server = TestServer::new();
+    let [_, a, b, _] = fleet(&server);
+    let results = recall(&server, "backup", &["--scope", "fleet:*"]);
+    let mut found = ids(&results);
+    found.sort_unstable();
+    let mut expected = [a.as_str(), b.as_str()];
+    expected.sort_unstable();
+    assert_eq!(found, expected);
+    assert_eq!(scopes_of(&results), ["fleet:a", "fleet:b"].into());
+}
+
+#[test]
+fn pattern_combined_with_a_literal_scope() {
+    let server = TestServer::new();
+    let [fleet_id, a, b, _] = fleet(&server);
+    let results = recall(
+        &server,
+        "backup",
+        &[
+            "--scope", "fleet:*", "--scope", "fleet", "--scope", "fleet:a",
+        ],
+    );
+    let mut found = ids(&results);
+    found.sort_unstable();
+    let mut expected = [fleet_id.as_str(), a.as_str(), b.as_str()];
+    expected.sort_unstable();
+    assert_eq!(found, expected);
+}
+
+#[test]
+fn pattern_in_context_and_similar() {
+    let (server, _fake) = semantic_fixture();
+    for id in fleet(&server) {
+        server.wait_embedding(&id, "embedded");
+    }
+    let allowed = ["fleet:a", "fleet:b"].into();
+    let context = server.ok(&["context", "--scope", "fleet:*"]);
+    assert_eq!(scopes_of(&context["items"]), allowed);
+    let similar = server.ok(&["similar", "--query", "backup", "--scope", "fleet:*"]);
+    assert_eq!(scopes_of(&similar["results"]), allowed);
+}
+
+#[test]
+fn pattern_scopes_skip_the_defaults() {
+    let server = TestServer::start(TestHome::new(), &["--scope", "project:/a"], &[]);
+    remember(&server, "marker", &["--scope", "project:/a"]);
+    remember(&server, "marker", &["--scope", "global"]);
+    let b = remember(&server, "marker", &["--scope", "project:/b"]);
+    assert_eq!(
+        ids(&recall(&server, "marker", &["--scope", "project:/b*"])),
+        [&b]
+    );
+}

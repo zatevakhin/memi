@@ -15,7 +15,7 @@ use crate::{
         Metadata, Operation,
         read::{Conditions, Filters, placeholders, read_meta},
     },
-    server::Server,
+    server::{ScopePolicy, Server},
     store::records::{SELECT_MEMORY, Stored},
     text::{extract_keywords, normalize_term, stem_keywords},
     usage::Signal,
@@ -75,7 +75,7 @@ pub enum Mode {
 pub struct RecallRequest {
     /// Search text; empty returns recent memories.
     pub query: String,
-    /// Scopes to search; empty uses the default scope and global, where allowed.
+    /// Scopes or patterns (`*`, `prefix*`) to search; empty uses the default scope and global.
     #[serde(default)]
     pub scopes: Vec<String>,
     #[serde(default, flatten)]
@@ -178,42 +178,131 @@ impl Operation for RecallRequest {
 /// Resolves the searched scopes. Explicit scopes must all be allowed. Without them, the implicit
 /// default set (the default scope, plus `global` for recall) keeps only the members the policy
 /// allows, and fails with `permission_denied` only when it allows none of them.
-fn scopes(
-    server: &Server,
-    requested: &[String],
-    default_scope: Option<&str>,
-    include_global: bool,
-) -> Result<Vec<String>> {
-    let mut scopes = if requested.is_empty() {
-        let default = default_scope.unwrap_or(&server.default_scope);
-        model::validate_scope(default)?;
-        let mut defaults = vec![default.to_owned()];
-        if include_global && default != "global" {
-            defaults.push("global".into());
-        }
-        defaults.retain(|scope| server.policy.allows(scope));
-        if defaults.is_empty() {
-            server.policy.check(default)?;
-        }
-        defaults
-    } else {
-        requested.to_vec()
-    };
-    scopes.sort_unstable();
-    scopes.dedup();
-    for scope in &scopes {
-        model::validate_scope(scope)?;
-        server.policy.check(scope)?;
-    }
-    Ok(scopes)
+/// The scopes a read asked for, validated and checked against the access policy, before the
+/// patterns among them are resolved against the store (design D1, D2).
+///
+/// Explicit literal scopes must all be allowed. Patterns (`*`, or a value ending in `*`) select
+/// the existing scopes they match that the policy allows, and never fail with
+/// `permission_denied`. Without explicit scopes, the implicit default set (the default scope,
+/// plus `global` for recall and similar) keeps only the members the policy allows, and fails
+/// with `permission_denied` only when it allows none of them (archived DEV-11). The default
+/// scope is always literal.
+#[derive(Clone)]
+pub(crate) struct ScopeSelection {
+    literals: Vec<String>,
+    patterns: Vec<String>,
+    policy: ScopePolicy,
 }
 
-fn conditions(scopes: Vec<String>, request: &RecallRequest, now: &str) -> Result<Conditions> {
+impl ScopeSelection {
+    pub(crate) fn new(
+        server: &Server,
+        requested: &[String],
+        default_scope: Option<&str>,
+        include_global: bool,
+    ) -> Result<Self> {
+        let policy = server.policy.clone();
+        if requested.is_empty() {
+            let default = default_scope.unwrap_or(&server.default_scope);
+            model::validate_scope(default)?;
+            let mut literals = vec![default.to_owned()];
+            if include_global && default != "global" {
+                literals.push("global".into());
+            }
+            literals.retain(|scope| policy.allows(scope));
+            if literals.is_empty() {
+                policy.check(default)?;
+            }
+            return Ok(Self {
+                literals,
+                patterns: Vec::new(),
+                policy,
+            });
+        }
+        let (patterns, literals): (Vec<_>, Vec<_>) = requested
+            .iter()
+            .cloned()
+            .partition(|scope| model::is_scope_pattern(scope));
+        for pattern in &patterns {
+            model::validate_scope_pattern(pattern)?;
+        }
+        for scope in &literals {
+            model::validate_scope(scope)?;
+        }
+        for scope in &literals {
+            policy.check(scope)?;
+        }
+        Ok(Self {
+            literals,
+            patterns,
+            policy,
+        })
+    }
+
+    /// One literal scope, checked against the policy; never a pattern, even with a trailing `*`.
+    pub(crate) fn literal(server: &Server, scope: &str) -> Result<Self> {
+        model::validate_scope(scope)?;
+        server.policy.check(scope)?;
+        Ok(Self {
+            literals: vec![scope.to_owned()],
+            patterns: Vec::new(),
+            policy: server.policy.clone(),
+        })
+    }
+
+    /// The scopes named literally (explicitly or as the default set).
+    pub(crate) fn literals(&self) -> &[String] {
+        &self.literals
+    }
+
+    /// The scope when the selection is exactly one literal scope.
+    pub(crate) fn single_literal(&self) -> Option<&str> {
+        match (self.literals.as_slice(), self.patterns.is_empty()) {
+            ([scope], true) => Some(scope),
+            _ => None,
+        }
+    }
+
+    /// The selected scope names, sorted and deduplicated; possibly empty. Run it in the read
+    /// transaction of the query so the pattern sees the same scopes as the query.
+    pub(crate) fn resolve(&self, conn: &Connection) -> Result<Vec<String>> {
+        let mut names = self.literals.clone();
+        if !self.patterns.is_empty() {
+            let mut stmt = conn.prepare_cached("SELECT name FROM scopes")?;
+            for name in stmt.query_map([], |r| r.get::<_, String>(0))? {
+                let name = name?;
+                if self
+                    .patterns
+                    .iter()
+                    .any(|pattern| model::scope_matches(pattern, &name))
+                    && self.policy.allows(&name)
+                {
+                    names.push(name);
+                }
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        Ok(names)
+    }
+}
+
+/// Restricts `conditions` to the given scope names; an empty list selects nothing.
+pub(crate) fn add_scopes(conditions: &mut Conditions, names: &[String]) {
+    if names.is_empty() {
+        conditions.add("0", []);
+    } else {
+        conditions.add(
+            &format!("s.name IN ({})", placeholders(names.len())),
+            names.iter().cloned().map(Sql::Text),
+        );
+    }
+}
+
+/// The recall conditions without the scope restriction, which `add_scopes` appends once the
+/// selection is resolved.
+fn conditions(request: &RecallRequest, now: &str) -> Result<Conditions> {
     let mut conditions = Conditions::default();
-    conditions.add(
-        &format!("s.name IN ({})", placeholders(scopes.len())),
-        scopes.into_iter().map(Sql::Text),
-    );
     conditions.filters(request.filters.clone())?;
     let mut states =
         vec!["m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)".to_owned()];
@@ -253,28 +342,30 @@ pub(crate) async fn recall(
     request: RecallRequest,
     no_touch: bool,
 ) -> Result<RecallResult> {
-    recall_in_scopes(server, request, no_touch, true).await
+    let selection = ScopeSelection::new(
+        server,
+        &request.scopes,
+        request.default_scope.as_deref(),
+        true,
+    )?;
+    recall_in_scopes(server, request, no_touch, selection).await
 }
 
-async fn recall_in_scopes(
+/// Recall in an already validated scope selection; `request.scopes` and
+/// `request.default_scope` are ignored. The MCP prompts use it to search one literal scope.
+pub(crate) async fn recall_in_scopes(
     server: &Server,
     request: RecallRequest,
     no_touch: bool,
-    include_global: bool,
+    selection: ScopeSelection,
 ) -> Result<RecallResult> {
     let limit = request.limit.unwrap_or(10) as usize;
     if !(1..=100).contains(&limit) {
         return Err(Error::usage("limit must be from 1 to 100"));
     }
-    let scope_names = scopes(
-        server,
-        &request.scopes,
-        request.default_scope.as_deref(),
-        include_global,
-    )?;
     let instant = model::now();
     let now = model::timestamp(instant);
-    let conditions = conditions(scope_names.clone(), &request, &now)?;
+    let conditions = conditions(&request, &now)?;
     let touch = !no_touch && !request.explain;
     let mode = request.mode;
     let (keywords, language) = extract_keywords(&request.query);
@@ -320,6 +411,9 @@ async fn recall_in_scopes(
     let count_recall = server.recall_counts_as_use;
     let (results, reembedding) = server.store.read(move |conn| {
         let tx = conn.unchecked_transaction()?;
+        let scope_names = selection.resolve(&tx)?;
+        let mut conditions = conditions;
+        add_scopes(&mut conditions, &scope_names);
         let ceiling = limit.saturating_mul(4).max(40);
         let mut candidates = HashMap::<i64, Signals>::new();
         let base = conditions.where_sql();
@@ -546,7 +640,7 @@ pub(crate) fn sources(conn: &Connection, id: &str, now: &str) -> Result<Vec<Sour
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ContextRequest {
-    /// Scopes to brief; empty uses the default scope only.
+    /// Scopes or patterns (`*`, `prefix*`) to brief; empty uses the default scope only.
     #[serde(default)]
     pub scopes: Vec<String>,
     /// Append relevant recall hits after the briefing.
@@ -580,18 +674,31 @@ impl Operation for ContextRequest {
 }
 
 pub(crate) async fn context(server: &Server, request: ContextRequest) -> Result<ContextResult> {
-    let scopes = scopes(
+    let selection = ScopeSelection::new(
         server,
         &request.scopes,
         request.default_scope.as_deref(),
         false,
     )?;
+    context_in_scopes(server, request.query, request.budget, selection).await
+}
+
+/// Context for an already validated scope selection.
+pub(crate) async fn context_in_scopes(
+    server: &Server,
+    query: Option<String>,
+    budget: Option<u32>,
+    selection: ScopeSelection,
+) -> Result<ContextResult> {
     let instant = model::now();
     let now = model::timestamp(instant);
     let cutoff = model::timestamp(instant - chrono::Duration::days(30));
     let count_recall = server.recall_counts_as_use;
-    let conditions = conditions(scopes.clone(), &RecallRequest::default(), &now)?;
+    let conditions = conditions(&RecallRequest::default(), &now)?;
+    let briefing_selection = selection.clone();
     let mut briefing = server.store.read(move |conn| {
+        let mut conditions = conditions;
+        add_scopes(&mut conditions, &briefing_selection.resolve(conn)?);
         let mut stmt = conn.prepare(&format!("{SELECT_MEMORY} WHERE {} AND (m.pinned OR m.kind='insight' OR (m.created_at>=? AND m.importance>=0.7)) ORDER BY m.created_at DESC,m.public_id DESC", conditions.where_sql()))?;
         let mut pinned = Vec::new();
         let mut insights = Vec::new();
@@ -607,16 +714,15 @@ pub(crate) async fn context(server: &Server, request: ContextRequest) -> Result<
         insights.sort_by(|a,b| b.0.total_cmp(&a.0).then_with(|| recency(&a.1,&b.1)));
         Ok(pinned.into_iter().map(|m| ("pinned",m)).chain(insights.into_iter().map(|(_,m)| ("insights",m))).chain(recent.into_iter().map(|m| ("recent",m))).collect::<Vec<_>>())
     }).await?;
-    if let Some(query) = request.query {
+    if let Some(query) = query {
         let recall = recall_in_scopes(
             server,
             RecallRequest {
-                scopes,
                 query,
                 ..Default::default()
             },
             true,
-            false,
+            selection,
         )
         .await?;
         briefing.extend(
@@ -626,7 +732,7 @@ pub(crate) async fn context(server: &Server, request: ContextRequest) -> Result<
                 .map(|item| ("recall", item.memory)),
         );
     }
-    let mut budget = request.budget.unwrap_or(4000) as usize;
+    let mut budget = budget.unwrap_or(4000) as usize;
     let mut result = ContextResult {
         items: Vec::new(),
         text: String::new(),

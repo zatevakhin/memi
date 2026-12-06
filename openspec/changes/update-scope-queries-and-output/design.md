@@ -215,7 +215,11 @@ All changes are in `render::text`; `render_tool` keeps its one-line form for res
 <id>\t<scope>\t<kind>\t<summary>
 ```
 
-One line per memory, tab-separated, in result order. The summary is printed as stored.
+One line per memory, tab-separated, in result order. The summary is printed as stored, except
+that tabs, line breaks and other control characters become spaces, so that a summary (by default
+the start of a possibly multi-line text) keeps each row on one line. The same applies to the
+one-line fields of the `get` text and to `render_tool`'s `<id>\t<summary>` line; the `text:` of
+`get` stays verbatim.
 
 **`get`** prints each memory as labelled lines, memories separated by one blank line, then the
 missing IDs:
@@ -313,55 +317,32 @@ protocol version does not change: the only added field is the optional `default_
 
 ## Decisions for review
 
-1. **Which reads take patterns.**
-   - Options: (a) `recall`, `list` and `stats` only, as asked; (b) also `context` and `similar`,
-     which share recall's scope resolver.
-   - Recommendation: (b), which applies the owner's "add context and similar if cheap": they use
-     the same resolver, so excluding them would take extra code. No answer is needed unless the
-     owner wants (a).
-2. **Scope names ending in `*`.** `validate_scope` accepts them, so `fleet:*` can be a stored scope.
-   - Options: (a) keep names as they are; on reads a trailing `*` always means a pattern, which
-     still includes the literal scope of that name; (b) also reject new scope names ending in `*`
-     for writes, `MEMI_SCOPE`, `default_scope` and profile defaults, with `invalid_argument` or
-     `invalid_config`, leaving existing data untouched; (c) add an escape syntax.
-   - Recommendation: (a). It changes no write behaviour and no requirement on scope names, and no
-     such scope is expected. (b) is the clean option if the owner prefers that an agent's
-     `remember --scope 'fleet:*'` fail rather than create a literal scope; it would MODIFY
-     memory-records "Every memory belongs to one scope" and touch import and sync.
-3. **A pattern that cannot overlap the policy.**
-   - Options: (a) treat it like any pattern: success with empty results; (b) fail with
-     `permission_denied` when the pattern cannot match any scope the policy allows, decided from
-     the patterns alone.
-   - Recommendation: (a). One rule for all patterns, and no question of what "cannot overlap"
-     means for nested prefixes. Neither option discloses disallowed scopes.
-4. **Keeping the CLI's `list` default literal.**
-   - Options: (a) add the optional `default_scope` field to the `list` request (and so to
-     `memory_list`), as `recall`, `context` and `similar` have; (b) no new field: the CLI keeps
-     sending its default as `scope`, so a `MEMI_SCOPE` ending in `*` acts as a pattern for `list`
-     only; (c) item 2(b), which makes a default ending in `*` impossible.
-   - Recommendation: (a). It is the existing mechanism from DEV-11 and keeps defaults literal
-     everywhere. It is a new optional protocol field and MCP input, so it needs the owner's
-     approval.
-5. **Showing forgotten-only scopes.**
-   - Options: (a) hide them with no flag; they stay reachable by naming the scope (`stats`, `list
-     --state forgotten`, `export`) and by ID; (b) add `scopes --include-forgotten` and an
-     `include_forgotten` field to `scopes` and `stats`.
-   - Recommendation: (a), the minimal option. (b) is a follow-up if needed.
-6. **Fields in the `get` text.**
-   - Options: (a) the owner's list plus the ID: text, summary, scope, kind, state, importance,
-     pinned, topics, entities, metadata, links and the set timestamps; (b) also `version` (useful for
-     `update --expected-version`) and `source`; (c) every field of the JSON.
-   - Recommendation: (a), as ruled. Adding `version` and `source` is two lines if wanted.
-7. **Row format for recall, list and similar.**
-   - Options: (a) `id<TAB>scope<TAB>kind<TAB>summary`; (b) keep `id<TAB>summary` and add
-     `[scope, kind]` after the summary.
-   - Recommendation: (a): fixed columns, easy for agents and `cut`, and the ID stays first.
-   `similar` is included because it shares the renderer; excluding it would need extra code.
-8. **The `scope` argument of MCP prompts.** Today the prompts send it (or the session's default
-   scope) as an explicit scope, so with patterns it would become one, including a profile default
-   ending in `*`.
-   - Options: (a) literal, like the default scope: `consolidate` and `capture` tell the agent to
-     write into that scope, which only a literal scope can be; (b) a pattern for `consolidate` and
-     `recall_answer` only, literal for `session_start` and `capture`, with the session default
-     always literal.
-   - Recommendation: (a). One rule for prompts, and the default stays literal everywhere.
+The owner approved every recommendation. Each item below is decided; the options that were
+considered are kept for the record.
+
+1. **Which reads take patterns.** Decided (owner): (b) `recall`, `list` and `stats`, and also
+   `context` and `similar`, which share recall's scope resolver. Rejected: (a) `recall`, `list` and
+   `stats` only.
+2. **Scope names ending in `*`.** Decided (owner): (a) scope names stay as they are; on reads a
+   trailing `*` always means a pattern, which also includes the literal scope of that name.
+   Rejected: (b) rejecting new scope names ending in `*` for writes and defaults; (c) an escape
+   syntax.
+3. **A pattern that cannot overlap the policy.** Decided (owner): (a) it is treated like any
+   pattern and returns a successful, empty result, not `permission_denied`. Rejected: (b) failing
+   with `permission_denied` when the pattern cannot match any allowed scope.
+4. **Keeping the CLI's `list` default literal.** Decided (owner): (a) a new optional
+   `default_scope` field on the `list` request and on `memory_list`, as `recall`, `context` and
+   `similar` have, so `MEMI_SCOPE` stays literal. Rejected: (b) sending the default as `scope`;
+   (c) item 2(b).
+5. **Showing forgotten-only scopes.** Decided (owner): (a) they are hidden, with no new flag; they
+   stay reachable by naming the scope (`stats`, `list --state forgotten`, `export`) and by ID.
+   Rejected: (b) `scopes --include-forgotten` and an `include_forgotten` field.
+6. **Fields in the `get` text.** Decided (owner): (a) the owner's field list plus the ID: text,
+   summary, scope, kind, state, importance, pinned, topics, entities, metadata, links and the set
+   timestamps. Rejected: (b) adding `version` and `source`; (c) every field of the JSON.
+7. **Row format for recall, list and similar.** Decided (owner): (a)
+   `id<TAB>scope<TAB>kind<TAB>summary`, also for `similar`, which shares the renderer. Rejected:
+   (b) `id<TAB>summary` with `[scope, kind]` appended.
+8. **The `scope` argument of MCP prompts.** Decided (owner): (a) literal, like the default scope,
+   for every prompt, given or defaulted. Rejected: (b) a pattern for `consolidate` and
+   `recall_answer` only.
