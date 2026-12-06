@@ -6,7 +6,8 @@
     "jsx": "react-jsx",
     "strict": true,
     "types": ["vite/client"],
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "paths": { "embedding-atlas-umap": ["./node_modules/embedding-atlas/dist/umap.d.ts"] }
   },
   "include": ["src"]
 }

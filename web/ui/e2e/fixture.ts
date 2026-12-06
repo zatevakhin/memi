@@ -78,7 +78,7 @@ export async function screenshots(page: Page, view: string) {
     for (const choice of ['Light', 'Dark']) {
       await page.getByLabel('Theme').selectOption({ label: choice });
       await expect(page.locator('html')).toHaveAttribute('data-theme', choice.toLowerCase());
-      // No horizontal overflow past the viewport (headed Chromium has a classic scrollbar, so the client width can be less).
+      // No horizontal overflow past the viewport.
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       const contrast = await page.evaluate(() => {
         const sample = document.createElement('span');

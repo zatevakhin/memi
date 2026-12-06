@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  decodeF32, decodeMap, emptyText, fitViewport, groupRows, nearestRow, overlayRows, paletteColors, queryNote, queryPoint, queryText,
+  bucketRows, decodeF32, decodeMap, emptyText, fitViewport, groupRows, hitTest, nearestRow, panViewport, pixelsPerUnit, toData, toScreen, zoomViewport, overlayRows, paletteColors, queryNote, queryPoint, queryText,
   umapUnavailable, wantsQuery, type MapResponse, type MapRow,
 } from './map';
 import type { Latest } from './recall';
@@ -155,7 +155,7 @@ describe('unavailable states', () => {
 });
 
 describe('fitViewport', () => {
-  /** The pixel position of a data point, as Embedding Atlas maps it for a viewport. */
+  /** The pixel position of a data point, as the canvas maps it for a viewport. */
   const pixel = (v: { x: number; y: number; scale: number }, w: number, h: number, px: number, py: number) => {
     const perUnit = v.scale * Math.max(w, h) / 2;
     return { x: (px - v.x) * perUnit + w / 2, y: h / 2 - (py - v.y) * perUnit };
@@ -191,5 +191,67 @@ describe('fitViewport', () => {
     x[0] = 1000; y[1] = -1000;
     const view = fitViewport(x, y, 800, 800);
     expect(view.scale).toBeGreaterThan(1);
+  });
+});
+
+describe('scatter transform', () => {
+  const view = { x: 2, y: -1, scale: 0.5 };
+
+  it('maps_data_to_pixels_with_y_up_and_back', () => {
+    // 400 x 200: the longer side is 400 px for 2 * 1/0.5 = 4 data units, so 100 px per unit.
+    expect(pixelsPerUnit(view, 400, 200)).toBe(100);
+    expect(toScreen(view, 400, 200, 2, -1)).toEqual({ x: 200, y: 100 });
+    expect(toScreen(view, 400, 200, 3, 0)).toEqual({ x: 300, y: 0 });
+    const back = toData(view, 400, 200, 300, 0);
+    expect(back.x).toBeCloseTo(3, 9);
+    expect(back.y).toBeCloseTo(0, 9);
+  });
+
+  it('puts_a_fitted_extent_inside_the_plot', () => {
+    const x = new Float32Array([-3, 5, 1]), y = new Float32Array([0.1, 0.2, -0.4]);
+    const fit = fitViewport(x, y, 600, 400);
+    for (let i = 0; i < 3; i += 1) {
+      const p = toScreen(fit, 600, 400, x[i], y[i]);
+      expect(p.x).toBeGreaterThan(0); expect(p.x).toBeLessThan(600);
+      expect(p.y).toBeGreaterThan(0); expect(p.y).toBeLessThan(400);
+    }
+  });
+
+  it('pans_so_the_data_follows_the_pointer', () => {
+    const moved = panViewport(view, 400, 200, 50, -20);
+    const before = toScreen(view, 400, 200, 2.5, 0.5), after = toScreen(moved, 400, 200, 2.5, 0.5);
+    expect(after.x - before.x).toBeCloseTo(50, 9);
+    expect(after.y - before.y).toBeCloseTo(-20, 9);
+    expect(moved.scale).toBe(view.scale);
+  });
+
+  it('zooms_about_the_pointer_within_limits', () => {
+    const zoomed = zoomViewport(view, 400, 200, 300, 40, 2, view.scale);
+    expect(zoomed.scale).toBe(1);
+    const under = toData(view, 400, 200, 300, 40), still = toScreen(zoomed, 400, 200, under.x, under.y);
+    expect(still.x).toBeCloseTo(300, 9);
+    expect(still.y).toBeCloseTo(40, 9);
+    expect(zoomViewport(view, 400, 200, 0, 0, 1e9, view.scale, 10).scale).toBe(5);
+    expect(zoomViewport(view, 400, 200, 0, 0, 1e-9, view.scale, 10).scale).toBeCloseTo(0.05, 12);
+  });
+});
+
+describe('hit testing and buckets', () => {
+  it('picks_the_nearest_point_within_a_pixel_radius', () => {
+    const view = { x: 0, y: 0, scale: 1 }; // 100 px per unit in a 200 x 200 plot
+    const x = new Float32Array([0, 0.5, 0.52]), y = new Float32Array([0, 0, 0]);
+    // data (0.5, 0) is at pixel (150, 100); (0.52, 0) at (152, 100).
+    expect(hitTest(view, 200, 200, x, y, 151.5, 100, 8)).toBe(2);
+    expect(hitTest(view, 200, 200, x, y, 149, 103, 8)).toBe(1);
+    expect(hitTest(view, 200, 200, x, y, 100, 100, 8)).toBe(0);
+    expect(hitTest(view, 200, 200, x, y, 125, 100, 8)).toBe(-1);
+    // Zoomed out the same pixel radius covers more data.
+    expect(hitTest({ x: 0, y: 0, scale: 0.1 }, 200, 200, x, y, 105, 100, 8)).toBeGreaterThanOrEqual(0);
+  });
+
+  it('orders_rows_by_category', () => {
+    const { order, starts } = bucketRows(new Uint8Array([2, 0, 2, 1, 0]), 4);
+    expect([...starts]).toEqual([0, 2, 3, 5, 5]);
+    expect([...order]).toEqual([1, 4, 3, 0, 2]);
   });
 });

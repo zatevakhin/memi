@@ -276,6 +276,18 @@ Ship the interactive embedding view, including the overlay from the same app's p
   - Re-run after the DEV-2 decision: `npm --prefix web/ui run test` 55 passed, 0 failed; `map.spec.ts` headed with the Vulkan launch 3 passed; the 9 non-Map specs headless 9 passed; `cargo test --features test-hooks --no-fail-fast` 357 passed, 0 failed; fmt, clippy (both feature sets), `ui_build` (3 passed) and `openspec validate add-memi-ui --strict` clean.
   - `embedding-atlas` 0.27.0 added; `npmDepsHash` recomputed with `prefetch-npm-deps` (Nix build not run); Map code, renderer and UMAP load lazily, so other views keep a 267 kB script (DEV-4, DEV-5).
 
+- [x] 5.2 Replace the Map renderer. Draw the scatter on our own Canvas 2D canvas (WebGL2 only if
+  2D cannot draw 50k points in about 30 ms) instead of Embedding Atlas's WebGPU `EmbeddingView`,
+  keeping Atlas only for its UMAP WASM. Keep PCA/UMAP, colouring, legend, playground and query
+  layers, fit and keep-view, drag/wheel, click-to-detail, hover tooltip and the focus ring. Remove
+  the WebGPU detection, the headed/Xvfb/Vulkan e2e launch and the DEV-3 blending workaround.
+
+  Verify: `npm --prefix web/ui run test`, `npm --prefix web/ui run test:e2e` (all specs headless)
+  and `openspec validate add-memi-ui --strict`. Check D6 on the Map screenshots.
+
+  - Renderer: Canvas 2D. 50,000 points at 1000 x 700 take a median of 15.4 ms (p90 17.9 ms) per frame at devicePixelRatio 1 and 15.8 ms (p90 17.0 ms) at 2, in Chromium 158 headless; under the 30 ms bound, so no WebGL2.
+  - Size: `dist` 8,655,037 -> 2,780,434 bytes; embedded gzip 2,510,762 -> 740,777 bytes. No `embedding.worker`, `clustering.worker` or `search.worker`.
+
 # Docs
 
 ## 6. User guide and verified examples
@@ -284,12 +296,8 @@ Ship the interactive embedding view, including the overlay from the same app's p
   settings and URL inspection, restart, flag/env/config precedence, loopback default and what a
   non-loopback bind exposes, no-touch behavior, the theme, views, embedding limitations and the
   Node-free build. Document the local vitest and Chromium review commands and artifact location.
-  Use the same interfaces as D1-D7; no undocumented requisite service. Document the Map's browser
-  requirement (D5): WebGPU with the `shader-f16` feature, which on Linux Chromium currently needs
-  `--enable-unsafe-webgpu --enable-features=Vulkan` plus either
-  `--use-webgpu-power-preference=force-low-power` (integrated GPU exposing `shader-f16`) or
-  `--enable-dawn-features=vulkan_enable_f16_on_nvidia` (NVIDIA); without it the Map shows the
-  plain unavailable message, which points to `docs/ui.md`, and the other views are unaffected.
+  Use the same interfaces as D1-D7; no undocumented requisite service. The Map works in
+  any current browser: no WebGPU or browser flag is needed (task 5.2).
 
   Verify: `cargo test --features test-hooks --test docs documented_ui_examples_work` and
   check README navigation. In `tests/docs.rs` run the documented commands without using the

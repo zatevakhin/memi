@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { umapEpochs, UMAP_STEP } from './map';
 
-/** The UMAP engine is part of the lazily loaded Embedding Atlas chunk. */
-const engine = () => import('embedding-atlas/react');
+/** Only Embedding Atlas's UMAP WASM module, loaded when UMAP first runs (see the alias in vite.config.ts). */
+const engine = () => import('embedding-atlas-umap');
 
 export type Umap =
   | { status: 'running'; epoch: number; total: number }

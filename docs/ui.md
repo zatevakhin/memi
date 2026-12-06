@@ -73,20 +73,9 @@ PCA is computed by the server on each request, over every memory in the allowed 
 - **Overlays**: the results of your latest Recall submission are marked and listed in the legend. In PCA, a semantic or hybrid query also shows a query marker. UMAP has no query marker.
 - Click a point to open the same detail panel as the other views.
 
+The Map is a flat Canvas 2D scatter that works in any current browser, with no GPU feature or browser flag. Drag to pan, scroll to zoom, hover a point for its summary. Tab to the plot to use the arrow keys to pan, `+` and `-` to zoom and `0` to refit.
+
 A 2-D layout distorts distances. In PCA the axes are only the first two components. In UMAP, neighbourhoods are meaningful but distances between clusters and cluster sizes are not. Use Recall for ranking, not the picture.
-
-### Browser requirement
-
-The Map renders with WebGPU and needs the `shader-f16` feature; there is no WebGL fallback. Without it the Map shows a plain unavailable message and every other view works. On Linux Chromium, launch with:
-
-```
---enable-unsafe-webgpu --enable-features=Vulkan
-```
-
-plus one of:
-
-- `--use-webgpu-power-preference=force-low-power`, to select an integrated GPU that exposes `shader-f16`;
-- `--enable-dawn-features=vulkan_enable_f16_on_nvidia`, for NVIDIA.
 
 ## Build
 
@@ -101,15 +90,9 @@ To embed a prebuilt UI instead, set `MEMI_UI_DIST` to a directory that contains 
 ```sh
 npm --prefix web/ui ci
 npm --prefix web/ui run test
-npm --prefix web/ui run test:e2e -- overview.spec.ts memories.spec.ts recall.spec.ts activity.spec.ts
+npm --prefix web/ui run test:e2e
 ```
 
 `test` runs vitest. `test:e2e` runs Playwright in Chromium (`chromium` on `PATH`, or set `MEMI_UI_CHROMIUM`) against a throwaway server with a temporary home, a fake embedding endpoint and an ephemeral port; it never touches your own server. It builds the frontend and a test fixture in `target/e2e`. Playwright is not part of CI.
 
-Headless Chromium has no WebGPU, so `map.spec.ts` runs headed on a virtual display with a Vulkan GPU. For example, on NixOS with an NVIDIA GPU:
-
-```
-nix shell nixpkgs#xvfb-run -c xvfb-run -a -s '-screen 0 1600x1200x24' env MEMI_UI_HEADED=1 MEMI_UI_VULKAN_ICD=/run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json npm --prefix web/ui run test:e2e -- map.spec.ts
-```
-
-When `MEMI_UI_VULKAN_ICD` is set, `web/ui/playwright.config.ts` launches Chromium with the NVIDIA flags above and a few more. The specs save screenshots of each view in light and dark at 1440 and 1024 px wide to `web/ui/artifacts/`, which is gitignored.
+All specs, including `map.spec.ts`, run headless. The specs save screenshots of each view in light and dark at 1440 and 1024 px wide to `web/ui/artifacts/`, which is gitignored.

@@ -143,7 +143,7 @@ Map SHALL show PCA and UMAP modes and colour points by scope, kind or state. Cli
 - **THEN** both modes highlight the same eligible result IDs, only PCA plots the query point, and the map uses the resolved app theme
 
 #### Scenario: Map handles unavailable data
-- **WHEN** no embeddings are usable, or the renderer or UMAP cannot produce a view
+- **WHEN** no embeddings are usable, or UMAP cannot produce a view
 - **THEN** the map names the empty or unavailable state without inventing points, and PCA remains selectable if only UMAP is unavailable
 
 ### Requirement: The UI has a local usage guide

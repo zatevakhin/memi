@@ -165,22 +165,19 @@ read-only shell and one memory-detail component. Ship only navigation for implem
   usage, or delay keyword-only recall. The map can still show its rows when the endpoint fails or
   no compatible vector is available; show why the marker is absent. Use the rows and query
   projection from one response together. Do not ask for a query projection when showing UMAP.
-- **Browser.** Use the MIT [Embedding Atlas](https://github.com/apple/embedding-atlas) package's
-  `EmbeddingView` from `embedding-atlas/react` and its WASM `createUMAP`. The standalone view takes
-  x/y `Float32Array`s and per-point `Uint8Array` categories and does not need Mosaic or DuckDB.
-  Use category colours and a labelled legend for scope, kind and state; group colours can repeat
-  when the renderer's category space is exhausted, without omitting records. Resolve clicks with
-  `querySelection` to a row (its ID as the point's `identifier`) and open its detail from
-  `onSelection`; use a plain summary tooltip, and extra `points` layers for matching playground IDs
-  and the PCA query marker. Optional Atlas features (lasso, range selection, cluster label callbacks)
-  are not part of this UI. Do not mount the full `EmbeddingAtlas` app or add a charting stack.
-- **Browser requirement.** Embedding Atlas 0.27 renders only with WebGPU and needs the
-  `shader-f16` feature; it has no WebGL fallback, and memi adds none. On Linux Chromium this
-  currently means launching with `--enable-unsafe-webgpu --enable-features=Vulkan` plus either
-  `--use-webgpu-power-preference=force-low-power` (to pick an integrated GPU that exposes
-  `shader-f16`) or `--enable-dawn-features=vulkan_enable_f16_on_nvidia` (NVIDIA). Without it the
-  Map shows a plain "renderer unavailable" message naming what is missing and pointing to
-  `docs/ui.md`; the other views are unaffected. `docs/ui.md` documents the requirement and flags.
+- **Browser.** The renderer is our own flat scatter on a Canvas 2D canvas scaled by
+  `devicePixelRatio` (WebGL2 only if 2D cannot draw 50k points in about 30 ms; it can, so there is
+  none). UMAP is the MIT [Embedding Atlas](https://github.com/apple/embedding-atlas) package's WASM
+  `createUMAP`, imported from its UMAP module alone (a Vite alias, as the package exports no UMAP
+  subpath); the `EmbeddingView` renderer, its workers, density contours and auto-labels are not
+  used. There is no WebGPU requirement and the Map works in any current browser. Points are small
+  solid squares coloured by scope, kind or state from the D6 palette; group colours can repeat when
+  the palette is exhausted, without omitting records. The playground results are outlined squares
+  and the PCA query point a larger outlined square, drawn as a second layer. The view fits the data
+  extent on load and on projection change and keeps the user's pan and zoom afterwards. A click
+  resolves the nearest point within a small radius to its row and opens its detail; hover shows a
+  plain summary tooltip. The canvas is keyboard focusable with a visible ring. Do not mount the
+  full `EmbeddingAtlas` app or add a charting stack.
 - **UMAP.** PCA is immediately available. In UMAP mode run `createUMAP(count, component_dim, 2,
   data, { metric: "euclidean", initializeMethod: "pca", ... })` on the component matrix in the
   browser: Euclidean distance between unwhitened scores approximates the cosine geometry of the
@@ -226,9 +223,8 @@ No mobile sizing, login screen, badges, inset shadows or spinning icon.
 - **Theme:** the document resolves Auto/Light/Dark before styles/app paint via a small synchronous
   head script and a CSS media-query fallback. Store only this choice in `localStorage`; missing or
   invalid choice is Auto. Set the root theme and `color-scheme` together. In Auto listen for system
-  scheme changes, otherwise ignore them. Use the same resolved value for Atlas `config.colorScheme`
-  and its `theme` colours, including labels and tooltip contrast; do not let the map pick a theme
-  independently.
+  scheme changes, otherwise ignore them. Draw the Map with the same resolved theme's tokens (the
+  plot background is `--surface`); do not let the map pick a theme independently.
 
 **Reject on sight:** gradients; drop shadows; glass or blur; rounded card grids; pill/badge overuse;
 emoji; decorative icons; hero/welcome banners; marketing or chatty copy (`Welcome!`, `Unlock...`);
@@ -252,8 +248,8 @@ Use screenshots plus interaction/contrast assertions, not a pixel-golden replace
   screenshots. A test-only Rust fixture using `TestServer` and the fake embedder supplies the
   actual UI URL and deterministic seed data to Playwright and owns child teardown. Use a temporary
   `MEMI_HOME`, fake endpoint, isolated browser context and ephemeral port per test. No test touches
-  a real home, server, socket, or live embedding endpoint. Exercise real Atlas and WASM in
-  Chromium for Map; stubs are only for targeted failure cases. Keep Playwright out of CI.
+  a real home, server, socket, or live embedding endpoint. Exercise the real canvas and WASM in
+  headless Chromium for Map; stubs are only for targeted failure cases. Keep Playwright out of CI.
 - Review U1 (listener/API/build), U2 (shell/theme/Overview/Memories), U3 (Recall/Activity) and
   U4 (Map) in order; each is usable without the next. Docs follow those reviews with verified
   examples. Do not ship throwaway views for milestones; U1 can use a minimal page for asset tests.
@@ -264,8 +260,8 @@ Use screenshots plus interaction/contrast assertions, not a pixel-golden replace
   loopback as the default. Do not add tokens, Origin/Host checks or access layers.
 - **PCA on a large set costs CPU and memory.** Fit only when the Map asks, off the async listener,
   and transmit compact coordinates instead of whole embeddings. No silent sampling or point cap.
-- **UMAP can be slow or WebGPU unavailable.** Show progress as plain loading text and allow the
-  user to switch back to PCA if UMAP fails; report unsupported rendering instead of fake data.
+- **UMAP can be slow or fail.** Show progress as plain loading text and allow the
+  user to switch back to PCA if UMAP fails; report the failure instead of fake data.
 
 ## Migration Plan
 

@@ -204,11 +204,11 @@ meter::-webkit-meter-optimum-value { background: var(--ok); border-radius: 0; }
 .map-body { display: grid; grid-template-columns: minmax(0, 1fr) 208px; gap: 16px; align-items: start; margin-top: 8px; }
 .map-plot { position: relative; overflow: hidden; height: clamp(420px, calc(100vh - 220px), 720px); min-width: 0; background: var(--surface); border: 1px solid var(--border); }
 .map-plot > .notice { padding: 12px; }
-.map-frame { position: absolute; inset: 0; isolation: isolate; background: var(--surface); }
-/* Atlas paints an opaque white (light) or black (dark) canvas. Multiply and screen are identities on those
-   colours, so blending the canvas over the frame shows --surface behind the points and barely shifts them. */
-.map-plot[data-theme-resolved=light] .map-frame canvas { mix-blend-mode: multiply; }
-.map-plot[data-theme-resolved=dark] .map-frame canvas { mix-blend-mode: screen; }
+.map-frame { position: absolute; inset: 0; background: var(--surface); }
+.map-frame canvas { display: block; cursor: grab; touch-action: none; }
+.map-frame canvas:active { cursor: grabbing; }
+.map-frame canvas:focus-visible { outline-offset: -2px; }
+.map-tip { position: absolute; max-width: 320px; padding: 4px 8px; pointer-events: none; background: var(--surface); color: var(--text); border: 1px solid var(--border); overflow-wrap: anywhere; }
 .map-legend { min-width: 0; }
 .map-legend h2 { font-size: 12px; line-height: 16px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 4px; }
 .map-legend ul { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--border); background: var(--surface); max-height: 320px; overflow: auto; }
@@ -216,5 +216,5 @@ meter::-webkit-meter-optimum-value { background: var(--ok); border-radius: 0; }
 .map-legend li + li { border-top: 1px solid var(--border); }
 .map-legend .label { overflow-wrap: anywhere; }
 .map-legend .swatch { width: 12px; height: 12px; display: block; }
-.map-legend .swatch.result { background: var(--text); }
-.map-legend .swatch.query { background: var(--bad); }
+.map-legend .swatch.result { border: 2px solid var(--text); }
+.map-legend .swatch.query { border: 3px solid var(--bad); }

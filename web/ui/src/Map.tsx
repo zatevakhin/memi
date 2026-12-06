@@ -7,10 +7,10 @@ import {
 import { MemoryDetail } from './MemoryDetail';
 import { useRecall } from './recall';
 import { LoadState } from './ui';
-import { useGpu, useResolvedTheme } from './mapTheme';
+import { useResolvedTheme } from './mapTheme';
 import { useUmap } from './mapUmap';
 
-// The renderer and UMAP are large, so only this view loads them.
+// The canvas is its own chunk; UMAP is a second lazily loaded chunk.
 const MapCanvas = lazy(() => import('./MapCanvas').then((module) => ({ default: module.MapCanvas })));
 
 const viewHref = '#map';
@@ -49,7 +49,6 @@ function Legend({ colors, by, groups, overlay, results, query }: {
 
 function Plot({ projection, mode, by, id }: { projection: Projection; mode: ProjectionMode; by: Grouping; id?: string }) {
   const theme = useResolvedTheme();
-  const gpu = useGpu();
   const recall = useRecall().latest;
   const unavailable = mode === 'umap' ? umapUnavailable(projection) : undefined;
   const umap = useUmap(projection.components, projection.rows.length, projection.dim, mode === 'umap' && !unavailable);
@@ -75,10 +74,8 @@ function Plot({ projection, mode, by, id }: { projection: Projection; mode: Proj
     {note && <p className="map-note">{note}</p>}
     <div className="map-body">
       <div className="map-plot" data-projection={mode} data-grouping={by} data-theme-resolved={theme}
-        data-ready={layout && gpu.status === 'ready' ? 'true' : undefined}>
-        {gpu.status === 'unavailable' ? <p className="notice" role="alert">The map renderer is unavailable: it needs WebGPU with shader-f16 and {gpu.reason}; see docs/ui.md.</p>
-          : gpu.status === 'checking' ? <p className="notice" role="status">Checking WebGPU</p>
-            : layout ? <Suspense fallback={<p className="notice" role="status">Loading renderer</p>}>
+        data-ready={layout ? 'true' : undefined}>
+        {layout ? <Suspense fallback={<p className="notice" role="status">Loading renderer</p>}>
           <MapCanvas key={mode} rows={projection.rows} layout={layout} category={grouped.category} categoryColors={colors} results={results}
             query={query} selected={id} theme={theme} onSelect={select} />
         </Suspense> : <p className="notice" role={failed ? 'alert' : 'status'}>{failed ? status : 'Waiting for UMAP'}</p>}

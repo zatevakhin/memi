@@ -26,7 +26,7 @@ query must not make it appear used or change the next recall's usage-based ranki
   events, with links to memories. It is not a server log viewer.
 - **Map.** Plot one point per memory with usable embeddings. The server aggregates chunk vectors
   and returns a PCA projection; the browser can show PCA or run UMAP on its components. Use
-  Embedding Atlas's standalone `EmbeddingView`; colour by scope, kind or state, click to inspect a
+  a flat Canvas 2D scatter of our own (UMAP from Embedding Atlas's WASM); colour by scope, kind or state, click to inspect a
   memory, and overlay the latest playground results and, in PCA mode, the query point when available.
 - **Flat theme.** Use square, dense tables and plain CSS tokens. Follow the system colour scheme by
   default; persist Auto/Light/Dark and apply it before the first paint, including the Map's theme.

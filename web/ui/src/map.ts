@@ -189,3 +189,51 @@ export function nearestRow(x: number[] | Float32Array, y: number[] | Float32Arra
   }
   return best;
 }
+
+/** Pixels per data unit of a viewport in a `width` x `height` plot. */
+export const pixelsPerUnit = (view: Viewport, width: number, height: number) => view.scale * Math.max(width, height) / 2;
+
+/** Where a data point lands in the plot, in CSS pixels from its top left; data y points up, screen y down. */
+export function toScreen(view: Viewport, width: number, height: number, x: number, y: number) {
+  const perUnit = pixelsPerUnit(view, width, height);
+  return { x: width / 2 + (x - view.x) * perUnit, y: height / 2 - (y - view.y) * perUnit };
+}
+
+/** The data point under a plot pixel: the inverse of `toScreen`. */
+export function toData(view: Viewport, width: number, height: number, px: number, py: number) {
+  const perUnit = pixelsPerUnit(view, width, height);
+  return { x: view.x + (px - width / 2) / perUnit, y: view.y - (py - height / 2) / perUnit };
+}
+
+/** Moves the view with a drag of `dx`, `dy` pixels: the data under the pointer stays under it. */
+export function panViewport(view: Viewport, width: number, height: number, dx: number, dy: number): Viewport {
+  const perUnit = pixelsPerUnit(view, width, height);
+  return { x: view.x - dx / perUnit, y: view.y + dy / perUnit, scale: view.scale };
+}
+
+/**
+ * Zooms by `factor` about a plot pixel so the data under it stays put. The zoom stays within `limit` times
+ * the `home` scale either way, so the data can neither vanish into a dot nor be magnified without end.
+ */
+export function zoomViewport(view: Viewport, width: number, height: number, px: number, py: number, factor: number, home: number, limit = 200): Viewport {
+  const scale = Math.min(home * limit, Math.max(home / limit, view.scale * factor));
+  const anchor = toData(view, width, height, px, py);
+  const perUnit = (scale * Math.max(width, height)) / 2;
+  return { x: anchor.x - (px - width / 2) / perUnit, y: anchor.y + (py - height / 2) / perUnit, scale };
+}
+
+/** The row nearest a plot pixel within `radius` pixels, or `-1`. */
+export function hitTest(view: Viewport, width: number, height: number, x: Float32Array, y: Float32Array, px: number, py: number, radius: number): number {
+  const at = toData(view, width, height, px, py);
+  return nearestRow(x, y, at.x, at.y, radius / pixelsPerUnit(view, width, height));
+}
+
+/** Row positions ordered by category, with `starts[c]..starts[c + 1]` the rows of category `c`. */
+export function bucketRows(category: Uint8Array, categories: number): { order: Uint32Array; starts: Uint32Array } {
+  const starts = new Uint32Array(categories + 1);
+  for (const value of category) starts[value + 1] += 1;
+  for (let i = 0; i < categories; i += 1) starts[i + 1] += starts[i];
+  const next = starts.slice(0, categories), order = new Uint32Array(category.length);
+  category.forEach((value, row) => { order[next[value]++] = row; });
+  return { order, starts };
+}

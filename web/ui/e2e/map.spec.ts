@@ -2,9 +2,6 @@ import type { Locator, Page, Request } from '@playwright/test';
 import { expect, screenshots, test } from './fixture';
 import { decodeMap, fitViewport, groupRows, paletteColors, type Grouping, type MapResponse } from '../src/map';
 
-// The real Embedding Atlas renderer needs WebGPU with shader-f16; see playwright.config.ts for the headed launch.
-const needsGpu = 'The Map needs WebGPU: run this spec headed on a virtual display (see web/ui/playwright.config.ts)';
-
 test.use({ mapData: true });
 
 const plot = (page: Page) => page.locator('.map-plot');
@@ -21,8 +18,8 @@ const rgb = (color: string): Rgb => {
 type Found = { count: number; x: number; y: number; best: { x: number; y: number } };
 
 /**
- * Reads the rendered canvas: for each colour, how many pixels are that colour (alone or blended with the
- * canvas background), their centroid, and the pixel closest to the pure colour (the middle of a point).
+ * Reads the rendered canvas: for each colour, how many pixels are that colour, their centroid, and the
+ * pixel closest to the pure colour (the middle of a point). The plot is flat, so colours are not blended.
  */
 async function colors(page: Page, targets: string[]): Promise<Found[]> {
   const png = (await plot(page).screenshot()).toString('base64');
@@ -42,11 +39,7 @@ async function colors(page: Page, targets: string[]): Promise<Found[]> {
         if (distance(pixel, background) < 40) continue;
         targets.forEach((target, index) => {
           const color = target.split(',').map(Number);
-          let nearest = Infinity;
-          for (const alpha of [0.4, 0.6, 0.8, 1]) {
-            nearest = Math.min(nearest, distance(pixel, color.map((value, i) => alpha * value + (1 - alpha) * background[i])));
-          }
-          if (nearest > 24) return;
+          if (distance(pixel, color) > 12) return;
           const entry = found[index];
           entry.count += 1; entry.x += x; entry.y += y;
           const exact = distance(pixel, color);
@@ -58,6 +51,17 @@ async function colors(page: Page, targets: string[]): Promise<Found[]> {
   }, { png, targets: targets.map((target) => rgb(target).join(',')) });
 }
 
+/** The plot pixel colours at the given positions (CSS pixels from the top left of the plot). */
+async function sample(page: Page, points: { x: number; y: number }[]): Promise<Rgb[]> {
+  const png = (await plot(page).screenshot()).toString('base64');
+  return page.evaluate(async ({ png, points }) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext('2d')!;
+    context.drawImage(bitmap, 0, 0);
+    return points.map(({ x, y }) => [...context.getImageData(Math.round(x), Math.round(y), 1, 1).data.slice(0, 3)] as [number, number, number]);
+  }, { png, points });
+}
 
 const tokenColor = (page: Page, name: string) => page.evaluate((token) => {
   const probe = document.createElement('span');
@@ -74,27 +78,26 @@ async function mapRows(page: Page, fixtureUrl: string, query?: string) {
   return decodeMap(await response.json() as MapResponse);
 }
 
-async function ready(page: Page, gpuErrors: string[]) {
-  await expect.poll(async () => await plot(page).getAttribute('data-ready') === 'true' ? 'ready'
-    : await page.getByText('The map renderer is unavailable').count() ? `unavailable: ${needsGpu}` : 'waiting', { timeout: 30_000 }).toBe('ready');
-  await expect.poll(async () => {
-    const [first] = await colors(page, ['0,0,0']).catch(() => [{ count: -1 }]);
-    const any = await plot(page).screenshot().then((png) => png.length);
-    return gpuErrors.length ? -1 : any > 3000 ? 1 : first.count >= 0 ? 0 : -1;
-  }, { message: needsGpu, timeout: 30_000 }).toBeGreaterThan(0);
+/** How many pixels of the map canvas are painted; the canvas is transparent where nothing is drawn. */
+const painted = (page: Page) => plot(page).locator('canvas').evaluate((canvas: HTMLCanvasElement) => {
+  const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height);
+  let count = 0;
+  for (let i = 3; i < data.length; i += 4) if (data[i] > 0) count += 1;
+  return count;
+});
+
+async function ready(page: Page) {
+  await expect(plot(page)).toHaveAttribute('data-ready', 'true', { timeout: 30_000 });
+  await expect.poll(() => painted(page).catch(() => 0), { timeout: 30_000 }).toBeGreaterThan(0);
 }
 
 const legendItems = async (page: Page) => legend(page).locator('ul').first().locator('li').evaluateAll(
   (items) => items.map((item) => [...item.querySelectorAll('span:not(.swatch)')].map((span) => span.textContent).join(' ')));
 
 function watch(page: Page) {
-  const gpuErrors: string[] = [];
-  page.on('console', (message) => {
-    if (message.type() === 'error' && /WebGPU/.test(message.text())) gpuErrors.push(message.text());
-  });
   const maps: Request[] = [];
   page.on('request', (request) => { if (request.url().endsWith('/api/map')) maps.push(request); });
-  return { gpuErrors, maps };
+  return { maps };
 }
 
 const groupColors = (rows: Awaited<ReturnType<typeof mapRows>>['rows'], by: Grouping, theme: 'light' | 'dark' = 'light') => {
@@ -103,7 +106,7 @@ const groupColors = (rows: Awaited<ReturnType<typeof mapRows>>['rows'], by: Grou
 };
 
 test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) => {
-  const { gpuErrors, maps } = watch(page);
+  const { maps } = watch(page);
   const assets: { url: string; status: number; type: string }[] = [];
   page.on('response', (response) => {
     if (new URL(response.url()).pathname.startsWith('/assets/')) assets.push({ url: response.url(), status: response.status(), type: response.headers()['content-type'] ?? '' });
@@ -112,7 +115,7 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   expect(api.rows.length).toBeGreaterThan(60);
   await page.goto(`${fixtureUrl}/#map`);
   await expect(status(page)).toHaveText(`${api.rows.length} points, PCA of 32 components`);
-  await ready(page, gpuErrors);
+  await ready(page);
   await expect(plot(page)).toHaveAttribute('data-projection', 'pca');
 
   // The legend lists exactly the scopes of the response, with their counts, in the palette colours.
@@ -142,6 +145,23 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
       ? [Math.hypot(p.x - pca[index].best.x, p.y - pca[index].best.y)] : []));
     expect(nearest, `${group.label} is drawn at its PCA coordinates`).toBeLessThan(8);
   });
+  // Every row is drawn where the decoded data puts it: the pixel there has a palette colour, and the row's own
+  // colour when no other point is within 6 px of it.
+  const light = paletteColors('light'), scopeOf = groupRows(api.rows, 'scope').category;
+  const pixels = await sample(page, expected);
+  const alone = expected.flatMap((p, i) => expected.every((q, j) => j === i || Math.hypot(p.x - q.x, p.y - q.y) > 6) ? [i] : []);
+  expect(alone.length, 'enough isolated points to check').toBeGreaterThan(10);
+  for (const i of alone) expect(pixels[i], `row ${i} is drawn in its colour`).toEqual(rgb(light[scopeOf[i]]));
+  pixels.forEach((pixel, i) => expect(light.some((color) => Math.hypot(...rgb(color).map((v, k) => v - pixel[k]) as Rgb) < 3), `row ${i} is on a point`).toBe(true));
+
+  // Hovering a point shows its summary in a plain tooltip; moving away hides it.
+  const canvasBox = (await plot(page).locator('canvas').boundingBox())!;
+  const origin = { x: canvasBox.x - outer.x, y: canvasBox.y - outer.y };
+  const hovered = alone[Math.floor(alone.length / 2)];
+  await page.mouse.move(outer.x + expected[hovered].x + 1, outer.y + expected[hovered].y + 1);
+  await expect(page.getByRole('tooltip')).toHaveText(api.rows[hovered].summary);
+  await page.mouse.move(outer.x + 2, outer.y + 2);
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
 
   // Color by kind regroups the same points.
   await page.getByLabel('Color by').selectOption('kind');
@@ -194,16 +214,66 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   await screenshots(page, 'map-pca-detail');
   await detail.getByRole('link', { name: 'Close' }).click();
   await expect(page).toHaveURL(/#map$/);
-  expect(gpuErrors).toEqual([]);
 
-  // The embedded server delivered the lazily loaded renderer chunk and the Atlas workers with script types. The UMAP
-  // WebAssembly module ships inside that chunk as a data URL, so it needs no separate asset or MIME type.
+  // Drag pans, the wheel zooms about the pointer, and the user's view survives a regroup. The drag is not a click.
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByLabel('Theme').selectOption({ label: 'Light' });
+  await expect(plot(page)).toHaveAttribute('data-theme-resolved', 'light');
+  await expect(plot(page)).toHaveAttribute('data-projection', 'pca');
+  let last = '';
+  await expect.poll(async () => { const now = JSON.stringify(await plot(page).locator('canvas').boundingBox()); const same = now === last; last = now; return same; }).toBe(true);
+  const box = (await plot(page).locator('canvas').boundingBox())!, top = (await plot(page).boundingBox())!;
+  const inside = { x: box.x - top.x, y: box.y - top.y };
+  const start = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  const fitted2 = fitViewport(api.x, api.y, Math.floor(box.width), Math.floor(box.height));
+  const unit = fitted2.scale * Math.max(Math.floor(box.width), Math.floor(box.height)) / 2;
+  const at = (i: number) => ({ x: inside.x + box.width / 2 + (api.x[i] - fitted2.x) * unit, y: inside.y + box.height / 2 - (api.y[i] - fitted2.y) * unit });
+  const own = (i: number) => rgb(light[scopeOf[i]]);
+  const isolated = api.rows.flatMap((_, i) => api.rows.every((__, j) => j === i || Math.hypot(at(i).x - at(j).x, at(i).y - at(j).y) > 40) ? [i] : []);
+  expect(isolated.length).toBeGreaterThan(1);
+  // The probe row ends up near the plot centre after the drag, so it stays inside the plot after the zoom as well.
+  const middle = { x: inside.x + box.width / 2, y: inside.y + box.height / 2 };
+  const probe = isolated.reduce((best, i) => Math.hypot(at(i).x + 80 - middle.x, at(i).y + 40 - middle.y) < Math.hypot(at(best).x + 80 - middle.x, at(best).y + 40 - middle.y) ? i : best);
+  expect(Math.hypot(at(probe).x + 80 - middle.x, at(probe).y + 40 - middle.y)).toBeLessThan(Math.min(box.width, box.height) / 4);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 80, start.y + 40, { steps: 6 });
+  await page.mouse.up();
+  await expect(page).toHaveURL(/#map$/);
+  const moved1 = { x: at(probe).x + 80, y: at(probe).y + 40 };
+  await expect.poll(async () => (await sample(page, [moved1]))[0]).toEqual(own(probe));
+  const factor = Math.exp(300 * 0.0015), centre = { x: box.width / 2 + inside.x, y: box.height / 2 + inside.y };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.wheel(0, -300);
+  const zoomed = { x: centre.x + (moved1.x - centre.x) * factor, y: centre.y + (moved1.y - centre.y) * factor };
+  await expect.poll(async () => (await sample(page, [zoomed]))[0]).toEqual(own(probe));
+  await page.getByLabel('Color by').selectOption('kind');
+  await expect(plot(page)).toHaveAttribute('data-grouping', 'kind');
+  await expect.poll(async () => {
+    const [pixel] = await sample(page, [zoomed]);
+    return light.some((color) => Math.hypot(...rgb(color).map((v, k) => v - pixel[k]) as Rgb) < 3);
+  }, { message: 'the view is kept after regrouping' }).toBe(true);
+
+  // The canvas takes keyboard focus with a visible ring, and the arrow keys pan.
+  await page.getByLabel('Color by').focus();
+  await page.keyboard.press('Tab');
+  const canvas = plot(page).locator('canvas');
+  await expect(canvas).toBeFocused();
+  expect(await canvas.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe('solid');
+  await page.keyboard.press('ArrowRight');
+  await page.getByLabel('Color by').selectOption('scope');
+  await expect.poll(async () => (await sample(page, [{ x: zoomed.x - 64, y: zoomed.y }]))[0]).toEqual(own(probe));
+
+  // The embedded server delivered the lazily loaded canvas and UMAP chunks with script types. The UMAP WebAssembly
+  // module ships inside the UMAP chunk as a data URL, so it needs no separate asset or MIME type. There is no
+  // Atlas renderer chunk and no Atlas worker.
   expect(assets.length).toBeGreaterThan(2);
   for (const asset of assets) {
     expect(asset.status, asset.url).toBe(200);
     expect(asset.type, asset.url).toMatch(asset.url.endsWith('.css') ? /^text\/css/ : /javascript/);
   }
-  expect(assets.some((asset) => /\/assets\/react-[^/]+\.js$/.test(asset.url))).toBe(true);
+  expect(assets.some((asset) => /\/assets\/umap-[^/]+\.js$/.test(asset.url))).toBe(true);
+  expect(assets.some((asset) => /worker|\/react-/.test(asset.url))).toBe(false);
 });
 
 async function run(page: Page, query: string, mode: string) {
@@ -219,7 +289,7 @@ async function run(page: Page, query: string, mode: string) {
 }
 
 test('map_overlays_the_latest_playground_results', async ({ page, fixtureUrl }) => {
-  const { gpuErrors, maps } = watch(page);
+  const { maps } = watch(page);
   await page.goto(`${fixtureUrl}/#recall`);
   const ids = await run(page, 'certificate rotation', 'hybrid');
   const api = await mapRows(page, fixtureUrl, 'certificate rotation');
@@ -230,7 +300,7 @@ test('map_overlays_the_latest_playground_results', async ({ page, fixtureUrl }) 
   const first = page.waitForRequest((request) => request.url().endsWith('/api/map'));
   await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Map' }).click();
   expect((await first).postDataJSON()).toEqual({ query: 'certificate rotation' });
-  await ready(page, gpuErrors);
+  await ready(page);
   await expect(status(page)).toHaveText(`${api.rows.length} points, PCA of 32 components`);
   await expect(legend(page).getByRole('heading', { name: 'Playground' })).toBeVisible();
   const overlay = legend(page).getByText('Latest recall results').locator('..');
@@ -276,12 +346,11 @@ test('map_overlays_the_latest_playground_results', async ({ page, fixtureUrl }) 
   const second = page.waitForRequest((request) => request.url().endsWith('/api/map'));
   await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Map' }).click();
   expect((await second).postDataJSON()).toEqual({});
-  await ready(page, gpuErrors);
+  await ready(page);
   await expect(page.getByText('No query point: the latest recall used keyword mode.')).toBeVisible();
   await expect(legend(page).getByText(/^Query:/)).toHaveCount(0);
   await expect(legend(page).getByText('Latest recall results').locator('..')).toContainText(
     String(keywordIds.filter((id) => api.rows.some((row) => row.id === id)).length));
-  expect(gpuErrors).toEqual([]);
 });
 
 
@@ -297,8 +366,7 @@ test.describe('unavailable', () => {
   test.use({ mapData: false });
 
   test('map_handles_unavailable_data', async ({ page, fixtureUrl }) => {
-    const { gpuErrors } = watch(page);
-    // No usable embeddings: the empty text depends on the embedding status and never draws a point.
+        // No usable embeddings: the empty text depends on the embedding status and never draws a point.
     await page.route('**/api/map', (route) => route.fulfill({ json: { rows: [], component_dim: 0, xy_f32le: '', components_f32le: '' } }));
     await page.goto(`${fixtureUrl}/#map`);
     await expect(page.getByText('No memories have a usable embedding.')).toBeVisible();
@@ -329,13 +397,13 @@ test.describe('unavailable', () => {
     await page.route('**/api/map', (route) => route.fulfill({ json: stub(3) }));
     await page.reload();
     await expect(status(page)).toHaveText('3 points, PCA of 2 components');
-    await ready(page, gpuErrors);
+    await ready(page);
     await page.getByLabel('Projection').selectOption('umap');
     await expect(page.getByRole('alert')).toHaveText('UMAP needs at least 4 points.');
     await expect(status(page)).toHaveAttribute('data-state', 'unavailable');
     await expect(plot(page)).not.toHaveAttribute('data-ready', 'true');
     await page.getByLabel('Projection').selectOption('pca');
-    await ready(page, gpuErrors);
+    await ready(page);
     await expect(status(page)).toHaveText('3 points, PCA of 2 components');
 
     // Embeddings that coincide: UMAP has nothing to separate.
@@ -345,16 +413,6 @@ test.describe('unavailable', () => {
     await page.getByLabel('Projection').selectOption('umap');
     await expect(page.getByRole('alert')).toHaveText('UMAP cannot separate points that have identical embeddings.');
     await page.getByLabel('Projection').selectOption('pca');
-    await ready(page, gpuErrors);
-
-    // A browser without WebGPU gets a plain statement, not a blank plot or a silent switch of views.
-    await page.unroute('**/api/map');
-    await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined }));
-    await page.reload();
-    await expect(page.getByRole('alert')).toHaveText('The map renderer is unavailable: it needs WebGPU with shader-f16 and this browser has no WebGPU; see docs/ui.md.');
-    await expect(plot(page)).not.toHaveAttribute('data-ready', 'true');
-    await page.getByLabel('Projection').selectOption('umap');
-    await expect(page.getByRole('alert')).toHaveText('The map renderer is unavailable: it needs WebGPU with shader-f16 and this browser has no WebGPU; see docs/ui.md.');
-    await expect(page.getByLabel('Projection')).toHaveValue('umap');
+    await ready(page);
   });
 });

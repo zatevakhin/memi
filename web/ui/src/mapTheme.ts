@@ -24,30 +24,3 @@ export function token(name: string) {
   probe.remove();
   return color;
 }
-
-export type Gpu = { status: 'checking' } | { status: 'ready' } | { status: 'unavailable'; reason: string };
-
-/** Whether this browser offers what Embedding Atlas needs: a WebGPU adapter with `shader-f16`. */
-export async function checkGpu(): Promise<Gpu> {
-  const gpu = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<{ features: Set<string> } | null> } }).gpu;
-  if (!gpu) return { status: 'unavailable', reason: 'this browser has no WebGPU' };
-  // The GPU process can need a moment on a cold start, so ask a few times before giving up.
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const adapter = await gpu.requestAdapter().catch(() => null);
-    if (adapter) return adapter.features.has('shader-f16') ? { status: 'ready' } : { status: 'unavailable', reason: 'the WebGPU adapter lacks shader-f16' };
-    await new Promise((done) => setTimeout(done, 400));
-  }
-  return { status: 'unavailable', reason: 'no WebGPU adapter is available' };
-}
-
-let gpuCheck: Promise<Gpu> | undefined;
-export function useGpu(): Gpu {
-  const [gpu, setGpu] = useState<Gpu>({ status: 'checking' });
-  useEffect(() => {
-    let live = true;
-    gpuCheck ??= checkGpu();
-    void gpuCheck.then((result) => { if (live) setGpu(result); });
-    return () => { live = false; };
-  }, []);
-  return gpu;
-}
