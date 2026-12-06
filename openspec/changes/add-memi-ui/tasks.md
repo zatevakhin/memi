@@ -10,6 +10,9 @@ Do not start implementation until the proposal, specs and design have been revie
 - Tests use `TestServer` (`tests/support/server.rs`), a temporary `MEMI_HOME`, the deterministic
   fake embedder (`tests/support/fake_embedder.rs`), and ephemeral ports. Never rely on a real memi
   home, server, socket or embedding endpoint. Browser tests get a new browser context per test.
+- Integration tests run the shared `target/debug/memi` (`CARGO_BIN_EXE_memi`). Never run a cargo
+  command with another feature set (e.g. `--no-default-features`) concurrently in the same target
+  directory; give it its own `--target-dir` (the Playwright setup uses `target/e2e`).
 - Run Playwright in Chromium locally and in review, not in CI. The screenshot gate in design D6
   is mandatory for each view task: light and dark at both 1440 and 1024 px wide, saved under
   gitignored `web/ui/artifacts/`; check each against the UI contract and anti-pattern list.
@@ -186,7 +189,7 @@ Ship recall inspection and the live change-feed view using the same shell and de
 
 ## 4. Recall playground and Activity
 
-- [ ] 4.1 Add recall controls and explained ranking, including absent signals, fallbacks and errors.
+- [x] 4.1 Add recall controls and explained ranking, including absent signals, fallbacks and errors.
   Keep the latest submitted result IDs and query in app memory for Map. In
   `web/ui/src/recall.test.ts` use vitest to check that null ranks, zeroes and degraded reasons
   render distinctly, and that stale results are not kept for the overlay.
@@ -199,7 +202,31 @@ Ship recall inspection and the live change-feed view using the same shell and de
   Save the Recall Playwright Chromium screenshots (including degradation) to `web/ui/artifacts/`,
   light and dark at 1440 and 1024 px wide. Check D6 and its anti-pattern list before ticking.
 
-- [ ] 4.2 Connect Activity to SSE, keep the 200-event window and wire detail links (D3). In
+  - Passed: `timeout 150s nix develop -c npm --prefix web/ui run test </dev/null` (37 passed, 0 failed; 9 in `recall.test.ts`).
+  - Passed: `timeout 900s nix develop -c npm --prefix web/ui run test:e2e -- recall.spec.ts --reporter=line </dev/null` (3 passed, 0 failed: the two named scenarios plus `playground_discards_stale_results_on_a_slow_endpoint`). Degraded cases use fixture commands `embedder down|slow` (`tests/ui_browser_fixture.rs`, `web/ui/e2e/fixture.ts` `control`).
+  - Reviewed against D6 in both themes and widths (an open detail stacks under the table below 1280 px, since ten columns do not fit beside it); no anti-patterns found:
+    `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/recall-results-light-1440.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/recall-results-dark-1440.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/recall-results-light-1024.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/recall-results-dark-1024.png`,
+    `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/recall-degraded-light-1440.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/recall-degraded-dark-1440.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/recall-degraded-light-1024.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/recall-degraded-dark-1024.png`.
+  - Passed inside `nix develop -c`: all e2e specs (9 passed, 0 failed), `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (also with `--features test-hooks`), `cargo test --features test-hooks --no-fail-fast` (no failures), `cargo test --no-default-features --test ui_build` (3 passed), `openspec validate add-memi-ui --strict`.
+  - Review fixes (U3 review): the result table is as wide as its content (no stretched summary
+    column); only Fused keeps a 4px bar, the constant contribution columns are plain numbers; a
+    degraded rank is plain text under the striped notice instead of a stripe per cell; scope and
+    state checkboxes top-align at 1024 px; at 1280 px and up the detail beside the table is 408 px so
+    summaries stay on one line. Detail near duplicates and lineage links show the related summaries
+    (one no-touch batch `get`), with the ID as the link target and title, similarity first.
+  - Flaky startup root cause: `CARGO_BIN_EXE_memi` is the shared `target/debug/memi`; a concurrent
+    cargo command with other features (here `cargo test --no-default-features`) replaced it mid-run,
+    so every `--ui` server exited with `UI enablement requires the Cargo feature ui`. Reproduced
+    exactly; fixed by building the Playwright fixture in `target/e2e`, the conventions note above,
+    and a diagnostic hint in `TestServer::start`. Passed: 10 consecutive
+    `cargo test --features test-hooks --test ui_api` (6 passed each) and 3 full
+    `cargo test --features test-hooks --no-fail-fast` runs (357 passed, 0 failed, 5 ignored each),
+    the first with `--no-default-features --target-dir target/no-default-features` and the e2e
+    fixture build running concurrently.
+  - Re-ran `npm --prefix web/ui run test` (38 passed, 0 failed) and all e2e specs (9 passed, 0
+    failed); re-shot and reviewed all eight Recall captures against D6.
+
+- [x] 4.2 Connect Activity to SSE, keep the 200-event window and wire detail links (D3). In
   `web/ui/src/activity.test.ts` use vitest to check pruning, deduplication, cursor updates and
   retention-gap state.
 
@@ -209,6 +236,15 @@ Ship recall inspection and the live change-feed view using the same shell and de
 
   Save the Activity Playwright Chromium screenshots to `web/ui/artifacts/`, light and dark at
   1440 and 1024 px wide. Check D6 and its anti-pattern list before ticking.
+
+  - Passed: `timeout 150s nix develop -c npm --prefix web/ui run test </dev/null` (37 passed, 0 failed; 7 in `activity.test.ts`).
+  - Passed: `timeout 900s nix develop -c npm --prefix web/ui run test:e2e -- activity.spec.ts --reporter=line </dev/null` (1 passed, 0 failed). The test cuts the event stream through a local relay, so EventSource reconnects with `Last-Event-ID`.
+  - Reviewed against D6 in both themes and widths (open detail panel stacks under the log below 1280 px); no anti-patterns found:
+    `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/activity-light-1440.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/activity-dark-1440.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/activity-light-1024.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248c5-6818-7167-b9ed-efb19b7e459a/web/ui/artifacts/activity-dark-1024.png`.
+  - Review fixes (U3 review): the log is as wide as its content; a row about one memory opens it
+    from anywhere on the row; a stream the browser stops retrying (non-200 answer) reads
+    `Stream ended: connection refused` instead of reconnecting forever (new vitest case, 8 in
+    `activity.test.ts`). Same commands and counts as 4.1; re-shot and reviewed all four captures.
 
 # Milestone U4: Map
 

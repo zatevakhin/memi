@@ -195,7 +195,16 @@ impl TestServer {
         let until = Instant::now() + Duration::from_secs(8);
         loop {
             if let Some(status) = server.child.try_wait().unwrap() {
-                panic!("server exited {status}: {}", server.stderr());
+                let stderr = server.stderr();
+                // `CARGO_BIN_EXE_memi` is the shared `target/debug/memi`; a concurrent cargo
+                // build with other features (e.g. `--no-default-features`) replaces it mid-run.
+                let hint = if stderr.contains("requires the Cargo feature") {
+                    "; was target/debug/memi rebuilt by a concurrent cargo command with other \
+                     features? Give that command its own --target-dir"
+                } else {
+                    ""
+                };
+                panic!("server exited {status}: {stderr}{hint}");
             }
             if server.home.socket().exists()
                 && let Some(output) = server.home.run_bounded(

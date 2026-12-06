@@ -1,0 +1,158 @@
+import { useEffect, useRef } from 'react';
+import { read, useRead, type ScopeList } from './api';
+import { MemoryDetail } from './MemoryDetail';
+import {
+  contributions, editForm, fixed, includeStates, kinds, modes, rankCell, submitRecall, useRecall,
+  type Degraded, type Form, type RecallMatch, type RecallResponse,
+} from './recall';
+import { LoadState } from './ui';
+
+const viewHref = '#recall';
+const memoryHref = (id: string) => `${viewHref}/${encodeURIComponent(id)}`;
+
+function Controls({ form, scopes, busy }: { form: Form; scopes: string[]; busy: boolean }) {
+  const change = <K extends keyof Form>(key: K, value: Form[K]) => editForm({ ...form, [key]: value });
+  const toggle = (key: 'scopes' | 'include', value: string, on: boolean) =>
+    change(key, on ? [...form[key], value] : form[key].filter((item) => item !== value));
+  return <form className="recall-form" aria-label="Recall playground" onSubmit={(event) => {
+    event.preventDefault();
+    void submitRecall((params, signal) => read<RecallResponse>('recall', params, signal));
+  }}>
+    <div className="recall-row recall-main">
+      <label><span>Query</span><input value={form.query} onChange={(e) => change('query', e.target.value)} /></label>
+      <label><span>Mode</span><select value={form.mode} onChange={(e) => change('mode', e.target.value as Form['mode'])}>
+        {modes.map((mode) => <option key={mode}>{mode}</option>)}
+      </select></label>
+      <label><span>Limit</span><input type="number" min={1} max={100} step={1} value={form.limit} onChange={(e) => change('limit', e.target.value)} /></label>
+      <button type="submit" disabled={busy}>Run recall</button>
+    </div>
+    <div className="recall-row recall-filters">
+      <label><span>Kind</span><select value={form.kind} onChange={(e) => change('kind', e.target.value as Form['kind'])}>
+        <option value="">Any</option>{kinds.map((kind) => <option key={kind}>{kind}</option>)}
+      </select></label>
+      <label><span>Pinned</span><select value={form.pinned} onChange={(e) => change('pinned', e.target.value as Form['pinned'])}>
+        <option value="">Any</option><option value="yes">Yes</option><option value="no">No</option>
+      </select></label>
+      <label><span>Min importance</span><input type="number" min={0} max={1} step={0.05} value={form.minImportance}
+        onChange={(e) => change('minImportance', e.target.value)} placeholder="0 to 1" /></label>
+      <label><span>Created since</span><input value={form.since} onChange={(e) => change('since', e.target.value)} placeholder="RFC 3339" /></label>
+      <label><span>Created until</span><input value={form.until} onChange={(e) => change('until', e.target.value)} placeholder="RFC 3339" /></label>
+      <label><span>Topics</span><input value={form.topics} onChange={(e) => change('topics', e.target.value)} placeholder="comma separated" /></label>
+      <label><span>Entities</span><input value={form.entities} onChange={(e) => change('entities', e.target.value)} placeholder="comma separated" /></label>
+    </div>
+    <div className="recall-row recall-sets">
+      <fieldset><legend>Scopes</legend>
+        {scopes.map((scope) => <label className="check" key={scope}>
+          <input type="checkbox" checked={form.scopes.includes(scope)} onChange={(e) => toggle('scopes', scope, e.target.checked)} /> <span className="mono">{scope}</span>
+        </label>)}
+        {form.scopes.length === 0 && <span className="hint">None selected: default scope and global</span>}
+      </fieldset>
+      <fieldset><legend>Also search states</legend>
+        {includeStates.map((state) => <label className="check" key={state}>
+          <input type="checkbox" checked={form.include.includes(state)} onChange={(e) => toggle('include', state, e.target.checked)} /> {state}
+        </label>)}
+      </fieldset>
+      <fieldset><legend>Insights</legend>
+        <label className="check"><input type="checkbox" checked={form.excludeInsights} onChange={(e) => change('excludeInsights', e.target.checked)} /> Exclude insights</label>
+      </fieldset>
+    </div>
+  </form>;
+}
+
+function Degradation({ degraded }: { degraded: Degraded[] }) {
+  if (!degraded.length) return null;
+  return <div className="notice degraded" role="status" aria-label="Degraded signals">
+    {degraded.map((item) => <p key={`${item.signal}:${item.reason}`}>
+      <strong>Degraded</strong> <span className="mono">{item.signal}</span>: <span className="mono">{item.reason}</span>
+    </p>)}
+    {degraded.some((item) => item.signal === 'semantic') && <p>Results use the remaining signals.</p>}
+  </div>;
+}
+
+function Bar({ value }: { value: number }) {
+  return <span className="bar" aria-hidden="true"><span style={{ width: `${Math.round(value * 100)}%` }} /></span>;
+}
+
+function Row({ match, index, mode, degraded, selected, open }: {
+  match: RecallMatch; index: number; mode: Form['mode']; degraded: Degraded[]; selected?: string; open: (link: HTMLAnchorElement) => void;
+}) {
+  const explain = match.explain;
+  const cell = (signal: 'keyword' | 'semantic') => {
+    const rank = rankCell(signal, explain, mode, degraded);
+    return <td className={rank.kind === 'rank' ? 'rank' : `rank ${rank.kind}`} title={rank.title}>{rank.text}</td>;
+  };
+  return <tr data-selected={match.id === selected || undefined}
+    onClick={(event) => {
+      const link = event.currentTarget.querySelector('a');
+      if (!link || (event.target as Element).closest('a') || window.getSelection()?.toString()) return;
+      open(link);
+      window.location.hash = link.hash;
+    }}>
+    <td className="number">{index + 1}</td>
+    <th scope="row"><a href={memoryHref(match.id)} aria-current={match.id === selected ? 'true' : undefined}
+      onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) open(event.currentTarget); }}>
+      {match.summary || match.id}</a></th>
+    <td className="number">{fixed(match.score)}</td>
+    {cell('keyword')}{cell('semantic')}
+    {explain ? contributions(explain).map((item) => <td className="contribution" key={item.label} title={item.title}>
+      <span className="number">{fixed(item.value)}</span>{item.label === 'Fused' && <Bar value={item.bar} />}
+    </td>) : <td colSpan={4}>No explanation returned</td>}
+  </tr>;
+}
+
+function Results({ response, mode, selected, open }: {
+  response: RecallResponse; mode: Form['mode']; selected?: string; open: (link: HTMLAnchorElement) => void;
+}) {
+  const degraded = response.degraded ?? [];
+  return <>
+    <Degradation degraded={degraded} />
+    {response.results.length ? <>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="Recall result list">
+        <table className="recall-table" aria-label="Recall results">
+          <thead><tr>
+            <th scope="col" className="number">#</th><th scope="col">Summary</th><th scope="col" className="number">Score</th>
+            <th scope="col">Keyword</th><th scope="col">Semantic</th><th scope="col">Fused</th>
+            <th scope="col">Importance</th><th scope="col">Activation</th><th scope="col">Pinned</th>
+          </tr></thead>
+          <tbody>{response.results.map((match, index) =>
+            <Row key={match.id} match={match} index={index} mode={mode} degraded={degraded} selected={selected} open={open} />)}</tbody>
+        </table>
+      </div>
+      <p className="legend">Keyword and Semantic are ranks. Fused is normalized RRF, 0 to 1. Importance, Activation and Pinned are weighted contributions to the score. Hover a cell for detail.</p>
+    </> : <p className="notice" role="status">No matching memories</p>}
+  </>;
+}
+
+export function Recall({ id }: { id?: string }) {
+  const state = useRecall();
+  const scopes = useRead<ScopeList>('scopes');
+  const heading = useRef<HTMLHeadingElement>(null);
+  const opened = useRef<HTMLAnchorElement | null>(null);
+  const lastId = useRef(id);
+  useEffect(() => {
+    if (lastId.current && !id) {
+      const target = opened.current?.isConnected ? opened.current : heading.current;
+      target?.focus({ preventScroll: true });
+      opened.current = null;
+    }
+    lastId.current = id;
+  }, [id]);
+  const busy = state.status === 'loading';
+  const mode = state.submitted?.mode ?? state.form.mode;
+  return <>
+    <h1 ref={heading} tabIndex={-1}>Recall</h1>
+    {scopes?.data ? <Controls form={state.form} scopes={scopes.data.scopes.map((row) => row.scope)} busy={busy} />
+      : <LoadState subject="memory scopes" error={scopes?.error} />}
+    <div className={`memory-layout stack-narrow${id ? ' with-detail' : ''}`}>
+      <section aria-label="Recall results" aria-busy={busy}>
+        {state.status === 'idle' && <p className="notice">No recall run yet. An empty query lists recent memories.</p>}
+        {busy && <p className="notice" role="status">Running recall</p>}
+        {state.status === 'error' && <p className="notice" role="alert">
+          Recall failed: {state.error?.code && <span className="mono">{state.error.code}</span>} {state.error?.message}
+        </p>}
+        {state.status === 'done' && state.response && <Results response={state.response} mode={mode} selected={id} open={(link) => { opened.current = link; }} />}
+      </section>
+      {id && <MemoryDetail id={id} href={memoryHref} closeHref={viewHref} />}
+    </div>
+  </>;
+}

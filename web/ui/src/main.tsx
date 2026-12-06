@@ -1,7 +1,9 @@
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
+import { Activity } from './Activity';
 import { Overview } from './Overview';
 import { Memories } from './Memories';
+import { Recall } from './Recall';
 import { ThemeControl } from './ThemeControl';
 
 const subscribe = (notify: () => void) => {
@@ -9,24 +11,38 @@ const subscribe = (notify: () => void) => {
   return () => window.removeEventListener('hashchange', notify);
 };
 
-function App() {
-  const hash = useSyncExternalStore(subscribe, () => window.location.hash);
-  const detail = hash.match(/^#memories\/([^/]+)$/);
-  const inMemories = hash === '#memories' || Boolean(detail);
-  let id = detail?.[1];
+const views = [
+  { name: 'overview', label: 'Overview' },
+  { name: 'memories', label: 'Memories' },
+  { name: 'recall', label: 'Recall' },
+  { name: 'activity', label: 'Activity' },
+] as const;
+
+/** `#memories`, `#memories/<id>`, and likewise for views that open a memory detail. */
+function route(hash: string) {
+  const match = hash.match(/^#(memories|recall|activity)(?:\/([^/]+))?$/);
+  if (!match) return { view: 'overview', id: undefined };
+  let id = match[2];
   if (id) {
     try { id = decodeURIComponent(id); } catch { /* Let the catalog reject an invalid ID. */ }
   }
+  return { view: match[1], id };
+}
+
+function App() {
+  const { view, id } = route(useSyncExternalStore(subscribe, () => window.location.hash));
   return <>
     <header className="shell">
       <span className="brand">memi</span>
       <nav aria-label="Views">
-        <a href="#overview" aria-current={!inMemories ? 'page' : undefined}>Overview</a>
-        <a href="#memories" aria-current={inMemories ? 'page' : undefined}>Memories</a>
+        {views.map((item) => <a key={item.name} href={`#${item.name}`} aria-current={view === item.name ? 'page' : undefined}>{item.label}</a>)}
       </nav>
       <ThemeControl />
     </header>
-    <main>{inMemories ? <Memories id={id} /> : <Overview />}</main>
+    <main>
+      {view === 'memories' ? <Memories id={id} /> : view === 'recall' ? <Recall id={id} />
+        : view === 'activity' ? <Activity id={id} /> : <Overview />}
+    </main>
   </>;
 }
 

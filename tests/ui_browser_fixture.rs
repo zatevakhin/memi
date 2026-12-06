@@ -175,6 +175,71 @@ fn seed(server: &TestServer, fake: &FakeEmbedder) {
     );
 }
 
+/// Runs one command written by the browser tests into `<lease dir>/commands/<n>.cmd`.
+/// `embedder down|slow|up` changes the fake endpoint; `remember <scope> <text>` makes one change;
+/// `churn <n>` toggles the pin on one memory n times (n changes). The result goes to `<n>.done`.
+fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
+    let (name, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
+    match name {
+        "embedder" => {
+            fake.configure(|behavior| {
+                behavior.errors.clear();
+                behavior.latency = Duration::ZERO;
+                match rest {
+                    "down" => behavior
+                        .errors
+                        .extend((0..10_000).map(|_| (503, "endpoint down".to_owned()))),
+                    "slow" => behavior.latency = Duration::from_secs(5),
+                    "up" => {}
+                    other => panic!("unknown embedder state {other}"),
+                }
+            });
+            rest.to_owned()
+        }
+        "remember" => {
+            let (scope, text) = rest.split_once(' ').unwrap();
+            remember(server, scope, "note", text, &[])
+        }
+        "churn" => {
+            let count: usize = rest.parse().unwrap();
+            assert!(
+                count % 2 == 0,
+                "churn needs an even count to restore the pin"
+            );
+            let listed = server.ok(&["list", "--scope", SCOPE, "--text-contains", "audit ledger"]);
+            let target = listed["memories"][0]["id"].as_str().unwrap().to_owned();
+            for step in 0..count {
+                server.ok(&[
+                    "update",
+                    &target,
+                    if step % 2 == 0 { "--unpin" } else { "--pin" },
+                ]);
+            }
+            target
+        }
+        other => panic!("unknown fixture command {other}"),
+    }
+}
+
+fn serve(server: &TestServer, fake: &FakeEmbedder, lease: &std::path::Path) {
+    let commands = lease.parent().unwrap().join("commands");
+    let end = Instant::now() + Duration::from_secs(105);
+    while lease.is_file() && Instant::now() < end {
+        let mut pending: Vec<_> = fs::read_dir(&commands)
+            .map(|dir| dir.flatten().map(|entry| entry.path()).collect())
+            .unwrap_or_default();
+        pending.retain(|path| path.extension().is_some_and(|ext| ext == "cmd"));
+        pending.sort();
+        for path in pending {
+            let line = fs::read_to_string(&path).unwrap();
+            let output = command(server, fake, &line);
+            fs::write(path.with_extension("done"), output).unwrap();
+            fs::remove_file(&path).unwrap();
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
 fn main() {
     let Some(lease) = env::var_os("MEMI_UI_FIXTURE_LEASE").map(PathBuf::from) else {
         return;
@@ -201,8 +266,5 @@ fn main() {
         }
     }
     println!("{}", server.ui_url());
-    let end = Instant::now() + Duration::from_secs(90);
-    while lease.is_file() && Instant::now() < end {
-        thread::sleep(Duration::from_millis(40));
-    }
+    serve(&server, &fake, &lease);
 }

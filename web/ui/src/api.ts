@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react';
 
+export class ApiFailure extends Error {
+  constructor(message: string, readonly code?: string, readonly details?: unknown) { super(message); }
+}
+
 export async function read<T>(operation: string, params: object = {}, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/${operation}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -7,18 +11,20 @@ export async function read<T>(operation: string, params: object = {}, signal?: A
   });
   if (!response.ok) {
     const body = await response.json().catch(() => undefined);
-    throw new Error(body?.error?.message ?? `HTTP ${response.status}`);
+    throw new ApiFailure(body?.error?.message ?? `HTTP ${response.status}`, body?.error?.code, body?.error?.details);
   }
   return response.json();
 }
 
 type Result<T> = { data: T; error?: never } | { error: string; data?: never };
 
-export function useRead<T>(operation: string, params: object = {}) {
+/** Reads `operation` with `params`; `null` params skip the request and leave the result undefined. */
+export function useRead<T>(operation: string, params: object | null = {}) {
   const body = JSON.stringify(params);
   const key = `${operation}:${body}`;
   const [result, setResult] = useState<{ key: string; value: Result<T> }>();
   useEffect(() => {
+    if (body === 'null') return undefined;
     const controller = new AbortController();
     read<T>(operation, JSON.parse(body), controller.signal).then(
       (data) => { if (!controller.signal.aborted) setResult({ key, value: { data } }); },

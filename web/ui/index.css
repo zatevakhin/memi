@@ -128,3 +128,67 @@ meter::-webkit-meter-optimum-value { background: var(--ok); border-radius: 0; }
   .check-filter input { appearance: auto; }
   .check-filter input:checked::after { display: none; }
 }
+
+.recall-form { display: grid; gap: 12px; margin-bottom: 16px; }
+.recall-row { display: grid; gap: 8px; align-items: end; }
+.recall-row label:not(.check) { display: grid; gap: 4px; min-width: 0; }
+.recall-row label:not(.check) > span, .recall-form legend { font-size: 12px; line-height: 16px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); white-space: nowrap; }
+.recall-form input::placeholder { color: var(--muted); opacity: 1; }
+.recall-form input, .recall-form select { min-width: 0; width: 100%; }
+.recall-main { grid-template-columns: minmax(240px, 1fr) 128px 80px 112px; }
+.recall-filters { grid-template-columns: 104px 88px 120px minmax(152px, 1fr) minmax(152px, 1fr) minmax(120px, 1fr) minmax(120px, 1fr); }
+.recall-sets { grid-template-columns: minmax(0, 1fr) auto auto; align-items: stretch; }
+.recall-form fieldset { margin: 0; min-width: 0; padding: 4px 12px 8px; border: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 4px 16px; }
+.recall-form legend { padding: 0 4px; }
+.check { display: inline-flex; gap: 8px; align-items: center; white-space: nowrap; min-height: 24px; }
+.check input { appearance: none; width: 16px; height: 16px; min-height: 0; padding: 0; margin: 0; cursor: pointer; flex: none; }
+.check input:checked { background: var(--accent); border-color: var(--accent); }
+.check input:checked::after { content: ''; display: block; width: 8px; height: 4px; border: solid var(--surface); border-width: 0 0 2px 2px; transform: translate(2px, 2px) rotate(-45deg); }
+.hint { color: var(--muted); }
+@media (forced-colors: active) { .check input { appearance: auto; } .check input:checked::after { display: none; } }
+
+/* Tables are as wide as their content, not stretched across the page. */
+.recall-table, .activity-table { width: auto; }
+.stack-narrow .table-scroll { width: fit-content; max-width: 100%; }
+.recall-table tbody th { min-width: 176px; overflow-wrap: anywhere; }
+.recall-table td, .activity-table td { white-space: nowrap; }
+.recall-table td.number, .recall-table td.rank { font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+.recall-table td.rank.absent, .recall-table td.rank.off { color: var(--muted); }
+.recall-table td.rank.degraded { color: var(--text); }
+.recall-table .contribution { text-align: right; }
+.recall-table .contribution .number { display: block; }
+.bar { display: block; width: 56px; height: 4px; background: var(--border); }
+.bar > span { display: block; height: 4px; background: var(--accent); }
+.recall-table tbody tr, .activity-table tbody tr { height: 34px; }
+.recall-table tbody tr { cursor: pointer; }
+.recall-table tbody tr:hover, .recall-table [data-selected], .activity-table [data-selected] { background: var(--background); }
+.recall-table tbody th a { color: var(--text); text-decoration: none; }
+.recall-table tbody tr:hover th a, .recall-table tbody th a:focus { color: var(--accent); text-decoration: underline; }
+.recall-table [data-selected] th { border-left: 3px solid var(--accent); padding-left: 5px; }
+.recall-table [data-selected] th a { color: var(--accent); font-weight: 600; }
+.legend { color: var(--muted); font-size: 12px; line-height: 16px; margin-top: 8px; max-width: 80ch; }
+.notice.degraded { border-left: 3px solid var(--warn); padding: 4px 8px; margin-bottom: 8px; background: var(--surface); }
+.notice.degraded p + p { margin-top: 4px; }
+.recall-form + .memory-layout section[aria-busy] { min-height: 28px; }
+
+.connection { margin-bottom: 12px; }
+.muted { color: var(--muted); }
+.connection .muted { margin-left: 12px; }
+.activity-table .ids { white-space: normal; min-width: 224px; }
+.activity-table .ids a { display: inline-block; margin-right: 12px; color: var(--accent); text-decoration: none; }
+.activity-table .ids a:hover, .activity-table .ids a:focus-visible, .activity-table tr[data-single]:hover .ids a { text-decoration: underline; }
+.activity-table tr[data-single] { cursor: pointer; }
+.activity-table tr[data-single]:hover { background: var(--background); }
+.activity-table .ids a[aria-current] { color: var(--accent); font-weight: 600; }
+.activity-table td { padding-block: 4px; }
+/* The result table needs the width: below 1280px an open detail goes under it instead of beside it. */
+@media (max-width: 1279px) { .memory-layout.with-detail.stack-narrow { grid-template-columns: minmax(0, 1fr); } }
+/* At 1280px and up the detail sits beside the table, narrow enough to keep summaries on one line. */
+@media (min-width: 1280px) {
+  .memory-layout.with-detail.stack-narrow { grid-template-columns: minmax(0, 1fr) 408px; }
+  .stack-narrow .detail .fields > div { grid-template-columns: 136px minmax(0, 1fr); }
+}
+.detail h4 .hint { font-weight: 400; }
+/* Only Fused has a bar; it must not lift its number above the other columns. */
+.recall-table .contribution { position: relative; }
+.recall-table .contribution .bar { position: absolute; right: 8px; bottom: 4px; }

@@ -1,10 +1,37 @@
 import { expect, test as base, type Page } from '@playwright/test';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 export const artifacts = resolve(import.meta.dirname, '../artifacts');
+
+const directories = new Map<string, string>();
+let commands = 0;
+
+/**
+ * Runs a command in the fixture process (see `command` in tests/ui_browser_fixture.rs) and returns its output:
+ * `embedder down|slow|up`, `remember <scope> <text>`, `churn <even count>`.
+ */
+export async function control(fixtureUrl: string, line: string, timeoutMs = 60_000) {
+  const commandDir = resolve(directories.get(fixtureUrl)!, 'commands');
+  await mkdir(commandDir, { recursive: true });
+  const name = resolve(commandDir, String((commands += 1)).padStart(6, '0'));
+  await writeFile(`${name}.tmp`, line);
+  await rename(`${name}.tmp`, `${name}.cmd`);
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    try {
+      const output = await readFile(`${name}.done`, 'utf8');
+      await rm(`${name}.done`);
+      return output;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    if (Date.now() > end) throw new Error(`Fixture command timed out: ${line}`);
+    await new Promise((done) => setTimeout(done, 50));
+  }
+}
 
 export const test = base.extend<{ fixtureUrl: string; reindex: boolean }>({
   reindex: [false, { option: true }],
@@ -32,8 +59,10 @@ export const test = base.extend<{ fixtureUrl: string; reindex: boolean }>({
         child.once('error', (error) => { clearTimeout(timer); fail(error); });
         void exit.then((code) => { clearTimeout(timer); fail(new Error(`Browser fixture exited ${code}: ${stderr}`)); });
       });
+      directories.set(url, dir);
       await use(url);
     } finally {
+      for (const [key, value] of directories) if (value === dir) directories.delete(key);
       lines.close();
       await rm(dir, { recursive: true, force: true });
       await exit;

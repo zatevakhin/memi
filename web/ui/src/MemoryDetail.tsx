@@ -10,8 +10,21 @@ const label = (relation: string, incoming: boolean) => {
   return relation;
 };
 
+/** IDs of the records this memory links to or nearly duplicates, sorted so the request is stable. */
+const relatedIds = (data: MemoryDetails) => [...new Set([
+  ...data.links.outgoing.map((item) => item.to), ...data.links.incoming.map((item) => item.from),
+  ...(data.near_duplicates ?? []).map((item) => item.id),
+])].sort();
+
 function Lineage({ data, href }: { data: MemoryDetails; href: MemoryHref }) {
-  const target = (id: string) => <a className="mono" href={href(id)}>{id}</a>;
+  const ids = relatedIds(data);
+  // One no-touch batch read names the related records; an ID stands in where that read fails.
+  const related = useRead<MemoryGet>('get', ids.length ? { ids, include_forgotten: true } : null);
+  const summaries = new Map(related?.data?.memories.map((memory) => [memory.id, memory.summary]));
+  const target = (id: string) => {
+    const summary = summaries.get(id);
+    return summary ? <a href={href(id)} title={id}>{summary}</a> : <a className="mono" href={href(id)}>{id}</a>;
+  };
   const links = (items: Link[], incoming: boolean) => items.map((item) => {
     const id = incoming ? item.from : item.to;
     const source = data.derived_from?.find((source) => source.id === id);
@@ -27,9 +40,9 @@ function Lineage({ data, href }: { data: MemoryDetails; href: MemoryHref }) {
     <h4>Incoming</h4>
     {data.links.incoming.length ? <ul className="link-list">{links(data.links.incoming, true)}</ul> : <p>None</p>}
     {data.near_duplicates && data.near_duplicates.length > 0 && <>
-      <h4>Near duplicates</h4>
-      <ul className="link-list">{data.near_duplicates.map((item) => <li key={item.id}>
-        {target(item.id)} <span className="mono">{item.similarity.toFixed(3)}</span>
+      <h4>Near duplicates <span className="hint">(similarity)</span></h4>
+      <ul className="link-list near-list">{data.near_duplicates.map((item) => <li key={item.id}>
+        <span className="mono">{item.similarity.toFixed(3)}</span> {target(item.id)}
       </li>)}</ul>
     </>}
   </section>;

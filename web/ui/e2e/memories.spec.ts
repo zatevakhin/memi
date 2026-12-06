@@ -93,7 +93,7 @@ test('memory_detail_shows_lineage_and_versions', async ({ page, fixtureUrl }) =>
   await expect(panel.getByRole('heading', { name: 'Replica promotion requires approval and a lag check' })).toBeVisible();
   const sources = lineage.getByRole('listitem').filter({ hasText: 'Derived from' }).getByRole('link');
   await expect(sources).toHaveCount(2);
-  const replacement = sources.filter({ hasNotText: id });
+  const replacement = sources.and(page.locator(`:not([href$="/${id}"])`));
   const replacementId = (await replacement.getAttribute('href'))!.split('/').at(-1)!;
   const replacementUsage = (await get(replacementId)).usage;
   await replacement.click();
