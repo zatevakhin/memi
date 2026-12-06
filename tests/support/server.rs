@@ -217,6 +217,13 @@ impl TestServer {
         server
     }
 
+    pub fn ui_url(&self) -> String {
+        self.ok(&["server", "status"])["ui"]["url"]
+            .as_str()
+            .expect("enabled UI listener")
+            .to_owned()
+    }
+
     pub fn pid(&self) -> u32 {
         self.child.id()
     }

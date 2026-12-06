@@ -1,0 +1,216 @@
+#![cfg(feature = "ui")]
+
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
+mod support;
+
+use std::time::Duration;
+
+use fake_embedder::FakeEmbedder;
+use reqwest::{Client, StatusCode};
+use serde_json::{Value, json};
+use support::server::{TestHome, TestServer};
+
+fn fixture(extra: &str) -> (TestHome, FakeEmbedder, Client) {
+    let home = TestHome::new();
+    let endpoint = FakeEmbedder::start();
+    home.embedding_config(&endpoint.url, extra);
+    let http = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    (home, endpoint, http)
+}
+
+async fn post(http: &Client, url: &str, operation: &str, args: Value) -> (StatusCode, Value) {
+    let response = http
+        .post(format!("{url}/api/{operation}"))
+        .json(&args)
+        .send()
+        .await
+        .unwrap();
+    (response.status(), response.json().await.unwrap())
+}
+
+#[tokio::test]
+async fn embedded_page_and_catalog_reads() {
+    let (home, _endpoint, _) = fixture("");
+    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    server.ok(&["remember", "browser inspection"]);
+    let url = server.ui_url();
+    let http = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .default_headers(
+            [
+                (
+                    reqwest::header::ORIGIN,
+                    "http://other.example.test".parse().unwrap(),
+                ),
+                (reqwest::header::HOST, "other.example.test".parse().unwrap()),
+            ]
+            .into_iter()
+            .collect(),
+        )
+        .build()
+        .unwrap();
+    let html = http
+        .get(&url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let asset = html
+        .split_once("href=\"/assets/")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    http.get(format!("{url}/assets/{asset}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let (status, stats) = post(&http, &url, "stats", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut cli = server.ok(&["stats"]);
+    cli.as_object_mut().unwrap().remove("ok");
+    assert_eq!(cli, stats);
+    assert_eq!(
+        post(&http, &url, "server.status", json!({})).await.1["pid"],
+        server.pid()
+    );
+    assert_eq!(
+        post(&http, &url, "list", json!({"limit":"bad"})).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        post(
+            &http,
+            &url,
+            "get",
+            json!({"ids":["00000000-0000-7000-8000-000000000000"]})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn ui_refuses_mutations() {
+    let (home, _endpoint, http) = fixture("");
+    let mut server = TestServer::start(home.clone(), &["--ui", "--ui-port", "0"], &[]);
+    let record = server.ok(&["remember", "protected record"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "embedded");
+    let before = server.ok(&["list"]);
+    let url = server.ui_url();
+    for (operation, args) in [
+        ("remember", json!({"text":"should not exist"})),
+        ("used", json!({"ids":[id]})),
+        ("embeddings.reindex", json!({})),
+        ("server.stop", json!({})),
+    ] {
+        assert_eq!(
+            post(&http, &url, operation, args).await.0,
+            StatusCode::NOT_FOUND,
+            "{operation}"
+        );
+    }
+    // Other methods are refused the same way, including on the UI's own routes.
+    for (method, path) in [
+        (reqwest::Method::GET, "remember"),
+        (reqwest::Method::DELETE, "stats"),
+        (reqwest::Method::POST, "events"),
+        (reqwest::Method::PUT, "map"),
+    ] {
+        let response = http
+            .request(method, format!("{url}/api/{path}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "method_not_found", "{path}");
+    }
+    assert_eq!(server.ok(&["server", "status"])["pid"], server.pid());
+    assert!(server.stop().success());
+    let reopened = TestServer::start(home, &[], &[]);
+    assert_eq!(reopened.ok(&["list"]), before);
+}
+
+#[tokio::test]
+async fn ui_honors_the_existing_scope_policy() {
+    let (home, _endpoint, http) = fixture("");
+    let seed = TestServer::start(home.clone(), &[], &[]);
+    let hidden = seed.ok(&["remember", "private information"]);
+    seed.ok(&["remember", "work information", "--scope", "work:alpha"]);
+    drop(seed);
+    let server = TestServer::start(
+        home,
+        &["--ui", "--ui-port", "0", "--allow-scope", "work:*"],
+        &[],
+    );
+    let url = server.ui_url();
+    let (status, scopes) = post(&http, &url, "scopes", json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(scopes.to_string().contains("work:alpha"));
+    assert!(!scopes.to_string().contains("global"));
+    let (status, body) = post(&http, &url, "get", json!({"ids":[hidden["memory"]["id"]]})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"]["code"], "permission_denied");
+    assert!(!body.to_string().contains("private information"));
+}
+
+#[tokio::test]
+async fn ui_probes_leave_usage_unchanged() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(
+        home,
+        &["--ui", "--ui-port", "0"],
+        &[("MEMI_TEST_SCALE", "0.01")],
+    );
+    let record = server.ok(&["remember", "aurora inspection"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    // Observe real scheduled flushes using a separate control memory.
+    let control = server.ok(&["remember", "control record"]);
+    let control = control["memory"]["id"].as_str().unwrap();
+    let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
+    let before = usage(id);
+    let url = server.ui_url();
+    for (operation, args) in [
+        (
+            "get",
+            json!({"ids":[id],"no_touch":false,"_meta":{"no_touch":false,"timeout_ms":0}}),
+        ),
+        ("history", json!({"id":id})),
+        (
+            "recall",
+            json!({"query":"aurora","mode":"keyword","explain":false,"_meta":{"no_touch":false}}),
+        ),
+    ] {
+        let (status, result) = post(&http, &url, operation, args).await;
+        assert_eq!(status, StatusCode::OK, "{operation}: {result}");
+        if operation == "recall" {
+            assert_eq!(result["results"][0]["id"], id);
+            assert!(result["results"][0]["explain"].is_object());
+        }
+    }
+    server.ok(&["get", control]);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while usage(control)["access_count"] == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(usage(id), before);
+}

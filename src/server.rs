@@ -48,6 +48,7 @@ pub struct Shared {
     pub(crate) semantic_budget: Duration,
     pub(crate) near_duplicate_threshold: f64,
     pub(crate) mcp: Option<crate::mcp::Engine>,
+    ui_url: Option<String>,
     pub(crate) usage: Accumulator,
     pub(crate) recall_counts_as_use: bool,
     pub(crate) retrieval_weights: crate::retrieval::Weights,
@@ -142,7 +143,7 @@ impl Server {
         }
     }
 
-    async fn status(&self) -> Result<Value> {
+    pub(crate) async fn status(&self) -> Result<Value> {
         use crate::ops::embeddings::{StatusRequest, status};
         let embedding = status(self, StatusRequest {}).await?;
         let error = embedding
@@ -159,6 +160,7 @@ impl Server {
             "store": {"path": self.paths.db, "schema": SCHEMA, "size_bytes": fs::metadata(&self.paths.db).map_or(0, |m| m.len())},
             "socket": self.paths.socket, "mcp": self.mcp.as_ref().map_or_else(|| json!({"enabled": false, "sessions": 0}), |engine| engine.status()),
             "embedding": embedding,
+            "ui": {"enabled": self.ui_url.is_some(), "url": self.ui_url},
             "subsystems": {"store": "ok", "embedding":subsystem, "mcp":"ok"},
             "options": self.options, "config": self.settings
         }))
@@ -227,6 +229,12 @@ impl Server {
 }
 
 pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
+    #[cfg(not(feature = "ui"))]
+    if config.ui.value {
+        return Err(Error::config(
+            "UI enablement requires the Cargo feature `ui`",
+        ));
+    }
     let settings = config.show_server();
     let embed = config
         .embedding
@@ -258,6 +266,15 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     let _socket_lock = lock(&paths.socket_lock(), &paths.pid_hint())?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(server_io)?;
     let mut terminate = signal(SignalKind::terminate()).map_err(server_io)?;
+    #[cfg(feature = "ui")]
+    let (ui_listener, ui_url) = if config.ui.value {
+        let (listener, url) = crate::ui::bind(&config).await?;
+        (Some(listener), Some(url))
+    } else {
+        (None, None)
+    };
+    #[cfg(not(feature = "ui"))]
+    let ui_url = None;
     let store = Store::open(&paths.db)?;
     crate::embed::worker::configure(&store, embed.clone()).await?;
     remove_socket(&paths.socket)
@@ -285,6 +302,7 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
             store,
             paths,
             mcp,
+            ui_url,
             max_text_bytes,
             embed,
             embedding_worker: Default::default(),
@@ -301,10 +319,19 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
             stopping,
         }),
     });
-    let mut mcp_tasks = match (server.mcp.as_ref(), listeners) {
+    let mut listener_tasks = match (server.mcp.as_ref(), listeners) {
         (Some(engine), Some(listeners)) => engine.start(&server, listeners),
         _ => JoinSet::new(),
     };
+    #[cfg(feature = "ui")]
+    if let Some(listener) = ui_listener {
+        listener_tasks.spawn(crate::ui::serve(
+            listener,
+            Arc::downgrade(&server),
+            server.stopping.subscribe(),
+            config.deadline.value,
+        ));
+    }
     let embedding_task = server.embed.as_ref().map(|client| {
         let server = server.clone();
         let client = client.clone();
@@ -351,8 +378,8 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
             _ = terminate.recv() => break,
             _ = stopped.wait_for(|v| *v) => break,
             _ = connections.join_next(), if !connections.is_empty() => {},
-            _ = mcp_tasks.join_next(), if !mcp_tasks.is_empty() => {
-                tracing::warn!("MCP listener stopped unexpectedly");
+            _ = listener_tasks.join_next(), if !listener_tasks.is_empty() => {
+                tracing::warn!("HTTP listener stopped unexpectedly");
                 break;
             },
             accepted = listener.accept() => {
@@ -388,12 +415,12 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
         connections.shutdown().await;
     }
     if timeout(Duration::from_secs(2), async {
-        while mcp_tasks.join_next().await.is_some() {}
+        while listener_tasks.join_next().await.is_some() {}
     })
     .await
     .is_err()
     {
-        mcp_tasks.shutdown().await;
+        listener_tasks.shutdown().await;
     }
     usage_task
         .await

@@ -47,6 +47,9 @@ struct ServerConfig {
     mcp_host: Option<String>,
     mcp_port: Option<u16>,
     mcp_token: Option<String>,
+    ui: Option<bool>,
+    ui_host: Option<String>,
+    ui_port: Option<u16>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -129,6 +132,9 @@ pub struct Config {
     pub(crate) mcp_token: Setting<Option<String>>,
     pub(crate) mcp_output_schema: Setting<bool>,
     pub(crate) mcp_profiles: crate::mcp::Profiles,
+    pub(crate) ui: Setting<bool>,
+    pub(crate) ui_host: Setting<String>,
+    pub(crate) ui_port: Setting<u16>,
     socket_source: &'static str,
     db_source: &'static str,
 }
@@ -147,6 +153,9 @@ pub struct Overrides<'a> {
     pub mcp_host: Option<&'a str>,
     pub mcp_port: Option<u16>,
     pub mcp_token: Option<&'a str>,
+    pub ui: bool,
+    pub ui_host: Option<&'a str>,
+    pub ui_port: Option<u16>,
 }
 
 impl Config {
@@ -243,21 +252,28 @@ impl Config {
             file.server.mcp_host,
             "127.0.0.1".into(),
         );
-        let env_port = if flags.mcp_port.is_none() {
-            env_string("MEMI_MCP_PORT")?
-                .map(|v| {
-                    v.parse::<u16>()
-                        .map_err(|_| Error::config("MEMI_MCP_PORT must be a port number"))
-                })
-                .transpose()?
-        } else {
-            None
-        };
         let mcp_port = choose(
             flags.mcp_port.map(Some),
-            env_port.map(Some),
+            env_port("MEMI_MCP_PORT", flags.mcp_port)?.map(Some),
             file.server.mcp_port.map(Some),
             None,
+        );
+        let ui = choose(flags.ui.then_some(true), None, file.server.ui, false);
+        let ui_host = choose(
+            flags.ui_host.map(str::to_owned),
+            if flags.ui_host.is_none() {
+                env_string("MEMI_UI_HOST")?
+            } else {
+                None
+            },
+            file.server.ui_host,
+            "127.0.0.1".into(),
+        );
+        let ui_port = choose(
+            flags.ui_port,
+            env_port("MEMI_UI_PORT", flags.ui_port)?,
+            file.server.ui_port,
+            3041,
         );
         // `server start` hands a flag token to the detached server through the environment, so
         // that it never appears on the command line; the marker keeps its source `flag`.
@@ -284,6 +300,9 @@ impl Config {
             mcp_token,
             mcp_output_schema: choose(None, None, file.mcp.output_schema, false),
             mcp_profiles: file.mcp.profiles,
+            ui,
+            ui_host,
+            ui_port,
             default_scope,
             deadline,
             start_server,
@@ -313,7 +332,7 @@ impl Config {
             "semantic_budget_ms":self.semantic_budget_ms, "near_duplicate_threshold":self.near_duplicate_threshold, "recall_counts_as_use": self.recall_counts_as_use, "weights":self.retrieval_weights, "allowed_scopes":self.allowed_scopes, "events":self.event_retention,
             "embedding":self.embedding_settings(), "mcp":self.mcp, "mcp_host":self.mcp_host,
             "mcp_port":self.mcp_port, "mcp_token":{"value":self.mcp_token.value.is_some(), "source":self.mcp_token.source},
-            "mcp_output_schema":self.mcp_output_schema})
+            "mcp_output_schema":self.mcp_output_schema, "ui":self.ui, "ui_host":self.ui_host, "ui_port":self.ui_port})
     }
 
     fn embedding_settings(&self) -> Value {
@@ -391,6 +410,19 @@ fn load_file(path: &Path) -> Result<Option<FileConfig>> {
         crate::embed::Settings::resolve(embedding)?;
     }
     Ok(Some(file))
+}
+
+fn env_port(key: &str, flag: Option<u16>) -> Result<Option<u16>> {
+    if flag.is_some() {
+        return Ok(None);
+    }
+    env_string(key)?
+        .map(|value| {
+            value
+                .parse()
+                .map_err(|_| Error::config(format!("{key} must be a port number")))
+        })
+        .transpose()
 }
 
 fn env_string(key: &str) -> Result<Option<String>> {

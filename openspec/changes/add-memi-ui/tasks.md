@@ -23,7 +23,7 @@ needed for asset tests. No throwaway views.
 
 ## 1. Listener, runtime configuration and packaging
 
-- [ ] 1.1 Add listener enablement, address flags/env/config, lifecycle readiness and shutdown,
+- [x] 1.1 Add listener enablement, address flags/env/config, lifecycle readiness and shutdown,
   restart option retention, and status/config reporting (D1). Bind port 0 in tests; check the
   configured default port separately from the ephemeral bind to avoid competing for a fixed port.
 
@@ -41,7 +41,9 @@ needed for asset tests. No throwaway views.
   Preserve `memory-server / Healthy server` and `memory-server / Endpoint down` in
   `tests/lifecycle.rs`.
 
-- [ ] 1.2 Add the default-on `ui` feature, `rust-embed` assets, the `build.rs` npm fallback, Nix
+  - Passed: `cargo test --features test-hooks --test ui_listener --test lifecycle` (26 passed, 0 failed).
+
+- [x] 1.2 Add the default-on `ui` feature, `rust-embed` assets, the `build.rs` npm fallback, Nix
   `buildNpmPackage` with a real `npmDepsHash` and `dist` copy, and a `setup-node` CI step (D1).
   Add the `web/ui` package with React 19/Vite/TypeScript/vitest, commit its npm lockfile, and
   ignore `dist/` and `artifacts/`. Keep CI at fmt, Clippy and Rust tests; no Playwright step.
@@ -58,9 +60,15 @@ needed for asset tests. No throwaway views.
   `cargo test --no-default-features --test ui_build`, with `dist/` absent and neither Node nor npm
   on the build `PATH` for the no-default-features case.
 
+  - Passed: `cargo build -vv` without `dist/` ran `npm ci --no-audit --no-fund` and `npm run build`; `cargo build` with `dist/` and without Node/npm reused the assets.
+  - Passed: `prefetch-npm-deps web/ui/package-lock.json` produced the pinned hash; `nix eval --raw .#packages.x86_64-linux.default.{drvPath,src.drvPath,src.buildCommand}` verified the Rust source copies the frontend package's `dist/`. Nix package build not run.
+  - Passed: `cargo test --test ui_build` and `cargo test --no-default-features --test ui_build` (3 passed, 0 failed each; the latter without `dist/`, Node or npm).
+  - Passed: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and `cargo clippy --all-targets --features test-hooks -- -D warnings`.
+  - Passed: `cargo test --features test-hooks` (334 passed, 0 failed, 5 ignored).
+
 ## 2. Read-only catalog API and map projection
 
-- [ ] 2.1 Serve the explicit in-process JSON read allowlist and enforce no-touch and explain at
+- [x] 2.1 Serve the explicit in-process JSON read allowlist and enforce no-touch and explain at
   the HTTP boundary (D2). Specify and test the existing CLI/protocol `get` no-touch path; advertise
   `no_touch` on `memory_get`. Add the shared `list.text_contains` read argument. Compare counters
   and timestamps after a usage flush, not only immediately after the request.
@@ -80,7 +88,9 @@ needed for asset tests. No throwaway views.
   In `tests/mcp.rs` cover:
   - memory-records / No-touch get works across surfaces
 
-- [ ] 2.2 Adapt `events.follow` into SSE and preserve its ordering, cursor behavior, scope policy
+  - Passed: `cargo test --features test-hooks --test ui_api --test records --test mcp` (99 passed, 0 failed).
+
+- [x] 2.2 Adapt `events.follow` into SSE and preserve its ordering, cursor behavior, scope policy
   and content-free payload (D3). Close the follow on disconnect and preserve the shutdown reason.
 
   Verify: `cargo test --features test-hooks --test ui_events --test ui_listener`. In
@@ -92,7 +102,9 @@ needed for asset tests. No throwaway views.
   In `tests/ui_listener.rs` cover:
   - memory-server / Stopping the server closes the UI
 
-- [ ] 2.3 Add the `POST /api/map` route of the UI listener (not a catalog operation): scope-filter
+  - Passed: `cargo test --features test-hooks --test ui_events --test ui_listener --test events` (30 passed, 0 failed).
+
+- [x] 2.3 Add the `POST /api/map` route of the UI listener (not a catalog operation): scope-filter
   a consistent generation, aggregate chunk vectors, fit PCA, encode compact Float32 matrices, and
   optionally project a query within the existing semantic budget (D5).
 
@@ -105,6 +117,8 @@ needed for asset tests. No throwaway views.
   - memory-ui / Empty or degenerate projection is finite
   - memory-ui / Query projection shares the displayed basis
   - memory-ui / Query projection respects the semantic budget
+
+  - Passed: `cargo test --features test-hooks --test ui_map --test mcp --test protocol` (59 passed, 0 failed), including the unchanged MCP and protocol parity tests.
 
 # Milestone U2: Shell, Overview and Memories
 

@@ -26,11 +26,29 @@
           cargo = rustToolchain;
           rustc = rustToolchain;
         };
+        ui = pkgs.buildNpmPackage {
+          pname = "memi-ui";
+          version = (builtins.fromJSON (builtins.readFile ./web/ui/package.json)).version;
+          src = ./web/ui;
+          nodejs = pkgs.nodejs_24;
+          npmDepsHash = "sha256-CST2iHmxk5lPnZw7kehAXZCqhzIr/n8R9RbO8fIaaug=";
+          installPhase = ''
+            runHook preInstall
+            mkdir -p "$out"
+            cp -r dist "$out/dist"
+            runHook postInstall
+          '';
+        };
+        sourceWithUiAssets = pkgs.runCommand "memi-source-with-ui-assets" {} ''
+          cp -r ${pkgs.lib.cleanSource ./.} "$out"
+          chmod -R u+w "$out"
+          cp -r ${ui}/dist "$out/web/ui/dist"
+        '';
       in {
         packages.default = rustPlatform.buildRustPackage {
           pname = "memi";
           version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
-          src = pkgs.lib.cleanSource ./.;
+          src = sourceWithUiAssets;
           cargoLock.lockFile = ./Cargo.lock;
           MEMI_BUILD_SHA = builtins.substring 0 7 (inputs.self.rev or inputs.self.dirtyRev or "unknown");
           # Keep SQLite and reqwest's AWS-LC provider bundled as in Cargo builds.
@@ -56,6 +74,7 @@
             pkgs.pkg-config
             pkgs.openssl
             pkgs.jq
+            pkgs.nodejs_24
           ];
 
           shellHook = ''

@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::{broadcast::error::RecvError, watch};
 
 use super::{Metadata, Operation, Toolset, read::read_meta};
 use crate::{
@@ -143,13 +143,7 @@ fn page(
 ) -> Result<EventsResult> {
     let (oldest, newest) = bounds(conn)?;
     let since = request.since.unwrap_or(oldest.saturating_sub(1));
-    if since < oldest.saturating_sub(1) {
-        return Err(Error::new(
-            "cursor_expired",
-            "event history no longer covers the cursor",
-        )
-        .with_details(json!({"oldest_seq":oldest})));
-    }
+    check_cursor(since, oldest)?;
     let end = stop.unwrap_or(newest);
     let mut result = EventsResult {
         events: Vec::new(),
@@ -208,10 +202,40 @@ pub(crate) async fn events(server: &Server, request: EventsRequest) -> Result<Ev
         .await
 }
 
+fn check_cursor(since: i64, oldest: i64) -> Result<()> {
+    if since < oldest.saturating_sub(1) {
+        return Err(Error::new(
+            "cursor_expired",
+            "event history no longer covers the cursor",
+        )
+        .with_details(json!({"oldest_seq":oldest})));
+    }
+    Ok(())
+}
+
+pub(crate) enum FollowItem<'a> {
+    Ready(i64),
+    Change(&'a Event),
+}
+
 pub(crate) async fn follow(
     server: &Server,
+    request: FollowRequest,
+    context: RequestContext,
+) -> Result<FollowResult> {
+    let stopping = context.stopping.clone();
+    follow_with(server, request, stopping, |item| match item {
+        FollowItem::Ready(_cursor) => Ok(true),
+        FollowItem::Change(event) => Ok(context.try_stream(super::encode(event)?)),
+    })
+    .await
+}
+
+pub(crate) async fn follow_with(
+    server: &Server,
     mut request: FollowRequest,
-    mut context: RequestContext,
+    mut stopping: watch::Receiver<bool>,
+    mut send: impl FnMut(FollowItem<'_>) -> Result<bool>,
 ) -> Result<FollowResult> {
     let limit = request.events.check(&server.policy)?;
     if request.until_count == Some(0) {
@@ -230,12 +254,17 @@ pub(crate) async fn follow(
     };
     // Subscribe before taking the high-water mark, then suppress overlapping notifications.
     let mut subscription = server.store.subscribe();
-    let (_, high) = server.store.read(bounds).await?;
+    let (oldest, high) = server.store.read(bounds).await?;
     let mut cursor = request.events.since.unwrap_or(high);
+    check_cursor(cursor, oldest)?;
+    let connected = send(FollowItem::Ready(cursor))?;
     let mut count = 0;
     let reason = 'stream: loop {
-        if *context.stopping.borrow() {
+        if *stopping.borrow() {
             break "server_stopping";
+        }
+        if !connected {
+            break "lagged";
         }
         if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
             break "timeout";
@@ -252,13 +281,13 @@ pub(crate) async fn follow(
                 })
                 .await?;
             for event in page.events {
-                if *context.stopping.borrow() {
+                if *stopping.borrow() {
                     break 'stream "server_stopping";
                 }
                 if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                     break 'stream "timeout";
                 }
-                if !context.try_stream(super::encode(&event)?) {
+                if !send(FollowItem::Change(&event))? {
                     break 'stream "lagged";
                 }
                 cursor = event.seq;
@@ -273,7 +302,7 @@ pub(crate) async fn follow(
         }
         let event = tokio::select! {
             biased;
-            _ = context.stopping.changed() => break "server_stopping",
+            _ = stopping.changed() => break "server_stopping",
             _ = async { if let Some(at) = deadline { tokio::time::sleep_until(at).await; } else { std::future::pending::<()>().await; } } => break "timeout",
             received = subscription.recv() => match received {
                 Ok(event) => event,
@@ -300,7 +329,7 @@ pub(crate) async fn follow(
                     continue;
                 }
             }
-            if !context.try_stream(super::encode(&event)?) {
+            if !send(FollowItem::Change(&event))? {
                 break "lagged";
             }
             count += 1;

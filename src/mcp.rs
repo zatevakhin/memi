@@ -686,6 +686,9 @@ fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> 
                 .unwrap()
                 .push(json!("action"));
         }
+        if entry.method == "get" {
+            input["properties"]["no_touch"] = json!({"type":"boolean","description":"Return the record without recording access"});
+        }
         if entry.method == "wait" {
             input["properties"]
                 .as_object_mut()
@@ -805,7 +808,7 @@ async fn execute(
         .remove("no_touch")
         .and_then(|v| v.as_bool())
         .unwrap_or_default();
-    let context = protocol::RequestContext::mcp(server.stopping.subscribe(), no_touch);
+    let context = protocol::RequestContext::unary(server.stopping.subscribe(), no_touch);
     if method == "wait" {
         let timeout = match args.remove("timeout") {
             None => Duration::from_secs(30),

@@ -274,7 +274,7 @@ async fn run(
         .dispatch(
             method.into(),
             params,
-            RequestContext::mcp(server.stopping.subscribe(), no_touch),
+            RequestContext::unary(server.stopping.subscribe(), no_touch),
         )
         .await
         .map_err(fault)

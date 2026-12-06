@@ -43,12 +43,12 @@ impl Cache {
     }
 }
 
-pub(super) struct Query {
+pub(crate) struct Query {
     pub generation: Option<String>,
     pub vector: Vec<u8>,
 }
 
-pub(super) async fn query(server: &Server, text: &str) -> Result<EmbedResult<Query>> {
+pub(crate) async fn query(server: &Server, text: &str) -> Result<EmbedResult<Query>> {
     let Some(embed) = &server.embed else {
         return Ok(Err(Failure::new(
             "not_configured",

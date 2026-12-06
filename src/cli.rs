@@ -409,6 +409,9 @@ struct ListArgs {
     source: Option<String>,
     #[arg(long)]
     managed_source: Option<String>,
+    /// Match a literal substring of the summary or text (ASCII case-insensitive).
+    #[arg(long)]
+    text_contains: Option<String>,
     #[arg(long)]
     has_near_duplicates: bool,
     #[arg(long, value_enum, default_value = "newest")]
@@ -556,6 +559,12 @@ struct ServeOptions {
     mcp_port: Option<u16>,
     #[arg(long)]
     mcp_token: Option<String>,
+    #[arg(long)]
+    ui: bool,
+    #[arg(long)]
+    ui_host: Option<String>,
+    #[arg(long)]
+    ui_port: Option<u16>,
 }
 
 #[derive(Subcommand)]
@@ -677,6 +686,9 @@ impl Cli {
             mcp_host: options.mcp_host.as_deref(),
             mcp_port: options.mcp_port,
             mcp_token: options.mcp_token.as_deref(),
+            ui: options.ui,
+            ui_host: options.ui_host.as_deref(),
+            ui_port: options.ui_port,
         }
     }
 
@@ -708,6 +720,15 @@ impl Cli {
         }
         if let Some(port) = options.mcp_port {
             args.extend(["--mcp-port".into(), port.to_string()]);
+        }
+        if options.ui {
+            args.push("--ui".into());
+        }
+        if let Some(host) = &options.ui_host {
+            args.extend(["--ui-host".into(), host.clone()]);
+        }
+        if let Some(port) = options.ui_port {
+            args.extend(["--ui-port".into(), port.to_string()]);
         }
         for pattern in &options.allowed_scopes {
             args.extend(["--allow-scope".into(), pattern.clone()]);
@@ -839,7 +860,7 @@ impl Cli {
                 let previous = lifecycle::status(paths, deadline).await?;
                 let args = self.serve_args(options)?;
                 let reuse_options = args.is_empty();
-                let args = if reuse_options {
+                let mut args = if reuse_options {
                     serde_json::from_value::<Vec<String>>(previous["options"].clone())
                         .unwrap_or_default()
                 } else {
@@ -855,6 +876,24 @@ impl Cli {
                     unreachable!()
                 };
                 let next = Config::load(restarted.overrides(options))?;
+                if reuse_options && previous["ui"]["enabled"] == true {
+                    // The restart caller might not inherit the original server's UI environment.
+                    // Retain the requested port, not the live port from the URL.
+                    let settings = &previous["config"];
+                    if !next.ui.value {
+                        args.push("--ui".into());
+                    }
+                    if let Some(host) = settings["ui_host"]["value"].as_str()
+                        && host != next.ui_host.value
+                    {
+                        args.extend(["--ui-host".into(), host.into()]);
+                    }
+                    if let Some(port) = settings["ui_port"]["value"].as_u64()
+                        && port != u64::from(next.ui_port.value)
+                    {
+                        args.extend(["--ui-port".into(), port.to_string()]);
+                    }
+                }
                 if previous["mcp"]["token"] == true
                     && token.is_none()
                     && next.mcp.value
@@ -1084,6 +1123,7 @@ impl Cli {
                         state: args.state.clone(),
                         source: args.source.clone(),
                         managed_source: args.managed_source.clone(),
+                        text_contains: args.text_contains.clone(),
                         has_near_duplicates: args.has_near_duplicates,
                         unconsolidated: args
                             .unconsolidated

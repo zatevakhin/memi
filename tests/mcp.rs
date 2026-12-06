@@ -446,6 +446,60 @@ async fn bridge_profile() {
 }
 
 #[tokio::test]
+async fn no_touch_get_works_across_surfaces() {
+    let home = TestHome::new();
+    let endpoint = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&endpoint.url, "");
+    let mut server = TestServer::start(home.clone(), &["--mcp"], &[]);
+    let record = server.ok(&["remember", "inspect without recording access"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "embedded");
+    let client = unix(&home, "/mcp").await;
+    let tool = tools(&client)
+        .await
+        .into_iter()
+        .find(|tool| tool.name == "memory_get")
+        .unwrap();
+    assert_eq!(
+        tool.input_schema["properties"]["no_touch"]["type"],
+        "boolean"
+    );
+    assert!(
+        !tool.input_schema["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("no_touch"))
+    );
+    let raw = memi::client::call(
+        &home.socket(),
+        "get",
+        json!({"ids":[id]}),
+        BOUND,
+        true,
+        false,
+    )
+    .await
+    .unwrap();
+    let cli = server.ok(&["get", "--no-touch", id]);
+    let mcp = call(&client, "memory_get", json!({"ids":[id],"no_touch":true}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(raw["memories"], cli["memories"]);
+    assert_eq!(mcp["memories"], cli["memories"]);
+    cancel(client).await;
+    assert!(server.stop().success());
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let usage = &cli["memories"][0]["usage"];
+    assert_eq!(&server.ok(&["get", id])["memories"][0]["usage"], usage);
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &[], &[]);
+    let accessed = &server.ok(&["get", "--no-touch", id])["memories"][0]["usage"];
+    assert_eq!(accessed["access_count"], 1);
+    assert!(accessed["last_accessed_at"].is_string());
+}
+
+#[tokio::test]
 async fn parity_check() {
     let server = with_config("[mcp]\noutput_schema = true\n");
     let client = unix(&server.home, "/mcp/admin").await;

@@ -74,7 +74,7 @@ pub struct RequestContext {
 }
 
 impl RequestContext {
-    pub(crate) fn mcp(stopping: watch::Receiver<bool>, no_touch: bool) -> Self {
+    pub(crate) fn unary(stopping: watch::Receiver<bool>, no_touch: bool) -> Self {
         Self {
             meta: Meta {
                 timeout_ms: None,

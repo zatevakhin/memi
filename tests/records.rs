@@ -264,6 +264,34 @@ fn single_unknown_id_is_an_error() {
 }
 
 #[test]
+fn literal_text_narrows_the_ordered_list_before_paging() {
+    let server = TestServer::new();
+    let oldest = server.ok(&["remember", "contains a_b% in text", "--summary", "no match"]);
+    let newest = server.ok(&[
+        "remember",
+        "different text",
+        "--summary",
+        "contains A_B% in summary",
+    ]);
+    server.ok(&["remember", "wildcards must not match AxBz"]);
+    server.ok(&["remember", "different scope a_b%", "--scope", "elsewhere"]);
+    let first = server.ok(&["list", "--text-contains", "a_b%", "--limit", "1"]);
+    assert_eq!(first["memories"][0]["id"], newest["memory"]["id"]);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let second = server.ok(&[
+        "list",
+        "--text-contains",
+        "a_b%",
+        "--limit",
+        "1",
+        "--cursor",
+        cursor,
+    ]);
+    assert_eq!(second["memories"][0]["id"], oldest["memory"]["id"]);
+    assert!(second["next_cursor"].is_null());
+}
+
+#[test]
 fn cursor_pages_through_results() {
     let server = TestServer::new();
     for i in 0..30 {

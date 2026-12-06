@@ -1,0 +1,237 @@
+#![cfg(feature = "ui")]
+
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
+mod support;
+
+use std::time::{Duration, Instant};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use fake_embedder::FakeEmbedder;
+use serde_json::{Value, json};
+use support::server::{TestHome, TestServer};
+
+const CHUNK_CHARS: usize = 32;
+const X: [f32; 3] = [1.0, 0.0, 0.0];
+const Y: [f32; 3] = [0.0, 1.0, 0.0];
+const Z: [f32; 3] = [0.0, 0.0, 1.0];
+const MINUS_X: [f32; 3] = [-1.0, 0.0, 0.0];
+
+fn fixture() -> (TestHome, FakeEmbedder) {
+    let home = TestHome::new();
+    let endpoint = FakeEmbedder::start();
+    endpoint.configure(|behavior| behavior.dimensions = Some(3));
+    home.embedding_config(&endpoint.url, &format!("dims = 3\nchunk_chars = {CHUNK_CHARS}\ndocument_template = '{{text}}'\nquery_template = 'map-query: {{text}}'\n[retrieval]\nsemantic_budget_ms = 80"));
+    (home, endpoint)
+}
+
+fn set_vector(endpoint: &FakeEmbedder, text: &str, vector: [f32; 3]) {
+    endpoint.configure(|behavior| {
+        behavior.vectors.insert(text.into(), vector.to_vec());
+    });
+}
+
+fn remember(server: &TestServer, text: &str, scope: &str) -> String {
+    server.ok(&["remember", text, "--scope", scope])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .into()
+}
+
+fn seed_axes(server: &TestServer, endpoint: &FakeEmbedder) -> [String; 3] {
+    [
+        ("positive axis", X),
+        ("negative axis", MINUS_X),
+        ("vertical axis", Z),
+    ]
+    .map(|(text, vector)| {
+        set_vector(endpoint, text, vector);
+        let id = remember(server, text, "work:test");
+        server.wait_embedding(&id, "embedded");
+        id
+    })
+}
+
+async fn project(server: &TestServer, query: Option<&str>) -> Value {
+    let body = query.map_or_else(|| json!({}), |query| json!({"query":query}));
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap()
+        .post(format!("{}/api/map", server.ui_url()))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let parsed = response.json().await.unwrap();
+    assert!(status.is_success(), "{status}: {parsed}");
+    parsed
+}
+
+fn floats(value: &Value) -> Vec<f32> {
+    let bytes = STANDARD.decode(value.as_str().unwrap()).unwrap();
+    let (words, tail) = bytes.as_chunks::<4>();
+    assert!(tail.is_empty());
+    let numbers: Vec<_> = words.iter().copied().map(f32::from_le_bytes).collect();
+    assert!(numbers.iter().all(|n| n.is_finite()));
+    numbers
+}
+
+fn close(actual: &[f32], expected: &[f32]) {
+    assert_eq!(actual.len(), expected.len());
+    for (&a, &b) in actual.iter().zip(expected) {
+        assert!((a - b).abs() < 1e-5, "{actual:?} != {expected:?}");
+    }
+}
+
+#[tokio::test]
+async fn projection_is_deterministic_and_policy_filtered() {
+    let (home, endpoint) = fixture();
+    let seed = TestServer::start(home.clone(), &[], &[]);
+    let text = "abcdefghijklmnopqrstuvwxyz123456789abcde";
+    let chunks = memi::embed::chunk(text, CHUNK_CHARS).parts;
+    assert_eq!(chunks.len(), 2);
+    set_vector(&endpoint, chunks[0], X);
+    set_vector(&endpoint, chunks[1], Y);
+    let a = remember(&seed, text, "work:test");
+    assert_eq!(seed.wait_embedding(&a, "embedded")["chunks"], 2);
+    let u = (0.5_f32).sqrt();
+    set_vector(&endpoint, "negative diagonal", [-u, -u, 0.0]);
+    let b = remember(&seed, "negative diagonal", "work:test");
+    seed.wait_embedding(&b, "embedded");
+    seed.ok(&["invalidate", &b]);
+    set_vector(&endpoint, "outlying axis", Z);
+    let c = remember(&seed, "outlying axis", "work:test");
+    seed.wait_embedding(&c, "embedded");
+    set_vector(&endpoint, "unavailable scope", X);
+    let hidden = remember(&seed, "unavailable scope", "global");
+    seed.wait_embedding(&hidden, "embedded");
+    drop(seed);
+    endpoint.configure(|b| b.latency = Duration::from_secs(2));
+    let server = TestServer::start(
+        home,
+        &["--ui", "--ui-port", "0", "--allow-scope", "work:*"],
+        &[],
+    );
+    let pending = remember(&server, "still pending", "work:test");
+    server.wait_embedding(&pending, "pending");
+    let response = project(&server, None).await;
+    assert_eq!(project(&server, None).await, response);
+    assert_eq!(response["component_dim"], 3);
+    let rows = response["rows"].as_array().unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|r| r["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [&a, &b, &c]
+    );
+    assert_eq!(rows[1]["state"], "invalidated");
+    for row in rows {
+        assert_eq!(
+            row.as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["id", "kind", "scope", "state", "summary"]
+        );
+    }
+    let third = 1.0 / 3.0;
+    close(
+        &floats(&response["xy_f32le"]),
+        &[1.0, -third, -1.0, -third, 0.0, 2.0 * third],
+    );
+    close(
+        &floats(&response["components_f32le"]),
+        &[1.0, -third, 0.0, -1.0, -third, 0.0, 0.0, 2.0 * third, 0.0],
+    );
+}
+
+#[tokio::test]
+async fn projection_follows_changed_embeddings() {
+    let (home, endpoint) = fixture();
+    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let ids = seed_axes(&server, &endpoint);
+    let before = project(&server, None).await;
+    assert_eq!(before["rows"].as_array().unwrap().len(), 3);
+    set_vector(&endpoint, "replacement axis", Y);
+    server.ok(&["update", &ids[0], "--text", "replacement axis"]);
+    server.wait_embedding(&ids[0], "embedded");
+    let changed = project(&server, None).await;
+    assert_eq!(changed["rows"][0]["id"], before["rows"][0]["id"]);
+    assert_ne!(before["xy_f32le"], changed["xy_f32le"]);
+    endpoint.configure(|b| b.latency = Duration::from_millis(750));
+    server.ok(&["embeddings", "reindex"]);
+    let reset = project(&server, None).await;
+    assert_eq!(reset["rows"], json!([]));
+    for id in &ids {
+        server.wait_embedding(id, "embedded");
+    }
+    assert_eq!(changed, project(&server, None).await);
+}
+
+#[tokio::test]
+async fn empty_or_degenerate_projection_is_finite() {
+    let (home, endpoint) = fixture();
+    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let empty = project(&server, Some("no basis yet")).await;
+    assert_eq!(empty["rows"], json!([]));
+    assert_eq!(empty["component_dim"], 0);
+    assert!(floats(&empty["xy_f32le"]).is_empty());
+    assert!(floats(&empty["components_f32le"]).is_empty());
+    assert_eq!(empty["query_unavailable"], "no_basis");
+    set_vector(&endpoint, "one eligible point", X);
+    let id = remember(&server, "one eligible point", "work:test");
+    server.wait_embedding(&id, "embedded");
+    let single = project(&server, None).await;
+    assert_eq!(single["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(floats(&single["xy_f32le"]), [0.0, 0.0]);
+    assert_eq!(floats(&single["components_f32le"]), [0.0]);
+    set_vector(&endpoint, "identical vector", X);
+    let id = remember(&server, "identical vector", "work:test");
+    server.wait_embedding(&id, "embedded");
+    let identical = project(&server, Some("no basis from coincident points")).await;
+    assert_eq!(floats(&identical["xy_f32le"]), [0.0; 4]);
+    assert_eq!(identical["query_unavailable"], "no_basis");
+}
+
+#[tokio::test]
+async fn query_projection_shares_the_displayed_basis() {
+    let (home, endpoint) = fixture();
+    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    seed_axes(&server, &endpoint);
+    set_vector(&endpoint, "map-query: beneath", [0.0, 0.0, -2.0]);
+    let response = project(&server, Some("beneath")).await;
+    assert!(response.get("query_unavailable").is_none());
+    let third = 1.0 / 3.0;
+    close(
+        &floats(&response["xy_f32le"]),
+        &[1.0, -third, -1.0, -third, 0.0, 2.0 * third],
+    );
+    close(&floats(&response["query_xy_f32le"]), &[0.0, -4.0 * third]);
+    assert!(
+        endpoint
+            .requests()
+            .iter()
+            .any(|request| request.input == ["map-query: beneath"])
+    );
+}
+
+#[tokio::test]
+async fn query_projection_respects_the_semantic_budget() {
+    let (home, endpoint) = fixture();
+    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    seed_axes(&server, &endpoint);
+    let before = project(&server, None).await;
+    endpoint.configure(|b| b.latency = Duration::from_secs(2));
+    let start = Instant::now();
+    let response = project(&server, Some("slow query")).await;
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(response["query_unavailable"], "endpoint_timeout");
+    assert!(response.get("query_xy_f32le").is_none());
+    for field in ["rows", "xy_f32le", "components_f32le"] {
+        assert_eq!(response[field], before[field]);
+    }
+}

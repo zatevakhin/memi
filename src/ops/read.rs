@@ -293,6 +293,8 @@ pub struct ListRequest {
     pub source: Option<String>,
     /// Match the exact Markdown sync source name.
     pub managed_source: Option<String>,
+    /// Literal substring of summary or text, matching ASCII letters case-insensitively.
+    pub text_contains: Option<String>,
     /// Restrict to memories with a live near-duplicate.
     #[serde(default)]
     pub has_near_duplicates: bool,
@@ -392,6 +394,14 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
     }
     if let Some(source) = request.managed_source {
         conditions.add("m.managed_source=?", [source.into()]);
+    }
+    if let Some(text) = request.text_contains {
+        // SQLite's built-in lower() folds ASCII only; instr() treats '%' and '_' literally.
+        let needle = text.to_ascii_lowercase();
+        conditions.add(
+            "(instr(lower(m.summary), ?) > 0 OR instr(lower(m.text), ?) > 0)",
+            [needle.clone().into(), needle.into()],
+        );
     }
     if request.has_near_duplicates {
         conditions.add(
