@@ -128,19 +128,20 @@ and layout exist with their tests. No Graph view yet.
 - [x] 3.1 Graph data set in `tests/ui_browser_fixture.rs` (test-only).
   - Add an opt-in `MEMI_UI_FIXTURE_GRAPH`, Playwright option `graphData`, applied on top of the
     rework data set.
-  - It adds only links between existing rework records: one record outside `fleet:thor` with more
-    than 40 memories within two hops, one with fewer, and one cross-scope link.
+  - It adds only links between existing rework records: one record outside the hero record's
+    `fleet:` scope with more than 40 memories within two hops, one with fewer, and one cross-scope
+    link.
   - No memory, scope, near-duplicate or embedding count of existing tests changes.
 
   Verify: `npm --prefix web/ui run test:e2e --reporter=line`: every existing spec still passes.
 
   Done:
   - `tests/ui_browser_fixture.rs`: `seed_graph`, applied inside `seed_rework` when `MEMI_UI_FIXTURE_GRAPH` is set,
-    adds only links before the import: `GRAPH_CAPPED` (`…0000000000d8`, `project:dotfiles`) `depends_on` 12
-    dotfiles records, each `depends_on` 3 records of `yorha`, `project:yorha-site`, `project:openspec`, `fleet:nano`,
-    `project:blog`, `fleet:klbr` (49 memories within two hops); `GRAPH_SMALL` (`…0000000000e9`, `project:homelab`)
-    `depends_on` 3 homelab records, two `monitors` one more each, one `runs_on` a `fleet:flkr` record (7 memories,
-    the cross-scope link). The IDs are asserted in the fixture. `web/ui/e2e/fixture.ts`: option `graphData`.
+    adds only links before the import: `GRAPH_CAPPED` (`…0000000000d8`, in a `project:` scope) `depends_on` 12
+    records of its own scope, each `depends_on` 3 records of six other scopes (one unprefixed, three `project:`,
+    two `fleet:`; 49 memories within two hops); `GRAPH_SMALL` (`…0000000000e9`, in another `project:` scope)
+    `depends_on` 3 records of its own scope, two `monitors` one more each, one `runs_on` a record in a `fleet:`
+    scope (7 memories, the cross-scope link). The IDs are asserted in the fixture. `web/ui/e2e/fixture.ts`: option `graphData`.
   - `npm --prefix web/ui run test:e2e -- --reporter=line` (before any view change): 27 passed. No existing spec uses
     `graphData`, so no count they assert can change.
 

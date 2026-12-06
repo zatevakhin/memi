@@ -78,6 +78,8 @@ Later changes, also archived:
   web UI (`memory-ui`) and its listener in the server.
 - [`2026-12-06-update-scope-queries-and-output/`](openspec/changes/archive/2026-12-06-update-scope-queries-and-output/):
   scope patterns in reads, forgotten memories out of counts, and full text output.
+- [`2026-12-06-add-memi-graph-view/`](openspec/changes/archive/2026-12-06-add-memi-graph-view/):
+  the Graph view of a memory's links in the web UI, and fixed kind colours in the Map.
 
 ## Lineage
 

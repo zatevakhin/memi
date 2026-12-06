@@ -344,19 +344,19 @@ The current text of the modified detail requirement:
 +--------------------------------------------------------------------------------------------------+
 | memi   Overview  Memories  Recall  Map  Graph  Activity                           Theme [Auto v] |
 +--------------------------------------------------------------------------------------------------+
-| Centre  Thor GPU driver pinned to 550 ...  fleet:thor insight live |  +------------------------+ |
+| Centre  Box1 GPU driver pinned to 550 ...  fleet:box1 insight live |  +------------------------+ |
 |                                                  14 nodes, 17 edges|  | Memory detail          | |
 | EDGES -- supersedes  - - derived_from  .... near-dup  -.-> other   |  |  Show graph  Close     | |
-| KINDS [#] note [#] fact [#] event [#] insight   NODES [ ] secondary|  | fleet:thor insight     | |
+| KINDS [#] note [#] fact [#] event [#] insight   NODES [ ] secondary|  | fleet:box1 insight     | |
 | +----------------------------------------------------------------+ |  | |live Pinned imp 0.90  | |
 | |                       [#] Quantized gguf ...                   | |  | v3 created 2026-10-20  | |
-| |                        fleet:thor note live                    | |  |                        | |
-| |       [#] Model load crashed ...      :                        | |  | Thor GPU driver pinned | |
+| |                        fleet:box1 note live                    | |  |                        | |
+| |       [#] Model load crashed ...      :                        | |  | Box1 GPU driver pinned | |
 | |                 \ derived_from     : 0.981                     | |  | to 550 after the CUDA  | |
-| |   [ ] Thor uses the 560 ... --supersedes--> [##] centre        | |  | ... (full text)        | |
-| |    fleet:thor fact superseded     /    |  \                    | |  |------------------------| |
+| |   [ ] Box1 uses the 560 ... --supersedes--> [##] centre        | |  | ... (full text)        | |
+| |    fleet:box1 fact superseded     /    |  \                    | |  |------------------------| |
 | |                     <-.- split_from    |   - - derived_from    | |  | LINKS                  | |
-| |          [#] Thor host notes ...   depends_on   [#] Insight .. | |  | Supersedes (1)         | |
+| |          [#] Box1 host notes ...   depends_on   [#] Insight .. | |  | Supersedes (1)         | |
 | |                                 [#] The memi embedding ...     | |  | ...                    | |
 | |        . (hop 2 on the outer ring, labels on hover/focus) .    | |  | > History (3 versions) | |
 | +----------------------------------------------------------------+ |  +------------------------+ |
@@ -370,14 +370,14 @@ The current text of the modified detail requirement:
 +------------------------------------------------------------------------------------+
 | memi   Overview  Memories  Recall  Map  Graph  Activity             Theme [Auto v] |
 +------------------------------------------------------------------------------------+
-| Centre  Thor GPU driver pinned to ...  fleet:thor insight live  14 nodes, 17 edges |
+| Centre  Box1 GPU driver pinned to ...  fleet:box1 insight live  14 nodes, 17 edges |
 | +------------------------------------------------------------+ +----------------+  |
 | |                    [#] Quantized gguf ...                  | | EDGES          |  |
 | |      [#] Model load crashed ...    :                       | | -- supersedes  |  |
 | |              \ derived_from      : 0.981                   | | - - derived_.. |  |
-| |  [ ] Thor uses ... --supersedes--> [##] centre             | | .... near-dup  |  |
+| |  [ ] Box1 uses ... --supersedes--> [##] centre             | | .... near-dup  |  |
 | |                   <-.- split_from  |   \ derived_from      | | -.-> other     |  |
-| |       [#] Thor host notes ...  depends_on  [#] Insight ..  | | KINDS          |  |
+| |       [#] Box1 host notes ...  depends_on  [#] Insight ..  | | KINDS          |  |
 | |                          [#] The memi embedding ...        | | [#] note ...   |  |
 | +------------------------------------------------------------+ | > 3 more       |  |
 |                                                                +----------------+  |
@@ -386,12 +386,12 @@ The current text of the modified detail requirement:
 +------------------------------------------------------------------------------------+
 | memi   Overview  Memories  Recall  Map  Graph  Activity             Theme [Auto v] |
 +------------------------------------------------------------------------------------+
-| Centre  Thor GPU driver pinned ...                 +-----------------------------+ |
+| Centre  Box1 GPU driver pinned ...                 +-----------------------------+ |
 | +------------------------------------------------+ | Memory detail               | |
 | |                    [#] Quantized gguf ...      | |       Show graph  Close     | |
-| |      [#] Model load crashed ...    :           | | fleet:thor insight |live    | |
-| |  [ ] Thor uses ... --supersedes--> [##] centre | | Thor GPU driver pinned to   | |
-| |       [#] Thor host notes ...  depends_on      | | 550 after the CUDA ...      | |
+| |      [#] Model load crashed ...    :           | | fleet:box1 insight |live    | |
+| |  [ ] Box1 uses ... --supersedes--> [##] centre | | Box1 GPU driver pinned to   | |
+| |       [#] Box1 host notes ...  depends_on      | | 550 after the CUDA ...      | |
 | |                          [#] The memi embed... | | LINKS ...                   | |
 | +------------------------------------------------+ | (440px overlay drawer)      | |
 |                                                    +-----------------------------+ |
@@ -424,9 +424,9 @@ both keep their size underneath it, and the toolbar summary is covered.
   (Playwright option `graphData`), applied on top of the rework data set (`MEMI_UI_FIXTURE_REWORK`).
   - It adds only links between existing rework records, so no memory or scope count of other
     tests changes.
-  - It gives one record outside `fleet:thor` more than 40 memories within two hops (for example
-    12 `depends_on` neighbours, each with 3 more), one with fewer than 40 within two hops, and one
-    cross-scope link.
+  - It gives one record outside the hero record's `fleet:` scope more than 40 memories within two
+    hops (for example 12 `depends_on` neighbours, each with 3 more), one with fewer than 40 within
+    two hops, and one cross-scope link.
   - The hero record `…a001` already has a supersede chain, three `derived_from` sources, an
     incoming `derived_from` from an insight, `split_from` and `depends_on` links and a
     near-duplicate. The `project:memi` insight with a `derived_from` link to the absent
