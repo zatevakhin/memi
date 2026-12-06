@@ -10,3 +10,14 @@
   nix develop -c cargo clippy --all-targets -- -D warnings
   nix develop -c cargo test --features test-hooks
   ```
+
+- For UI work (`web/ui`, `src/ui*`), also run the following. Give any cargo command with other features its own `--target-dir`; never run it concurrently in the shared `target/` (integration tests and Playwright run the built `memi`).
+
+  ```sh
+  nix develop -c cargo test --no-default-features --target-dir target/no-default-features --test ui_build
+  nix develop -c npm --prefix web/ui ci
+  nix develop -c npm --prefix web/ui run test
+  nix develop -c npm --prefix web/ui run test:e2e -- overview.spec.ts memories.spec.ts recall.spec.ts activity.spec.ts
+  ```
+
+  Playwright starts its own server from `target/e2e` with a temporary home, fake embedder and ephemeral port; it is not run in CI. `map.spec.ts` needs headed Chromium with WebGPU (see `docs/ui.md`). Screenshots go to the gitignored `web/ui/artifacts/`.
