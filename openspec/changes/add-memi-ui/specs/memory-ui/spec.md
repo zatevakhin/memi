@@ -60,15 +60,23 @@ The shell SHALL offer Auto, Light and Dark. Auto SHALL be the default and follow
 
 ### Requirement: Overview describes the current store and server
 
-Overview SHALL show the `stats` counts in total and per scope (states, kinds, unconsolidated, insights, pinned, never used), embedding coverage, queue, endpoint health and re-embedding state, and server information including MCP state.
+Overview SHALL first show live totals, a Needs attention block (unconsolidated, memories with near-duplicates, failed embeddings), live counts per scope group with unconsolidated, pinned, insights and never used, and the newest memories. Store-wide state and kind counts SHALL be one row each. Embedding coverage, queue, endpoint health, re-embedding state and server and MCP state SHALL follow, with less used server fields collapsed.
 
 #### Scenario: Overview reflects the running server
 - **WHEN** a fixture has several scopes, kinds and states, a pinned memory, a never-used memory and a re-embedding run with queued work
 - **THEN** Overview shows the corresponding counts, coverage and re-embedding state, endpoint health, and the actual server and MCP states
 
+#### Scenario: Overview shows what needs attention
+- **WHEN** a fixture has unconsolidated memories, near-duplicate pairs in two scopes and a failed embedding
+- **THEN** Needs attention shows the actual unconsolidated count, the number of memories with a near-duplicate, the failed count and the last embedding error, the near-duplicate row opens Memories filtered to them across all scopes, and a newest memory row opens its detail
+
+#### Scenario: Overview groups scopes by prefix
+- **WHEN** a fixture has grouped and ungrouped scopes, an empty scope and a forgotten-only scope
+- **THEN** each group shows the sum of its scopes' live counts and expands to them, and the empty and forgotten-only scopes appear only after expanding the row of scopes without live memories
+
 ### Requirement: Memories can be filtered and paged
 
-Memories SHALL display a table for the selected scope, with kind, state, pinned, stale, has-near-duplicates and text filters. Filters SHALL combine before paging. The table SHALL sort newest, oldest or last used, use the returned cursor to advance, and restart paging when a filter or sort changes.
+Memories SHALL display a table for the scope, group pattern or all scopes chosen in the scope picker, with a scope column for patterns, and kind, state, pinned, stale, has-near-duplicates and text filters. Filters SHALL combine before paging. The table SHALL sort newest, oldest or last used, use the returned cursor to advance, and restart paging when a filter or sort changes.
 
 #### Scenario: Memory filters compose across pages
 - **WHEN** a user combines filters and changes the sort on a scope with more than one page of matching and nonmatching records
@@ -76,11 +84,27 @@ Memories SHALL display a table for the selected scope, with kind, state, pinned,
 
 ### Requirement: Memory detail presents record context
 
-Opening a memory SHALL show its text, metadata, versions, incoming and outgoing links including `derived_from` and `supersedes`, usage counters, embedding and chunk state, and managed source when present. Linked IDs SHALL open their own detail so the user can follow the supersession chain.
+One detail view SHALL serve every page. It SHALL show scope, kind, state, pinned, importance and version first, then a non-derived summary, the full text, source and every metadata key as stored, links grouped by relation, and near-duplicates. History, usage and embedding SHALL be collapsed sections. Linked and near-duplicate records SHALL open in the same view without recording access.
 
 #### Scenario: Memory detail shows lineage and versions
 - **WHEN** a user opens an updated managed memory with usage, embeddings and lineage links
 - **THEN** the panel shows its actual fields and saved versions, and following a link opens the related memory without recording access
+
+#### Scenario: Detail puts the record essentials first
+- **WHEN** a user opens a pinned imported memory with a defaulted summary and metadata holding an original note path and nested values
+- **THEN** scope, kind, state, pinned and importance precede the text, the text is shown once, and every metadata key appears as stored with nested values as JSON
+
+#### Scenario: Detail navigates lineage and near-duplicates
+- **WHEN** a user opens a memory that supersedes one record, is derived from three, has a custom `split_from` link and a near-duplicate, then follows each and goes Back
+- **THEN** each relation is a labelled group of one-line items with scope, kind and state, the custom relation is labelled by its stored name, each item opens its record, and Back returns to the previous record
+
+### Requirement: The detail view stays in view
+
+At 1200px and wider the detail SHALL be a side column that stays visible while the main content scrolls. Narrower, it SHALL be an overlay drawer over the content. Close, Escape and Back SHALL close it, focus SHALL move to it on open and return to the opener on close, and the page SHALL NOT scroll horizontally.
+
+#### Scenario: Detail stays visible at both widths
+- **WHEN** a user opens a result near the bottom of a long Recall result list and a Map point, at 1440 and at 1024 px wide
+- **THEN** the detail is fully in the viewport each time without scrolling, and Escape closes it and returns focus to the result or map
 
 ### Requirement: The playground exposes recall and its explanation
 
@@ -93,6 +117,14 @@ The playground SHALL accept a query, keyword/semantic/hybrid mode, scopes, recal
 #### Scenario: Playground shows degraded semantic signals
 - **WHEN** the embedding endpoint is unavailable and a user tries hybrid and semantic modes
 - **THEN** hybrid shows fallback results and the degradation reason, and semantic mode shows `embedding_unavailable` rather than a fabricated ranking
+
+### Requirement: The Recall form keeps the common case compact
+
+Query, scope picker, mode and Run SHALL share one row, and Enter in the query SHALL run recall. The limit and the other filters SHALL be in a collapsed Filters section whose summary names the active non-default filters. Results SHALL show each record's scope and kind.
+
+#### Scenario: Recall common case is one row
+- **WHEN** a user opens Recall at 1440 and 1024 px, types a query, picks a scope group and presses Enter, then sets a kind filter and collapses Filters
+- **THEN** results start within 140px of the content top, the request sends the group pattern, and the collapsed Filters summary names the kind filter
 
 ### Requirement: Activity shows the recent live changes
 
@@ -132,7 +164,7 @@ Activity SHALL be a minimal live log of the change feed: the events received sin
 
 ### Requirement: Map displays and inspects the memory projection
 
-Map SHALL show PCA and UMAP modes and colour points by scope, kind or state. Clicking a point SHALL open its memory detail. The most recent playground results SHALL be highlighted where present in either projection. A compatible playground query point SHALL be shown in PCA only. Empty and unavailable projections SHALL be explained in plain text.
+Map SHALL show PCA and UMAP modes and colour points by scope group, scope, kind or state. Clicking a point SHALL open its memory detail. The most recent playground results SHALL be highlighted where present in either projection. A compatible playground query point SHALL be shown in PCA only. Empty and unavailable projections SHALL be explained in plain text.
 
 #### Scenario: Map changes projection and color grouping
 - **WHEN** a user views a fixture with usable embeddings, switches between PCA and UMAP, changes colour grouping and clicks a point
@@ -145,6 +177,42 @@ Map SHALL show PCA and UMAP modes and colour points by scope, kind or state. Cli
 #### Scenario: Map handles unavailable data
 - **WHEN** no embeddings are usable, or UMAP cannot produce a view
 - **THEN** the map names the empty or unavailable state without inventing points, and PCA remains selectable if only UMAP is unavailable
+
+### Requirement: The scope picker scales with many scopes
+
+Recall and Memories SHALL choose scopes with one picker that searches names, groups scopes by the prefix before the first colon with summed live counts, and folds scopes without live memories into one expandable row. Selecting a group SHALL send `<prefix>:*`, selecting all SHALL send `*`, and other selections SHALL send exact names.
+
+#### Scenario: Picker filters and groups scopes
+- **WHEN** a fixture has 20 scopes with `fleet:` and `project:` groups, an empty scope and a forgotten-only scope, and a user types part of one `fleet:` scope name in the picker
+- **THEN** before typing it shows the groups with summed live counts and one folded row for the two scopes, and after typing only the matching scopes and their group remain
+
+#### Scenario: Group selection sends a pattern
+- **WHEN** a user selects the `fleet:` group and `global` in Recall, runs it, then unchecks one `fleet:` scope and runs again
+- **THEN** the first request sends `fleet:*` and `global`, the second the remaining `fleet:` names and `global`, and the results match recall with those scopes
+
+### Requirement: Map remembers its settings
+
+Map SHALL save the projection and colour grouping in `localStorage` when changed and restore them before the first map draw after a reload or new visit. A missing, invalid or unreadable value SHALL fall back to PCA and scope group.
+
+#### Scenario: Map settings survive reload
+- **WHEN** a user selects UMAP and colour by kind, reloads, then opens the app in a new tab
+- **THEN** both loads draw UMAP coloured by kind without first drawing PCA
+
+#### Scenario: Invalid map settings fall back
+- **WHEN** the saved projection and colour grouping are unknown values
+- **THEN** Map draws PCA coloured by scope group and keeps working
+
+### Requirement: Map colours and fit scale with many groups
+
+Map SHALL use at most eight distinct colours per grouping: with more than eight groups the seven largest get distinct non-grey colours and the rest one grey Other with at least 3:1 contrast in both themes. The legend SHALL list every group with its count, Other's groups on expansion, and hide none silently. The canvas SHALL fill the remaining view height and initially fit the bulk of the points, with one toggle to fit all.
+
+#### Scenario: Map colours stay distinct beyond eight groups
+- **WHEN** a user colours a 20-scope fixture by scope
+- **THEN** the seven largest scopes have distinct non-grey colours, the rest are drawn in the Other grey, the legend counts sum to the point count, and expanding Other lists its scopes
+
+#### Scenario: Map fits the plot area
+- **WHEN** a fixture has a few far outlier points and the map loads at 1440 and 1024 px, then the user turns Fit all on and off
+- **THEN** the canvas fills the space below the toolbar, the bulk of the points spans most of it, with Fit all every point is inside the canvas, and turning it off restores the first fit
 
 ### Requirement: The UI has a local usage guide
 

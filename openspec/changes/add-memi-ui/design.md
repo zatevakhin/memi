@@ -132,12 +132,288 @@ read-only shell and one memory-detail component. Ship only navigation for implem
 
 | View | Catalog data and rendering |
 |---|---|
-| Overview | `stats`, `embeddings.status` and `server.status`. Tables for totals and per-scope counts by state and kind, unconsolidated, insights, pinned and never used. Use actual coverage, queue, circuit/endpoint health, last error, worker state, re-embedding flag and counts, and server/MCP status; with re-embedding in progress show embedded, pending and failed with the counts, not a fabricated job percentage or ETA. |
-| Memories | `scopes` populates scope selection. Use `list` for the selected scope (initially the server default), with kind, state, pinned, stale duration, has-near-duplicates and text. Use server order and cursor; changing a predicate or order resets the cursor. |
-| Detail | `get` and `history` by public ID; request `include_forgotten` when following a forgotten record or an arbitrary ID. Show text, metadata, saved versions, incoming/outgoing links and lineage by walking IDs through this panel, usage counts and timestamps, embedding state/chunk count/truncation, and managed source. Show absent values as such. |
-| Recall | `recall` with the selected query, mode, scopes, filters and limit. Use catalog defaults and expose its kind, topic, entity, created-time, pinned, minimum importance, included states and insight filters. Display server ranks and contributions from `explain` without recomputing them. Distinguish an absent rank from a zero contribution and expose degradation/error reasons. Retain only the latest submitted result set and its query in app memory for Map; clear stale results on a new submission. |
+| Overview | `stats`, `embeddings.status`, `server.status`, and two bounded `list` reads (D4.3). A totals line, Needs attention, live counts per scope group and the newest memories first; embedding and server details second. Use actual coverage, queue, circuit/endpoint health, last error, worker state, re-embedding flag and counts, and server/MCP status; with re-embedding in progress show embedded, pending and failed with the counts, not a fabricated job percentage or ETA. |
+| Memories | `scopes` feeds the scope picker (D4.2) in single mode. Use `list` for the selection (initially the server default), with kind, state, pinned, stale duration, has-near-duplicates and text. Use server order and cursor; changing a predicate or order resets the cursor. |
+| Detail | `get` and `history` by public ID; request `include_forgotten` when following a forgotten record or an arbitrary ID. One shared view, laid out as in D4.5. Show absent values as such, but omit rows that only say a lifecycle timestamp is absent. |
+| Recall | `recall` with the selected query, mode, scopes, filters and limit, in the form of D4.6. Use catalog defaults and expose its kind, topic, entity, created-time, pinned, minimum importance, included states and insight filters. Display server ranks and contributions from `explain` without recomputing them. Distinguish an absent rank from a zero contribution and expose degradation/error reasons. Retain only the latest submitted result set and its query in app memory for Map; clear stale results on a new submission. |
 | Activity | SSE as in D3. |
-| Map | `POST /api/map` as in D5; use the same detail panel, not a parallel detail model. No scope selector: the projection covers every allowed scope, and scope is a colour grouping with per-scope counts. |
+| Map | `POST /api/map` as in D5, laid out as in D4.4; use the same detail view, not a parallel detail model. No scope selector: the projection covers every allowed scope, and scope or scope group is a colour grouping with counts. |
+
+The rework below (D4.1 to D4.7) amends the views after first use on a store with about 20
+scopes. Parts marked **[A]** or **[B]** depend on the change `update-scope-queries-and-output`:
+**A** lets the scope arguments of `recall`, `list` and `stats` take allowlist patterns (`p:*` is a
+prefix, `*` is everything); **B** hides forgotten-only scopes from `scopes` and per-scope `stats`
+and counts forgotten records only under the forgotten state. That change lands first; this rework
+adds no server operation, route, field or setting.
+
+### D4.1 Shell and layout
+
+- One header row: the `memi` name, the view tabs, and the theme control at the right. The view
+  title is not repeated as a page heading; each view starts with its own toolbar row (controls
+  left, a one-line result or status summary right).
+- Content is a two-column grid when a detail is open: main column `minmax(0, 1fr)` and the detail
+  column (D4.5). Tables keep local horizontal overflow; the page never scrolls sideways.
+- Routes stay `#<view>` and `#<view>/<id>`; the browser Back button closes or changes the detail.
+
+```
++--------------------------------------------------------------------------------------+
+| memi   Overview  Memories  Recall  Map  Activity                         Theme [Auto v]|
++--------------------------------------------------------------------------------------+
+| [toolbar: view controls ......................................]   [one-line summary] |
+| +-------------------------------------------------------+  +-----------------------+ |
+| | main content (table, map, overview blocks)            |  | detail view (D4.5)    | |
+| |                                                       |  | sticky, own scroll    | |
+| +-------------------------------------------------------+  +-----------------------+ |
++--------------------------------------------------------------------------------------+
+```
+
+### D4.2 Scope picker [A] [B]
+
+One component, used by Recall (multi-select) and Memories (single-select). Map has no scope
+selection; Overview uses the same grouping without selection.
+
+- **Groups.** A scope `p:rest` belongs to the group `p:`; a scope without a colon is ungrouped.
+  Groups and ungrouped scopes sort by name; scopes within a group by name. A bare scope `p` is an
+  ordinary ungrouped scope even if a group `p:` exists, because the pattern `p:*` does not match it.
+- **Policy.** The picker lists only what `scopes` returns, so it shows no disallowed scope, and it
+  sends patterns only as the scope arguments of the reads `recall`, `list` and `stats`; the server
+  applies the scope policy to each pattern (A). The UI never expands a pattern itself.
+- **Counts.** Each scope row shows its `live` count from `scopes`; each group header the sum.
+  Scopes with zero live records (empty or forgotten-only) are hidden behind one row
+  `N scopes without live memories` that expands them in place. With B, forgotten-only scopes no
+  longer come from `scopes` at all; before B the picker hides them by the same zero-live rule.
+- **Search.** A text box filters scope names by case-insensitive substring; matching groups expand,
+  others hide. Search also matches hidden zero-live scopes and shows them.
+- **Selection to patterns.** Checking a group header selects the pattern `p:*` (its members show as
+  checked and are not sent separately); `All scopes` sends `*`; otherwise the exact names are sent.
+  Unchecking one member of a selected group replaces `p:*` by the remaining names. With nothing
+  selected the request omits scopes (server default and `global`, as today).
+- **Closed state.** A button shows the selection as text, e.g. `fleet:*, global` or
+  `All scopes`, or `Default scopes`; it opens a popover anchored below it (Escape or outside click
+  closes, focus returns to the button). Single mode closes on choice and offers no checkboxes.
+
+```
+Scopes [fleet:*, global       v]
++------------------------------------------+
+| [search scopes.......................]   |
+| [ ] All scopes                       273 |
+| [x] fleet:                (6)        112 |  <- selects fleet:*
+|     [x] fleet:flkr                    18 |
+|     [x] fleet:klbr                    12 |
+|     ...                                  |
+| [ ] project:              (7)        117 |  (collapsed until expanded or searched)
+| [ ] fleet                             21 |
+| [x] global                            13 |
+| [ ] work                              10 |
+| > 4 scopes without live memories         |
++------------------------------------------+
+```
+
+### D4.3 Overview at a glance [A] [B]
+
+- **Totals line:** live memories, scopes with live memories, pinned, insights, embedded/live with a
+  4px meter. With B, totals and kind counts exclude forgotten records.
+- **Needs attention:** exactly three rows, each a count from an existing read, with a link where
+  a filtered view exists: unconsolidated live memories (`stats`); memories with near-duplicates,
+  from one `list` with scope `*`, `has_near_duplicates` and limit 50, shown as `50+` when a cursor
+  is returned, linking to Memories with that filter and `All scopes`; failed embeddings with the
+  last error (`embeddings.status`). A zero row says `None` in muted text; the block is never
+  hidden. Re-embedding and circuit state stay in the embeddings block.
+- **Scopes:** one row per group and per ungrouped scope, columns Live, Unconsolidated, Pinned,
+  Insights, Never used and Latest memory, with zeros muted. A group row expands to its scopes.
+  Zero-live scopes are folded into one row as in D4.2. States other than live and the per-kind
+  split are one totals row each under the table, not per scope.
+- **Newest memories:** the 8 newest live memories from `list` with scope `*`, order newest: time,
+  scope, kind, summary; a row opens the detail. A link `Live changes` opens Activity.
+- **Embeddings and server:** a compact block with status, coverage, pending, failed, circuit,
+  worker, last error, UI URL and MCP state; the remaining rows (PID, protocol, schema, paths,
+  sizes, model, dimensions) in a closed `<details>` named `More server details`.
+
+```
++--------------------------------------------------------------------------------------+
+| 273 live   16 scopes   29 pinned   5 insights   embedded 273/273 [==========]       |
++------------------------------------------+-------------------------------------------+
+| NEEDS ATTENTION                          | NEWEST MEMORIES                           |
+| Unconsolidated            126            | 12-06 04:57 fleet:thor  fact   Thor GPU.. |
+| With near-duplicates      16  > Memories | 12-06 04:57 project:memi note  Map leg.. |
+| Failed embeddings         None           | ...                          Live changes |
++------------------------------------------+-------------------------------------------+
+| SCOPES          Live  Unconsol.  Pinned  Insights  Never used  Latest                |
+| > fleet:  (6)    112        53      11         1          58   2026-11-08            |
+| > project: (7)   117        54       8         2          71   2026-11-13            |
+|   fleet           21         8       2         1           8   2026-11-08            |
+|   global          13         3       1         0           7   2026-11-02            |
+|   work            10         4       1         0           6   2026-10-30            |
+| > 4 scopes without live memories                                                     |
+| States: live 273  superseded 8  invalidated 1  inactive 1  expired 1  forgotten 12   |
+| Kinds:  note 90  fact 63  preference 38  procedure 51  event 49  insight 5            |
++--------------------------------------------------------------------------------------+
+| EMBEDDINGS AND SERVER  running  coverage 273/273  pending 0  failed 0  circuit closed |
+| > More server details                                                                 |
++--------------------------------------------------------------------------------------+
+```
+
+### D4.4 Map layout, colours and saved settings
+
+- **Saved settings.** Projection (`pca`, `umap`) and colour-by (`scope`, `group`, `kind`, `state`)
+  are stored in `localStorage` under `memi.map.projection` and `memi.map.color`, read before the
+  first map draw and written on change, like the theme. Missing, invalid or unreadable values
+  fall back to PCA and Scope group; storage failures are ignored.
+- **Colour by** offers Scope group (D4.2 grouping, the default), Scope, Kind and State.
+- **Colours.** Groups are ranked by point count (ties by name). With up to 8 groups each gets
+  its own colour of the 8-colour palette in rank order. With more, the 7 largest get the 7
+  non-grey palette colours (the slate entry is skipped) and the rest are one `Other` drawn in
+  `--muted`, so `Other` is the only grey on the plot. `--muted` on `--surface` is 6.3:1 in light
+  and 7.0:1 in dark (at least the 3:1 of D6 for graphics). Colours never repeat within a
+  grouping, and a group keeps its colour while the grouping and data are unchanged.
+- **Legend.** One row per coloured group with its count, then `Other (N groups)` with its count,
+  expandable in place to list those groups with counts (no colour). At most 9 rows when `Other`
+  is closed, so nothing is clipped; with `Other` open the legend may scroll.
+- **Space.** The canvas fills the remaining viewport height (minimum 480px) and the main column
+  width; the legend is a 220px column to its right. With the detail open at 1440 the legend
+  moves above the canvas as a wrapping row of entries.
+- **Fit.** On load and on projection change fit the 2nd to 98th percentile extent of each axis
+  to the canvas aspect, with uniform scale, centred, with a 5 % margin; points outside stay drawn
+  and reachable by pan or zoom. One toggle button `Fit all` (pressed state shown) fits the full
+  extent instead; releasing it restores the percentile fit. It is not saved.
+
+```
++--------------------------------------------------------------------------------------+
+| Projection [UMAP v]  Color by [Scope group v]  [Fit all]         276 points, UMAP    |
+| +-----------------------------------------------------------------+ +--------------+ |
+| |                      .  ..                                      | | SCOPE GROUP  | |
+| |        ::.                     ...                              | | # fleet:  133| |
+| |              .:::                                .:.            | | # project 133| |
+| |    ..                  :::.                                     | | # global   13| |
+| |                 ..             [] [] (latest results)           | | # work     10| |
+| |          .:.                               ::                   | | # fleet    21| |
+| |                     ...                                         | | PLAYGROUND   | |
+| |                                                                 | | [] results 10| |
+| +-----------------------------------------------------------------+ +--------------+ |
++--------------------------------------------------------------------------------------+
+```
+
+### D4.5 Shared detail view
+
+One component for Memories, Recall, Map, Activity and Overview links. It is a panel, not a page.
+
+- **Placement.** At 1200px and wider it is the right grid column, 480px wide, sticky below the
+  header with its own scroll, so it is in view wherever the main column is scrolled. Below 1200px
+  it is an overlay drawer of 440px over the right side of the content with a 1px left border (no
+  shadow or backdrop); the content underneath keeps its scroll. `Close`, Escape and Back close it;
+  opening moves focus to its heading, closing returns focus to the opener.
+- **Order.**
+  1. Header line: scope, kind, state stripe and text, `Pinned` when pinned, importance (2
+     decimals), version; then created and updated dates; the ID in selectable monospace.
+  2. Summary in 16px semibold, only when it is not derived from the text (`summary_defaulted`
+     false); otherwise the text starts the view.
+  3. Text at 15px/22px, `white-space: pre-wrap`, at most 72ch, full length.
+  4. Topics and entities as plain comma-separated text; status reason and lifecycle dates
+     (consolidated, expires, invalidated, forgotten) only when set.
+  5. **Source and metadata:** `source` and managed source when present, then every top-level
+     `metadata` key in stored order as a definition row: strings and numbers as text, other values
+     as indented JSON. No key is treated specially. `No metadata` when empty.
+  6. **Links:** grouped and counted. The reserved relations come first as Supersedes, Superseded
+     by, Derived from and Derived into; every other relation is custom (for example `split_from`)
+     and is a group named by the relation as stored, outgoing `relation` and incoming
+     `relation (incoming)`, sorted by name. No custom relation is treated specially. Each item is
+     one line: linked summary clamped to one line, then scope, kind and state in muted text.
+     Groups over 5 items show 5 and `Show N more`.
+  7. **Near-duplicates:** same one-line items with the similarity in monospace first.
+- **Item reads.** Linked IDs and near-duplicate IDs are read with two separate no-touch `get`
+  batches (`include_forgotten`), so one failing batch does not blank the other; an item whose
+  read fails or is missing shows its ID only. `links` already omits disallowed scopes; the
+  near-duplicate list relies on the server applying the scope policy to `near_duplicates` too,
+  which is a server fix outside this change. The UI adds no filtering of its own.
+  8. Closed sections: `History (N versions)`, `Usage` and `Embedding`, each a `<details>`. History
+     lists versions newest first with their timestamp; opening one shows that snapshot's text and
+     changed fields as in the main view.
+- Following a link or near-duplicate replaces the view's record and pushes a route, so Back
+  returns to the previous record. All reads stay no-touch.
+
+```
++------------------------------------------------+
+| Memory                                 [Close] |
+| fleet:thor  procedure  |live  Pinned  imp 0.90 |
+| v3  created 2026-09-20  updated 2026-12-06     |
+| 01940000-0000-7000-8000-000000000050           |
+|                                                |
+| Revised summary after review                   |
+| Driver pinned after the regression; keep the   |
+| pin until the fix ships and re-test then ...   |
+| (full text, pre-wrap, 72ch)                    |
+| Topics gpu        Entities thor                |
+|------------------------------------------------|
+| SOURCE AND METADATA                            |
+| source          import                         |
+| imported_from   markdown                       |
+| original_path   notes/fleet/thor/thor-53.md    |
+|------------------------------------------------|
+| LINKS                                          |
+| Supersedes (1)                                 |
+|   Old thor driver note ...  project:fleet fact |
+| Derived into (1)                               |
+|   Insight: Gguf on embedding ... fleet:thor    |
+| split_from (1)                                 |
+|   Thor host notes, part 1 ...   fleet:thor note|
+| NEAR-DUPLICATES (1)                            |
+|   0.966  Cuda every and change model ...       |
+|------------------------------------------------|
+| > History (3 versions)                         |
+| > Usage                                        |
+| > Embedding                                    |
++------------------------------------------------+
+```
+
+### D4.6 Recall form
+
+- **Common row:** Query (flexible width), the scope picker (D4.2, multi-select), Mode, and `Run`.
+  Enter in the query runs recall.
+- **Filters:** a closed `<details>` `Filters` below the row with Limit, Kind, Pinned, Minimum
+  importance, Created since/until, Topics, Entities, Also search states and Exclude insights, laid
+  out in a 4-column grid. When closed, its summary names the active non-default filters as text,
+  e.g. `Filters: kind fact, since 2026-10-01, limit 20`, or `Filters` alone.
+- **Results:** `#`, summary (clamped to 2 lines) with scope and kind in muted text below it, Score
+  in semibold with a 4px meter, then Keyword, Semantic, Fused, Importance, Activation and Pinned
+  as today. The results start within 140px of the top of the content at 1440 and 1024 (D6).
+- Controls on the common row carry accessible names (`Query`, `Scopes`, `Mode`) rather than
+  visible labels above them; the labels inside Filters stay visible.
+
+```
++--------------------------------------------------------------------------------------+
+| [gpu inference server model............] [fleet:*, project:memi v] [hybrid v] [Run]  |
+| > Filters: kind fact, limit 20                                                       |
++--------------------------------------------------------------------------------------+
+| #  Summary                                   Score   Kw  Sem  Fused  Imp  Act  Pin   |
+| 1  Revised summary after review ...          0.884    9    4  0.929 .135 .098 .000   |
+|    fleet:thor  preference                    [=====]                                 |
+| 2  Insight: Gguf on embedding server ...     0.876   13   10  0.871 .120 .096 .050   |
+|    fleet:thor  insight                                                               |
++--------------------------------------------------------------------------------------+
+```
+
+The common row is one line at 1440 and at 1024 (the query box shrinks first; the picker button
+keeps at least 200px and ellipsizes its text).
+
+### D4.7 Memories and Activity
+
+- Memories toolbar: the scope picker (single mode: one scope, one group pattern or `All scopes`)
+  [A], Text contains, Order, and a closed `Filters` section for kind, state, pinned, stale for and
+  has-near-duplicates, summarised like Recall's. A Scope column appears when the selection is a
+  pattern. Summaries are clamped to 2 lines.
+- When a detail is opened by URL for a record outside the listed selection, the detail header shows
+  its scope as usual and the list is unchanged; no automatic re-selection.
+- Activity keeps D3 unchanged and uses the shared row style (monospace time, scope, kind).
+
+```
++--------------------------------------------------------------------------------------+
+| Scope [fleet:* v]  Text [............]  Order [Newest v]  > Filters: state live      |
+| Summary                                         Scope        Kind   State  Created  |
+| Thor GPU driver pinned to 550 after the ...     fleet:thor   fact   |live  12-06    |
+| Backup runs nightly at 02:00 via restic ...     fleet:lstr   proc.  |live  12-05    |
+| [Previous] page 1 [Next]                                                             |
++--------------------------------------------------------------------------------------+
+```
 
 ## D5. Map data and rendering
 
@@ -171,10 +447,10 @@ read-only shell and one memory-detail component. Ship only navigation for implem
   `createUMAP`, imported from its UMAP module alone (a Vite alias, as the package exports no UMAP
   subpath); the `EmbeddingView` renderer, its workers, density contours and auto-labels are not
   used. There is no WebGPU requirement and the Map works in any current browser. Points are small
-  solid squares coloured by scope, kind or state from the D6 palette; group colours can repeat when
-  the palette is exhausted, without omitting records. The playground results are outlined squares
+  solid squares coloured by scope group, scope, kind or state from the D6 palette, with at most 8
+  colours plus a neutral `Other` (D4.4), without omitting records. The playground results are outlined squares
   and the PCA query point a larger outlined square, drawn as a second layer. The view fits the data
-  extent on load and on projection change and keeps the user's pan and zoom afterwards. A click
+  as in D4.4 on load and on projection change and keeps the user's pan and zoom afterwards. A click
   resolves the nearest point within a small radius to its row and opens its detail; hover shows a
   plain summary tooltip. The canvas is keyboard focusable with a visible ring. Do not mount the
   full `EmbeddingAtlas` app or add a charting stack.
@@ -206,7 +482,8 @@ No mobile sizing, login screen, badges, inset shadows or spinning icon.
 | `--bad` | `#9c3229` | `#f08578` | Failed/unavailable |
 
 - **Type:** `system-ui, sans-serif`, 14px/20px body; 12px/16px uppercase section labels at
-  `0.06em` letter spacing; 16px/22px headings inside a view, 20px/26px for the view title.
+  `0.06em` letter spacing; 16px/22px headings inside a view. The rework drops the view title
+  (D4.1); the active tab names the view.
   `ui-monospace, monospace` for values, IDs, timestamps and scores (tabular numbers).
 - **Spacing:** 4/8/12/16/24px steps. Use 16px page gutters, 8px control gaps, 4px vertical and
   8px horizontal cell padding, 28px minimum row height. Desktop-first, 1024px minimum app width;
@@ -220,9 +497,25 @@ No mobile sizing, login screen, badges, inset shadows or spinning icon.
   (at least 4.5:1 for normal text and 3:1 for necessary control and focus indicators).
 - **States:** render plain text for loading, empty and error states (e.g. `Loading memories`,
   `No matching memories`, `Could not load memories`). Render actual or empty data, no sample rows.
+- **Hierarchy (rework):** keep the tokens; make importance visible by type and space, not boxes.
+  - Use full 1px boxes only for data tables, controls and the detail view; group definition rows
+    with a top rule and 4px row padding instead of a bordered table per section.
+  - One section-label level (12px uppercase); table headers are 12px `--muted` without uppercase.
+  - Zero counts and absent values in `--muted`; numbers right-aligned and tabular.
+  - Summaries in tables clamped to 2 lines with an ellipsis; full text only in the detail view.
+  - Long text at most 72ch per line; values never break inside a word except IDs and paths.
+  - A view's first row is its toolbar; results or the first block start within 140px of the
+    top of the content at 1440 and 1024: measured from the bottom edge of the header row to the
+    top of the first result row or first block, with Filters closed and no popover open.
+  - Breakpoint: 1200px viewport width. At 1200px and wider the detail is a side column; below,
+    an overlay drawer (D4.5). No other layout breakpoint is added.
+  - Disclosure (`<details>`) for secondary content, with a plain triangle marker; the summary
+    names what is inside and, for filters, what is active.
+  - Focus moves to the detail heading on open with the 2px ring only; no heavy box.
+  - Popovers (scope picker) are `--surface` with a 1px `--border` and no shadow.
 - **Theme:** the document resolves Auto/Light/Dark before styles/app paint via a small synchronous
-  head script and a CSS media-query fallback. Store only this choice in `localStorage`; missing or
-  invalid choice is Auto. Set the root theme and `color-scheme` together. In Auto listen for system
+  head script and a CSS media-query fallback. Store this choice in `localStorage` (the only other
+  stored values are the two Map settings of D4.4); missing or invalid choice is Auto. Set the root theme and `color-scheme` together. In Auto listen for system
   scheme changes, otherwise ignore them. Draw the Map with the same resolved theme's tokens (the
   plot background is `--surface`); do not let the map pick a theme independently.
 
@@ -234,7 +527,8 @@ that do not exist.
 
 **Review:** every UI task's Verify includes Playwright Chromium screenshots of each affected view
 in both resolved themes at widths 1440 and 1024 (four captures per view), in gitignored
-`web/ui/artifacts/`. Include the detail panel and both map projections where relevant. Reviewers
+`web/ui/artifacts/`. Captures are viewport or clipped shots of at most 2000px per side; a view
+taller than that gets several clipped captures rather than one full-page shot. Include the detail panel and both map projections where relevant. Reviewers
 check the captures against this contract and reject any anti-pattern before the task is ticked.
 Use screenshots plus interaction/contrast assertions, not a pixel-golden replacement for review.
 
@@ -251,7 +545,11 @@ Use screenshots plus interaction/contrast assertions, not a pixel-golden replace
   a real home, server, socket, or live embedding endpoint. Exercise the real canvas and WASM in
   headless Chromium for Map; stubs are only for targeted failure cases. Keep Playwright out of CI.
 - Review U1 (listener/API/build), U2 (shell/theme/Overview/Memories), U3 (Recall/Activity) and
-  U4 (Map) in order; each is usable without the next. Docs follow those reviews with verified
+  U4 (Map) in order; each is usable without the next. The rework follows in reviewed milestones
+  U5 (shell, style and the shared detail view), U6 (scope picker, Overview and Memories), U7
+  (Recall form) and U8 (Map), after `update-scope-queries-and-output` A and B have landed. The
+  Playwright fixture seeds at least 20 scopes with prefix groups, empty and forgotten-only scopes,
+  lineage of each relation kind, metadata and near-duplicates. Docs follow those reviews with verified
   examples. Do not ship throwaway views for milestones; U1 can use a minimal page for asset tests.
 
 ## Risks / Trade-offs
@@ -277,3 +575,7 @@ keeps usage counters and last timestamps, not the per-use history a timeline wou
 
 Cut in review as unrequested: Activity kind/scope filters and pause, a stale count in `stats` and
 Overview, a cache for the map projection, and a development asset-directory override.
+
+Not in the rework: a scope filter on the Map, a near-duplicate count in `stats`, a feed backfill
+for Overview, version diffs, saved Recall queries, and any further `localStorage` setting beyond
+the theme and the two Map choices.

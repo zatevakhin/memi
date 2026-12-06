@@ -31,6 +31,36 @@ query must not make it appear used or change the next recall's usage-based ranki
 - **Flat theme.** Use square, dense tables and plain CSS tokens. Follow the system colour scheme by
   default; persist Auto/Light/Dark and apply it before the first paint, including the Map's theme.
 
+## Rework after first use
+
+Using the UI on a real store (about 20 scopes, growing) showed that every page lists every scope,
+Overview is mostly zeros, the Map forgets its settings and repeats colours after eight groups, the
+detail panel buries the important fields, and the Recall form pushes results below the fold. The
+rework amends this change (design D4 and D6, tasks U5 to U8):
+
+- **Scope picker.** One shared control with search, grouping by prefix (`fleet:`, `project:`),
+  live counts, and empty or forgotten-only scopes collapsed. Selecting a group sends the pattern
+  `<prefix>:*`; selecting everything sends `*`.
+- **Overview at a glance.** A totals line, a "Needs attention" block (unconsolidated,
+  memories with near-duplicates, failed embeddings), live counts per scope group, and the newest memories.
+  Server and embedding details move to a secondary block.
+- **Map.** Projection and colour-by persist in `localStorage` like the theme. At most eight
+  colours (beyond eight groups, seven plus a grey "Other"), a "Scope group" grouping, a legend
+  that never hides groups, and a canvas that fills the view and fits the bulk of the points, with
+  one "Fit all" toggle.
+- **One detail view.** Scope, kind, state, importance and summary first; readable text; source and
+  metadata as-is; navigable lineage (`supersedes`, `derived_from`, and custom relations such as
+  `split_from` by name) and near-duplicates; history, usage and embedding collapsed. It is a side
+  column at 1200 px and wider and an overlay drawer below, always in view.
+- **Recall form.** Query, scopes, mode and Run on one row; the other filters and the limit in a
+  collapsed "Filters" section that names the active ones.
+- **Style.** The same flat tokens with clearer hierarchy: fewer boxes, muted zeros, clamped
+  summaries, one section-label level.
+
+Scope patterns and the hiding of forgotten-only scopes come from the change
+`update-scope-queries-and-output` (parts A and B), which lands first; the picker, Overview and
+Memories groups depend on it. No new server operation, route or setting is added.
+
 ## Non-goals
 
 - Any store or server write from the UI; auth, tokens, Origin/Host checks, or an extra access layer.
@@ -66,7 +96,8 @@ query must not make it appear used or change the next recall's usage-based ranki
   operation, so CLI/MCP parity is unchanged.
 - **Browser HTTP:** the UI listener serves the HTML and assets, same-origin JSON reads, and SSE
   backed by `events.follow`. No remote assets, browser calls to the embedding endpoint, or browser
-  database. Theme preference is stored in browser `localStorage`.
+  database. The theme choice and the Map's projection and colour-by are stored in browser
+  `localStorage`.
 - **Build environment:** `MEMI_UI_DIST` (build time) names a prebuilt UI directory to embed instead
   of building `web/ui` with npm. Compressible assets are embedded gzip-compressed.
 - **Existing interfaces reused:** the same SQLite/FTS5/sqlite-vec store and scope policy, and the

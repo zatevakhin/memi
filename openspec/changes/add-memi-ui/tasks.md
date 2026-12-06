@@ -332,3 +332,137 @@ Ship the interactive embedding view, including the overlay from the same app's p
   - Embedded size: 8,655,037 bytes of assets, 2,510,762 bytes after gzip (11 files, all compressed).
   - `nix eval .#packages.x86_64-linux.default.drvPath` evaluates and `.MEMI_UI_DIST` is the frontend package's `dist` directory; the Nix package build was not run.
   - Review: added `changed_ui_sources_are_rebuilt` (the real `web/ui` inputs are watched, no npm output is) and renamed the prebuilt test to `prebuilt_ui_directory_is_embedded`; npm's stdout now goes to stderr so it cannot inject Cargo directives. A second `cargo build` reports `Fresh memi`, touching `web/ui/src/main.tsx` makes it `Dirty`, and every emitted `rerun-if-changed` path exists. Re-ran fmt, clippy (with and without `test-hooks`), `--test ui_build --test ui_build_support --test ui_api` (4, 6, 6 passed), the `--no-default-features` `ui_build` (3 passed), `cargo test --features test-hooks --no-fail-fast` (366 passed, 0 failed, 5 ignored) and `openspec validate add-memi-ui --strict`.
+
+# Rework after first use (U5 to U8)
+
+Amends the views per design D4.1 to D4.7 and the D6 hierarchy rules. Start only after the
+change `update-scope-queries-and-output` parts A (scope patterns) and B (forgotten-only scopes
+hidden, forgotten excluded from totals) have landed; tasks marked **[A]**/**[B]** rely on them.
+Each milestone is reviewed before the next. No server operation, route, field or setting is added.
+
+**Screenshot gate (every task below):** Playwright Chromium captures of each affected view,
+light and dark, at 1440 and 1024 px wide, viewport or clipped captures of at most 2000 px per
+side, in gitignored `web/ui/artifacts/`, checked against D6 (tokens, hierarchy, anti-pattern
+list) and the D4 wireframes before ticking. Each scenario listed has one test named after it in
+snake_case in the file given.
+
+# Milestone U5: Shell, style and shared detail view
+
+## 8. Detail view and style
+
+- [ ] 8.1 Extend `tests/ui_browser_fixture.rs` with a rework data set (opt-in like
+  `MEMI_UI_FIXTURE_MAP`): at least 20 scopes with `fleet:` and `project:` groups and bare
+  scopes, an empty scope, two forgotten-only scopes superseded into `fleet:*`, supersede chains,
+  insights with `derived_from`, `split_from` and one other custom relation, near-duplicate pairs,
+  a failed embedding, pinned and used records, versions, a few far outlier points for the Map fit,
+  and metadata with an original note path and a nested value. Apply the D6 hierarchy rules and the D4.1 shell (no repeated view title,
+  toolbar row) to the existing views.
+
+  Verify: `npm --prefix web/ui run test` and `npm --prefix web/ui run test:e2e -- overview.spec.ts
+  memories.spec.ts recall.spec.ts activity.spec.ts map.spec.ts --reporter=line`: the existing
+  scenarios still pass. Screenshot gate for all five views.
+
+- [ ] 8.2 Rebuild `web/ui/src/MemoryDetail.tsx` as the shared detail view of D4.5: header line,
+  non-derived summary, text, source and metadata as stored, relation groups (reserved relations
+  first, custom ones such as `split_from` by stored name), near-duplicates, linked and
+  near-duplicate items read in two separate `get` batches with an unreadable item shown as its ID,
+  closed History/Usage/Embedding; side column at 1200 px and wider, overlay drawer below; focus,
+  Escape and Back. Use it unchanged from Memories, Recall, Map, Activity and Overview. In
+  `web/ui/src/detail.test.ts` use vitest for relation grouping and direction labels, the
+  defaulted-summary rule and metadata value rendering (strings, numbers, nested JSON, key order).
+
+  Verify: `npm --prefix web/ui run test` and `npm --prefix web/ui run test:e2e -- detail.spec.ts
+  memories.spec.ts --reporter=line`. In `web/ui/e2e/detail.spec.ts` cover:
+  - memory-ui / Detail puts the record essentials first (`detail_puts_the_record_essentials_first`)
+  - memory-ui / Detail navigates lineage and near-duplicates (`detail_navigates_lineage_and_near_duplicates`)
+  - memory-ui / Detail stays visible at both widths (`detail_stays_visible_at_both_widths`)
+  and keep `web/ui/e2e/memories.spec.ts`:
+  - memory-ui / Memory detail shows lineage and versions (`memory_detail_shows_lineage_and_versions`)
+
+  Screenshot gate: the detail open from Memories, Recall and Map, including a record with lineage,
+  near-duplicates and metadata.
+
+# Milestone U6: Scope picker, Overview and Memories
+
+## 9. Scopes at scale
+
+- [ ] 9.1 Add the shared scope picker of D4.2 **[A] [B]**: prefix grouping, live counts, folded
+  zero-live scopes, search, group selection as `<prefix>:*`, all as `*`, single and multi mode,
+  popover keyboard handling. Use it in Memories (single mode) with the scope column for patterns,
+  2-line summaries and the collapsed Filters section of D4.7. In `web/ui/src/scopes.test.ts` use
+  vitest for grouping, folding, search, and selection-to-pattern conversion including unchecking a
+  member of a selected group; extend `web/ui/src/memories.test.ts` for pattern scopes and cursor
+  reset.
+
+  Verify: `npm --prefix web/ui run test` and `npm --prefix web/ui run test:e2e -- scopes.spec.ts
+  memories.spec.ts --reporter=line`. In `web/ui/e2e/scopes.spec.ts` cover:
+  - memory-ui / Picker filters and groups scopes (`picker_filters_and_groups_scopes`)
+  and in `web/ui/e2e/memories.spec.ts`:
+  - memory-ui / Memory filters compose across pages (`memory_filters_compose_across_pages`, extended with a group pattern)
+
+  Screenshot gate: Memories with the picker closed and open (searching), and with a pattern
+  selection.
+
+- [ ] 9.2 Rebuild Overview per D4.3 **[A] [B]**: totals line, Needs attention (with the bounded
+  `list` near-duplicate read and its link), Scopes by group with folded zero-live scopes, one-row
+  state and kind totals, newest memories, compact embeddings/server block with `More server
+  details`. In `web/ui/src/overview.test.ts` use vitest for group sums and the `50+` rule.
+
+  Verify: `npm --prefix web/ui run test` and `npm --prefix web/ui run test:e2e -- overview.spec.ts
+  --reporter=line`. In `web/ui/e2e/overview.spec.ts` cover:
+  - memory-ui / Overview reflects the running server (`overview_reflects_the_running_server`)
+  - memory-ui / Overview shows what needs attention (`overview_shows_what_needs_attention`)
+  - memory-ui / Overview groups scopes by prefix (`overview_groups_scopes_by_prefix`)
+
+  Screenshot gate: Overview with groups collapsed and one expanded.
+
+# Milestone U7: Recall form
+
+## 10. Recall
+
+- [ ] 10.1 Rework the Recall form and results per D4.6 **[A]**: one common row with the picker
+  (multi mode), Enter to run, the collapsed Filters section with its active-filter summary, and
+  scope and kind under each result summary. Extend `web/ui/src/recall.test.ts` for the filter
+  summary text and the scope/pattern request parameters.
+
+  Verify: `npm --prefix web/ui run test` and `npm --prefix web/ui run test:e2e -- recall.spec.ts
+  --reporter=line`. In `web/ui/e2e/recall.spec.ts` cover:
+  - memory-ui / Recall common case is one row (`recall_common_case_is_one_row`)
+  - memory-ui / Group selection sends a pattern (`group_selection_sends_a_pattern`)
+  - memory-ui / Playground displays the actual explanation (`playground_displays_the_actual_explanation`)
+
+  Screenshot gate: Recall empty, with results, with Filters open, and with the detail open.
+
+# Milestone U8: Map
+
+## 11. Map settings, colours and space
+
+- [ ] 11.1 Persist projection and colour-by in `localStorage` (`memi.map.projection`,
+  `memi.map.color`) and restore them before the first draw; add the Scope group grouping; cap
+  colours at 8 (beyond 8 groups the 7 largest get the non-grey colours, the rest one `Other` in
+  `--muted`); the legend of D4.4 with expandable `Other` and no silent clipping; the canvas filling
+  the remaining height; the percentile fit with one `Fit all` toggle. Extend
+  `web/ui/src/map.test.ts` for setting validation, colour assignment and stability (no grey for a
+  named group), legend sums, and the percentile fit; assert the `Other` contrast in both themes in
+  `map.spec.ts`.
+
+  Verify: `npm --prefix web/ui run test` and `npm --prefix web/ui run test:e2e -- map.spec.ts
+  --reporter=line`. In `web/ui/e2e/map.spec.ts` cover:
+  - memory-ui / Map settings survive reload (`map_settings_survive_reload`)
+  - memory-ui / Invalid map settings fall back (`invalid_map_settings_fall_back`)
+  - memory-ui / Map colours stay distinct beyond eight groups (`map_colours_stay_distinct_beyond_eight_groups`)
+  - memory-ui / Map fits the plot area (`map_fits_the_plot_area`)
+  - memory-ui / Map changes projection and color grouping (`map_changes_projection_and_color_grouping`)
+
+  Screenshot gate: PCA and UMAP, coloured by scope group and by scope, with `Other` expanded,
+  and with the detail open.
+
+# Docs (rework)
+
+## 12. User guide
+
+- [ ] 12.1 Update `docs/ui.md` for the scope picker and patterns, the Overview blocks, the saved Map
+  settings and their `localStorage` keys, colour grouping with `Other`, and the detail view.
+
+  Verify: `cargo test --features test-hooks --test docs` and a reviewer read of the guide against
+  D4; no new command is documented.
