@@ -1,6 +1,6 @@
 # Records
 
-A memory has a public UUIDv7 ID, raw text, a summary, and exactly one scope. Scopes are opaque and match exactly. For example, `notes:work` is just a name; it is not interpreted as a path or namespace. A missing scope uses `--scope`, `MEMI_SCOPE`, the configured `default_scope`, or `global` in that order. The server creates a scope on its first write.
+A memory has a public UUIDv7 ID, raw text, a summary, and exactly one scope. Scopes are opaque and, apart from the read patterns below, match exactly. For example, `notes:work` is just a name; it is not interpreted as a path or namespace. A missing scope uses `--scope`, `MEMI_SCOPE`, the configured `default_scope`, or `global` in that order. The server creates a scope on its first write.
 
 The scope arguments of the reads `recall`, `context`, `similar`, `list` and `stats` also accept patterns, with the syntax of the scope allowlist: `*` matches every scope, and a value ending in `*` matches every scope starting with the text before it, so `--scope 'fleet:*'` selects `fleet:a` and `fleet:b` but not `fleet`. Quote patterns in a shell. Patterns combine with literal scopes as a union. A pattern selects only existing scopes that the access policy allows: it never widens the policy, never fails with `permission_denied`, and a pattern that matches nothing returns an empty result. A disallowed literal scope still fails. Everything else takes scopes literally, a trailing `*` included: writes (`remember --scope 'fleet:*'` creates the scope `fleet:*`), the default scope (`MEMI_SCOPE`, `default_scope`), `export`, `purge`, `wait`, `events`, `sources`, `scopes --prefix` and the `scope` argument of MCP prompts.
 
@@ -38,7 +38,7 @@ memi list --scope "$scope" --unconsolidated --order oldest
 memi stats --scope "$scope"
 ```
 
-`stats` counts forgotten memories only in `states.forgotten`; `total`, the kind counts, `unconsolidated`, `insights`, `pinned`, `never_used` and embedding coverage leave them out, so `total` is the sum of the other states. `scopes` lists only scopes holding a memory that is not forgotten, and `stats` leaves such a forgotten-only scope out of its per-scope counts unless you name it, as in `memi stats --scope old`. Its memories stay reachable with `memi list --scope old --state forgotten` and `memi get --include-forgotten <id>`.
+`stats` counts forgotten memories only in `states.forgotten`; `total`, the kind counts, `unconsolidated`, `insights`, `pinned`, `never_used` and embedding coverage leave them out (also in `memi embeddings status`, `memi server status` and `memi doctor`), so `total` is the sum of the other states. `scopes` lists only scopes holding a memory that is not forgotten, and `stats` leaves such a forgotten-only scope out of its per-scope counts unless you name it, as in `memi stats --scope old`. Its memories stay reachable with `memi list --scope old --state forgotten` and `memi get --include-forgotten <id>`.
 
 Usage records accesses (`get`) and explicit uses (`used`). Recall appearances, when recorded, count toward activation only if enabled in the server configuration. Usage is buffered, including in read-only mode; it does not change `version`, `updated_at`, or the change feed. `--no-touch` makes a probe passive, and `list` and `stats` are always passive. Stale listings help choose records to revisit; they never remove anything.
 

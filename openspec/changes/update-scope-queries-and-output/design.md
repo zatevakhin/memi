@@ -312,8 +312,6 @@ protocol version does not change: the only added field is the optional `default_
 - Repeatable `scope` on `list` and `stats` (several patterns or literals in one call).
 - A way to show forgotten-only scopes in `scopes`, if the owner wants one (item 5).
 - Patterns in `export`, `wait --pending` or `events --scope`.
-- A note in `skills/memi/SKILL.md` and `docs/` on scope patterns (included as a task here only as
-  documentation of the new behaviour).
 
 ## Decisions for review
 

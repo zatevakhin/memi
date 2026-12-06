@@ -38,7 +38,7 @@ memi server stop
 
 ## CLI
 
-Use `memi <command> --help` for flags. Results are JSON on stdout; diagnostics go to stderr. Use `--pretty` for formatted JSON, `--text` for human-readable output where supported, and `--deadline 10s` to bound a request. Scopes are caller-chosen strings; reads (`recall`, `context`, `similar`, `list`, `stats`) also accept patterns such as `--scope 'fleet:*'`, while writes take scopes literally. `forget` is reversible; `purge` permanently deletes forgotten records after explicit confirmation.
+Use `memi <command> --help` for flags. Results are JSON on stdout; diagnostics go to stderr. Use `--pretty` for formatted JSON, `--text` for human-readable output where supported (one `id<TAB>scope<TAB>kind<TAB>summary` row per memory for `recall`, `list` and `similar`, full labelled records for `get`; see [MCP](docs/mcp.md#tool-results)), and `--deadline 10s` to bound a request. Scopes are caller-chosen strings; reads (`recall`, `context`, `similar`, `list`, `stats`) also accept patterns such as `--scope 'fleet:*'`, while writes take scopes literally. `forget` is reversible; `purge` permanently deletes forgotten records after explicit confirmation.
 
 Sync Markdown explicitly with `memi sources sync ./notes --source notes --scope myapp --dry-run`, then omit `--dry-run` to apply it. Use `memi sources list` to inspect managed sources. For backup and transfer, see the [JSONL format](docs/export-format.md).
 

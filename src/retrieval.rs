@@ -175,9 +175,6 @@ impl Operation for RecallRequest {
     const META: Metadata = read_meta("recall", &["recall"], "memory_recall");
 }
 
-/// Resolves the searched scopes. Explicit scopes must all be allowed. Without them, the implicit
-/// default set (the default scope, plus `global` for recall) keeps only the members the policy
-/// allows, and fails with `permission_denied` only when it allows none of them.
 /// The scopes a read asked for, validated and checked against the access policy, before the
 /// patterns among them are resolved against the store (design D1, D2).
 ///
