@@ -66,6 +66,7 @@ Each view starts with one toolbar row: controls on the left, a one-line summary 
 - **Recall**: Query, the scope picker, Mode and `Run` on one row; the other filters in `Filters` below it, whose closed label names the active ones, for example `Filters: kind fact, limit 20`. Enter in Query runs recall. Results show the server's ranks and score contributions. Absent signals, zero contributions and degraded semantic search are shown as different things.
 - **Activity**: a live log of the change feed, newest first, the last 200 events since you opened the page. Affected memories link to their detail. It reconnects after a dropped connection and says when events were lost.
 - **Map**: the embeddings in two dimensions (below).
+- **Graph**: one memory and its links, two hops deep (below).
 
 ## Scope picker
 
@@ -88,7 +89,7 @@ Recall and Memories choose scopes with one picker. It lists only the scopes the 
 
 ## Detail view
 
-Memories, Recall, Map, Activity and Overview open the same detail view. From 1200 px wide it is a column on the right that stays in view; narrower, it is a drawer over the right side. `Close`, Escape and the browser's Back close it; the URL is `#<view>/<id>`.
+Memories, Recall, Map, Graph, Activity and Overview open the same detail view. From 1200 px wide it is a column on the right that stays in view; narrower, it is a drawer over the right side. `Close`, Escape and the browser's Back close it; the URL is `#<view>/<id>`. `Show graph`, next to `Close`, opens the Graph centred on the record with its detail still open.
 
 From the top: scope, kind, state, `Pinned`, importance and version; created and updated dates; the ID. Then the summary (only when it is not the start of the text), the full text, topics and entities, and the status reason and lifecycle dates that are set. **Source and metadata** lists `source`, the managed source and every metadata key as stored. **Links** groups links by relation (Supersedes, Superseded by, Derived from, Derived into, then other relations by name) with up to 5 items each and `Show N more`. **Near-duplicates** lists similar memories with their similarity. `History`, `Usage` and `Embedding` are closed sections. Following a link replaces the record; Back returns to the previous one.
 
@@ -98,7 +99,7 @@ PCA is computed by the server on each request, over every memory in the allowed 
 
 - **Projection** PCA or UMAP, and **Color by** Scope group (the default), Scope, Kind or State. Both are saved in the browser (`localStorage`, keys `memi.map.projection` and `memi.map.color`) and restored on the next visit. A missing or unknown value means PCA and Scope group.
 - **Scope group** uses the picker's groups: `fleet:` holds every `fleet:*` scope, and a scope without a colon, such as `fleet`, is a group of its own.
-- **Colours**: by Kind, each kind has one fixed colour, whatever its count: `note` blue, `fact` orange, `preference` green, `procedure` teal, `event` ochre, `insight` rose. No kind is grey. By Scope group, Scope and State, groups are ranked by point count. Up to 8 groups each get their own colour. With more, the 7 largest get colours and the rest are drawn in grey as `Other`.
+- **Colours**: by Kind, each kind has one fixed colour, whatever its count: `note` blue, `fact` orange, `preference` green, `procedure` teal, `event` ochre, `insight` rose. No kind is grey. The Graph fills its nodes with the same colours. By Scope group, Scope and State, groups are ranked by point count. Up to 8 groups each get their own colour. With more, the 7 largest get colours and the rest are drawn in grey as `Other`.
 - **Legend**: each coloured group with its count, then `Other (N groups)` with its count. `Other` expands to list its groups and counts.
 - **Fit**: the view fits the 2nd to 98th percentile of the points on each axis, with the same scale on both axes, so a few far points do not shrink the rest. Points outside stay drawn; pan or zoom to reach them. `Fit all` fits every point; press it again to return. It is not saved.
 - **Overlays**: the results of your latest Recall submission are marked and listed in the legend. In PCA, a semantic or hybrid query also shows a query marker. UMAP has no query marker.
@@ -107,6 +108,19 @@ PCA is computed by the server on each request, over every memory in the allowed 
 The Map is a flat Canvas 2D scatter that works in any current browser, with no GPU feature or browser flag. It fills the window height. Drag to pan, scroll to zoom, hover a point for its summary. Tab to the plot to use the arrow keys to pan, `+` and `-` to zoom and `0` to refit.
 
 A 2-D layout distorts distances. In PCA the axes are only the first two components. In UMAP, neighbourhoods are meaningful but distances between clusters and cluster sizes are not. Use Recall for ranking, not the picture.
+
+## Graph
+
+The Graph shows one memory, the centre, with the memories it links to, is linked from or is a near-duplicate of (hop 1), and the same neighbours of those (hop 2). Open it with `Show graph` in any detail view; the URL is `#graph/<id>`, and `#graph/<id>/<id>` with the detail open. The `Graph` tab alone only says how to open one.
+
+- **Size**: at most 40 nodes, the centre included: hop 1 first, then hop 2, each in a fixed order (supersedes, derived_from, other relations by name, then near-duplicates by similarity). The rest are listed under `N more` below the legend, as links. The toolbar names the centre and counts the nodes and edges, for example `40 of 49 nodes, 39 edges`.
+- **Layout**: the centre in the middle, hop 1 on a ring around it, clockwise from the top, and hop 2 on an outer ring, each hop-2 node beside the hop-1 node it was reached from. Labels move a little up or down, and edge labels along their edge, so they do not cover each other. The same graph and window size always give the same picture. There is no pan or zoom.
+- **Navigation**: click a node, or Tab to it and press Enter, to centre the graph on it; an open detail follows the new centre, a closed one stays closed. Activating the centre opens its detail. Back returns to the previous centre.
+- **Nodes**: squares filled with the kind's colour, the same fixed colours as the Map's Kind colouring. The centre is larger, with an accent outline. Forgotten and superseded memories are hollow squares with a muted label. Each label gives the summary and the scope, kind and state; hop-2 labels, and the labels of their edges, appear on hover and keyboard focus. A link end that no longer exists is a dashed square labelled with its bare ID and `unavailable`; it is not a link.
+- **Edges**: `supersedes` solid, `derived_from` dashed, any other relation dash-dot and labelled with its name, each with an arrowhead at the link's target. A near-duplicate is dotted, without arrowhead, and labelled with its similarity. The legend lists the edge styles, kinds and node styles shown.
+- **Detail**: from 1200 px wide the detail is a column on the right, the legend a row above the graph and `N more` below it; narrower, it is a drawer over the right side of the graph. `Close`, Escape and Back close it and return to the centre node.
+
+The Graph reads with at most three requests per centre and never records access, use or recall appearances.
 
 ## Build
 

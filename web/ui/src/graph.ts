@@ -51,17 +51,21 @@ export function neighbours(record: Source): string[] {
 /** How many hop-1 nodes are drawn: the cap leaves one place for the centre. */
 const hop1Drawn = (all: string[]) => Math.min(all.length, GRAPH_NODE_LIMIT - 1);
 
-/** Every hop-2 neighbour, in order: walk the drawn hop-1 records and take each one's neighbours. */
-function hop2All(centre: Source, hop1: MemoryGet): string[] {
+/**
+ * Every hop-2 neighbour, in order, with the drawn hop-1 node it was first reached from: walk the drawn
+ * hop-1 records and take each one's neighbours.
+ */
+function hop2Parents(centre: Source, hop1: MemoryGet): Map<string, string> {
   const first = neighbours(centre), drawn = first.slice(0, hop1Drawn(first));
   const known = new Set([centre.id, ...first]), records = new Map(hop1.memories.map((memory) => [memory.id, memory]));
-  const ids = new Set<string>();
+  const parents = new Map<string, string>();
   for (const id of drawn) {
     const record = records.get(id);
-    if (record) for (const next of neighbours(record)) if (!known.has(next)) ids.add(next);
+    if (record) for (const next of neighbours(record)) if (!known.has(next) && !parents.has(next)) parents.set(next, id);
   }
-  return [...ids];
+  return parents;
 }
+const hop2All = (centre: Source, hop1: MemoryGet): string[] => [...hop2Parents(centre, hop1).keys()];
 
 /** The IDs of read 2: the centre's neighbours, first `GET_LIMIT`. The drawn hop-1 nodes are always among them. */
 export const hop1Ids = (centre: Source): string[] => neighbours(centre).slice(0, GET_LIMIT);
@@ -76,6 +80,8 @@ export type GraphNode = {
   id: string; hop: 0 | 1 | 2;
   /** Position within the hop, in model order. */
   index: number;
+  /** Hop 2 only: the drawn hop-1 node it was first reached from (design G2, hop-2 order). */
+  parent?: string;
   /** The record, or `undefined` for an unavailable node (missing, or its read failed). */
   memory?: Memory;
 };
@@ -132,13 +138,14 @@ export function graphModel(centre: MemoryDetails, hop1: GraphRead = 'pending', h
   const nodes: GraphNode[] = [{ id: centre.id, hop: 0, index: 0, memory: centre }];
   const more: MoreEntry[] = [];
   const read: MemoryDetails[] = [centre];
-  const place = (all: string[], hop: 1 | 2, result: GraphRead, room: number) => {
+  const place = (all: string[], hop: 1 | 2, result: GraphRead, room: number, parents?: Map<string, string>) => {
     if (result === 'pending') return;
     const { records, missing } = lookup(result);
     all.forEach((id, index) => {
       const memory = index < GET_LIMIT ? records.get(id) : undefined;
       if (index < room) {
-        nodes.push({ id, hop, index, memory });
+        const parent = parents?.get(id);
+        nodes.push(parent === undefined ? { id, hop, index, memory } : { id, hop, index, parent, memory });
         if (memory) read.push(memory);
       } else {
         more.push({ id, hop, memory, status: memory ? 'read' : missing.has(id) ? 'missing' : 'unread' });
@@ -147,7 +154,10 @@ export function graphModel(centre: MemoryDetails, hop1: GraphRead = 'pending', h
   };
   const first = neighbours(centre);
   place(first, 1, hop1, hop1Drawn(first));
-  if (hop1 !== 'pending' && hop1 !== 'failed') place(hop2All(centre, hop1), 2, hop2, GRAPH_NODE_LIMIT - 1 - hop1Drawn(first));
+  if (hop1 !== 'pending' && hop1 !== 'failed') {
+    const parents = hop2Parents(centre, hop1);
+    place([...parents.keys()], 2, hop2, GRAPH_NODE_LIMIT - 1 - hop1Drawn(first), parents);
+  }
 
   const drawn = new Set(nodes.map((node) => node.id));
   const seen = new Set<string>(), edges: GraphEdge[] = [], pairs = new Map<string, number>();
@@ -184,6 +194,48 @@ export type GraphLayout = {
   centre: Point; r1: number; r2: number;
 };
 
+/** An axis-aligned box: a label or a node square. */
+export type Box = { x: number; y: number; width: number; height: number };
+export const overlaps = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+const inside = (a: Box, bounds: Box) => a.x >= bounds.x && a.y >= bounds.y && a.x + a.width <= bounds.x + bounds.width && a.y + a.height <= bounds.y + bounds.height;
+
+/** The point at `t` (0 to 1) along an edge's line or curve. */
+export function edgePoint(place: EdgePlace, t: number): Point {
+  const { start, end, control } = place;
+  if (!control) return { x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t };
+  const u = 1 - t;
+  return { x: u * u * start.x + 2 * u * t * control.x + t * t * end.x, y: u * u * start.y + 2 * u * t * control.y + t * t * end.y };
+}
+
+/** Where along an edge its label is tried, in order: the midpoint (or the bowed curve's apex) first. */
+export const EDGE_LABEL_STEPS = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82];
+
+const overlapArea = (a: Box, b: Box) =>
+  Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
+
+/**
+ * Deterministic greedy label placement: each item, in order, takes its first candidate box that stays
+ * inside `bounds` and overlaps no obstacle and no box placed before it. When every candidate overlaps,
+ * it takes the one inside `bounds` with the least overlapping area (the first on a tie). Returns the
+ * chosen candidate index per item.
+ */
+export function placeBoxes(candidates: Box[][], obstacles: Box[], bounds: Box): number[] {
+  const taken = [...obstacles];
+  return candidates.map((options) => {
+    let index = options.findIndex((box) => inside(box, bounds) && !taken.some((other) => overlaps(box, other)));
+    if (index < 0) {
+      let least = Infinity;
+      options.forEach((box, i) => {
+        const area = (inside(box, bounds) ? 0 : 1e9) + taken.reduce((sum, other) => sum + overlapArea(box, other), 0);
+        if (area < least) { least = area; index = i; }
+      });
+    }
+    index = Math.max(0, index);
+    if (options[index]) taken.push(options[index]);
+    return index;
+  });
+}
+
 /** Where a ray from the middle of a square of side `size` towards `toward` leaves the square. */
 function squareEdge(at: Point, size: number, toward: Point): Point {
   const dx = toward.x - at.x, dy = toward.y - at.y, reach = Math.max(Math.abs(dx), Math.abs(dy));
@@ -193,23 +245,59 @@ function squareEdge(at: Point, size: number, toward: Point): Point {
 }
 
 /**
- * Deterministic positions for a `width` x `height` plot (design G3): the centre in the middle, hop 1
- * evenly on the ring of radius `r1` and hop 2 on the ring of radius `r2`, each clockwise from the top in
- * model order. `r2 = min(width, height) / 2 - 56`; `r1` is half of it with hop 2 and three quarters
- * without. Labels go right of nodes right of the centre, left of the others. The `k`-th extra edge
- * between two nodes bows `14 * ceil(k / 2)` px, alternating sides.
+ * The angle of every node (the centre's is 0), as a radial tree (design G3). Each hop-1 node gets a
+ * sector of the circle, clockwise from the top in model order, with the weight `max(c, max(1, n2 / n1))`
+ * for its `c` drawn hop-2 children; it sits in the middle of its sector, the first one at the top, and its
+ * children are spread evenly across the sector on the outer ring. Without hop 2 every weight is 1, so hop 1
+ * is evenly spaced. A hop-2 node without a drawn parent (none in practice) falls back to an even spread.
+ */
+export function ringAngles(model: GraphModel): number[] {
+  const hop1 = model.nodes.filter((node) => node.hop === 1);
+  const hop2 = model.nodes.filter((node) => node.hop === 2);
+  const children = new Map<string, number>();
+  for (const node of hop2) if (node.parent !== undefined) children.set(node.parent, (children.get(node.parent) ?? 0) + 1);
+  const floor = Math.max(1, hop1.length ? hop2.length / hop1.length : 1);
+  const weights = hop1.map((node) => Math.max(children.get(node.id) ?? 0, floor));
+  const total = weights.reduce((sum, weight) => sum + weight, 0) || 1;
+  const unit = (2 * Math.PI) / total;
+  // Sector i spans [start_i, start_i + weight_i * unit), the first one centred on the top.
+  const sectors = new Map<string, { start: number; width: number; next: number; count: number }>();
+  let start = -Math.PI / 2 - (weights[0] ?? 0) * unit / 2;
+  const hop1Angle = new Map<string, number>();
+  hop1.forEach((node, i) => {
+    const width = weights[i] * unit;
+    sectors.set(node.id, { start, width, next: 0, count: children.get(node.id) ?? 0 });
+    hop1Angle.set(node.id, start + width / 2);
+    start += width;
+  });
+  return model.nodes.map((node) => {
+    if (node.hop === 1) return hop1Angle.get(node.id)!;
+    if (node.hop === 2) {
+      const sector = node.parent === undefined ? undefined : sectors.get(node.parent);
+      if (!sector) return -Math.PI / 2 + (2 * Math.PI * node.index) / hop2.length;
+      return sector.start + sector.width * (sector.next++ + 0.5) / sector.count;
+    }
+    return 0;
+  });
+}
+
+/**
+ * Deterministic positions for a `width` x `height` plot (design G3): the centre in the middle, hop 1 on
+ * the ring of radius `r1` and hop 2 on the ring of radius `r2`, at the angles of `ringAngles`.
+ * `r2 = min(width, height) / 2 - 56`; `r1` is half of it with hop 2 and three quarters without. Labels go
+ * right of nodes right of the centre, left of the others. The `k`-th extra edge between two nodes bows
+ * `14 * ceil(k / 2)` px, alternating sides.
  */
 export function graphLayout(model: GraphModel, width: number, height: number): GraphLayout {
   const centre = { x: width / 2, y: height / 2 };
   const r2 = Math.max(0, Math.min(width, height) / 2 - RING_MARGIN);
-  const count = (hop: 1 | 2) => model.nodes.filter((node) => node.hop === hop).length;
-  const n1 = count(1), n2 = count(2);
+  const angles = ringAngles(model);
+  const n2 = model.nodes.filter((node) => node.hop === 2).length;
   const r1 = n2 > 0 ? r2 / 2 : 0.75 * r2;
-  const nodes = model.nodes.map((node): NodePlace => {
+  const nodes = model.nodes.map((node, i): NodePlace => {
     if (node.hop === 0) return { ...centre, size: CENTRE_SIZE, side: 'left' };
-    const [radius, n] = node.hop === 1 ? [r1, n1] : [r2, n2];
-    const angle = -Math.PI / 2 + (2 * Math.PI * node.index) / n;
-    const x = centre.x + radius * Math.cos(angle), y = centre.y + radius * Math.sin(angle);
+    const radius = node.hop === 1 ? r1 : r2;
+    const x = centre.x + radius * Math.cos(angles[i]), y = centre.y + radius * Math.sin(angles[i]);
     return { x, y, size: NODE_SIZE, side: x > centre.x + 0.5 ? 'right' : 'left' };
   });
   const at = new Map(model.nodes.map((node, i) => [node.id, nodes[i]]));

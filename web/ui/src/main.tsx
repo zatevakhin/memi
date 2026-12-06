@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Activity } from './Activity';
+import { Graph } from './Graph';
 import { Overview } from './Overview';
 import { MapView } from './Map';
 import { Memories } from './Memories';
@@ -17,25 +18,27 @@ const views = [
   { name: 'memories', label: 'Memories' },
   { name: 'recall', label: 'Recall' },
   { name: 'map', label: 'Map' },
+  { name: 'graph', label: 'Graph' },
   { name: 'activity', label: 'Activity' },
 ] as const;
 
 /**
  * `#memories`, `#memories/<id>`, and likewise for every view that opens a memory detail. Memories also takes
  * criteria from a link, `#memories?scope=*&near_duplicates=1`, which it applies once and drops from the URL.
+ * Only `graph` takes a second ID: `#graph/<centre>/<id>` is the graph centred on `<centre>` with the detail of `<id>`.
  */
 function route(hash: string) {
-  const match = hash.match(/^#(overview|memories|recall|map|activity)(?:\/([^/?]+))?(?:\?(.*))?$/);
-  if (!match) return { view: 'overview', id: undefined, query: undefined };
-  let id = match[2];
-  if (id) {
-    try { id = decodeURIComponent(id); } catch { /* Let the catalog reject an invalid ID. */ }
-  }
-  return { view: match[1], id, query: match[3] };
+  const match = hash.match(/^#(overview|memories|recall|map|graph|activity)(?:\/([^/?]+))?(?:\/([^/?]+))?(?:\?(.*))?$/);
+  if (!match || (match[3] && match[1] !== 'graph')) return { view: 'overview', id: undefined, second: undefined, query: undefined };
+  const decode = (value: string | undefined) => {
+    if (!value) return value;
+    try { return decodeURIComponent(value); } catch { return value; /* Let the catalog reject an invalid ID. */ }
+  };
+  return { view: match[1], id: decode(match[2]), second: decode(match[3]), query: match[4] };
 }
 
 function App() {
-  const { view, id, query } = route(useSyncExternalStore(subscribe, () => window.location.hash));
+  const { view, id, second, query } = route(useSyncExternalStore(subscribe, () => window.location.hash));
   return <>
     <header className="shell">
       <span className="brand">memi</span>
@@ -47,6 +50,7 @@ function App() {
     <main>
       {view === 'memories' ? <Memories id={id} query={query} /> : view === 'recall' ? <Recall id={id} />
         : view === 'map' ? <MapView id={id} />
+        : view === 'graph' ? <Graph centre={id} id={second} />
         : view === 'activity' ? <Activity id={id} /> : <Overview id={id} />}
     </main>
   </>;

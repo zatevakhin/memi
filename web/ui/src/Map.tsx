@@ -25,7 +25,7 @@ const BOTTOM_GUTTER = 24;
 type Embeddings = { endpoint: string | null; embedded: number; pending: number; failed: number; reembedding: boolean };
 
 /** The height that takes the plot from its top to the bottom of the viewport, at least `MIN_PLOT_HEIGHT`. */
-function useFillHeight(element: RefObject<HTMLElement | null>) {
+export function useFillHeight(element: RefObject<HTMLElement | null>) {
   const [height, setHeight] = useState(MIN_PLOT_HEIGHT);
   useLayoutEffect(() => {
     const measure = () => {

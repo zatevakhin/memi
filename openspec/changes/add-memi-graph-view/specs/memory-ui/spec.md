@@ -26,11 +26,11 @@ The Graph SHALL show the centre, the memories it links to, is linked from or is 
 
 ### Requirement: Graph edges name their relation
 
-Each edge SHALL show its relation by line style and text, never by colour alone: `supersedes` solid, `derived_from` dashed and any other relation a thin dash-dot line labelled with its stored name, each with an arrowhead at the link's target, and a near-duplicate dotted without direction and labelled with its similarity. A legend SHALL name the edge styles and kind colours shown.
+Each edge SHALL show its relation by line style, never by colour alone: `supersedes` solid, `derived_from` dashed, any other relation a thin dash-dot line, each with an arrowhead at the link's target, and a near-duplicate dotted without direction. Its text label (stored relation name or similarity) SHALL always show on edges among the centre and hop 1, and on an edge to a hop-2 node while that node is hovered or keyboard-focused. A legend SHALL name the edge styles and kind colours shown.
 
 #### Scenario: Graph edges follow the relation
-- **WHEN** a user centres the graph on a memory that supersedes one record, is derived from three, is a source of an insight, has an outgoing `split_from` link, an incoming `depends_on` link and one near-duplicate
-- **THEN** each edge has its relation's style and label, the near-duplicate edge shows the similarity the detail view shows, every link edge has an arrowhead pointing from the link's source to its target and no near-duplicate edge has one, and the legend names each style shown
+- **WHEN** a user centres the graph on a memory that supersedes one record, is derived from three, is a source of an insight, has an outgoing `split_from` link, an incoming `depends_on` link and one near-duplicate, then centres it on the record it supersedes, hovers a hop-2 node and focuses it from the keyboard
+- **THEN** each edge has its relation's style, each edge among the centre and hop 1 always shows its relation's label, the near-duplicate edge shows the similarity the detail view shows, an edge to a hop-2 node shows its label only while that node is hovered or keyboard-focused, every link edge has an arrowhead pointing from the link's source to its target and no near-duplicate edge has one, and the legend names each style shown
 
 ### Requirement: Graph nodes show kind, state and availability
 

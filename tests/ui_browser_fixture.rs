@@ -726,13 +726,61 @@ impl Rework {
     }
 }
 
+/// Public IDs of the Graph data set's centres (`seed_graph`).
+const GRAPH_CAPPED: &str = "01940000-0000-7000-8000-0000000000d8";
+const GRAPH_SMALL: &str = "01940000-0000-7000-8000-0000000000e9";
+
+/// Graph data set (`MEMI_UI_FIXTURE_GRAPH`, on top of the rework data set): only links between
+/// existing records, so no memory, scope, near-duplicate or embedding count changes.
+/// - `GRAPH_CAPPED` in `project:dotfiles` `depends_on` 12 records, each `depends_on` 3 more in other
+///   scopes: 49 memories within two hops, more than the Graph's 40.
+/// - `GRAPH_SMALL` in `project:homelab`: 3 `depends_on` neighbours, two of them `monitors` one more
+///   each, and one `runs_on` link to `fleet:flkr` (cross-scope): 7 memories within two hops.
+fn seed_graph(g: &mut Rework) {
+    let dotfiles = g.plain("project:dotfiles");
+    assert!(
+        dotfiles.len() >= 13,
+        "dotfiles has {} plain records",
+        dotfiles.len()
+    );
+    let outer: Vec<usize> = [
+        "yorha",
+        "project:yorha-site",
+        "project:openspec",
+        "fleet:nano",
+        "project:blog",
+        "fleet:klbr",
+    ]
+    .iter()
+    .flat_map(|scope| g.plain(scope))
+    .collect();
+    assert!(outer.len() >= 36, "only {} outer records", outer.len());
+    let hub = dotfiles[0];
+    assert_eq!(g.id(hub), GRAPH_CAPPED);
+    for (n, &near) in dotfiles[1..13].iter().enumerate() {
+        g.link_index(hub, near, "depends_on");
+        for &far in &outer[n * 3..n * 3 + 3] {
+            g.link_index(near, far, "depends_on");
+        }
+    }
+    let homelab = g.plain("project:homelab");
+    let flkr = g.plain("fleet:flkr");
+    assert_eq!(g.id(homelab[0]), GRAPH_SMALL);
+    for n in 1..4 {
+        g.link_index(homelab[0], homelab[n], "depends_on");
+    }
+    g.link_index(homelab[1], homelab[4], "monitors");
+    g.link_index(homelab[2], homelab[5], "monitors");
+    g.link_index(homelab[3], flkr[0], "runs_on");
+}
+
 /// Rework data set (`MEMI_UI_FIXTURE_REWORK`): 304 imported memories in 20 scopes with
 /// `fleet:` and `project:` groups and bare scopes, an empty scope, two forgotten-only scopes
 /// superseded into `fleet:*`, two listed scopes without live memories (`project:legacy`
 /// superseded, `inbox` expired), supersede chains, insights with `derived_from`, `split_from` and
 /// `depends_on` links, near-duplicate pairs, pinned and used records, versions, metadata with an
 /// original note path and nested values, a few far outlier points and one failed embedding.
-fn seed_rework(server: &TestServer, fake: &FakeEmbedder) {
+fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
     let mut g = Rework {
         rng: Lcg(42),
         counter: 0,
@@ -951,6 +999,9 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder) {
     g.link(REWORK_HERO.into(), thor(6), "split_from");
     g.link(thor(8), REWORK_HERO.into(), "derived_from");
     g.link(thor(9), REWORK_HERO.into(), "depends_on");
+    if graph {
+        seed_graph(&mut g);
+    }
 
     let scopes = DOMAINS.iter().map(|d| d.0).chain([
         "project:fleet",
@@ -1107,7 +1158,11 @@ fn main() {
         seed_map(&server);
     }
     if env::var_os("MEMI_UI_FIXTURE_REWORK").is_some() {
-        seed_rework(&server, &fake);
+        seed_rework(
+            &server,
+            &fake,
+            env::var_os("MEMI_UI_FIXTURE_GRAPH").is_some(),
+        );
     }
     if env::var_os("MEMI_UI_FIXTURE_REINDEX").is_some() {
         fake.configure(|behavior| behavior.latency = Duration::from_secs(2));

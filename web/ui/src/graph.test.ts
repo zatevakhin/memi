@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiFailure } from './api';
 import {
   BOW_STEP, CENTRE_SIZE, edgeStyle, GET_LIMIT, GRAPH_NODE_LIMIT, graphLayout, graphModel, hop1Ids, hop2Ids, neighbours, NODE_SIZE,
-  notFoundAsMissing, type GraphModel,
+  notFoundAsMissing, ringAngles, edgePoint, placeBoxes, EDGE_LABEL_STEPS, type GraphModel,
 } from './graph';
 import type { Link, MemoryDetails, MemoryGet } from './memories';
 
@@ -250,14 +250,73 @@ describe('layout', () => {
     // With hop 2: hop 1 at half the outer radius, hop 2 on the outer ring.
     const two = graphLayout(deep, 800, 600);
     expect(two.r1).toBe(244 / 2);
+    const angle = (node: { x: number; y: number }) => Math.atan2(node.y - 300, node.x - 400);
+    const deg = (degrees: number) => Math.atan2(Math.sin(degrees * Math.PI / 180), Math.cos(degrees * Math.PI / 180));
     const hop2 = deep.nodes.flatMap((node, i) => node.hop === 2 ? [two.nodes[i]] : []);
-    close(hop2[0].x, 400); close(hop2[0].y, 300 - 244);
-    close(hop2[1].x, 400); close(hop2[1].y, 300 + 244);
+    for (const node of hop2) close(Math.hypot(node.x - 400, node.y - 300), 244);
     for (const node of deep.nodes.flatMap((item, i) => item.hop === 1 ? [two.nodes[i]] : [])) close(Math.hypot(node.x - 400, node.y - 300), 122);
+    // A radial tree: a (2 children) weighs 2, b, c and d weigh 1, so 72° per unit. a's sector is centred on
+    // the top, its children split it, and the others follow clockwise in the middle of theirs.
+    expect(deep.nodes.filter((node) => node.hop === 2).map((node) => node.parent)).toEqual(['a', 'a']);
+    close(angle(two.nodes[1]), deg(-90));
+    close(angle(hop2[0]), deg(-126)); close(angle(hop2[1]), deg(-54));
+    [18, 90, 162].forEach((degrees, i) => close(angle(two.nodes[i + 2]), deg(degrees)));
     // Node i of n sits at -90° + 360° * i / n.
     const five = graphModel(hub('m', ids('n', 5)), got([]));
     const placed = graphLayout(five, 1000, 1000);
     placed.nodes.slice(1).forEach((node, i) => close(Math.atan2(node.y - 500, node.x - 500), Math.atan2(Math.sin(-Math.PI / 2 + 2 * Math.PI * i / 5), Math.cos(-Math.PI / 2 + 2 * Math.PI * i / 5))));
+  });
+
+  it('places_hop_2_in_its_parents_sector_as_a_radial_tree', () => {
+    // 12 hop-1 nodes with 3 children each: the cap leaves 27 hop-2 places, so the last three have none.
+    const first = ids('h', 12);
+    const hop1 = got(first.map((id, i) => hub(id, ids(`c${i}-`, 3))));
+    const capped = graphModel(hub('m', first), hop1, got(first.flatMap((_, i) => ids(`c${i}-`, 3).map((id) => record(id)))));
+    expect(capped.nodes.filter((node) => node.hop === 2)).toHaveLength(27);
+    const angles = ringAngles(capped);
+    const turn = (value: number) => ((value + Math.PI / 2) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
+    // Floor weight 27 / 12 = 2.25: parents with 3 children weigh 3, the childless ones 2.25 (33.75 units).
+    const unit = 360 / 33.75;
+    const hop1Angles = capped.nodes.flatMap((node, i) => node.hop === 1 ? [turn(angles[i]) * 180 / Math.PI] : []);
+    const expected = [0];
+    for (let i = 1; i < 12; i++) expected.push(expected[i - 1] + ((i < 9 ? 3 : 2.25) + (i - 1 < 9 ? 3 : 2.25)) * unit / 2);
+    hop1Angles.forEach((value, i) => expect(value).toBeCloseTo(expected[i], 6));
+    // Each child lies within half its parent's sector of the parent, so children of different parents never interleave.
+    let previous = -Infinity;
+    capped.nodes.forEach((node, i) => {
+      if (node.hop !== 2) return;
+      const parent = capped.nodes.findIndex((item) => item.id === node.parent);
+      expect(parent).toBeGreaterThan(0);
+      const delta = Math.abs(Math.atan2(Math.sin(angles[i] - angles[parent]), Math.cos(angles[i] - angles[parent])) * 180 / Math.PI);
+      expect(delta).toBeLessThan(1.5 * unit + 1e-9);
+      // Clockwise in model order, once round, starting before the top (the first sector is centred on it).
+      const at = turn(angles[i] + 1.5 * unit * Math.PI / 180);
+      expect(at).toBeGreaterThan(previous);
+      previous = at;
+    });
+    expect(graphLayout(capped, 1100, 870)).toEqual(graphLayout(capped, 1100, 870));
+  });
+
+  it('finds_points_along_edges_and_places_labels_greedily', () => {
+    const straight = { start: { x: 0, y: 0 }, end: { x: 100, y: 50 }, label: { x: 50, y: 25 } };
+    expect(edgePoint(straight, 0.5)).toEqual({ x: 50, y: 25 });
+    expect(edgePoint(straight, 0.2)).toEqual({ x: 20, y: 10 });
+    const bowed = { start: { x: 0, y: 0 }, end: { x: 100, y: 0 }, control: { x: 50, y: 40 }, label: { x: 50, y: 20 } };
+    expect(edgePoint(bowed, 0.5)).toEqual({ x: 50, y: 20 });
+    expect(EDGE_LABEL_STEPS[0]).toBe(0.5);
+
+    const bounds = { x: 0, y: 0, width: 200, height: 100 };
+    const at = (x: number, y = 10) => ({ x, y, width: 20, height: 10 });
+    // The first free candidate inside the bounds wins; earlier items become obstacles for later ones.
+    expect(placeBoxes([[at(10), at(50)], [at(15), at(25), at(100)]], [], bounds)).toEqual([0, 2]);
+    // Outside the bounds is never free; obstacles block.
+    expect(placeBoxes([[at(190), at(10), at(50)]], [at(5)], bounds)).toEqual([2]);
+    // With no free candidate, the least overlap wins (the first on a tie).
+    expect(placeBoxes([[at(0), at(14)]], [at(0, 10), at(30, 10)], bounds)).toEqual([1]);
+    expect(placeBoxes([[at(0), at(0)]], [at(0, 10)], bounds)).toEqual([0]);
+    // Deterministic.
+    const items = [[at(0), at(30)], [at(10), at(40), at(70)]];
+    expect(placeBoxes(items, [], bounds)).toEqual(placeBoxes(items, [], bounds));
   });
 
   it('handles_degenerate_inputs', () => {

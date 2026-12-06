@@ -141,11 +141,19 @@ positions. `graphLayout(model, width, height)` in `graph.ts` returns one point p
 - **Centre:** the middle of the plot.
 - **Radii:** the outer radius is `R2 = min(width, height) / 2 - 56` (room for labels). With hop-2
   nodes, `R1 = R2 / 2`; without, hop 1 sits at `R1 = 0.75 * R2`.
-- **Hop 1:** `n1` nodes evenly spaced on the ring of radius `R1`, in model order, clockwise from
-  the top: node `i` at angle `-90° + 360° * i / n1`.
-- **Hop 2:** `n2` nodes evenly spaced on the ring of radius `R2`, in model order, clockwise from
-  the top. Because hop 2 is ordered by parent, each hop-2 node lies roughly outside its first
-  parent.
+- **Radial tree** (`ringAngles` in `graph.ts`). Each hop-2 node has a *parent*: the drawn hop-1
+  node it was first reached from in the hop-2 order (G2).
+  - Each hop-1 node gets an angular sector of the circle, in model order, clockwise from the top.
+    Its weight is `max(c, max(1, n2 / n1))` for its `c` drawn hop-2 children, so a sector grows
+    with its children and a childless node still keeps an average share.
+  - The first sector is centred on the top (`-90°`). Each hop-1 node sits in the middle of its
+    sector on the ring of radius `R1`.
+  - Its hop-2 children are spread evenly across the sector on the ring of radius `R2`, in model
+    order: child `j` of `c` at `start + width * (j + 0.5) / c`.
+  - Without hop 2 every weight is 1, so hop 1 is evenly spaced: node `i` at
+    `-90° + 360° * i / n1`.
+  - Children of different parents never interleave, so edges from hop 1 to hop 2 do not cross
+    each other.
 - **Edges:** straight lines between node edges.
   - The `k`-th extra edge between the same pair (for example `supersedes` and a near-duplicate) is
     a quadratic curve bowed `14px * ceil(k / 2)`, alternating sides, so parallel edges and their
@@ -171,9 +179,20 @@ label.
   - It is not a link and not focusable: there is nothing to centre on.
   - Its label is plain SVG text, so screen readers still reach it.
 - **Labels:** 12px/16px text beside the square, to the right for nodes right of the centre and to
-  the left (end-anchored) for the others.
+  the left (end-anchored) for the others. The centre's label is centred under its square, 12px
+  below it, on a `--surface` knockout drawn over the edges and under the edge labels, so lines do
+  not run through it and the arrowheads of incoming links stay visible (DEV-3).
   - Line 1 is the summary, cut to 32 characters with `…`.
   - Line 2, in `--muted`, is `scope kind state` (the scope in monospace).
+  - Near the plot's edge a label is measured and fitted rather than clipped (DEV-4): the summary is
+    cut further with `…`, the scope moves to its own line with `kind state` below it when line 2
+    does not fit, and an unavailable node's ID wraps at a hyphen. Accessible names and titles keep
+    the full text.
+  - **Placement**, deterministic and greedy, in model order: each hop-1 label moves up or down by
+    up to 32px in 8px steps (away from the centre's height first) to clear the node squares and
+    the labels placed before it; then each edge label takes the first of the positions at
+    `0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74, 0.18, 0.82` along its edge that clears the squares,
+    the node labels and the edge labels before it, or the one with the least overlap.
   - The centre and hop-1 nodes always show their label. Hop-2 nodes show it on hover and on keyboard
     focus only, to keep 40 nodes legible (decided by the owner, see Decisions); their accessible
     name always carries the full label.
@@ -191,7 +210,11 @@ label.
 ## G5. Edges, legend and `N more`
 
 Edges use `--muted` strokes (6.3:1 light, 7.0:1 dark against `--surface`, D4.4), never a
-category colour. The relation is carried by line style and a text label, never by colour alone:
+category colour. The relation is carried by line style and a text label, never by colour alone.
+Every edge always shows its line style (and arrowhead). Edges among the centre and hop-1 nodes
+always show their text label; the label of an edge to a hop-2 node shows while that hop-2 node is
+hovered or has keyboard focus, drawn over the nodes together with that node's label (G4; decided by
+the owner, see Decisions):
 
 | Relation | Stroke | Direction | Label |
 |---|---|---|---|
@@ -204,7 +227,9 @@ Every link is stored with a direction, so every link edge has an arrowhead; only
 which are unordered pairs, have none.
 
 - Arrowheads are filled 8px triangles in `--muted`, ending at the target's square edge.
-- Labels are 12px `--muted` at the edge midpoint (on the curve's apex for bowed edges), with a 3px
+- Labels are 12px `--muted` at the edge midpoint (on the curve's apex for bowed edges), or further
+  along the edge when the midpoint is taken (G4, Placement; a hop-2 edge's label is placed clear of
+  everything always shown), with a 3px
   `--surface` text stroke (`paint-order: stroke`) so they stay legible over lines. It is a halo,
   not a shadow.
 - Edges are presentational (`aria-hidden`); their relations are listed as text in the detail view
@@ -415,13 +440,14 @@ both keep their size underneath it, and the toolbar summary is covered.
 ## Risks / Trade-offs
 
 - **Dense neighbourhoods are crowded.** Forty nodes on two rings with labelled edges can overlap.
-  The cap, hop-2 labels on focus, label sides by position and bowed parallel edges limit this. The
-  `N more` list and recentring cover the rest. A smarter layout would need a simulation, which is a
-  non-goal.
+  The cap, the radial tree, hop-2 labels on focus, label sides by position, the greedy label
+  placement and bowed parallel edges limit this. Hop-1 labels can still cross the edges to their
+  own hop-2 children (their `--surface` halo keeps them legible). The `N more` list and recentring
+  cover the rest. A smarter layout would need a simulation, which is a non-goal.
 - **Three sequential reads.** Each is a local in-process read of at most 100 IDs. The centre draws
   after the first, so the view never waits on all three before showing something.
-- **Hop-2 order follows hop 1.** A hop-2 node reachable from several hop-1 nodes sits outside the
-  first one only. Accepted for determinism.
+- **Hop-2 order follows hop 1.** A hop-2 node reachable from several hop-1 nodes sits in the sector
+  of the first one only; its edges to the others can be long. Accepted for determinism.
 
 ## Follow-ups (not in this change)
 
@@ -434,6 +460,9 @@ None requested.
    name are always there, and the accessible name always carries the full label (G4). Up to 39
    permanent two-line labels on two rings would overlap at 1024; the centre and hop 1 always keep
    theirs.
+   The text labels of edges to a hop-2 node follow the same rule (owner's decision (b) on DEV-5):
+   they show while that node is hovered or keyboard-focused, their line style always; edges among
+   the centre and hop 1 always show their label (G5).
 2. **Decided (owner): test-only fixture change allowed.** The cap and edge scenarios need links
    that the browser fixture does not have. Task 3.1 adds the opt-in `MEMI_UI_FIXTURE_GRAPH` data
    set in `tests/ui_browser_fixture.rs` (G10). No product Rust code changes.

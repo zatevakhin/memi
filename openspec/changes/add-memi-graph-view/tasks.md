@@ -125,7 +125,7 @@ and layout exist with their tests. No Graph view yet.
 
 ## 3. Graph view
 
-- [ ] 3.1 Graph data set in `tests/ui_browser_fixture.rs` (test-only).
+- [x] 3.1 Graph data set in `tests/ui_browser_fixture.rs` (test-only).
   - Add an opt-in `MEMI_UI_FIXTURE_GRAPH`, Playwright option `graphData`, applied on top of the
     rework data set.
   - It adds only links between existing rework records: one record outside `fleet:thor` with more
@@ -134,7 +134,17 @@ and layout exist with their tests. No Graph view yet.
 
   Verify: `npm --prefix web/ui run test:e2e --reporter=line`: every existing spec still passes.
 
-- [ ] 3.2 Graph view (design G1 to G6, G8) in `web/ui/src/Graph.tsx`, using `graph.ts`:
+  Done:
+  - `tests/ui_browser_fixture.rs`: `seed_graph`, applied inside `seed_rework` when `MEMI_UI_FIXTURE_GRAPH` is set,
+    adds only links before the import: `GRAPH_CAPPED` (`…0000000000d8`, `project:dotfiles`) `depends_on` 12
+    dotfiles records, each `depends_on` 3 records of `yorha`, `project:yorha-site`, `project:openspec`, `fleet:nano`,
+    `project:blog`, `fleet:klbr` (49 memories within two hops); `GRAPH_SMALL` (`…0000000000e9`, `project:homelab`)
+    `depends_on` 3 homelab records, two `monitors` one more each, one `runs_on` a `fleet:flkr` record (7 memories,
+    the cross-scope link). The IDs are asserted in the fixture. `web/ui/e2e/fixture.ts`: option `graphData`.
+  - `npm --prefix web/ui run test:e2e -- --reporter=line` (before any view change): 27 passed. No existing spec uses
+    `graphData`, so no count they assert can change.
+
+- [x] 3.2 Graph view (design G1 to G6, G8) in `web/ui/src/Graph.tsx`, using `graph.ts`:
   - the `Graph` tab after `Map`, and the routes `#graph`, `#graph/<centre>` and
     `#graph/<centre>/<id>` in `web/ui/src/main.tsx`;
   - the empty line and the toolbar with the centre and node and edge counts;
@@ -170,7 +180,42 @@ and layout exist with their tests. No Graph view yet.
   - centred on the insight with an unavailable node;
   - a focused hop-2 node with its label.
 
-- [ ] 3.3 `Show graph` in the shared detail view (design G6).
+  Done:
+  - `web/ui/src/Graph.tsx` (view, sequential reads with `read` so a one-ID `not_found` reaches `notFoundAsMissing`),
+    routes and the `Graph` tab in `web/ui/src/main.tsx`, styles in `web/ui/index.css`; `useFillHeight` exported from
+    `web/ui/src/Map.tsx`. Deviations DEV-3 (centre label under its square), DEV-4 (labels fitted to the plot), DEV-5
+    (hop-2 edge labels on hover and focus).
+  - `npm --prefix web/ui run test`: 10 files, 117 passed. `tsc --noEmit -p web/ui`: clean.
+  - `npm --prefix web/ui run test:e2e -- graph.spec.ts --reporter=line`: 8 passed (the 7 scenarios above and
+    `detail_opens_the_graph_from_every_view`). Full `npm --prefix web/ui run test:e2e -- --reporter=line`: 35 passed,
+    including `map.spec.ts` unchanged with `map_kind_colours_are_fixed`.
+  - `web/ui/e2e/fixture.ts`: `screenshots` picks the Theme select by role and exact name, since node accessible names
+    can contain the word `theme`.
+  - Captures in `web/ui/artifacts/`, each `-{light,dark}-{1440,1024}.png`: `graph-empty`, `graph-hero` (detail closed),
+    `graph-hero-detail`, `graph-capped-more`, `graph-unavailable`, `graph-hop2-focus`. Reviewed at full size: flat
+    squares in the fixed kind colours, accent outline on the centre, hollow superseded node, dashed unavailable node
+    with its wrapped bare ID, muted edges with labels on a surface halo, legend column (row above the plot with the
+    side column at 1440), drawer over the plot at 1024, no clipped label. Known density: with 12 hop-1 nodes the
+    G3 hop-1 ring (`R2 / 2`) puts some neighbouring hop-1 labels against each other (`graph-capped-more`), as
+    design Risks expects.
+  - Review (G2): hop 2 was spread evenly round the outer ring, so in the capped graph most hop-1 to hop-2 edges
+    crossed the plot. `graphLayout` now places a radial tree (`ringAngles`, design G3 amended): each hop-1 node a
+    sector weighted by its drawn children, its children inside it; the model records each hop-2 node's `parent`.
+    Label placement (`placeBoxes`, `edgePoint`, design G4 Placement): hop-1 labels move up to 32px to clear squares
+    and earlier labels, edge labels slide along their edge. The centre's knockout hid the arrowheads of links
+    entering the centre from below; the centre label now sits 12px below the square and the knockout under the
+    edge labels. `graph.test.ts` gains `places_hop_2_in_its_parents_sector_as_a_radial_tree` and
+    `finds_points_along_edges_and_places_labels_greedily`; the ring-angle test follows the sectors.
+    Before captures: `web/ui/artifacts/before-review/graph-*.png`; after: the same names in `web/ui/artifacts/`.
+    DEV-5 resolved by the owner's decision (b): the spec requirement "Graph edges name their relation" and its
+    scenario now say that edges to a hop-2 node show their label on hover and keyboard focus, and
+    `graph_edges_follow_the_relation` asserts it (on the hero all labels show; recentred on the record it
+    supersedes, hop-2 edge labels show only on hover and keyboard focus, and not after a click, leave and Back).
+    After review: `npm --prefix web/ui run test` 10 files, 119 passed; `tsc` clean; full e2e 35 passed;
+    `graph.spec.ts` 3 more runs 8 passed each and the cap test 5 repeats passed (the 4-vs-3 `get` count seen once
+    did not recur).
+
+- [x] 3.3 `Show graph` in the shared detail view (design G6).
   - Add a `Show graph` link to the header of `web/ui/src/MemoryDetail.tsx`, next to `Close`, to
     `#graph/<id>/<id>` on every view.
   - Inside the Graph view the detail's item links use `#graph/<centre>/<id>`.
@@ -191,9 +236,20 @@ and layout exist with their tests. No Graph view yet.
 
   Screenshot gate: the detail with `Show graph` open from Memories, Recall and Map.
 
+  Done:
+  - `web/ui/src/MemoryDetail.tsx`: `Show graph` (`#graph/<id>/<id>`) beside `Close` in the header; the Graph passes
+    `#graph/<centre>/<id>` item links. `detail_opens_the_graph_from_every_view` opens details by URL on four views
+    (DEV-6).
+  - `npm --prefix web/ui run test`: 117 passed. Full e2e run: 35 passed, including `graph.spec.ts`
+    (`detail_opens_the_graph_from_every_view`), `detail.spec.ts` (`detail_puts_the_record_essentials_first`,
+    `detail_navigates_lineage_and_near_duplicates`), `memories.spec.ts` (`memory_detail_shows_lineage_and_versions`)
+    and `map.spec.ts`.
+  - Captures: `web/ui/artifacts/detail-memories-history-*`, `detail-recall-*`, `detail-map-*` (light and dark, 1440
+    and 1024): `Show graph` and `Close` right-aligned on the heading's line, plain links, nothing else changed.
+
 ## 4. Docs (G2)
 
-- [ ] 4.1 Add a `Graph` section to `docs/ui.md` and name the view under `Views`:
+- [x] 4.1 Add a `Graph` section to `docs/ui.md` and name the view under `Views`:
   - opening it from `Show graph`;
   - the centre, two hops and the 40-node cap with `N more`;
   - recentring by click or Enter, the centre node opening its detail, and Back;
@@ -208,3 +264,8 @@ and layout exist with their tests. No Graph view yet.
 
   Verify: `cargo test --features test-hooks --test docs` and a reviewer read of the guide against
   design G1 to G8. No new command is documented.
+
+  Done: `docs/ui.md`: `Graph` named under `Views`; new `Graph` section (opening, size and `N more`, layout,
+  navigation, nodes with the Map's kind colours, edges, detail placement, reads only); `Detail view` names the Graph
+  and `Show graph`; the Map `Colours` item says the Graph uses the same colours. `cargo test --features test-hooks
+  --test docs`: 9 passed.

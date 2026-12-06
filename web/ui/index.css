@@ -280,6 +280,71 @@ button.picker-fold:hover { color: var(--text); }
   .with-detail .map-legend .legend-other-groups li { grid-template-columns: auto auto; padding-left: 0; }
 }
 
+/* Graph (design G3 to G5): the plot filling the remaining height and a 220px legend column with `N more` below it. */
+.graph-centre { display: flex; align-items: baseline; gap: 8px; min-width: 0; line-height: 30px; }
+.graph-centre-label { color: var(--muted); flex: none; }
+.graph-centre-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.graph-centre-meta { flex: none; white-space: nowrap; }
+.graph-view .toolbar > .graph-centre { flex: 0 1 auto; }
+.graph-note { margin-bottom: 8px; }
+.graph-body { display: grid; grid-template-columns: minmax(0, 1fr) 220px; grid-template-rows: auto 1fr; grid-template-areas: "plot legend" "plot more"; gap: 0 16px; align-items: start; }
+.graph-plot { grid-area: plot; position: relative; overflow: hidden; min-height: 480px; min-width: 0; background: var(--surface); border: 1px solid var(--border); }
+.graph-plot > .notice { padding: 12px; }
+.graph-svg { display: block; font: 12px/16px system-ui, sans-serif; }
+.graph-edge { fill: none; stroke: var(--muted); }
+.graph-arrowhead { fill: var(--muted); }
+.graph-edge-label { fill: var(--muted); font-size: 12px; stroke: var(--surface); stroke-width: 3px; paint-order: stroke; stroke-linejoin: round; }
+.graph-edge-label.mono { font-family: var(--mono); }
+.graph-node { cursor: pointer; }
+.graph-node:focus-visible { outline: none; }
+.graph-square { stroke: none; }
+.graph-square.hollow { fill: var(--surface); stroke-width: 2px; }
+.graph-node.unavailable .graph-square { fill: var(--surface); stroke: var(--border); stroke-width: 1px; stroke-dasharray: 3 2; }
+.graph-outline { fill: none; stroke: var(--accent); stroke-width: 2px; }
+.graph-ring { fill: none; stroke: var(--accent); stroke-width: 2px; visibility: hidden; }
+.graph-node:focus-visible .graph-ring { visibility: visible; }
+:root:not([data-input=keyboard]) .graph-node:focus-visible .graph-ring { visibility: hidden; }
+.graph-label { fill: var(--text); stroke: var(--surface); stroke-width: 3px; paint-order: stroke; stroke-linejoin: round; }
+.graph-label .graph-label-meta, .graph-label.secondary .graph-label-summary { fill: var(--muted); }
+.graph-label .mono { font-family: var(--mono); }
+.graph-label .graph-label-meta .graph-label-summary { fill: var(--text); }
+.graph-label .centre { font-weight: 600; }
+.graph-node:hover .graph-label-summary:not(.mono) { text-decoration: underline; }
+/* Hop-2 labels show on hover and keyboard focus only, as a copy drawn over every node; the label in the node stays for screen readers. */
+.graph-node[data-hop="2"] > .graph-label { opacity: 0; pointer-events: none; }
+.graph-label-overlay { pointer-events: none; }
+.graph-knockout { fill: var(--surface); }
+.graph-legend { grid-area: legend; min-width: 0; }
+.graph-legend h2 { margin: 0 0 4px; }
+.graph-legend ul { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--border); }
+.graph-legend .legend-section { margin-bottom: 12px; }
+.graph-legend li { display: grid; grid-template-columns: 32px minmax(0, 1fr); gap: 8px; align-items: center; min-height: 24px; padding: 2px 0; }
+.graph-legend .label { overflow-wrap: anywhere; }
+.graph-legend .swatch { width: 12px; height: 12px; display: block; justify-self: center; }
+.graph-legend .swatch.node-centre { background: var(--surface); border: 2px solid var(--accent); width: 16px; height: 16px; }
+.graph-legend .swatch.node-secondary { background: var(--surface); border: 2px solid var(--muted); }
+.graph-legend .swatch.node-unavailable { background: var(--surface); border: 1px dashed var(--border); }
+.edge-sample { display: block; }
+.edge-sample line { stroke: var(--muted); }
+.edge-sample path { fill: var(--muted); }
+.graph-more { grid-area: more; min-width: 0; border-top: 1px solid var(--border); }
+.graph-more > summary { padding: 6px 0; cursor: pointer; }
+.graph-more > summary::marker { color: var(--muted); }
+.graph-more ul { list-style: none; margin: 0; padding: 0 0 8px; }
+.graph-more li { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; padding: 2px 0; }
+.graph-more li > a, .graph-more li > span.mono { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.graph-more .item-meta { color: var(--muted); font-size: 12px; line-height: 16px; }
+/* With the detail beside it the legend is a wrapping row above the plot and `N more` sits under the plot. */
+@media (min-width: 1200px) {
+  .with-detail .graph-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-template-areas: "legend" "plot" "more"; gap: 8px 0; }
+  .with-detail .graph-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 24px; }
+  .with-detail .graph-legend .legend-section { display: flex; flex-wrap: wrap; align-items: center; gap: 0 16px; margin: 0; }
+  .with-detail .graph-legend h2 { margin: 0; }
+  .with-detail .graph-legend ul { display: flex; flex-wrap: wrap; gap: 0 16px; border-top: 0; }
+  .with-detail .graph-legend li { grid-template-columns: auto auto; }
+  .with-detail .graph-more li { flex-wrap: nowrap; }
+}
+
 /* Detail (D4.5) */
 .detail { min-width: 0; background: var(--surface); border: 1px solid var(--border); padding: 12px 16px 16px; overflow-wrap: anywhere; overflow: auto; overscroll-behavior: contain; }
 @media (min-width: 1200px) { .detail { position: sticky; top: calc(var(--header) + 12px); max-height: calc(100vh - var(--header) - 24px); } }
@@ -287,6 +352,7 @@ button.picker-fold:hover { color: var(--text); }
 @media (max-width: 1199px) { .detail { position: fixed; z-index: 10; top: var(--header); right: 0; bottom: 0; width: 440px; border-width: 0 0 0 1px; outline: 8px solid var(--background); } }
 .detail-header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
 .detail-header h2 { font-size: 16px; line-height: 22px; }
+.detail-actions { display: flex; gap: 16px; white-space: nowrap; }
 .detail-essentials { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
 .detail-dates { display: flex; flex-wrap: wrap; gap: 0 12px; color: var(--muted); margin-top: 2px; font-size: 12px; line-height: 18px; }
 .detail-id { font-size: 12px; line-height: 18px; color: var(--muted); user-select: all; }

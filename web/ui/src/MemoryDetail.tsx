@@ -189,7 +189,10 @@ export function MemoryDetail({ id, href, closeHref }: { id: string; href: Memory
   return <aside className="detail" aria-labelledby="detail-heading" ref={panel} onKeyDown={keepTabInside}>
     <header className="detail-header">
       <h2 id="detail-heading" tabIndex={-1} ref={heading}>Memory detail</h2>
-      <a href={closeHref}>Close</a>
+      <span className="detail-actions">
+        <a href={`#graph/${encodeURIComponent(id)}/${encodeURIComponent(id)}`}>Show graph</a>
+        <a href={closeHref}>Close</a>
+      </span>
     </header>
     {data ? <Body data={data} history={history} href={href} />
       : <LoadState subject="memory" error={record?.error ?? (record?.data ? 'memory not found' : undefined)} />}
