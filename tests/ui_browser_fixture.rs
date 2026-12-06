@@ -27,7 +27,7 @@ fn id(result: &Value) -> String {
     result["memory"]["id"].as_str().unwrap().to_owned()
 }
 
-fn seed(server: &TestServer, fake: &FakeEmbedder) {
+fn seed(server: &TestServer, fake: &FakeEmbedder, spread: bool) {
     let sites = [
         "Amsterdam",
         "Ashburn",
@@ -56,10 +56,19 @@ fn seed(server: &TestServer, fake: &FakeEmbedder) {
     let mut vector = vec![0.0; 768];
     vector[0] = 1.0;
     fake.configure(|behavior| {
-        for text in &tests {
+        for (n, text) in tests.iter().enumerate() {
+            let mut vector = vector.clone();
+            if spread {
+                // Still near duplicates (cosine above 0.99), but a cluster inside the platform topic
+                // instead of one stacked point far from every other memory on the Map.
+                let topic = fake_embedder::vector("kubernetes scheduler pod cluster node", 768);
+                vector = topic.iter().map(|value| value * 0.8).collect();
+                vector[0] += 0.6;
+                vector[1 + n * 31 % 700] += 0.12;
+            }
             behavior
                 .vectors
-                .insert(format!("title: none | text: {text}"), vector.clone());
+                .insert(format!("title: none | text: {text}"), vector);
         }
     });
     for text in &tests {
@@ -175,6 +184,114 @@ fn seed(server: &TestServer, fake: &FakeEmbedder) {
     );
 }
 
+/// Extra memories for the Map: five topics with their own vocabulary, spread over several scopes,
+/// kinds and states, so clusters and colours mean something. Opt-in (`MEMI_UI_FIXTURE_MAP`) because
+/// the other views count the base seed.
+fn seed_map(server: &TestServer) {
+    let topics: [(&str, &[&str], [&str; 2]); 5] = [
+        (
+            "work:platform",
+            &[
+                "kubernetes",
+                "scheduler",
+                "node",
+                "pod",
+                "autoscaler",
+                "drain",
+                "taint",
+                "cluster",
+            ],
+            ["fact", "procedure"],
+        ),
+        (
+            "work:security",
+            &[
+                "certificate",
+                "rotation",
+                "vault",
+                "token",
+                "audit",
+                "policy",
+                "secret",
+                "expiry",
+            ],
+            ["procedure", "event"],
+        ),
+        (
+            "work:billing",
+            &[
+                "invoice",
+                "ledger",
+                "refund",
+                "currency",
+                "tax",
+                "quota",
+                "payment",
+                "reconcile",
+            ],
+            ["fact", "note"],
+        ),
+        (
+            "oncall/emea",
+            &[
+                "pager",
+                "escalation",
+                "handover",
+                "incident",
+                "runbook",
+                "severity",
+                "rota",
+                "ack",
+            ],
+            ["procedure", "preference"],
+        ),
+        (
+            "global",
+            &[
+                "style",
+                "review",
+                "commit",
+                "naming",
+                "branch",
+                "release",
+                "changelog",
+                "format",
+            ],
+            ["preference", "note"],
+        ),
+    ];
+    let mut made = Vec::new();
+    for (t, (scope, words, kinds)) in topics.iter().enumerate() {
+        for n in 0..10 {
+            let pick = |k: usize| words[(n * 3 + k * 5 + t) % words.len()];
+            let text = format!(
+                "{} {} {} guidance {} for {} number {}",
+                pick(0),
+                pick(1),
+                pick(2),
+                pick(3),
+                pick(4),
+                n
+            );
+            made.push(remember(server, scope, kinds[n % 2], &text, &[]));
+        }
+    }
+    for id in &made[3..6] {
+        server.ok(&["invalidate", id, "--reason", "fixture"]);
+    }
+    let old = made[12].clone();
+    server.ok(&[
+        "supersede",
+        &old,
+        "certificate vault rotation guidance updated",
+    ]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while server.ok(&["embeddings", "status"])["pending"] != 0 {
+        assert!(Instant::now() < deadline, "map seed did not embed");
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
 /// Runs one command written by the browser tests into `<lease dir>/commands/<n>.cmd`.
 /// `embedder down|slow|up` changes the fake endpoint; `remember <scope> <text>` makes one change;
 /// `churn <n>` toggles the pin on one memory n times (n changes). The result goes to `<n>.done`.
@@ -252,7 +369,11 @@ fn main() {
         &["--ui", "--ui-port", "0", "--mcp", "--mcp-port", "0"],
         &[("MEMI_SCOPE", SCOPE)],
     );
-    seed(&server, &fake);
+    let map = env::var_os("MEMI_UI_FIXTURE_MAP").is_some();
+    seed(&server, &fake, map);
+    if map {
+        seed_map(&server);
+    }
     if env::var_os("MEMI_UI_FIXTURE_REINDEX").is_some() {
         fake.configure(|behavior| behavior.latency = Duration::from_secs(2));
         let queued = server.ok(&["embeddings", "reindex"])["queued"]

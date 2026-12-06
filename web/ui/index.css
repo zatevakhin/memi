@@ -31,6 +31,8 @@ button, input:not([type=checkbox]), select { height: 30px; padding-block: 0; }
 button, select { cursor: pointer; }
 button:disabled { color: var(--muted); cursor: default; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Programmatic focus on a non-interactive heading shows the ring only after keyboard input. */
+:root[data-input=pointer] [tabindex="-1"]:focus-visible { outline: none; }
 
 .shell { display: flex; align-items: center; gap: 24px; padding: 0 16px; min-height: 48px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .brand { font: 700 20px/26px var(--mono); }
@@ -192,3 +194,27 @@ meter::-webkit-meter-optimum-value { background: var(--ok); border-radius: 0; }
 /* Only Fused has a bar; it must not lift its number above the other columns. */
 .recall-table .contribution { position: relative; }
 .recall-table .contribution .bar { position: absolute; right: 8px; bottom: 4px; }
+
+.map-controls { display: flex; align-items: end; gap: 8px; margin-bottom: 12px; }
+.map-controls label { display: grid; gap: 4px; }
+.map-controls label > span { font-size: 12px; line-height: 16px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); white-space: nowrap; }
+.map-controls select { width: 112px; }
+.map-status { margin-bottom: 4px; }
+.map-note { color: var(--muted); margin-bottom: 4px; }
+.map-body { display: grid; grid-template-columns: minmax(0, 1fr) 208px; gap: 16px; align-items: start; margin-top: 8px; }
+.map-plot { position: relative; overflow: hidden; height: clamp(420px, calc(100vh - 220px), 720px); min-width: 0; background: var(--surface); border: 1px solid var(--border); }
+.map-plot > .notice { padding: 12px; }
+.map-frame { position: absolute; inset: 0; isolation: isolate; background: var(--surface); }
+/* Atlas paints an opaque white (light) or black (dark) canvas. Multiply and screen are identities on those
+   colours, so blending the canvas over the frame shows --surface behind the points and barely shifts them. */
+.map-plot[data-theme-resolved=light] .map-frame canvas { mix-blend-mode: multiply; }
+.map-plot[data-theme-resolved=dark] .map-frame canvas { mix-blend-mode: screen; }
+.map-legend { min-width: 0; }
+.map-legend h2 { font-size: 12px; line-height: 16px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 4px; }
+.map-legend ul { list-style: none; margin: 0 0 12px; padding: 0; border: 1px solid var(--border); background: var(--surface); max-height: 320px; overflow: auto; }
+.map-legend li { display: grid; grid-template-columns: 12px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 4px 8px; min-height: 28px; }
+.map-legend li + li { border-top: 1px solid var(--border); }
+.map-legend .label { overflow-wrap: anywhere; }
+.map-legend .swatch { width: 12px; height: 12px; display: block; }
+.map-legend .swatch.result { background: var(--text); }
+.map-legend .swatch.query { background: var(--bad); }

@@ -33,15 +33,17 @@ export async function control(fixtureUrl: string, line: string, timeoutMs = 60_0
   }
 }
 
-export const test = base.extend<{ fixtureUrl: string; reindex: boolean }>({
+export const test = base.extend<{ fixtureUrl: string; reindex: boolean; mapData: boolean }>({
   reindex: [false, { option: true }],
-  fixtureUrl: async ({ reindex }, use) => {
+  // Adds the extra memories that give the Map clusters, scopes, kinds and states to tell apart.
+  mapData: [false, { option: true }],
+  fixtureUrl: async ({ reindex, mapData }, use) => {
     await mkdir(artifacts, { recursive: true });
     const dir = await mkdtemp(resolve(artifacts, 'fixture-'));
     const lease = resolve(dir, 'lease');
     await writeFile(lease, '');
     const child = spawn('timeout', ['120s', process.env.MEMI_UI_FIXTURE_BIN!], {
-      env: { ...process.env, MEMI_UI_FIXTURE_LEASE: lease, ...(reindex ? { MEMI_UI_FIXTURE_REINDEX: '1' } : {}) },
+      env: { ...process.env, MEMI_UI_FIXTURE_LEASE: lease, ...(reindex ? { MEMI_UI_FIXTURE_REINDEX: '1' } : {}), ...(mapData ? { MEMI_UI_FIXTURE_MAP: '1' } : {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
@@ -76,7 +78,8 @@ export async function screenshots(page: Page, view: string) {
     for (const choice of ['Light', 'Dark']) {
       await page.getByLabel('Theme').selectOption({ label: choice });
       await expect(page.locator('html')).toHaveAttribute('data-theme', choice.toLowerCase());
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      // No horizontal overflow past the viewport (headed Chromium has a classic scrollbar, so the client width can be less).
+      await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       const contrast = await page.evaluate(() => {
         const sample = document.createElement('span');
         document.body.append(sample);

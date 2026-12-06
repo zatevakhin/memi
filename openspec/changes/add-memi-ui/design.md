@@ -123,7 +123,7 @@ read-only shell and one memory-detail component. Ship only navigation for implem
 | Detail | `get` and `history` by public ID; request `include_forgotten` when following a forgotten record or an arbitrary ID. Show text, metadata, saved versions, incoming/outgoing links and lineage by walking IDs through this panel, usage counts and timestamps, embedding state/chunk count/truncation, and managed source. Show absent values as such. |
 | Recall | `recall` with the selected query, mode, scopes, filters and limit. Use catalog defaults and expose its kind, topic, entity, created-time, pinned, minimum importance, included states and insight filters. Display server ranks and contributions from `explain` without recomputing them. Distinguish an absent rank from a zero contribution and expose degradation/error reasons. Retain only the latest submitted result set and its query in app memory for Map; clear stale results on a new submission. |
 | Activity | SSE as in D3. |
-| Map | `POST /api/map` as in D5; use the same detail panel, not a parallel detail model. |
+| Map | `POST /api/map` as in D5; use the same detail panel, not a parallel detail model. No scope selector: the projection covers every allowed scope, and scope is a colour grouping with per-scope counts. |
 
 ## D5. Map data and rendering
 
@@ -160,6 +160,13 @@ read-only shell and one memory-detail component. Ship only navigation for implem
   `onSelection`; use a plain summary tooltip, and extra `points` layers for matching playground IDs
   and the PCA query marker. Optional Atlas features (lasso, range selection, cluster label callbacks)
   are not part of this UI. Do not mount the full `EmbeddingAtlas` app or add a charting stack.
+- **Browser requirement.** Embedding Atlas 0.27 renders only with WebGPU and needs the
+  `shader-f16` feature; it has no WebGL fallback, and memi adds none. On Linux Chromium this
+  currently means launching with `--enable-unsafe-webgpu --enable-features=Vulkan` plus either
+  `--use-webgpu-power-preference=force-low-power` (to pick an integrated GPU that exposes
+  `shader-f16`) or `--enable-dawn-features=vulkan_enable_f16_on_nvidia` (NVIDIA). Without it the
+  Map shows a plain "renderer unavailable" message naming what is missing and pointing to
+  `docs/ui.md`; the other views are unaffected. `docs/ui.md` documents the requirement and flags.
 - **UMAP.** PCA is immediately available. In UMAP mode run `createUMAP(count, component_dim, 2,
   data, { metric: "euclidean", initializeMethod: "pca", ... })` on the component matrix in the
   browser: Euclidean distance between unwhitened scores approximates the cosine geometry of the

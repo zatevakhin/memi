@@ -252,7 +252,7 @@ Ship the interactive embedding view, including the overlay from the same app's p
 
 ## 5. PCA and UMAP map
 
-- [ ] 5.1 Integrate Embedding Atlas `EmbeddingView`, decoding the PCA response, running UMAP
+- [x] 5.1 Integrate Embedding Atlas `EmbeddingView`, decoding the PCA response, running UMAP
   locally and colouring by scope/kind/state. Add memory detail selection and playground layers,
   including the PCA-only query point, with resolved theme and plain empty/unavailable states.
   In `web/ui/src/map.test.ts` use vitest to check matrix decoding and row alignment, grouping and
@@ -267,6 +267,15 @@ Ship the interactive embedding view, including the overlay from the same app's p
   Save PCA and UMAP Playwright Chromium screenshots with overlays to `web/ui/artifacts/`, each
   light and dark at 1440 and 1024 px wide. Check D6 and its anti-pattern list before ticking.
 
+  - Passed: `timeout 120 nix develop -c npm --prefix web/ui run test </dev/null` (52 passed, 0 failed; 14 in `map.test.ts`).
+  - Passed: all 12 e2e specs headed on Xvfb with the NVIDIA Vulkan WebGPU launch of DEV-2 (`nix shell nixpkgs#xvfb-run -c xvfb-run -a -s '-screen 0 1600x1200x24' env MEMI_UI_HEADED=1 MEMI_UI_VULKAN_ICD=/run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json npm --prefix web/ui run test:e2e -- --reporter=line`), 12 passed, 0 failed, including the three Map scenarios on the real Embedding Atlas renderer and UMAP WASM. The non-Map specs also pass in the default headless launch (9 passed, 0 failed); the Map specs fail there with a message naming the WebGPU requirement (DEV-2).
+  - Reviewed against D6 in both themes at both widths (PCA and UMAP with the playground overlay and PCA query point, PCA with an open detail panel); no anti-patterns found; deviations DEV-3 (Atlas hard-codes a white/black canvas) recorded. Detail stacks under the map below 1280 px as for Recall and Activity. Captures: `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-pca-detail-dark-1024.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-pca-detail-dark-1440.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-pca-detail-light-1024.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-pca-detail-light-1440.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-pca-overlay-dark-1024.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-pca-overlay-dark-1440.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-pca-overlay-light-1024.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-pca-overlay-light-1440.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-umap-overlay-dark-1024.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-umap-overlay-dark-1440.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-umap-overlay-light-1024.png`, `/home/ivan/.qmt/worktrees/830ba76eb87a5205/01a248e4-9894-7719-a22f-5036f95ccad7/web/ui/artifacts/map-umap-overlay-light-1440.png`.
+  - Passed inside `nix develop -c`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (also with `--features test-hooks`), `cargo test --features test-hooks --no-fail-fast` (357 passed, 0 failed), `cargo test --no-default-features --target-dir target/no-default-features --test ui_build` (3 passed), `openspec validate add-memi-ui --strict`.
+  - Review (U4): the view now starts fitted to the data extent (`fitViewport`, outliers trimmed above 200 points, query marker kept in view); the plot shows `--surface` (DEV-3); a pointer-opened detail heading takes focus without a keyboard ring, a keyboard-opened one keeps it. Re-run: `npm --prefix web/ui run test` 55 passed, 0 failed (17 in `map.test.ts`); all 12 e2e specs headed with the DEV-2 launch, 12 passed; the 9 non-Map specs headless, 9 passed; `cargo test --features test-hooks --no-fail-fast` 357 passed; fmt, clippy (both feature sets), `ui_build` (3 passed) and `openspec validate --strict` clean. Screenshots re-shot at the same paths.
+  - E2E launch (DEV-2, user decision (a)): `map.spec.ts` runs headed on Xvfb with the Vulkan WebGPU launch from `web/ui/playwright.config.ts` (`MEMI_UI_HEADED=1`, `MEMI_UI_VULKAN_ICD`); the non-Map specs run in the default headless launch.
+  - Re-run after the DEV-2 decision: `npm --prefix web/ui run test` 55 passed, 0 failed; `map.spec.ts` headed with the Vulkan launch 3 passed; the 9 non-Map specs headless 9 passed; `cargo test --features test-hooks --no-fail-fast` 357 passed, 0 failed; fmt, clippy (both feature sets), `ui_build` (3 passed) and `openspec validate add-memi-ui --strict` clean.
+  - `embedding-atlas` 0.27.0 added; `npmDepsHash` recomputed with `prefetch-npm-deps` (Nix build not run); Map code, renderer and UMAP load lazily, so other views keep a 267 kB script (DEV-4, DEV-5).
+
 # Docs
 
 ## 6. User guide and verified examples
@@ -275,7 +284,12 @@ Ship the interactive embedding view, including the overlay from the same app's p
   settings and URL inspection, restart, flag/env/config precedence, loopback default and what a
   non-loopback bind exposes, no-touch behavior, the theme, views, embedding limitations and the
   Node-free build. Document the local vitest and Chromium review commands and artifact location.
-  Use the same interfaces as D1-D7; no undocumented requisite service.
+  Use the same interfaces as D1-D7; no undocumented requisite service. Document the Map's browser
+  requirement (D5): WebGPU with the `shader-f16` feature, which on Linux Chromium currently needs
+  `--enable-unsafe-webgpu --enable-features=Vulkan` plus either
+  `--use-webgpu-power-preference=force-low-power` (integrated GPU exposing `shader-f16`) or
+  `--enable-dawn-features=vulkan_enable_f16_on_nvidia` (NVIDIA); without it the Map shows the
+  plain unavailable message, which points to `docs/ui.md`, and the other views are unaffected.
 
   Verify: `cargo test --features test-hooks --test docs documented_ui_examples_work` and
   check README navigation. In `tests/docs.rs` run the documented commands without using the

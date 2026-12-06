@@ -69,10 +69,13 @@ test('memory_detail_shows_lineage_and_versions', async ({ page, fixtureUrl }) =>
   const baseline = (await get(id)).usage;
   expect(baseline.access_count).toBeGreaterThan(0);
   expect(baseline.use_count).toBeGreaterThan(0);
-  await managed.click();
+  // Opened from the keyboard, the focused detail heading shows the focus ring (a pointer click does not; see Map).
+  await managed.focus();
+  await page.keyboard.press('Enter');
   const panel = page.getByRole('complementary', { name: 'Memory detail' });
   const field = (label: string, within = panel) => within.locator('.fields > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd');
   await expect(panel.getByRole('heading', { name: 'Memory detail' })).toBeFocused();
+  expect(await panel.getByRole('heading', { name: 'Memory detail' }).evaluate((element) => getComputedStyle(element).outlineStyle)).toBe('solid');
   await expect(panel.getByText('Verify that replication lag is below 30 seconds.', { exact: false })).toBeVisible();
   await expect(field('Managed source')).toHaveText('runbooks');
   await expect(field('Accesses')).toHaveText(String(baseline.access_count));
