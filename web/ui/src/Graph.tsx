@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { read } from './api';
 import {
-  EDGE_LABEL_STEPS, edgePoint, graphLayout, graphModel, hop1Ids, hop2Ids, notFoundAsMissing, placeBoxes,
+  EDGE_LABEL_STEPS, EDGE_STYLES, edgePoint, graphLayout, graphModel, hop1Ids, hop2Ids, notFoundAsMissing, placeBoxes,
   type Box, type EdgeType, type GraphEdge, type GraphLayout, type GraphModel, type GraphNode, type GraphRead, type MoreEntry,
   type NodePlace,
 } from './graph';
@@ -263,7 +263,7 @@ function Node({ node, place, text, shift, centre, open, fill, setActive }: {
   } : {};
   return <a className="graph-node" href={isCentre ? detailHref(centre, centre) : recentreHref(node.id, open)}
     aria-label={accessibleName(memory)} data-id={node.id} data-hop={node.hop} data-kind={memory.kind} data-state={memory.state}
-    data-secondary={hollow ? 'true' : undefined} {...hover} {...focus}>
+    {...hover} {...focus}>
     <title>{`${memory.summary}\n${memory.id}`}</title>
     {/* The focus ring: 2px at a 2px gap outside the square (and outside the centre's outline). */}
     <rect className="graph-ring" x={x - half - 3} y={y - half - 3} width={size + 6} height={size + 6} />
@@ -320,10 +320,6 @@ const edgeNames: [EdgeType, string][] = [
   ['supersedes', 'supersedes'], ['derived_from', 'derived_from'],
   ['near_duplicate', 'near-duplicate (similarity)'], ['other', 'other relation (name)'],
 ];
-const edgeSamples: Record<EdgeType, { dash?: string; width: number; arrow: boolean }> = {
-  supersedes: { width: 1.5, arrow: true }, derived_from: { dash: '6 4', width: 1.5, arrow: true },
-  near_duplicate: { dash: '1.5 3', width: 1.5, arrow: false }, other: { dash: '8 3 2 3', width: 1, arrow: true },
-};
 
 /** Only what the current graph shows (design G5). */
 function Legend({ model, colors }: { model: GraphModel; colors: (kind: string) => string }) {
@@ -336,10 +332,10 @@ function Legend({ model, colors }: { model: GraphModel; colors: (kind: string) =
     {types.size > 0 && <div className="legend-section">
       <h2 className="section-label">Edges</h2>
       <ul>{edgeNames.filter(([type]) => types.has(type)).map(([type, name]) => {
-        const sample = edgeSamples[type];
+        const sample = EDGE_STYLES[type];
         return <li key={type}>
           <svg className="edge-sample" width={32} height={12} aria-hidden="true">
-            <line x1={0} y1={6} x2={sample.arrow ? 26 : 32} y2={6} strokeWidth={sample.width} strokeDasharray={sample.dash} />
+            <line x1={0} y1={6} x2={sample.arrow ? 26 : 32} y2={6} strokeWidth={sample.width} strokeDasharray={sample.dash ?? undefined} />
             {sample.arrow && <path d="M24,2 L32,6 L24,10 z" />}
           </svg>
           <span className={type === 'near_duplicate' || type === 'other' ? 'label' : 'label mono'}>{name}</span>

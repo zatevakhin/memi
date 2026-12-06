@@ -1,6 +1,6 @@
 # Web UI
 
-A read-only browser UI served by `memi serve`. It lists and shows memories, runs recall, follows the change feed and plots the embeddings. It changes nothing in the store.
+A read-only browser UI served by `memi serve`. It lists and shows memories, runs recall, follows the change feed, plots the embeddings and draws a memory's links as a graph. It changes nothing in the store.
 
 ## Start it
 

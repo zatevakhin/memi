@@ -269,3 +269,8 @@ and layout exist with their tests. No Graph view yet.
   navigation, nodes with the Map's kind colours, edges, detail placement, reads only); `Detail view` names the Graph
   and `Show graph`; the Map `Colours` item says the Graph uses the same colours. `cargo test --features test-hooks
   --test docs`: 9 passed.
+  - Whole-change review: the opening line of `docs/ui.md` and the README `Web UI` paragraph now name the Graph.
+    Leftovers removed: the unused `data-secondary` attribute, the `RING_MARGIN` and `overlaps` exports, and the
+    legend's copy of the edge styles (now `EDGE_STYLES` in `graph.ts`). `npm --prefix web/ui run test` 10 files,
+    119 passed; `tsc` clean; `cargo test --features test-hooks --test docs` 9 passed; `graph.spec.ts map.spec.ts
+    detail.spec.ts memories.spec.ts` 22 passed; the cap test 5 repeats passed; full e2e twice, 35 passed each.

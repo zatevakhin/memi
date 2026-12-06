@@ -9,7 +9,7 @@ export const GET_LIMIT = 100;
 export const NODE_SIZE = 16;
 export const CENTRE_SIZE = 28;
 /** Space kept outside the outer ring for labels (design G3). */
-export const RING_MARGIN = 56;
+const RING_MARGIN = 56;
 /** How far the `k`-th extra edge between the same two nodes bows, per step of `ceil(k / 2)` (design G3). */
 export const BOW_STEP = 14;
 
@@ -108,7 +108,8 @@ export type GraphEdge = {
 
 export type GraphModel = { nodes: GraphNode[]; edges: GraphEdge[]; more: MoreEntry[] };
 
-const styles: Record<EdgeType, Pick<GraphEdge, 'dash' | 'width' | 'arrow'>> = {
+/** Line style and arrowhead per edge type (design G5), shared by the edges and the legend's samples. */
+export const EDGE_STYLES: Readonly<Record<EdgeType, Pick<GraphEdge, 'dash' | 'width' | 'arrow'>>> = {
   supersedes: { dash: null, width: 1.5, arrow: true },
   derived_from: { dash: '6 4', width: 1.5, arrow: true },
   near_duplicate: { dash: '1.5 3', width: 1.5, arrow: false },
@@ -117,9 +118,9 @@ const styles: Record<EdgeType, Pick<GraphEdge, 'dash' | 'width' | 'arrow'>> = {
 
 /** The line style, arrowhead and label of an edge (design G5). `relation` is `null` for a near-duplicate. */
 export function edgeStyle(relation: string | null, similarity?: number): Pick<GraphEdge, 'type' | 'label' | 'dash' | 'width' | 'arrow'> {
-  if (relation === null) return { type: 'near_duplicate', label: (similarity ?? 0).toFixed(3), ...styles.near_duplicate };
+  if (relation === null) return { type: 'near_duplicate', label: (similarity ?? 0).toFixed(3), ...EDGE_STYLES.near_duplicate };
   const type: EdgeType = relation === 'supersedes' || relation === 'derived_from' ? relation : 'other';
-  return { type, label: relation, ...styles[type] };
+  return { type, label: relation, ...EDGE_STYLES[type] };
 }
 
 /** Records of a finished read by ID, and the IDs it reported missing. */
@@ -196,7 +197,7 @@ export type GraphLayout = {
 
 /** An axis-aligned box: a label or a node square. */
 export type Box = { x: number; y: number; width: number; height: number };
-export const overlaps = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+const overlaps = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 const inside = (a: Box, bounds: Box) => a.x >= bounds.x && a.y >= bounds.y && a.x + a.width <= bounds.x + bounds.width && a.y + a.height <= bounds.y + bounds.height;
 
 /** The point at `t` (0 to 1) along an edge's line or curve. */
