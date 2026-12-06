@@ -58,9 +58,9 @@ The UI is off by default. Start it with `memi serve --ui` or `memi server start 
 
 ## Specification
 
-The behaviour contracts for 9 capabilities are in [`openspec/specs/`](openspec/specs/):
+The behaviour contracts for 10 capabilities are in [`openspec/specs/`](openspec/specs/):
 `memory-server`, `memory-records`, `memory-retrieval`, `embedding-pipeline`, `memory-retention`,
-`memory-sync`, `memory-events`, `memory-cli`, `memory-mcp`. To check them:
+`memory-sync`, `memory-events`, `memory-cli`, `memory-mcp`, `memory-ui`. To check them:
 `openspec validate --specs --strict`.
 
 The proposal that introduced them is archived in
@@ -71,6 +71,13 @@ The proposal that introduced them is archived in
 | [`proposal.md`](openspec/changes/archive/2026-12-05-add-memi-memory-server/proposal.md) | Why, what changes, non-goals, capabilities, impact |
 | [`design.md`](openspec/changes/archive/2026-12-05-add-memi-memory-server/design.md) | Process model; endpoints; control protocol; lifecycle and logging; what is taken from QueryMT; storage and vector extension choice; schema; retrieval, usage and decay; embedding; bulk operations; CLI and MCP; deployment; testing; milestones; risks; follow-ups |
 | [`tasks.md`](openspec/changes/archive/2026-12-05-add-memi-memory-server/tasks.md) | Implementation plan in four milestones; each spec scenario maps to exactly one named test |
+
+Later changes, also archived:
+
+- [`2026-12-06-add-memi-ui/`](openspec/changes/archive/2026-12-06-add-memi-ui/): the read-only
+  web UI (`memory-ui`) and its listener in the server.
+- [`2026-12-06-update-scope-queries-and-output/`](openspec/changes/archive/2026-12-06-update-scope-queries-and-output/):
+  scope patterns in reads, forgotten memories out of counts, and full text output.
 
 ## Lineage
 

@@ -1,0 +1,225 @@
+# memory-ui Specification
+
+## Purpose
+memi's optional web UI lets the store owner inspect memories, scopes, recall rankings, the
+embedding map and the live change feed in a browser. It is served by the server's UI listener and
+reads in-process without writing to the store or recording usage, through the Overview, Memories,
+Recall, Activity and Map views.
+
+## Requirements
+
+### Requirement: The UI serves a read-only HTTP API
+
+The UI listener SHALL serve the application at `/` and its bundled assets. `POST /api/<operation>` SHALL serve only `stats`, `scopes`, `list`, `get`, `history`, `recall`, `embeddings.status` and `server.status`. `POST /api/map` SHALL serve the map projection and `GET /api/events` the change feed. The UI SHALL require no credentials and SHALL NOT check Origin or Host. All reads SHALL honor the server's scope policy.
+
+#### Scenario: Embedded page and catalog reads
+- **WHEN** a client with no credentials requests `/`, a referenced asset and `POST /api/stats`, with Origin and Host headers different from the listen address
+- **THEN** the page and asset load, and the stats equal the catalog result for the same request
+
+#### Scenario: UI refuses mutations
+- **WHEN** a client tries `POST /api/remember`, `POST /api/used`, `POST /api/embeddings.reindex` or `POST /api/server.stop`
+- **THEN** each request returns HTTP 404 and no memory, usage, queue or server lifecycle state changes
+
+#### Scenario: UI honors the existing scope policy
+- **WHEN** a server allows only `work:*` and a UI client lists scopes or explicitly reads a memory from `global`
+- **THEN** scope listings omit `global` and the explicit read returns `permission_denied` without disclosing the memory
+
+### Requirement: UI reads never record usage
+
+UI reads, including linked records and the playground, SHALL NOT record accesses, uses or recall appearances, even if a request asks for usage tracking. Playground `recall` SHALL always return `explain` data for successful results.
+
+#### Scenario: UI probes leave usage unchanged
+- **WHEN** a UI client calls `get`, `history` and `recall` against matching memories, including requests that try to turn off `no_touch` or `explain`
+- **THEN** recall returns explanations, and all three usage counts and their timestamps remain unchanged even after the usage flush interval
+
+### Requirement: The listener streams the change feed as SSE
+
+`GET /api/events` SHALL follow retained changes after `Last-Event-ID`; without it, it SHALL start at the current feed head. It SHALL send `text/event-stream` frames in sequence order, with `seq` as the SSE ID and the existing content-free event as data. It SHALL signal an expired cursor and end the stream; disconnecting SHALL cancel the follow.
+
+#### Scenario: SSE sends only change events
+- **WHEN** an SSE client connects and a second client creates and updates a memory, reads it, and produces server log lines
+- **THEN** only the feed events arrive, promptly and in order, with their sequence numbers as SSE IDs and no memory content or server logs
+
+#### Scenario: SSE resumes after the last sequence
+- **WHEN** an SSE client disconnects and reconnects with `Last-Event-ID` while its cursor is retained
+- **THEN** it receives later changes in order without replaying the last delivered event
+
+#### Scenario: SSE reports a retention gap
+- **WHEN** an SSE client reconnects with an expired cursor
+- **THEN** it receives `cursor_expired` with `oldest_seq` and the stream ends
+
+### Requirement: The shell resolves its theme before first paint
+
+The shell SHALL offer Auto, Light and Dark. Auto SHALL be the default and follow changes in `prefers-color-scheme`. The choice SHALL persist in `localStorage` and determine the first paint after reload. The Map SHALL use the same resolved theme.
+
+#### Scenario: Auto follows the browser scheme
+- **WHEN** the app opens with no saved preference and the browser changes its preferred scheme
+- **THEN** the first paint matches the initial scheme and the app changes to the new scheme without a reload
+
+#### Scenario: Saved choice wins before first paint
+- **WHEN** a user selects Light or Dark against the system preference and reloads with the app bundle delayed
+- **THEN** the page already paints in the chosen theme before React loads and the control shows that choice after loading
+
+### Requirement: Overview describes the current store and server
+
+Overview SHALL first show live totals, a Needs attention block (unconsolidated, memories with near-duplicates, failed embeddings), live counts per scope group with unconsolidated, pinned, insights and never used, and the newest memories. Store-wide state and kind counts SHALL be one row each. Embedding coverage, queue, endpoint health, re-embedding state and server and MCP state SHALL follow, with less used server fields collapsed.
+
+#### Scenario: Overview reflects the running server
+- **WHEN** a fixture has several scopes, kinds and states, a pinned memory, a never-used memory and a re-embedding run with queued work
+- **THEN** Overview shows the corresponding counts, coverage and re-embedding state, endpoint health, and the actual server and MCP states
+
+#### Scenario: Overview shows what needs attention
+- **WHEN** a fixture has unconsolidated memories, near-duplicate pairs in two scopes and a failed embedding
+- **THEN** Needs attention shows the actual unconsolidated count, the number of memories with a near-duplicate, the failed count and the last embedding error, the near-duplicate row opens Memories filtered to them across all scopes, and a newest memory row opens its detail
+
+#### Scenario: Overview groups scopes by prefix
+- **WHEN** a fixture has grouped and ungrouped scopes, an empty scope, a forgotten-only scope and two scopes whose records are all superseded or expired
+- **THEN** each group shows the sum of its scopes' live counts and expands to them, the empty and forgotten-only scopes are not listed, and the two scopes without live memories appear only after expanding their folded row
+
+### Requirement: Memories can be filtered and paged
+
+Memories SHALL display a table for the scope, group pattern or all scopes chosen in the scope picker, with a scope column for patterns, and kind, state, pinned, stale, has-near-duplicates and text filters. Filters SHALL combine before paging. The table SHALL sort newest, oldest or last used, use the returned cursor to advance, and restart paging when a filter or sort changes.
+
+#### Scenario: Memory filters compose across pages
+- **WHEN** a user combines filters and changes the sort on a scope with more than one page of matching and nonmatching records
+- **THEN** the table shows only matches in the chosen order, pages without skipping or repeating them, and resets the cursor when criteria change
+
+### Requirement: Memory detail presents record context
+
+One detail view SHALL serve every page. It SHALL show scope, kind, state, pinned, importance and version first, then a non-derived summary, the full text, source and every metadata key as stored, links grouped by relation, and near-duplicates. History, usage and embedding SHALL be collapsed sections. Linked and near-duplicate records SHALL open in the same view without recording access.
+
+#### Scenario: Memory detail shows lineage and versions
+- **WHEN** a user opens an updated managed memory with usage, embeddings and lineage links
+- **THEN** the panel shows its actual fields and saved versions, and following a link opens the related memory without recording access
+
+#### Scenario: Detail puts the record essentials first
+- **WHEN** a user opens a pinned imported memory with a defaulted summary and metadata holding an original note path and nested values
+- **THEN** scope, kind, state, pinned and importance precede the text, the text is shown once, and every metadata key appears as stored with nested values as JSON
+
+#### Scenario: Detail navigates lineage and near-duplicates
+- **WHEN** a user opens a memory that supersedes one record, is derived from three, has a custom `split_from` link and a near-duplicate, then follows each and goes Back
+- **THEN** each relation is a labelled group of one-line items with scope, kind and state, the custom relation is labelled by its stored name, each item opens its record, and Back returns to the previous record
+
+### Requirement: The detail view stays in view
+
+At 1200px and wider the detail SHALL be a side column that stays visible while the main content scrolls. Narrower, it SHALL be an overlay drawer over the content. Close, Escape and Back SHALL close it, focus SHALL move to it on open and return to the opener on close, and the page SHALL NOT scroll horizontally.
+
+#### Scenario: Detail stays visible at both widths
+- **WHEN** a user opens a result near the bottom of a long Recall result list and a Map point, at 1440 and at 1024 px wide
+- **THEN** the detail is fully in the viewport each time without scrolling, and Escape closes it and returns focus to the result or map
+
+### Requirement: The playground exposes recall and its explanation
+
+The playground SHALL accept a query, keyword/semantic/hybrid mode, scopes, recall filters and limit. It SHALL show ranked results with final score, keyword and semantic ranks, fused/RRF score, and importance, activation and pinned contributions from `explain`. It SHALL display degraded signals and their reasons, and distinguish absent signals from zero contributions.
+
+#### Scenario: Playground displays the actual explanation
+- **WHEN** a user submits a filtered hybrid query with a scope selection and limit
+- **THEN** the playground shows the same ordered results, final scores and breakdowns as the corresponding no-touch explained recall
+
+#### Scenario: Playground shows degraded semantic signals
+- **WHEN** the embedding endpoint is unavailable and a user tries hybrid and semantic modes
+- **THEN** hybrid shows fallback results and the degradation reason, and semantic mode shows `embedding_unavailable` rather than a fabricated ranking
+
+### Requirement: The Recall form keeps the common case compact
+
+Query, scope picker, mode and Run SHALL share one row, and Enter in the query SHALL run recall. The limit and the other filters SHALL be in a collapsed Filters section whose summary names the active non-default filters. Results SHALL show each record's scope and kind.
+
+#### Scenario: Recall common case is one row
+- **WHEN** a user opens Recall at 1440 and 1024 px, types a query, picks a scope group and presses Enter, then sets a kind filter and collapses Filters
+- **THEN** results start within 140px of the content top, the request sends the group pattern, and the collapsed Filters summary names the kind filter
+
+### Requirement: Activity shows the recent live changes
+
+Activity SHALL be a minimal live log of the change feed: the events received since it opened, newest first, keeping the latest 200. Rows SHALL show the time, kind and scope, and link the affected memory IDs to their detail without fetching content. Activity SHALL show its connection state, and SHALL say so when a reconnect finds its cursor expired.
+
+#### Scenario: Activity shows the latest live changes
+- **WHEN** Activity is open, more than 200 changes are made, the stream reconnects after a dropped connection, and one more change is made
+- **THEN** Activity shows the latest 200 events newest first, each once, and a row's memory ID opens that memory's detail
+
+### Requirement: The map API returns one projection row per eligible memory
+
+`POST /api/map` SHALL return one point for each allowed memory with a usable current embedding, aggregating its chunks. For an unchanged embedding generation and memory set the PCA coordinates SHALL be identical. Rows SHALL carry only ID, scope, kind, state and a short summary. Aligned XY and PCA component matrices SHALL be row-major little-endian Float32, base64-encoded.
+
+#### Scenario: Projection is deterministic and policy filtered
+- **WHEN** a fixture has multi-chunk memories, a pending memory, and an embedded memory in a disallowed scope
+- **THEN** the result holds one row per eligible memory, the decoded coordinates match PCA of the normalized chunk means, and an unchanged request returns identical matrices
+
+#### Scenario: Projection follows changed embeddings
+- **WHEN** current-generation vectors are added or replaced, even for the same IDs, or a new generation starts
+- **THEN** the next map read reflects the current vectors and never mixes generations
+
+#### Scenario: Empty or degenerate projection is finite
+- **WHEN** there are no eligible memories or just one eligible memory
+- **THEN** the response has no rows or one finite XY point at the origin, respectively
+
+### Requirement: The map API can locate the query in PCA space
+
+`POST /api/map` SHALL accept optional query text and project its embedding into the same PCA space as the response points, within the existing semantic time budget. If no compatible query vector is available it SHALL still return the points and indicate why there is no query point.
+
+#### Scenario: Query projection shares the displayed basis
+- **WHEN** a map request includes a query with a known fake embedding
+- **THEN** its decoded point is that vector projected with the same centering and axes as the memory rows
+
+#### Scenario: Query projection respects the semantic budget
+- **WHEN** the endpoint takes longer than the semantic budget
+- **THEN** the response still returns the memory projection with no query point and reports the semantic timeout
+
+### Requirement: Map displays and inspects the memory projection
+
+Map SHALL show PCA and UMAP modes and colour points by scope group, scope, kind or state. Clicking a point SHALL open its memory detail. The most recent playground results SHALL be highlighted where present in either projection. A compatible playground query point SHALL be shown in PCA only. Empty and unavailable projections SHALL be explained in plain text.
+
+#### Scenario: Map changes projection and color grouping
+- **WHEN** a user views a fixture with usable embeddings, switches between PCA and UMAP, changes colour grouping and clicks a point
+- **THEN** the plotted positions follow the selected projection, the legend matches the grouping, and the point opens the memory's detail
+
+#### Scenario: Map overlays the latest playground results
+- **WHEN** a user runs a semantic or hybrid playground query with a compatible vector and switches from PCA to UMAP
+- **THEN** both modes highlight the same eligible result IDs, only PCA plots the query point, and the map uses the resolved app theme
+
+#### Scenario: Map handles unavailable data
+- **WHEN** no embeddings are usable, or UMAP cannot produce a view
+- **THEN** the map names the empty or unavailable state without inventing points, and PCA remains selectable if only UMAP is unavailable
+
+### Requirement: The scope picker scales with many scopes
+
+Recall and Memories SHALL choose scopes with one picker that searches names, groups scopes by the prefix before the first colon with summed live counts, and folds scopes without live memories into one expandable row. Selecting a group SHALL send `<prefix>:*`, selecting all SHALL send `*`, and other selections SHALL send exact names.
+
+#### Scenario: Picker filters and groups scopes
+- **WHEN** a fixture has 20 scopes with `fleet:` and `project:` groups, an empty scope, a forgotten-only scope and two scopes whose records are all superseded or expired, and a user types part of one `fleet:` scope name in the picker
+- **THEN** before typing it shows the groups with summed live counts, no empty or forgotten-only scope, and one folded row for the two scopes without live memories, and after typing only the matching scopes and their group remain
+
+#### Scenario: Group selection sends a pattern
+- **WHEN** a user selects the `fleet:` group and `global` in Recall, runs it, then unchecks one `fleet:` scope and runs again
+- **THEN** the first request sends `fleet:*` and `global`, the second the remaining `fleet:` names and `global`, and the results match recall with those scopes
+
+### Requirement: Map remembers its settings
+
+Map SHALL save the projection and colour grouping in `localStorage` when changed and restore them before the first map draw after a reload or new visit. A missing, invalid or unreadable value SHALL fall back to PCA and scope group.
+
+#### Scenario: Map settings survive reload
+- **WHEN** a user selects UMAP and colour by kind, reloads, then opens the app in a new tab
+- **THEN** both loads draw UMAP coloured by kind without first drawing PCA
+
+#### Scenario: Invalid map settings fall back
+- **WHEN** the saved projection and colour grouping are unknown values
+- **THEN** Map draws PCA coloured by scope group and keeps working
+
+### Requirement: Map colours and fit scale with many groups
+
+Map SHALL use at most eight distinct colours per grouping: with more than eight groups the seven largest get distinct non-grey colours and the rest one grey Other with at least 3:1 contrast in both themes. The legend SHALL list every group with its count, Other's groups on expansion, and hide none silently. The canvas SHALL fill the remaining view height and initially fit the bulk of the points, with one toggle to fit all.
+
+#### Scenario: Map colours stay distinct beyond eight groups
+- **WHEN** a user colours a 20-scope fixture by scope
+- **THEN** the seven largest scopes have distinct non-grey colours, the rest are drawn in the Other grey, the legend counts sum to the point count, and expanding Other lists its scopes
+
+#### Scenario: Map fits the plot area
+- **WHEN** a fixture has a few far outlier points and the map loads at 1440 and 1024 px, then the user turns Fit all on and off
+- **THEN** the canvas fills the space below the toolbar, the bulk of the points spans most of it, with Fit all every point is inside the canvas, and turning it off restores the first fit
+
+### Requirement: The UI has a local usage guide
+
+`docs/ui.md` and the README SHALL describe how to start and locate the UI. The guide SHALL cover setup by flag and configuration, loopback and non-loopback behavior, read-only usage, the views and Map limitations, and the Node-free build.
+
+#### Scenario: Documented UI examples work
+- **WHEN** a reader runs the documented foreground and detached examples with an isolated home
+- **THEN** the browser URL is reachable and the documented status and configuration commands identify the running UI

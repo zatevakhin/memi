@@ -2,9 +2,11 @@
 
 ## Purpose
 Defines memi's record model and lifecycle: caller-chosen scopes, stable public IDs, versioned
-updates, supersession, invalidation and restoration. Records support fetching and listing, pinning,
-typed links and consolidation into insights, with usage tracking, statistics, scope access policy
-and read-only mode.
+updates, supersession, invalidation and restoration. Records support fetching and listing (with a
+literal text filter), pinning, typed links and consolidation into insights, with usage tracking,
+statistics, scope access policy and read-only mode. Reads accept scope patterns (`*`, `prefix*`)
+that stay within the access policy. Forgotten memories count only in the statistics' `forgotten`
+state count, and scopes holding only forgotten memories are left out of the scope list.
 
 ## Requirements
 
@@ -140,7 +142,7 @@ A remember folded as `exact_duplicate` SHALL include `differences`: every reques
 
 ### Requirement: Get returns memories by ID
 
-`get` SHALL return the memories for up to 100 IDs, each with its outgoing and incoming links and its embedding state. Unknown IDs SHALL be listed in `missing`. A request for a single unknown ID SHALL fail with `not_found`. Forgotten memories SHALL be returned only with `include_forgotten`.
+`get` SHALL return the memories for up to 100 IDs, each with its outgoing and incoming links and its embedding state. Unknown IDs SHALL be listed in `missing`. A request for a single unknown ID SHALL fail with `not_found`. Forgotten memories SHALL be returned only with `include_forgotten`. With `_meta.no_touch`, `memi get --no-touch`, or the optional boolean `no_touch` that `memory_get` advertises, `get` SHALL return the same data without recording access.
 
 #### Scenario: Batch get reports missing IDs
 - **WHEN** `memi get <known-id> <unknown-id>` runs
@@ -149,6 +151,10 @@ A remember folded as `exact_duplicate` SHALL include `differences`: every reques
 #### Scenario: Single unknown ID is an error
 - **WHEN** `memi get <unknown-id>` runs
 - **THEN** memi exits 3 with error code `not_found`
+
+#### Scenario: No-touch get works across surfaces
+- **WHEN** the same known memory is read through the control protocol with `_meta.no_touch: true`, `memi get --no-touch <id>` and `memory_get` with `no_touch: true`
+- **THEN** the same record is returned each time, `tools/list` shows `no_touch` as an optional boolean input of `memory_get`, and the access count and last-access timestamp stay unchanged after the usage flush, whereas a default `get` records access
 
 ### Requirement: Usage is tracked per memory
 
@@ -304,24 +310,42 @@ Every source of a consolidation SHALL exist, be live, and be in the insight's sc
 
 ### Requirement: Statistics describe each scope
 
-`stats` SHALL return, for one scope or for every scope with totals:
-- the count of memories in each state and of each kind;
-- the counts of unconsolidated memories, of insights and of pinned memories;
-- the time of the latest memory and of the latest insight;
-- embedding coverage: embedded, pending and failed counts;
-- the count of memories never accessed or marked used.
+`stats` SHALL return totals and per-scope counts for one scope, a scope pattern, or every scope:
+- memories per state and per kind;
+- unconsolidated memories, insights and pinned memories;
+- the latest memory and insight times;
+- embedding coverage: embedded, pending and failed;
+- memories never accessed or marked used.
+
+Forgotten memories SHALL count only in the `forgotten` state count. A scope with no memory but forgotten ones SHALL be left out of the per-scope counts unless named literally.
 
 #### Scenario: Scope counts
 - **WHEN** a scope holds three live notes, two of them consolidated into one insight, and `memi stats --scope s` runs
 - **THEN** the result reports 4 live memories, 1 unconsolidated, 1 insight, and a `latest_insight_at` equal to the insight's `created_at`
 
+#### Scenario: Forgotten memories count only as forgotten
+- **WHEN** scope `s` holds two embedded live notes and one embedded, pinned, never-used fact that is then forgotten, and `memi stats` runs
+- **THEN** the totals and `s` report `total` 2, `states.forgotten` 1, `kinds.note` 2, `kinds.fact` 0, `unconsolidated` 2, `pinned` 0, `never_used` 2 and `embedding.embedded` 2
+
+#### Scenario: Forgotten-only scope is left out
+- **WHEN** scope `old` holds three memories, all forgotten, scope `s` holds one live memory, and `memi stats` runs
+- **THEN** `scopes` has `s` and not `old`, and the totals report `states.forgotten` 3 and `total` 1
+
+#### Scenario: Named forgotten-only scope still reports
+- **WHEN** the same store is queried with `memi stats --scope old`
+- **THEN** `scopes` has `old` with `states.forgotten` 3 and `total` 0
+
 ### Requirement: Scopes can be listed
 
-`scopes` SHALL list every scope, optionally only those with a given prefix. Each scope SHALL have its live memory count and the time of its last change.
+`scopes` SHALL list every scope that holds at least one memory that is not forgotten, optionally only those with a given prefix. Each scope SHALL have its live memory count and the time of its last change. Forgotten memories of an unlisted scope SHALL stay reachable by naming the scope or the memory.
 
 #### Scenario: Prefix filter
 - **WHEN** scopes `project:/a`, `project:/b` and `global` exist and `memi scopes --prefix project:` runs
 - **THEN** exactly the two project scopes are returned, each with its count
+
+#### Scenario: Forgotten-only scope is hidden
+- **WHEN** scope `old` holds only forgotten memories, scope `kept` holds only superseded ones, and `memi scopes` runs
+- **THEN** `kept` is listed with `live` 0 and `old` is not listed, while `memi list --scope old --state forgotten` still returns the memories of `old`
 
 ### Requirement: An access policy restricts scopes
 
@@ -342,3 +366,75 @@ Read-only mode applies to the whole server when set by its configuration or `mem
 #### Scenario: Remember in read-only mode
 - **WHEN** read-only mode is configured and `memi remember "x"` runs
 - **THEN** memi exits 3 with error code `read_only`, and nothing is stored
+
+### Requirement: Reads accept scope patterns
+
+The scope arguments of `recall`, `context`, `similar`, `list` and `stats` SHALL accept patterns: `*` matches every scope, and a value ending in `*` matches every scope that starts with the text before the `*`. A pattern SHALL select the existing scopes it matches, and SHALL combine with literal scopes as a union, each scope searched once. A request whose scopes select none SHALL succeed with empty results and SHALL NOT fall back to the default scope.
+
+#### Scenario: Prefix pattern in recall
+- **WHEN** scopes `fleet`, `fleet:a`, `fleet:b` and `project:x` each hold a memory matching "backup", and `memi recall --scope 'fleet:*' "backup"` runs
+- **THEN** memi exits 0, and results come from `fleet:a` and `fleet:b` only
+
+#### Scenario: Pattern combined with a literal scope
+- **WHEN** the same store is searched with `memi recall --scope 'fleet:*' --scope fleet --scope fleet:a "backup"`
+- **THEN** results come from `fleet`, `fleet:a` and `fleet:b`, and each memory appears once
+
+#### Scenario: Pattern in list and stats
+- **WHEN** `memi list --scope 'fleet:*'` and `memi stats --scope 'fleet:*'` run on the same store
+- **THEN** the list holds the live memories of `fleet:a` and `fleet:b` newest first, and the stats `scopes` map has exactly `fleet:a` and `fleet:b`, with totals equal to their sum
+
+#### Scenario: Pattern in context and similar
+- **WHEN** the memories are embedded, and `memi context --scope 'fleet:*'` and `memi similar --query "backup" --scope 'fleet:*'` run
+- **THEN** every briefing item and every similar result has scope `fleet:a` or `fleet:b`
+
+#### Scenario: Pattern that matches nothing
+- **WHEN** the default scope holds memories, and `memi recall --scope 'nope:*' "backup"`, `memi list --scope 'nope:*'` and `memi stats --scope 'nope:*'` run
+- **THEN** each exits 0, with no results, an empty `memories` list, and a zero `total` with an empty `scopes` map
+
+#### Scenario: Patterns work over MCP
+- **WHEN** an MCP client calls `memory_recall` with `{"scopes":["fleet:*"],"query":"backup"}` and `memory_list` with `{"scope":"fleet:*"}`, and `memi recall --scope 'fleet:*' "backup"` and `memi list --scope 'fleet:*'` run on the same store
+- **THEN** each tool's `structuredContent` lists the same memory IDs as the matching CLI JSON output
+
+### Requirement: Scope patterns stay inside the access policy
+
+A pattern SHALL select only scopes that the access policy allows, including the narrowing of an MCP profile. A pattern SHALL never fail with `permission_denied`, and its result SHALL be the same whether or not disallowed scopes match it. A literal scope outside the policy SHALL still fail with `permission_denied`, also when combined with patterns.
+
+#### Scenario: Pattern under a narrowing policy
+- **WHEN** the policy allows `fleet:a` and `project:*`, scopes `fleet:a`, `fleet:b` and `project:x` hold matching memories, and `memi recall --scope '*' "backup"` runs
+- **THEN** memi exits 0, and results come from `fleet:a` and `project:x` only
+
+#### Scenario: Pattern discloses no disallowed scope
+- **WHEN** the policy allows `work:*`, and `memi stats --scope 'home:*'` runs once with a memory in scope `home:a` and once on a store without it
+- **THEN** both runs exit 0 with the same result: a zero `total` and an empty `scopes` map
+
+#### Scenario: Disallowed literal scope beside a pattern
+- **WHEN** the policy allows `work:*` and `memi recall --scope 'work:*' --scope global "x"` runs
+- **THEN** memi exits 3 with error code `permission_denied`
+
+#### Scenario: Profile narrows a pattern
+- **WHEN** the server has no policy, a configured profile `notes` allows `notes:*`, scopes `notes:a` and `work:a` hold matching memories, and a session with that profile calls `memory_recall` with `{"scopes":["*"],"query":"x"}`
+- **THEN** the call succeeds, and every result has scope `notes:a`
+
+### Requirement: Scopes are literal outside read arguments
+
+Only the arguments named in "Reads accept scope patterns" SHALL be patterns. The scope of every write, the default scope (from `MEMI_SCOPE`, `default_scope`, an MCP profile, or a request's `default_scope`), the `scope` argument of MCP prompts, and the scopes of `export`, `purge`, `wait`, `events`, `sources` and `scopes --prefix` SHALL be literal: a trailing `*` there SHALL be part of the scope name.
+
+#### Scenario: Writes take scopes literally
+- **WHEN** scope `fleet:a` holds one memory and `memi remember --scope 'fleet:*' "x"` runs
+- **THEN** the new memory has scope `fleet:*` exactly, and `fleet:a` still holds one memory
+
+#### Scenario: Default scope is literal
+- **WHEN** scope `fleet:a` holds a memory matching "backup", and `memi list` and `memi recall "backup"` run with `MEMI_SCOPE='fleet:*'`
+- **THEN** both exit 0, and neither returns the memory of `fleet:a`
+
+#### Scenario: Prompt scope is literal
+- **WHEN** scope `fleet:a` holds an unconsolidated memory matching "backup", and an MCP client gets prompt `recall_answer` with `{"question":"backup","scope":"fleet:*"}` and prompt `consolidate` with `{"scope":"fleet:*"}`
+- **THEN** both calls succeed, and neither message contains the ID of the memory of `fleet:a`
+
+### Requirement: List can filter by literal text
+
+`memi list --text-contains <text>` and `memory_list` with `text_contains` SHALL match a literal substring of the summary or text, folding ASCII case. The `list` request SHALL accept the same `text_contains` field. The predicate SHALL combine with all other filters before sorting and cursor paging; omitting it SHALL leave results unchanged.
+
+#### Scenario: Literal text narrows the ordered list before paging
+- **WHEN** a scope contains both matching and nonmatching records, and `memi list --text-contains 'a_b%' --limit 1` is paged with its cursor
+- **THEN** only records with the literal substring (including `A_B%`) in summary or text are returned, in order, even when the newest records do not match

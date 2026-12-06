@@ -1,10 +1,11 @@
 # memory-retrieval Specification
 
 ## Purpose
-memi finds memories across scopes with keyword, semantic and hybrid recall. Ranking is explainable
-and can use activation that decays over time; hybrid recall falls back to keyword search within a
-time budget when embeddings are unavailable. This capability also covers context briefings,
-similarity search and near-duplicate detection.
+memi finds memories across scopes, named literally or by pattern (`*`, `prefix*`) within the access
+policy, with keyword, semantic and hybrid recall. Ranking is explainable and can use activation
+that decays over time; hybrid recall falls back to keyword search within a time budget when
+embeddings are unavailable. This capability also covers context briefings, similarity search and
+near-duplicate detection.
 
 ## Requirements
 
@@ -50,7 +51,7 @@ When a query has no keywords left after stop-word removal and is empty or whites
 
 ### Requirement: Recall searches several scopes
 
-`recall` SHALL search every scope given with `scope` (repeatable). Without one, it SHALL search the default scope and `global`, once each. Every result SHALL carry its memory's scope. The access policy SHALL apply to each requested scope. Without a requested scope, recall SHALL search only the members of that default set that the policy allows, and SHALL fail with `permission_denied` when the policy allows none of them.
+`recall` SHALL search the scopes given with `scope` (repeatable; literal scopes or patterns, memory-records). Without one, it SHALL search the default scope and `global`, once each. Every result SHALL carry its memory's scope. The access policy SHALL apply to each literal scope. Without a requested scope, recall SHALL search only the members of that default set that the policy allows, and SHALL fail with `permission_denied` when it allows none of them.
 
 #### Scenario: Default recall includes global
 - **WHEN** the default scope is `project:/a`, memories exist in `project:/a`, `global` and `project:/b`, and `memi recall "x"` runs
@@ -66,6 +67,10 @@ When a query has no keywords left after stop-word removal and is empty or whites
 
 #### Scenario: Explicit scopes
 - **WHEN** `memi recall --scope project:/b "x"` runs
+- **THEN** results come only from `project:/b`
+
+#### Scenario: Pattern scopes skip the defaults
+- **WHEN** the default scope is `project:/a`, memories exist in `project:/a`, `global` and `project:/b`, and `memi recall --scope 'project:/b*' "x"` runs
 - **THEN** results come only from `project:/b`
 
 ### Requirement: Recall returns only live memories by default
