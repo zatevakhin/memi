@@ -1,0 +1,208 @@
+//! Local browser fixture, invoked explicitly by web/ui/e2e/setup.ts.
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
+mod support;
+
+use std::{
+    env, fs,
+    path::PathBuf,
+    thread,
+    time::{Duration, Instant},
+};
+
+use fake_embedder::FakeEmbedder;
+use serde_json::Value;
+use support::server::{TestHome, TestServer};
+
+const SCOPE: &str = "work:platform";
+const RUNBOOK: &str = "---\ntitle: Database failover\nkind: procedure\nowner: platform-sre\n---\nDrain the write pool before promoting the read replica.\n";
+
+fn remember(server: &TestServer, scope: &str, kind: &str, text: &str, extra: &[&str]) -> String {
+    let mut args = vec!["remember", "--scope", scope, "--kind", kind, text];
+    args.extend_from_slice(extra);
+    id(&server.ok(&args))
+}
+
+fn id(result: &Value) -> String {
+    result["memory"]["id"].as_str().unwrap().to_owned()
+}
+
+fn seed(server: &TestServer, fake: &FakeEmbedder) {
+    let sites = [
+        "Amsterdam",
+        "Ashburn",
+        "Atlanta",
+        "Boston",
+        "Chicago",
+        "Dallas",
+        "Dublin",
+        "Frankfurt",
+        "Helsinki",
+        "Lisbon",
+        "London",
+        "Madrid",
+        "Miami",
+        "Milan",
+        "Montreal",
+        "Oslo",
+        "Paris",
+        "Phoenix",
+        "Prague",
+        "Seattle",
+        "Stockholm",
+        "Vienna",
+    ];
+    let tests = sites.map(|site| format!("Replica switchover verified in {site}"));
+    let mut vector = vec![0.0; 768];
+    vector[0] = 1.0;
+    fake.configure(|behavior| {
+        for text in &tests {
+            behavior
+                .vectors
+                .insert(format!("title: none | text: {text}"), vector.clone());
+        }
+    });
+    for text in &tests {
+        remember(server, SCOPE, "fact", text, &["--pin"]);
+    }
+    remember(
+        server,
+        SCOPE,
+        "fact",
+        "Replica switchover scheduled in Zurich",
+        &[],
+    );
+    remember(
+        server,
+        SCOPE,
+        "note",
+        "Replica switchover drill on the calendar",
+        &["--pin"],
+    );
+    remember(
+        server,
+        SCOPE,
+        "fact",
+        "The audit ledger retains 90 days of events",
+        &["--pin"],
+    );
+    remember(
+        server,
+        "oncall/emea",
+        "procedure",
+        "Notify the incident lead before rotating certificates",
+        &[],
+    );
+    remember(
+        server,
+        "work:security",
+        "event",
+        "Redis ACL rotation completed during the Tuesday maintenance window",
+        &[],
+    );
+    let old = remember(
+        server,
+        SCOPE,
+        "note",
+        "Failover ownership sits with the storage team",
+        &[],
+    );
+    let middle = id(&server.ok(&[
+        "supersede",
+        &old,
+        "The database on-call owns replica promotion",
+    ]));
+    let current = id(&server.ok(&[
+        "supersede",
+        &middle,
+        "The incident lead approves replica promotion",
+    ]));
+
+    let notes = server.home.path().join("notes");
+    fs::create_dir(&notes).unwrap();
+    let runbook = notes.join("failover.md");
+    fs::write(&runbook, RUNBOOK).unwrap();
+    let sync = [
+        "sources", "sync", "notes", "--source", "runbooks", "--scope", SCOPE,
+    ];
+    assert_eq!(server.ok(&sync)["created"], 1);
+    let listed = server.ok(&["list", "--scope", SCOPE, "--managed-source", "runbooks"]);
+    let managed = listed["memories"][0]["id"].as_str().unwrap();
+    fs::write(
+        &runbook,
+        format!("{RUNBOOK}\nVerify that replication lag is below 30 seconds.\n"),
+    )
+    .unwrap();
+    assert_eq!(server.ok(&sync)["updated"], 1);
+    server.ok(&["used", managed]);
+    server.ok(&["get", managed]);
+    server.ok(&["consolidate", "--source", managed, "--source", &current, "--summary",
+        "Replica promotion requires approval and a lag check", "--insight",
+        "Ask the incident lead to approve promotion after draining writes and checking replication lag."]);
+    let listed = server.ok(&["list", "--scope", SCOPE, "--limit", "100"]);
+    for memory in listed["memories"].as_array().unwrap() {
+        server.wait_embedding(memory["id"].as_str().unwrap(), "embedded");
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let usage = &server.ok(&["--no-touch", "get", managed])["memories"][0]["usage"];
+        if usage["use_count"] == 1 && usage["access_count"] == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "usage did not flush: {usage}");
+        thread::sleep(Duration::from_millis(40));
+    }
+    assert_eq!(
+        server.ok(&[
+            "list",
+            "--scope",
+            SCOPE,
+            "--has-near-duplicates",
+            "--limit",
+            "100"
+        ])["memories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|m| m["pinned"] == true
+                && m["kind"] == "fact"
+                && m["summary"]
+                    .as_str()
+                    .unwrap()
+                    .contains("switchover verified"))
+            .count(),
+        sites.len()
+    );
+}
+
+fn main() {
+    let Some(lease) = env::var_os("MEMI_UI_FIXTURE_LEASE").map(PathBuf::from) else {
+        return;
+    };
+    let fake = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&fake.url, "batch_size = 1\n");
+    let server = TestServer::start(
+        home,
+        &["--ui", "--ui-port", "0", "--mcp", "--mcp-port", "0"],
+        &[("MEMI_SCOPE", SCOPE)],
+    );
+    seed(&server, &fake);
+    if env::var_os("MEMI_UI_FIXTURE_REINDEX").is_some() {
+        fake.configure(|behavior| behavior.latency = Duration::from_secs(2));
+        let queued = server.ok(&["embeddings", "reindex"])["queued"]
+            .as_u64()
+            .unwrap();
+        assert!(queued > 1);
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while server.ok(&["embeddings", "status"])["embedded"] == 0 {
+            assert!(Instant::now() < deadline, "re-embedding did not advance");
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+    println!("{}", server.ui_url());
+    let end = Instant::now() + Duration::from_secs(90);
+    while lease.is_file() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(40));
+    }
+}

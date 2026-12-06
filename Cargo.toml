@@ -11,6 +11,12 @@ path = "src/lib.rs"
 name = "memi"
 path = "src/main.rs"
 
+[[test]]
+name = "ui_browser_fixture"
+harness = false
+test = false
+required-features = ["ui"]
+
 [features]
 default = ["ui"]
 ui = ["dep:base64", "dep:mime_guess", "dep:nalgebra", "dep:rust-embed", "dep:tokio-stream"]

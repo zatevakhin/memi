@@ -126,7 +126,7 @@ Ship an actual browser app for browsing status and records, without links to uni
 
 ## 3. Shell, theme and browsing
 
-- [ ] 3.1 Build the app shell, D6 tokens, first-paint theme resolution and switch, and Overview.
+- [x] 3.1 Build the app shell, D6 tokens, first-paint theme resolution and switch, and Overview.
   Add the local Chromium harness: a Rust fixture in `tests/ui_browser_fixture.rs` using
   `TestServer` and the fake embedder, launched by Playwright in `web/ui`. Keep this target out
   of normal tests unless explicitly invoked for the browser fixture. In `web/ui/src/theme.test.ts`
@@ -142,7 +142,18 @@ Ship an actual browser app for browsing status and records, without links to uni
   Save the shell and Overview Playwright Chromium screenshots to `web/ui/artifacts/`, light and
   dark at 1440 and 1024 px wide. Check D6 and its anti-pattern list before ticking.
 
-- [ ] 3.2 Build the Memories table, filters and cursor navigation, plus the shared detail panel.
+  - Passed: `timeout 150s nix develop -c npm --prefix web/ui run test </dev/null` (6 theme tests passed, 0 failed).
+  - Passed: `timeout 150s nix develop -c npm --prefix web/ui run test:e2e -- overview.spec.ts memories.spec.ts --reporter=line </dev/null` (3 Overview tests passed, 0 failed). Playwright launched the NixOS-provided Chromium at `/run/current-system/sw/bin/chromium` via `launchOptions.executablePath` (the `command -v chromium` fallback; override with `MEMI_UI_CHROMIUM`).
+  - Reviewed against D6 in both themes and widths; contrast assertions passed and no anti-patterns found:
+    `web/ui/artifacts/overview-light-1440.png`, `web/ui/artifacts/overview-dark-1440.png`,
+    `web/ui/artifacts/overview-light-1024.png`, `web/ui/artifacts/overview-dark-1024.png`.
+  - Review fixes: Store counts are three compact tables (by state with total, by kind, other counts)
+    in catalog order without the redundant insights column; store size is shown in binary units with
+    the raw byte count in its title. Re-ran `npm --prefix web/ui run test` (21 passed, 0 failed) and
+    `npm --prefix web/ui run test:e2e -- overview.spec.ts memories.spec.ts --reporter=line`
+    (5 passed, 0 failed) and re-shot and reviewed all four Overview captures.
+
+- [x] 3.2 Build the Memories table, filters and cursor navigation, plus the shared detail panel.
   In `web/ui/src/memories.test.ts` use vitest to check cursor reset and construction of filter
   parameters without losing opaque scopes.
 
@@ -154,6 +165,20 @@ Ship an actual browser app for browsing status and records, without links to uni
 
   Save the Memories table and open detail Playwright Chromium screenshots to `web/ui/artifacts/`,
   light and dark at 1440 and 1024 px wide. Check D6 and its anti-pattern list before ticking.
+
+  - Passed: `timeout 150s nix develop -c npm --prefix web/ui run test </dev/null` (16 passed, 0 failed, including 10 Memories tests).
+  - Passed: `timeout 150s nix develop -c npm --prefix web/ui run test:e2e -- overview.spec.ts memories.spec.ts --reporter=line </dev/null` (2 Memories tests passed, 0 failed; same Chromium as 3.1).
+  - Reviewed against D6 in both themes and widths; contrast assertions passed and no anti-patterns found:
+    `web/ui/artifacts/memories-detail-light-1440.png`, `web/ui/artifacts/memories-detail-dark-1440.png`,
+    `web/ui/artifacts/memories-detail-light-1024.png`, `web/ui/artifacts/memories-detail-dark-1024.png`.
+  - Review fixes: filter labels never wrap and form two aligned rows at 1024 px; controls share
+    one height; the stale filter shows an `e.g. 30d` hint; summaries are underlined only on
+    hover/focus and a click anywhere on a row opens its detail; detail labels and timestamps fit at
+    1024 px. Same commands and counts as 3.1; re-shot and reviewed all four Memories captures.
+  - Passed inside `nix develop -c`: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+    `cargo clippy --all-targets --features test-hooks -- -D warnings`, `cargo test --features test-hooks`
+    (357 passed, 0 failed, 5 ignored), `cargo test --no-default-features --test ui_build` (3 passed, 0 failed),
+    and `openspec validate add-memi-ui --strict`.
 
 # Milestone U3: Recall playground and Activity
 

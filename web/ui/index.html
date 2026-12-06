@@ -4,9 +4,35 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>memi</title>
+    <script>
+      (() => {
+        const key = 'memi.theme';
+        const system = matchMedia('(prefers-color-scheme: dark)');
+        const root = document.documentElement;
+        let choice;
+        const apply = () => {
+          const resolved = choice === 'auto' ? (system.matches ? 'dark' : 'light') : choice;
+          root.dataset.theme = resolved;
+          root.style.colorScheme = resolved;
+        };
+        const validate = (value) => value === 'light' || value === 'dark' ? value : 'auto';
+        try { choice = validate(localStorage.getItem(key)); } catch { choice = 'auto'; }
+        apply();
+        system.addEventListener('change', () => { if (choice === 'auto') apply(); });
+        window.memiTheme = {
+          get choice() { return choice; },
+          set(value) {
+            choice = validate(value);
+            try { localStorage.setItem(key, choice); } catch { /* Storage can be blocked. */ }
+            apply();
+          },
+        };
+      })();
+    </script>
     <link rel="stylesheet" href="/index.css" />
   </head>
   <body>
-    <h1>memi</h1>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

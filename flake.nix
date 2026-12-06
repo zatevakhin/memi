@@ -31,7 +31,7 @@
           version = (builtins.fromJSON (builtins.readFile ./web/ui/package.json)).version;
           src = ./web/ui;
           nodejs = pkgs.nodejs_24;
-          npmDepsHash = "sha256-CST2iHmxk5lPnZw7kehAXZCqhzIr/n8R9RbO8fIaaug=";
+          npmDepsHash = "sha256-r4mYOdyapFtKRzMOxeAs0CRsQp4pqdpp/hA+qig/B90=";
           installPhase = ''
             runHook preInstall
             mkdir -p "$out"
