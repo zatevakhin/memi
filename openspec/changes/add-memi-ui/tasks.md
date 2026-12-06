@@ -300,3 +300,27 @@ Ship the interactive embedding view, including the overlay from the same app's p
   - Passed: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (also with `--features test-hooks`), `cargo test --features test-hooks --no-fail-fast` (359 passed, 0 failed, 5 ignored), `openspec validate add-memi-ui --strict`.
   - `docs/ui.md` is 1071 words. The npm/Playwright commands in it are documented from `package.json` and `playwright.config.ts` and were not re-run here.
   - Review: corrected restart-to-disable, the theme storage, the status exposure and the Playwright flag statements. Re-ran `cargo test --features test-hooks --test docs` (9 passed), `npm --prefix web/ui run test` (55 passed) and the documented headless `test:e2e` for overview/memories/recall/activity (9 passed). `map.spec.ts` (headed, GPU) was not re-run.
+
+# Build
+
+## 7. Embedded UI build
+
+- [x] 7.1 Build the UI in `build.rs` (D1): stage into `$OUT_DIR`, embed from `MEMI_UI_EMBED_DIR`,
+  gzip compressible assets, serve them with `Content-Encoding` negotiation and ETag
+  revalidation, accept `MEMI_UI_DIST`, and set it in the Nix derivation.
+
+  Verify: `cargo test --features test-hooks --test ui_build --test ui_build_support`, then
+  `cargo test --no-default-features --target-dir target/no-default-features --test ui_build`.
+  Staging, prebuilt, watched-input, `npm ci` decision and gzip tests are unit tests in
+  `build_support/ui.rs`. Check "Changed UI sources are rebuilt" by changing a visible string in
+  `web/ui/src`, running `cargo build`, inspecting the embedded assets, reverting and rebuilding.
+  In `tests/ui_build.rs` cover:
+  - memory-server / Assets are served compressed (test `assets_are_served_compressed`)
+  - memory-server / Prebuilt UI directory is embedded (`build_support`: `prebuilt_ui_directory_is_embedded`; also `prebuilt_directory_without_index_fails_and_cleans_up`)
+  - memory-server / Changed UI sources are rebuilt (`build_support`: `changed_ui_sources_are_rebuilt`, plus the manual check; also `watched_inputs_are_sources_only`, `npm_ci_runs_only_when_the_lock_file_changed`)
+
+  - Passed inside `nix develop -c`: `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings` (also with `--features test-hooks`); `cargo test --features test-hooks --no-fail-fast` (365 passed, 0 failed, 5 ignored), including `ui_build` (4 passed) and `ui_build_support` (5 passed); `cargo test --no-default-features --target-dir target/no-default-features --test ui_build` (3 passed; no Node, flate2 or UI assets built); `openspec validate add-memi-ui --strict`; headless `npm --prefix web/ui run test:e2e -- overview.spec.ts memories.spec.ts recall.spec.ts activity.spec.ts` (9 passed, with no separate `npm run build`).
+  - Passed (manual, Changed UI sources are rebuilt): changing the Overview nav label in `web/ui/src/main.tsx` and running `cargo build` re-ran npm and the embedded `index-*.js.gz` contained the new label; after reverting and rebuilding it did not.
+  - Embedded size: 8,655,037 bytes of assets, 2,510,762 bytes after gzip (11 files, all compressed).
+  - `nix eval .#packages.x86_64-linux.default.drvPath` evaluates and `.MEMI_UI_DIST` is the frontend package's `dist` directory; the Nix package build was not run.
+  - Review: added `changed_ui_sources_are_rebuilt` (the real `web/ui` inputs are watched, no npm output is) and renamed the prebuilt test to `prebuilt_ui_directory_is_embedded`; npm's stdout now goes to stderr so it cannot inject Cargo directives. A second `cargo build` reports `Fresh memi`, touching `web/ui/src/main.tsx` makes it `Dirty`, and every emitted `rerun-if-changed` path exists. Re-ran fmt, clippy (with and without `test-hooks`), `--test ui_build --test ui_build_support --test ui_api` (4, 6, 6 passed), the `--no-default-features` `ui_build` (3 passed), `cargo test --features test-hooks --no-fail-fast` (366 passed, 0 failed, 5 ignored) and `openspec validate add-memi-ui --strict`.

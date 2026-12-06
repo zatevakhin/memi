@@ -4,3 +4,4 @@ target/
 /web/ui/node_modules/
 /web/ui/dist/
 /web/ui/artifacts/
+/web/ui/.build.lock

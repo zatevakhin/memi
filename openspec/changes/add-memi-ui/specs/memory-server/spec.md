@@ -50,6 +50,22 @@ The default binary SHALL contain UI assets and SHALL NOT need Node at runtime. B
 - **WHEN** memi is built with `--no-default-features` without Node or `dist/`
 - **THEN** it serves the existing non-UI interfaces normally, but rejects UI enablement by flag or configuration with exit 1 and a missing-feature diagnostic
 
+### Requirement: Builds embed the current UI
+
+The default build SHALL build the UI from `web/ui` and embed it, rebuilding when UI sources change. `MEMI_UI_DIST` SHALL name a prebuilt UI directory to embed instead. Compressible assets SHALL be embedded gzip-compressed and served with `Content-Encoding: gzip` to clients that accept gzip and uncompressed otherwise, with ETag revalidation.
+
+#### Scenario: Changed UI sources are rebuilt
+- **WHEN** a file under `web/ui/src` changes and the default build runs again
+- **THEN** the new binary serves the changed UI
+
+#### Scenario: Prebuilt UI directory is embedded
+- **WHEN** `MEMI_UI_DIST` names a directory with `index.html`
+- **THEN** that directory is embedded without running npm, and a directory without `index.html` fails the build with a clear message
+
+#### Scenario: Assets are served compressed
+- **WHEN** a client requests a compressible asset with and without `Accept-Encoding: gzip`
+- **THEN** it receives gzip with `Content-Encoding: gzip`, or the identical uncompressed bytes, and a matching `If-None-Match` gets 304
+
 ## MODIFIED Requirements
 
 ### Requirement: Server status is observable without starting a server

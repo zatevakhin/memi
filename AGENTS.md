@@ -15,6 +15,7 @@
 
   ```sh
   nix develop -c cargo test --no-default-features --target-dir target/no-default-features --test ui_build
+  nix develop -c cargo test --features test-hooks --test ui_build_support
   nix develop -c npm --prefix web/ui ci
   nix develop -c npm --prefix web/ui run test
   nix develop -c npm --prefix web/ui run test:e2e -- overview.spec.ts memories.spec.ts recall.spec.ts activity.spec.ts

@@ -39,16 +39,13 @@
             runHook postInstall
           '';
         };
-        sourceWithUiAssets = pkgs.runCommand "memi-source-with-ui-assets" {} ''
-          cp -r ${pkgs.lib.cleanSource ./.} "$out"
-          chmod -R u+w "$out"
-          cp -r ${ui}/dist "$out/web/ui/dist"
-        '';
       in {
         packages.default = rustPlatform.buildRustPackage {
           pname = "memi";
           version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
-          src = sourceWithUiAssets;
+          src = pkgs.lib.cleanSource ./.;
+          # The build script embeds this prebuilt directory instead of running npm.
+          MEMI_UI_DIST = "${ui}/dist";
           cargoLock.lockFile = ./Cargo.lock;
           MEMI_BUILD_SHA = builtins.substring 0 7 (inputs.self.rev or inputs.self.dirtyRev or "unknown");
           # Keep SQLite and reqwest's AWS-LC provider bundled as in Cargo builds.

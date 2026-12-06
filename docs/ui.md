@@ -90,7 +90,9 @@ plus one of:
 
 ## Build
 
-The default build includes the UI and embeds `web/ui/dist` in the binary; nothing else is needed at run time. If `web/ui/dist` is missing, `cargo build` runs `npm ci` and `npm run build` in `web/ui`, so it needs Node and npm. A prebuilt `dist` is reused; delete it or run `npm --prefix web/ui run build` to refresh it.
+The default build includes the UI and embeds it in the binary; nothing else is needed at run time. `cargo build` builds the UI from `web/ui` (it runs `npm ci` when `node_modules` is missing or `package-lock.json` changed, then `npm run build`), so the default build needs Node and npm. Editing `web/ui/src` or the other UI inputs is picked up by the next `cargo build`; no separate `npm run build` is needed. The build gzip-compresses the compressible assets (JavaScript, CSS, HTML, JSON, SVG, source maps, text, WebAssembly) before embedding them. The server sends them with `Content-Encoding: gzip` to clients that accept gzip and uncompressed to the others, and revalidates with `ETag`.
+
+To embed a prebuilt UI instead, set `MEMI_UI_DIST` to a directory that contains `index.html` (for example the output of `npm --prefix web/ui run build`); the build then runs no npm. The Nix package does this with its separately built frontend.
 
 `cargo build --no-default-features` omits the UI and needs no Node. The `--ui` flags still parse, but enabling the UI then fails with `invalid_config`.
 

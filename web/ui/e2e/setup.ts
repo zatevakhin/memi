@@ -6,7 +6,7 @@ export default function setup() {
   const run = (args: string[]) => execFileSync('timeout', args, {
     cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 8 * 1024 * 1024,
   });
-  run(['60s', 'npm', '--prefix', 'web/ui', 'run', 'build']);
+  // Cargo's build script builds the UI, so no separate `npm run build`.
   // A private target directory: a build here must not replace `target/debug/memi` (CARGO_BIN_EXE_memi)
   // under a concurrent `cargo test` with other features, and vice versa.
   const output = run([

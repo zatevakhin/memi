@@ -67,6 +67,8 @@ query must not make it appear used or change the next recall's usage-based ranki
 - **Browser HTTP:** the UI listener serves the HTML and assets, same-origin JSON reads, and SSE
   backed by `events.follow`. No remote assets, browser calls to the embedding endpoint, or browser
   database. Theme preference is stored in browser `localStorage`.
+- **Build environment:** `MEMI_UI_DIST` (build time) names a prebuilt UI directory to embed instead
+  of building `web/ui` with npm. Compressible assets are embedded gzip-compressed.
 - **Existing interfaces reused:** the same SQLite/FTS5/sqlite-vec store and scope policy, and the
   configured OpenAI-compatible `POST <base>/embeddings` for semantic recall/query projection. No
   foreign database or new endpoint contract.

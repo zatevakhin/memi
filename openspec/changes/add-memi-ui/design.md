@@ -5,9 +5,8 @@
 The existing server owns the store, queue, scope policy and change feed. The CLI uses the private
 Unix control socket; MCP has its own transports. See [proposal.md](proposal.md) for the motivation.
 Build on the operation catalog in archived design D6, usage and retrieval in D9, MCP TCP in D13,
-and the feed in D14 (`openspec/changes/archive/2026-12-05-add-memi-memory-server/design.md`). No new
-QueryMT code is copied or adapted: the UI consumes memi's existing operations, including those
-with QueryMT lineage recorded in archived D5.
+and the feed in D14 (`openspec/changes/archive/2026-12-05-add-memi-memory-server/design.md`). The UI
+consumes memi's existing operations and adds no new data path.
 
 ## Goals / Non-Goals
 
@@ -34,17 +33,33 @@ with QueryMT lineage recorded in archived D5.
 - The default-on Cargo feature `ui` gates the API, listener, assets and frontend build step. Keep
   parsing the flags/config without the feature, so enablement fails clearly with `invalid_config`
   before readiness rather than producing an unknown flag or silently disabling the UI.
-- Adapt the asset embedding from system3's `src/graph_ui.rs:190-196,346-372`: `rust-embed` (with
-  `axum`, and embedded assets in debug builds as well) over `web/ui/dist`. Drop system3's disk
-  override (`src/web_assets.rs:15-61`, `src/graph_ui.rs:227-231,296-300`), management routes,
-  compatibility variables and WebSockets; memi adds no asset-directory setting.
-- Adapt system3's `build.rs:48-91`: when `ui` is enabled and `web/ui/dist/` is missing, run
-  `npm ci` then `npm run build` in `web/ui`; fail with a useful diagnostic if either fails. Reuse
-  prebuilt `dist/` when present; during frontend editing, explicitly rebuild it to refresh assets.
-  Commit `web/ui/package-lock.json` and ignore `web/ui/dist/`. Adapt system3's `flake.nix:58-81`:
-  `buildNpmPackage` with `npmDepsHash` builds the frontend; copy `dist` into the source for the Rust
-  derivation, so Cargo does not fetch npm dependencies during the Nix Rust build. Install Node
-  with `setup-node` in CI for the default build; keep the existing fmt, Clippy and Rust tests only.
+- Embed the assets with `rust-embed` (with `axum`, and embedded assets in debug builds as well)
+  from `$OUT_DIR/memi-ui`, named to the compiler by `MEMI_UI_EMBED_DIR`. There is no disk
+  override, management route, compatibility variable or WebSocket, and no asset-directory setting
+  at run time.
+- `build.rs` (feature `ui` only, logic in `build_support/ui.rs`) stages the UI in
+  `$OUT_DIR/.memi-ui-staging`, then renames it to `$OUT_DIR/memi-ui`; the staging directory is
+  removed on error. If `MEMI_UI_DIST` is set and non-empty, that prebuilt directory is staged
+  (it must contain `index.html`) and no npm runs. Otherwise `npm ci` runs only when
+  `web/ui/node_modules` is missing or `package-lock.json` differs from the copy recorded by the last
+  `npm ci`, then `npm run build -- --outDir <staging> --emptyOutDir`, under an exclusive lock on
+  `web/ui/.build.lock` so concurrent builds in other target directories do not run npm together.
+  `rerun-if-changed` covers the UI inputs (`src`, `index.html`, `index.css`, the package files,
+  Vite and TypeScript configuration, `public`), never `node_modules`, `dist`, `e2e` or
+  `artifacts`, so editing `web/ui/src` is picked up by `cargo build`. A missing npm fails with a
+  message suggesting Node, `MEMI_UI_DIST` or `--no-default-features`.
+- Compressible assets (`js mjs css html json svg map txt wasm`, 1 KiB or more) are gzipped with
+  `flate2` at best compression and mtime 0, and stored as `<name>.gz` when smaller. The asset
+  handler looks up `<path>.gz` first. It sends the stored bytes with `Content-Encoding: gzip` when
+  `Accept-Encoding` allows gzip (an explicit `gzip`/`x-gzip` entry decides, else `*`; `q=0`
+  refuses), otherwise the decompressed bytes. Gzipped assets carry `Vary: accept-encoding`.
+  `Content-Type` comes from the requested path; `ETag` from rust-embed's SHA-256 (the decompressed
+  variant has a distinct tag); `Cache-Control: no-cache`; a matching `If-None-Match` gets 304.
+- Commit `web/ui/package-lock.json`; ignore `web/ui/dist/` and the lock file. In Nix,
+  `buildNpmPackage` with `npmDepsHash` builds the frontend and the Rust derivation sets
+  `MEMI_UI_DIST` to its `dist` directory, so Cargo does not fetch npm dependencies there. Install
+  Node with `setup-node` in CI for the default build; keep the existing fmt, Clippy and Rust tests
+  only.
 
 ## D2. Same-origin reads and catalog parity
 
@@ -110,8 +125,7 @@ detail fetch for each event, and no filters or pause.
 
 ## D4. Frontend and view data
 
-Adapt the React 19/Vite/TypeScript/vitest pattern from system3's `web/graph_ui/package.json:6-29` and
-plain CSS custom-property organization in `web/graph_ui/src/index.css:1-28,50-68`, not its rounded
+Use React 19, Vite, TypeScript and vitest, with plain CSS custom properties and no rounded
 radii, shadows or gradients. Use `lucide-react` sparingly. No Tailwind, UI kit, CDN or chart library.
 Each view loads when opened; no background polling is needed. Navigation and detail links share one
 read-only shell and one memory-detail component. Ship only navigation for implemented views.
@@ -179,9 +193,8 @@ read-only shell and one memory-detail component. Ship only navigation for implem
 
 ## D6. UI contract (review gate)
 
-Visual reference: `/projects/system3-org/esp-sistry/src/index.html:8-38,44-59`. Adapt the flat
-surfaces, warm paper/near-black palette, status accents, type, compact rows and thin meters. Do
-not copy the reference's mobile sizing, login screen, badges, inset shadows or spinning icon.
+Use flat surfaces, a warm paper/near-black palette, status accents, compact rows and thin meters.
+No mobile sizing, login screen, badges, inset shadows or spinning icon.
 
 | CSS token | Light | Dark | Use |
 |---|---|---|---|

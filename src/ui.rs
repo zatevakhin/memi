@@ -7,7 +7,7 @@ use std::{
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
-    http::{StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -49,10 +49,15 @@ pub(crate) async fn serve(
     deadline: Duration,
 ) -> std::io::Result<()> {
     let app = Router::new()
-        .route("/", get(|| async { asset("index.html") }))
+        .route(
+            "/",
+            get(|headers: HeaderMap| async move { asset("index.html", &headers) }),
+        )
         .route(
             "/assets/{*path}",
-            get(|Path(path): Path<String>| async move { asset(&format!("assets/{path}")) }),
+            get(|Path(path): Path<String>, headers: HeaderMap| async move {
+                asset(&format!("assets/{path}"), &headers)
+            }),
         )
         .route("/api/{operation}", post(read))
         .route("/api/events", get(events::follow))
@@ -172,13 +177,105 @@ async fn read(
 }
 
 #[derive(RustEmbed)]
-#[folder = "web/ui/dist"]
+#[folder = "$MEMI_UI_EMBED_DIR"]
 struct Assets;
 
-fn asset(path: &str) -> Response {
-    let Some(file) = Assets::get(path) else {
+/// Whether an `Accept-Encoding` value allows `gzip`: an explicit `gzip`/`x-gzip` entry decides,
+/// else `*`; `q=0` refuses.
+fn accepts_gzip(value: &str) -> bool {
+    let mut explicit = None;
+    let mut wildcard = None;
+    for entry in value.split(',') {
+        let mut parts = entry.split(';');
+        let coding = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        let quality = parts
+            .filter_map(|parameter| {
+                let (name, number) = parameter.split_once('=')?;
+                name.trim()
+                    .eq_ignore_ascii_case("q")
+                    .then(|| number.trim().parse::<f32>().ok())
+                    .flatten()
+            })
+            .next_back()
+            .unwrap_or(1.0);
+        match coding.as_str() {
+            "gzip" | "x-gzip" => explicit = Some(quality > 0.0),
+            "*" => wildcard = Some(quality > 0.0),
+            _ => {}
+        }
+    }
+    explicit.or(wildcard).unwrap_or(false)
+}
+
+fn matches_etag(request: &HeaderMap, etag: &str) -> bool {
+    request
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .any(|candidate| {
+            candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
+        })
+}
+
+fn asset(path: &str, request: &HeaderMap) -> Response {
+    // Only the plain name addresses an asset; the stored `.gz` variant is an implementation detail.
+    if path.ends_with(".gz") {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    let (file, gzipped) = match Assets::get(&format!("{path}.gz")) {
+        Some(file) => (file, true),
+        None => match Assets::get(path) {
+            Some(file) => (file, false),
+            None => return StatusCode::NOT_FOUND.into_response(),
+        },
+    };
+    let hash: String = file.metadata.sha256_hash()[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let send_gzip = gzipped
+        && request
+            .get_all(header::ACCEPT_ENCODING)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(accepts_gzip);
+    let etag = if gzipped && !send_gzip {
+        format!("\"{hash}-identity\"")
+    } else {
+        format!("\"{hash}\"")
     };
     let mime = mime_guess::from_path(path).first_or_octet_stream();
-    ([(header::CONTENT_TYPE, mime.as_ref())], file.data).into_response()
+    let mut headers = HeaderMap::new();
+    for (name, value) in [
+        (header::CONTENT_TYPE, mime.to_string()),
+        (header::ETAG, etag.clone()),
+        (header::CACHE_CONTROL, "no-cache".to_owned()),
+    ] {
+        if let Ok(value) = HeaderValue::from_str(&value) {
+            headers.insert(name, value);
+        }
+    }
+    if gzipped {
+        headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
+    }
+    if matches_etag(request, &etag) {
+        return (StatusCode::NOT_MODIFIED, headers).into_response();
+    }
+    let body = if send_gzip {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        file.data.into_owned()
+    } else if gzipped {
+        let mut body = Vec::new();
+        if std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&*file.data), &mut body)
+            .is_err()
+        {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+        body
+    } else {
+        file.data.into_owned()
+    };
+    (headers, body).into_response()
 }
