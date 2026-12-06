@@ -38,7 +38,9 @@ async fn post(http: &Client, url: &str, operation: &str, args: Value) -> (Status
 async fn embedded_page_and_catalog_reads() {
     let (home, _endpoint, _) = fixture("");
     let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
-    server.ok(&["remember", "browser inspection"]);
+    let record = server.ok(&["remember", "browser inspection"]);
+    // Settle the embedding first: the two `stats` reads below must see the same pending/embedded counts.
+    server.wait_embedding(record["memory"]["id"].as_str().unwrap(), "embedded");
     let url = server.ui_url();
     let http = Client::builder()
         .tls_certs_only([]) // Plain HTTP; the Nix build sandbox has no CA certificates.

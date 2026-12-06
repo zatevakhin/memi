@@ -5,7 +5,7 @@ import {
   contributions, editForm, fixed, includeStates, kinds, modes, rankCell, submitRecall, useRecall,
   type Degraded, type Form, type RecallMatch, type RecallResponse,
 } from './recall';
-import { LoadState } from './ui';
+import { focusView, LoadState, Toolbar } from './ui';
 
 const viewHref = '#recall';
 const memoryHref = (id: string) => `${viewHref}/${encodeURIComponent(id)}`;
@@ -41,7 +41,7 @@ function Controls({ form, scopes, busy }: { form: Form; scopes: string[]; busy: 
       <label><span>Entities</span><input value={form.entities} onChange={(e) => change('entities', e.target.value)} placeholder="comma separated" /></label>
     </div>
     <div className="recall-row recall-sets">
-      <fieldset><legend>Scopes</legend>
+      <fieldset className="scope-set"><legend>Scopes</legend>
         {scopes.map((scope) => <label className="check" key={scope}>
           <input type="checkbox" checked={form.scopes.includes(scope)} onChange={(e) => toggle('scopes', scope, e.target.checked)} /> <span className="mono">{scope}</span>
         </label>)}
@@ -91,11 +91,11 @@ function Row({ match, index, mode, degraded, selected, open }: {
     <td className="number">{index + 1}</td>
     <th scope="row"><a href={memoryHref(match.id)} aria-current={match.id === selected ? 'true' : undefined}
       onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) open(event.currentTarget); }}>
-      {match.summary || match.id}</a></th>
-    <td className="number">{fixed(match.score)}</td>
+      <span className="clamp">{match.summary || match.id}</span></a></th>
+    <td className="number score">{fixed(match.score)}</td>
     {cell('keyword')}{cell('semantic')}
     {explain ? contributions(explain).map((item) => <td className="contribution" key={item.label} title={item.title}>
-      <span className="number">{fixed(item.value)}</span>{item.label === 'Fused' && <Bar value={item.bar} />}
+      <span className={item.value === 0 ? 'number muted' : 'number'}>{fixed(item.value)}</span>{item.label === 'Fused' && <Bar value={item.bar} />}
     </td>) : <td colSpan={4}>No explanation returned</td>}
   </tr>;
 }
@@ -126,24 +126,27 @@ function Results({ response, mode, selected, open }: {
 export function Recall({ id }: { id?: string }) {
   const state = useRecall();
   const scopes = useRead<ScopeList>('scopes');
-  const heading = useRef<HTMLHeadingElement>(null);
   const opened = useRef<HTMLAnchorElement | null>(null);
   const lastId = useRef(id);
   useEffect(() => {
     if (lastId.current && !id) {
-      const target = opened.current?.isConnected ? opened.current : heading.current;
-      target?.focus({ preventScroll: true });
+      if (opened.current?.isConnected) opened.current.focus({ preventScroll: true });
+      else focusView();
       opened.current = null;
     }
     lastId.current = id;
   }, [id]);
   const busy = state.status === 'loading';
   const mode = state.submitted?.mode ?? state.form.mode;
+  const count = state.status === 'done' ? state.response?.results.length : undefined;
   return <>
-    <h1 ref={heading} tabIndex={-1}>Recall</h1>
-    {scopes?.data ? <Controls form={state.form} scopes={scopes.data.scopes.map((row) => row.scope)} busy={busy} />
-      : <LoadState subject="memory scopes" error={scopes?.error} />}
-    <div className={`memory-layout stack-narrow${id ? ' with-detail' : ''}`}>
+    <Toolbar labelled summary={count !== undefined && <span>
+      <span className="mono">{count}</span> {count === 1 ? 'result' : 'results'}, <span className="mono">{mode}</span>
+    </span>}>
+      {scopes?.data ? <Controls form={state.form} scopes={scopes.data.scopes.map((row) => row.scope)} busy={busy} />
+        : <LoadState subject="memory scopes" error={scopes?.error} />}
+    </Toolbar>
+    <div className={`memory-layout${id ? ' with-detail' : ''}`}>
       <section aria-label="Recall results" aria-busy={busy}>
         {state.status === 'idle' && <p className="notice">No recall run yet. An empty query lists recent memories.</p>}
         {busy && <p className="notice" role="status">Running recall</p>}

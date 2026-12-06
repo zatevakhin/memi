@@ -350,7 +350,7 @@ snake_case in the file given.
 
 ## 8. Detail view and style
 
-- [ ] 8.1 Extend `tests/ui_browser_fixture.rs` with a rework data set (opt-in like
+- [x] 8.1 Extend `tests/ui_browser_fixture.rs` with a rework data set (opt-in like
   `MEMI_UI_FIXTURE_MAP`): at least 20 scopes with `fleet:` and `project:` groups and bare
   scopes, an empty scope, two forgotten-only scopes superseded into `fleet:*`, supersede chains,
   insights with `derived_from`, `split_from` and one other custom relation, near-duplicate pairs,
@@ -359,13 +359,24 @@ snake_case in the file given.
   toolbar row) to the existing views.
 
   Verify: `npm --prefix web/ui run test` and `npm --prefix web/ui run test:e2e -- overview.spec.ts
-  memories.spec.ts recall.spec.ts activity.spec.ts map.spec.ts --reporter=line`: the existing
-  scenarios still pass. Screenshot gate for all five views.
+  memories.spec.ts recall.spec.ts activity.spec.ts map.spec.ts views.spec.ts --reporter=line`: the
+  existing scenarios still pass. Screenshot gate for all five views
+  (`views_follow_the_shell_and_hierarchy_rules` in `views.spec.ts`, DEV-9).
 
-- [ ] 8.2 Rebuild `web/ui/src/MemoryDetail.tsx` as the shared detail view of D4.5: header line,
+  Done: `seed_rework` (`MEMI_UI_FIXTURE_REWORK`, Playwright option `reworkData`) imports 304
+  memories in 23 scopes (19 listed: 2 forgotten-only and 2 empty scopes hidden by [B]), then adds
+  two versions, three outliers and one failed embedding. Views: one header row (sticky), no view
+  title, a toolbar row per view with a one-line summary, definition rows without boxes, muted
+  zeros, 2-line clamps, one uppercase label level (DEV-9 for the extra spec and viewport
+  captures). Verified: `npm --prefix web/ui run test` 69 passed; `npm --prefix web/ui run test:e2e`
+  17 passed headless (all specs, including `views.spec.ts`); `cargo fmt --check`, `cargo clippy
+  --all-targets -- -D warnings` with and without `--features test-hooks` clean. Captures:
+  `web/ui/artifacts/view-{overview,memories,recall,map,activity}-{light,dark}-{1440,1024}.png`.
+
+- [x] 8.2 Rebuild `web/ui/src/MemoryDetail.tsx` as the shared detail view of D4.5: header line,
   non-derived summary, text, source and metadata as stored, relation groups (reserved relations
   first, custom ones such as `split_from` by stored name), near-duplicates, linked and
-  near-duplicate items read in two separate `get` batches with an unreadable item shown as its ID,
+  near-duplicate items read in one no-touch `get` batch with a missing item shown as its ID,
   closed History/Usage/Embedding; side column at 1200 px and wider, overlay drawer below; focus,
   Escape and Back. Use it unchanged from Memories, Recall, Map, Activity and Overview. In
   `web/ui/src/detail.test.ts` use vitest for relation grouping and direction labels, the
@@ -380,7 +391,24 @@ snake_case in the file given.
   - memory-ui / Memory detail shows lineage and versions (`memory_detail_shows_lineage_and_versions`)
 
   Screenshot gate: the detail open from Memories, Recall and Map, including a record with lineage,
-  near-duplicates and metadata.
+  near-duplicates and metadata (`detail_screenshots_from_memories_recall_and_map`, DEV-9).
+
+  Done: `web/ui/src/MemoryDetail.tsx` with the pure rules in `web/ui/src/detail.ts`; one item read
+  (DEV-7), defaulted summary by comparison (DEV-8). Verified: `npm --prefix web/ui run test` 69
+  passed (8 in `detail.test.ts`); `npm --prefix web/ui run test:e2e` 17 passed (the three
+  scenarios above, `memory_detail_shows_lineage_and_versions`, and the capture test of DEV-9);
+  `cargo test --features test-hooks` 357 passed, 5 ignored, 1 failed: `ui_api`
+  `embedded_page_and_catalog_reads` raced an embedding finishing between its two `stats` reads
+  (unchanged test; `--test ui_api` passed 3 of 3 reruns); `openspec validate add-memi-ui
+  --strict` valid.
+  Review (U5): the `ui_api` race is fixed (the test waits for the record to be embedded before
+  the two `stats` reads; `--test ui_api` 10 of 10). The drawer keeps Tab inside it below 1200px
+  and has an 8px page-background gutter before its 1px rule; `detail_stays_visible_at_both_widths`
+  now also checks focus on open, Tab staying in the drawer and Back. The selected-row stripe is a
+  pseudo-element instead of an inset shadow; Recall's scope checkboxes are a regular grid.
+  Re-verified: vitest 69 passed; e2e 17 passed headless; fmt and clippy (with and without
+  `test-hooks`) clean; `cargo test --features test-hooks` 396 passed, 5 ignored, 0 failed;
+  `ui_build` 3 passed; `ui_build_support` 6 passed; `openspec validate add-memi-ui --strict` valid. Captures: `web/ui/artifacts/detail-{memories-essentials,memories-history,recall,map}-{light,dark}-{1440,1024}.png`.
 
 # Milestone U6: Scope picker, Overview and Memories
 

@@ -53,3 +53,30 @@
 - Contradicts a requirement or design decision: no
 - Status: accepted
 - Ruling: accepted. The seed is test-only and opt-in (only `map.spec.ts` uses it); the other specs keep the unchanged seed and pass headless (9 passed). D7 asks for deterministic fixtures, which this keeps. The overflow check still fails on any page wider than the viewport.
+
+## DEV-7: One item read for links and near-duplicates
+- Ref: design D4.5 "Item reads"; task 8.2
+- Planned: linked IDs and near-duplicate IDs read in two separate no-touch `get` batches, so one failing batch does not blank the other.
+- Implemented: one no-touch `get` batch (`include_forgotten`) for every linked and near-duplicate ID (`relatedIds` in `web/ui/src/detail.ts`, `Lineage` in `web/ui/src/MemoryDetail.tsx`). `links` already omits link targets in disallowed scopes, and `record_duplicates` (`src/retrieval/similar.rs`) records near-duplicates only within one scope, which never changes, so the combined read cannot fail on policy. IDs in `missing` (purged sources) are shown as their bare ID. D4.5 and task 8.2 are updated to match. `detail_puts_the_record_essentials_first` asserts exactly two `get` requests when a detail opens: the record and the one batch.
+- Why: owner-approved correction: one item read.
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted. The owner approved the correction, D4.5 "Item reads" and task 8.2 already state it, and the premise holds in the code: `record_duplicates` only pairs memories with the same `scope_id` (`src/retrieval/similar.rs`), and `links` omits disallowed targets. The e2e asserts exactly two `get` requests per opened detail, and the no-touch check in `detail_navigates_lineage_and_near_duplicates` passes.
+
+## DEV-8: Defaulted summary is recognised by comparison
+- Ref: design D4.5 Order item 2 ("only when it is not derived from the text (`summary_defaulted` false)")
+- Planned: hide the summary when `summary_defaulted` is true.
+- Implemented: the `get` response has no `summary_defaulted` field (it is stored and exported, not returned by reads), and the rework adds no server field. `summaryIsDerived` in `web/ui/src/detail.ts` mirrors `default_summary` in `src/model.rs` (the first 200 characters plus `…` when the text is longer) and hides the summary when it equals that. A written summary identical to the derived one is also hidden; it repeats the text's start, so nothing is lost. Version snapshots use the same rule.
+- Why: no read field exists, and adding one is outside the rework's scope.
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted. The rework adds no server field (D4 rework intro), and the Detail scenario asks only that the text is shown once. `summaryIsDerived` counts with `Array.from`, i.e. Unicode scalar values, as `text.chars().take(200)` does in `default_summary`; `detail.test.ts` covers a two-byte character at the 200 boundary and 201 astral characters (where a UTF-16 count would cut at 100). D4.5 Order item 2 now states the comparison instead of `summary_defaulted`.
+
+## DEV-9: Extra e2e tests and viewport screenshots
+- Ref: task 8.1/8.2 Verify; D6 Review; `web/ui/e2e/fixture.ts`
+- Planned: the named scenarios in `detail.spec.ts` and the existing specs; screenshots of the five views and the detail.
+- Implemented: `web/ui/e2e/views.spec.ts` (`views_follow_the_shell_and_hierarchy_rules`) opens the five views on the rework data set, asserts the D4.1 shell (active tab, no `h1` or repeated view title, toolbar directly below the header), muted zeros, one uppercase label level and the two-line clamp, and takes the 8.1 captures. `detail.spec.ts` has a fourth test, `detail_screenshots_from_memories_recall_and_map`, for the 8.2 captures of the hero record (lineage, near-duplicate, metadata, open history) from Memories, Recall and Map. `screenshots()` now takes viewport captures (1000 px high) instead of full-page ones, so every capture is at most 2000 px per side. The rework data set is opt-in (`MEMI_UI_FIXTURE_REWORK`, Playwright option `reworkData`); it is added to the base seed, which the other specs keep unchanged.
+- Why: the screenshot gate needs captures with the rework data set, which no named scenario covers; full-page captures of the long views exceeded 2000 px.
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted. D6 Review allows viewport or clipped captures of at most 2000 px per side, and the task conventions allow tests beyond the scenario tests; each named scenario still has its one primary test. The two extra tests only add assertions and captures, and the rework data set stays opt-in. Viewport captures show the first 1000 px of each view; the Overview's lower tables are not captured, which U6 (Overview rebuild) should cover with clipped captures. Task 8.1 and 8.2 Verify now name the two tests.

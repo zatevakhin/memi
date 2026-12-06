@@ -2,7 +2,7 @@ import { useEffect, useReducer, useRef, useState } from 'react';
 import { useRead, type ScopeList, type ServerStatus } from './api';
 import { MemoryDetail } from './MemoryDetail';
 import { initialCriteria, kinds, listParams, paging, startPaging, states, type Criteria, type Memory, type MemoryList } from './memories';
-import { healthTone, LoadState, Status, yesNo } from './ui';
+import { focusView, healthTone, LoadState, Status, Toolbar, yesNo } from './ui';
 
 const viewHref = '#memories';
 const memoryHref = (id: string) => `${viewHref}/${encodeURIComponent(id)}`;
@@ -48,58 +48,64 @@ function Table({ memories, selected, pick }: { memories: Memory[]; selected?: st
         }}>
         <th scope="row"><a href={memoryHref(memory.id)} aria-current={memory.id === selected ? 'true' : undefined}
           onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) pick(event.currentTarget); }}>
-          {memory.summary || memory.id}</a></th>
-        <td>{memory.kind}</td><td><Status tone={healthTone(memory.state)}>{memory.state}</Status></td><td>{yesNo(memory.pinned)}</td>
+          <span className="clamp">{memory.summary || memory.id}</span></a></th>
+        <td>{memory.kind}</td><td><Status tone={healthTone(memory.state)}>{memory.state}</Status></td><td className={memory.pinned ? undefined : 'muted'}>{yesNo(memory.pinned)}</td>
         <td><time dateTime={memory.created_at} title={memory.created_at}>{memory.created_at.slice(0, 10)}</time></td>
       </tr>)}</tbody>
     </table>
   </div>;
 }
 
-function Browse({ scope, scopes, id }: { scope: string; scopes: string[]; id?: string }) {
+/** The toolbar and the list. The detail sits beside them in `Memories`, so it is not remounted when scopes load. */
+function Browse({ scope, scopes, id, pick }: { scope: string; scopes: string[]; id?: string; pick: (link: HTMLAnchorElement) => void }) {
   const [pages, dispatch] = useReducer(paging, scope, (value) => startPaging(initialCriteria(value)));
   const results = useRead<MemoryList>('list', listParams(pages));
   const page = pages.cursors.length;
   const next = results?.data?.next_cursor;
-  const heading = useRef<HTMLHeadingElement>(null);
-  const opened = useRef<HTMLAnchorElement | null>(null);
-  const lastId = useRef(id);
-  useEffect(() => {
-    if (lastId.current && !id) {
-      const target = opened.current?.isConnected ? opened.current : heading.current;
-      target?.focus({ preventScroll: true });
-      opened.current = null;
-    }
-    lastId.current = id;
-  }, [id]);
+  const shown = results?.data?.memories.length;
   return <>
-    <h1 ref={heading} tabIndex={-1}>Memories</h1>
-    <Filters scopes={scopes} initial={pages.criteria} apply={(criteria) => dispatch({ type: 'apply', criteria })} />
-    <div className={`memory-layout${id ? ' with-detail' : ''}`}>
-      <section aria-label="Memory list">
-        {results?.data ? results.data.memories.length ? <Table memories={results.data.memories} selected={id} pick={(link) => { opened.current = link; }} />
-          : <p className="notice" role="status">No matching memories</p> : <LoadState subject="memories" error={results?.error} />}
-        {(page > 1 || next) && <nav className="paging" aria-label="Pages">
-          <button type="button" disabled={page === 1} onClick={() => dispatch({ type: 'previous' })}>Previous</button>
-          <span role="status">Page <span className="mono">{page}</span></span>
-          <button type="button" disabled={!next} onClick={() => { if (next) dispatch({ type: 'next', cursor: next }); }}>Next</button>
-        </nav>}
-      </section>
-      {id && <MemoryDetail id={id} href={memoryHref} closeHref={viewHref} />}
-    </div>
+    <Toolbar labelled summary={shown !== undefined && <span>
+      <span className="mono">{shown}</span> shown, page <span className="mono">{page}</span>
+    </span>}>
+      <Filters scopes={scopes} initial={pages.criteria} apply={(criteria) => dispatch({ type: 'apply', criteria })} />
+    </Toolbar>
+    <section aria-label="Memory list">
+      {results?.data ? results.data.memories.length ? <Table memories={results.data.memories} selected={id} pick={pick} />
+        : <p className="notice" role="status">No matching memories</p> : <LoadState subject="memories" error={results?.error} />}
+      {(page > 1 || next) && <nav className="paging" aria-label="Pages">
+        <button type="button" disabled={page === 1} onClick={() => dispatch({ type: 'previous' })}>Previous</button>
+        <span role="status">Page <span className="mono">{page}</span></span>
+        <button type="button" disabled={!next} onClick={() => { if (next) dispatch({ type: 'next', cursor: next }); }}>Next</button>
+      </nav>}
+    </section>
   </>;
 }
 
 export function Memories({ id }: { id?: string }) {
   const scopes = useRead<ScopeList>('scopes');
   const status = useRead<ServerStatus>('server.status');
-  if (!scopes?.data || !status?.data) return <>
-    <h1>Memories</h1>
-    <LoadState subject="memory scopes" error={scopes?.error ?? status?.error} />
+  const opened = useRef<HTMLAnchorElement | null>(null);
+  const lastId = useRef(id);
+  useEffect(() => {
+    if (lastId.current && !id) {
+      if (opened.current?.isConnected) opened.current.focus({ preventScroll: true });
+      else focusView();
+      opened.current = null;
+    }
+    lastId.current = id;
+  }, [id]);
+  let browse;
+  if (scopes?.data && status?.data) {
+    const scope = status.data.config.default_scope.value;
+    const names = scopes.data.scopes.map((row) => row.scope);
+    if (!names.includes(scope)) names.unshift(scope);
+    browse = <Browse scope={scope} scopes={names} id={id} pick={(link) => { opened.current = link; }} />;
+  } else {
+    browse = <><Toolbar /><section aria-label="Memory list"><LoadState subject="memory scopes" error={scopes?.error ?? status?.error} /></section></>;
+  }
+  // The toolbar spans the grid; the list and the detail share its second row.
+  return <div className={`memory-layout toolbar-grid${id ? ' with-detail' : ''}`}>
+    {browse}
     {id && <MemoryDetail id={id} href={memoryHref} closeHref={viewHref} />}
-  </>;
-  const scope = status.data.config.default_scope.value;
-  const names = scopes.data.scopes.map((row) => row.scope);
-  if (!names.includes(scope)) names.unshift(scope);
-  return <Browse scope={scope} scopes={names} id={id} />;
+  </div>;
 }

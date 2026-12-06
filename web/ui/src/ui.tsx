@@ -1,9 +1,29 @@
 import type { ReactNode } from 'react';
 
+/** A value cell: absent values say `None` and zeros are muted, so the non-zero numbers stand out. */
+export function Value({ value }: { value: ReactNode }) {
+  if (value === null || value === undefined) return <span className="muted">None</span>;
+  if (value === 0) return <span className="muted">0</span>;
+  return <>{value}</>;
+}
+
 export function Fields({ rows }: { rows: [string, ReactNode][] }) {
   return <dl className="fields">{rows.map(([label, value]) => (
-    <div key={label}><dt>{label}</dt><dd>{value ?? 'None'}</dd></div>
+    <div key={label}><dt>{label}</dt><dd><Value value={value} /></dd></div>
   ))}</dl>;
+}
+
+/** A view's first row: its controls on the left and a one-line summary on the right. */
+export function Toolbar({ children, summary, labelled = false }: { children?: ReactNode; summary?: ReactNode; labelled?: boolean }) {
+  return <div className={`toolbar${labelled ? ' labelled' : ''}`}>
+    {children}
+    {summary !== undefined && <div className="toolbar-summary">{summary}</div>}
+  </div>;
+}
+
+/** Puts focus back on the active view tab, for when the element that opened a detail is gone. */
+export function focusView() {
+  document.querySelector<HTMLElement>('.shell nav [aria-current=page]')?.focus({ preventScroll: true });
 }
 
 export function LoadState({ subject, error }: { subject: string; error?: string }) {

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { connectionText, gapText, useActivity, WINDOW, type ChangeEvent } from './activity';
 import { MemoryDetail } from './MemoryDetail';
-import { Status } from './ui';
+import { focusView, Status, Toolbar } from './ui';
 
 const viewHref = '#activity';
 const memoryHref = (id: string) => `${viewHref}/${encodeURIComponent(id)}`;
@@ -31,13 +31,12 @@ function Row({ event, selected, open }: { event: ChangeEvent; selected?: string;
 
 export function Activity({ id }: { id?: string }) {
   const state = useActivity();
-  const heading = useRef<HTMLHeadingElement>(null);
   const opened = useRef<HTMLAnchorElement | null>(null);
   const lastId = useRef(id);
   useEffect(() => {
     if (lastId.current && !id) {
-      const target = opened.current?.isConnected ? opened.current : heading.current;
-      target?.focus({ preventScroll: true });
+      if (opened.current?.isConnected) opened.current.focus({ preventScroll: true });
+      else focusView();
       opened.current = null;
     }
     lastId.current = id;
@@ -45,13 +44,13 @@ export function Activity({ id }: { id?: string }) {
   const tone = state.connection === 'live' ? 'ok' : state.connection === 'connecting' ? 'neutral' : 'warn';
   const label = connectionText(state);
   return <>
-    <h1 ref={heading} tabIndex={-1}>Activity</h1>
-    <p className="connection" role="status" aria-label="Connection">
-      <Status tone={tone}>{label}</Status>
-      <span className="muted"> Since this view opened, newest first, latest {WINDOW} kept.</span>
-    </p>
+    <Toolbar summary={<span className="muted">
+      <span className="mono">{state.events.length}</span> {state.events.length === 1 ? 'event' : 'events'} since this view opened, newest first, latest {WINDOW} kept
+    </span>}>
+      <p className="connection" role="status" aria-label="Connection"><Status tone={tone}>{label}</Status></p>
+    </Toolbar>
     {state.gap && <p className="notice" role="status" aria-label="Retention gap">{gapText(state.gap)}</p>}
-    <div className={`memory-layout stack-narrow${id ? ' with-detail' : ''}`}>
+    <div className={`memory-layout${id ? ' with-detail' : ''}`}>
       <section aria-label="Change events">
         {state.events.length ? <div className="table-scroll" tabIndex={0} role="region" aria-label="Change event list">
           <table className="activity-table" aria-label="Changes">

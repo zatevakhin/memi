@@ -66,7 +66,7 @@ test('activity_shows_the_latest_live_changes', async ({ page, fixtureUrl }) => {
     const panel = page.getByRole('complementary', { name: 'Memory detail' });
     await page.getByRole('link', { name: first }).first().click();
     await expect(page).toHaveURL(new RegExp(`#activity/${first}$`));
-    await expect(panel.getByRole('heading', { name: 'Rollback window opens at 02:00 UTC' })).toBeVisible();
+    await expect(panel.locator('.memory-text').first()).toHaveText('Rollback window opens at 02:00 UTC');
     await expect(connection(page)).toContainText('Live');
     await page.evaluate(() => window.scrollTo(0, 0));
     await screenshots(page, 'activity');
@@ -103,7 +103,7 @@ test('activity_shows_the_latest_live_changes', async ({ page, fixtureUrl }) => {
     await expect(rows(page).first().getByRole('link', { name: last })).toBeVisible();
 
     await page.getByRole('link', { name: last }).first().click();
-    await expect(panel.getByRole('heading', { name: 'Written after the stream returned' })).toBeVisible();
+    await expect(panel.locator('.memory-text').first()).toHaveText('Written after the stream returned');
     // Leaving Activity closes the stream; coming back starts again at the head.
     await page.getByRole('link', { name: 'Overview' }).click();
     await page.getByRole('link', { name: 'Activity' }).click();

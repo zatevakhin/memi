@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { useRead, type ApiError, type ServerStatus } from './api';
 import { kinds, states } from './memories';
-import { bytes, Fields, healthTone, LoadState, Status, yesNo } from './ui';
+import { bytes, Fields, healthTone, LoadState, Status, Toolbar, Value, yesNo } from './ui';
 
 type Counts = {
   total: number; states: Record<string, number>; kinds: Record<string, number>;
@@ -39,14 +39,14 @@ function CountsTable({ stats, group }: { stats: Stats; group: CountGroup }) {
   const rows: [string, Counts, boolean][] = [['All scopes', stats, true],
     ...Object.entries(stats.scopes).map(([scope, counts]): [string, Counts, boolean] => [scope, counts, false])];
   return <div className="count-group">
-    <h3 id={`counts-${group.id}`}>{group.title}</h3>
+    <h3 id={`counts-${group.id}`} className="group-label">{group.title}</h3>
     <div className="table-scroll" tabIndex={0} role="region" aria-labelledby={`counts-${group.id}`}>
       <table className="counts-table" aria-label={group.label}>
         <thead><tr><th scope="col">Scope</th>{group.columns.map(([label]) =>
           <th scope="col" key={label} className="number">{label}</th>)}</tr></thead>
         <tbody>{rows.map(([scope, counts, totals]) => <tr key={totals ? '' : scope}>
           <th scope="row" className={totals ? '' : 'mono'}>{scope}</th>
-          {group.columns.map(([label, value]) => <td key={label} className="number">{value(counts)}</td>)}
+          {group.columns.map(([label, value]) => <td key={label} className="number"><Value value={value(counts)} /></td>)}
         </tr>)}</tbody>
       </table>
     </div>
@@ -96,19 +96,22 @@ export function Overview() {
   const stats = useRead<Stats>('stats');
   const embeddings = useRead<Embeddings>('embeddings.status');
   const server = useRead<ServerStatus>('server.status');
+  const scopes = stats?.data ? Object.keys(stats.data.scopes).length : undefined;
   return <>
-    <h1>Overview</h1>
+    <Toolbar summary={stats?.data && <span>
+      <span className="mono">{stats.data.total}</span> memories in <span className="mono">{scopes}</span> {scopes === 1 ? 'scope' : 'scopes'}
+    </span>} />
     <section aria-labelledby="store-counts">
-      <h2 id="store-counts">Store counts</h2>
+      <h2 id="store-counts" className="section-label">Store counts</h2>
       {stats?.data ? <div className="counts">
         {countGroups(stats.data).map((group) => <CountsTable key={group.id} stats={stats.data} group={group} />)}
       </div> : <LoadState subject="counts" error={stats?.error} />}
     </section>
     <div className="overview-status">
-      <section aria-labelledby="embeddings"><h2 id="embeddings">Embeddings</h2>
+      <section aria-labelledby="embeddings"><h2 id="embeddings" className="section-label">Embeddings</h2>
         {embeddings?.data ? <EmbeddingStatus data={embeddings.data} /> : <LoadState subject="embedding status" error={embeddings?.error} />}
       </section>
-      <section aria-labelledby="server"><h2 id="server">Server</h2>
+      <section aria-labelledby="server"><h2 id="server" className="section-label">Server</h2>
         {server?.data ? <ServerInfo data={server.data} /> : <LoadState subject="server status" error={server?.error} />}
       </section>
     </div>

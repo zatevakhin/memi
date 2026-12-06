@@ -292,6 +292,690 @@ fn seed_map(server: &TestServer) {
     }
 }
 
+/// Deterministic pseudo-random numbers for the rework data set (the LCG of the UX audit's generator).
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f64 {
+        self.0 = (self.0 * 1_103_515_245 + 12_345) % 2_147_483_648;
+        self.0 as f64 / 2_147_483_648.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() * n as f64) as usize % n
+    }
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+}
+
+/// Public IDs of the hand-made records the rework specs open by ID.
+const REWORK_HERO: &str = "01940000-0000-7000-8000-00000000a001";
+const REWORK_MISSING: &str = "01940000-0000-7000-8000-0000000fffff";
+
+type Domain = (
+    &'static str,
+    usize,
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+);
+
+const DOMAINS: [Domain; 16] = [
+    (
+        "global",
+        14,
+        &[
+            "prefer", "concise", "answers", "british", "spelling", "commits", "review", "tests",
+            "rust", "clippy", "timezone", "berlin",
+        ],
+        &["ivan"],
+        &["style", "workflow"],
+    ),
+    (
+        "yorha",
+        10,
+        &[
+            "persona", "android", "tone", "calm", "mission", "log", "operator", "pod", "report",
+            "bunker", "briefing",
+        ],
+        &["2B", "9S"],
+        &["persona", "tone"],
+    ),
+    (
+        "fleet",
+        18,
+        &[
+            "fleet",
+            "hosts",
+            "deploy",
+            "colmena",
+            "tailscale",
+            "wireguard",
+            "secrets",
+            "agenix",
+            "rollout",
+            "flake",
+            "inputs",
+            "nixpkgs",
+        ],
+        &["colmena", "tailscale"],
+        &["deploy", "network"],
+    ),
+    (
+        "fleet:lstr",
+        22,
+        &[
+            "lstr",
+            "storage",
+            "zfs",
+            "pool",
+            "scrub",
+            "restic",
+            "backup",
+            "nightly",
+            "snapshots",
+            "retention",
+            "disk",
+        ],
+        &["lstr", "restic", "zfs"],
+        &["backup", "storage"],
+    ),
+    (
+        "fleet:flkr",
+        14,
+        &[
+            "flkr",
+            "photos",
+            "immich",
+            "gallery",
+            "thumbnails",
+            "transcode",
+            "library",
+            "upload",
+            "album",
+        ],
+        &["flkr", "immich"],
+        &["media"],
+    ),
+    (
+        "fleet:thor",
+        20,
+        &[
+            "thor",
+            "gpu",
+            "llama",
+            "inference",
+            "vram",
+            "cuda",
+            "embedding",
+            "server",
+            "model",
+            "quantized",
+            "gguf",
+            "batch",
+        ],
+        &["thor", "llama.cpp"],
+        &["inference", "gpu"],
+    ),
+    (
+        "fleet:klbr",
+        12,
+        &[
+            "klbr", "router", "firewall", "nftables", "dns", "unbound", "dhcp", "vlan", "uplink",
+            "ipv6",
+        ],
+        &["klbr", "unbound"],
+        &["network"],
+    ),
+    (
+        "fleet:nixos",
+        24,
+        &[
+            "nixos",
+            "module",
+            "option",
+            "systemd",
+            "unit",
+            "overlay",
+            "garbage",
+            "generation",
+            "boot",
+            "kernel",
+            "rebuild",
+        ],
+        &["nixos", "systemd"],
+        &["nixos"],
+    ),
+    (
+        "fleet:nano",
+        9,
+        &[
+            "nano",
+            "raspberry",
+            "sensor",
+            "mqtt",
+            "assistant",
+            "temperature",
+            "zigbee",
+            "card",
+            "readonly",
+        ],
+        &["nano", "mqtt"],
+        &["iot"],
+    ),
+    (
+        "project:memi",
+        40,
+        &[
+            "memi",
+            "memory",
+            "recall",
+            "sqlite",
+            "fts5",
+            "vec",
+            "embedding",
+            "queue",
+            "scope",
+            "mcp",
+            "map",
+            "pca",
+            "umap",
+        ],
+        &["memi", "sqlite"],
+        &["design", "retrieval"],
+    ),
+    (
+        "project:qmt",
+        22,
+        &[
+            "qmt",
+            "agent",
+            "orchestrator",
+            "worktree",
+            "review",
+            "coder",
+            "session",
+            "budget",
+            "handoff",
+            "prompt",
+        ],
+        &["qmt"],
+        &["agents"],
+    ),
+    (
+        "project:yorha-site",
+        10,
+        &[
+            "site",
+            "astro",
+            "static",
+            "pages",
+            "css",
+            "fonts",
+            "cloudflare",
+            "build",
+            "markdown",
+        ],
+        &["astro", "cloudflare"],
+        &["web"],
+    ),
+    (
+        "project:dotfiles",
+        16,
+        &[
+            "dotfiles", "zsh", "neovim", "lua", "keymap", "tmux", "ghostty", "theme", "plugin",
+            "lsp",
+        ],
+        &["neovim", "zsh"],
+        &["editor", "shell"],
+    ),
+    (
+        "project:homelab",
+        12,
+        &[
+            "homelab",
+            "grafana",
+            "prometheus",
+            "alerts",
+            "dashboard",
+            "loki",
+            "logs",
+            "exporter",
+            "uptime",
+        ],
+        &["grafana", "prometheus"],
+        &["monitoring"],
+    ),
+    (
+        "project:blog",
+        6,
+        &[
+            "blog", "post", "draft", "outline", "publish", "rss", "readers", "series", "tutorial",
+        ],
+        &["blog"],
+        &["writing"],
+    ),
+    (
+        "project:openspec",
+        8,
+        &[
+            "openspec",
+            "proposal",
+            "design",
+            "tasks",
+            "deviations",
+            "requirement",
+            "scenario",
+            "validate",
+        ],
+        &["openspec"],
+        &["process"],
+    ),
+];
+const FILLER: [&str; 18] = [
+    "because", "after", "when", "then", "always", "usually", "keep", "check", "and", "with", "for",
+    "every", "week", "config", "change", "issue", "fixed", "later",
+];
+const KINDS: [&str; 7] = [
+    "note",
+    "note",
+    "fact",
+    "fact",
+    "preference",
+    "procedure",
+    "event",
+];
+
+fn domain(scope: &str) -> Domain {
+    *DOMAINS.iter().find(|d| d.0 == scope).unwrap_or(&DOMAINS[2])
+}
+
+/// Builds the rework export: memories and links as `memi import` JSONL records.
+struct Rework {
+    rng: Lcg,
+    counter: u64,
+    day: f64,
+    memories: Vec<Value>,
+    links: Vec<Value>,
+    by_scope: std::collections::BTreeMap<&'static str, Vec<usize>>,
+}
+
+impl Rework {
+    fn stamp(&mut self, offset: f64) -> String {
+        let seconds = (offset * 86_400.0) as i64 + (self.rng.next() * 86_400.0) as i64;
+        (chrono::DateTime::parse_from_rfc3339("2026-08-01T08:00:00Z").unwrap()
+            + chrono::Duration::seconds(seconds))
+        .to_utc()
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+    }
+
+    fn sentence(&mut self, words: &[&str], n: usize) -> String {
+        let text: Vec<&str> = (0..n)
+            .map(|_| {
+                if self.rng.next() < 0.6 {
+                    self.rng.pick(words)
+                } else {
+                    self.rng.pick(&FILLER)
+                }
+            })
+            .collect();
+        let text = text.join(" ");
+        format!("{}{}.", text[..1].to_uppercase(), &text[1..])
+    }
+
+    fn memory(&mut self, scope: &'static str, extra: Value) -> usize {
+        let (_, _, words, entities, topics) = domain(scope);
+        self.counter += 1;
+        let created = self.stamp(self.day);
+        self.day = (self.day + self.rng.next() * 0.9) % 95.0;
+        let r = self.rng.next();
+        let count = if r < 0.35 {
+            1
+        } else if r < 0.75 {
+            3
+        } else if r < 0.93 {
+            7
+        } else {
+            14
+        };
+        let parts: Vec<String> = (0..count)
+            .map(|_| {
+                let n = 6 + self.rng.below(10);
+                self.sentence(words, n)
+            })
+            .collect();
+        let text = if count >= 7 {
+            format!("{}\n\n{}", parts[..3].join(" "), parts[3..].join(" "))
+        } else {
+            parts.join(" ")
+        };
+        let mut m = serde_json::json!({
+            "type": "memory", "id": format!("01940000-0000-7000-8000-{:012x}", self.counter), "scope": scope,
+            "kind": self.rng.pick(&KINDS), "text": text, "created_at": created,
+            "importance": (self.rng.next() * 100.0).round() / 100.0,
+            "topics": [topics[self.rng.below(topics.len())]],
+            "entities": entities[..self.rng.below(entities.len() + 1)].to_vec(),
+        });
+        if self.rng.next() < 0.25 {
+            m["metadata"] = serde_json::json!({
+                "original_path": format!("notes/{}/{}-{}.md", scope.replace(':', "/"), words[0], 10 + self.rng.below(90)),
+                "imported_from": "obsidian",
+            });
+        } else if self.rng.next() < 0.1 {
+            let ticket = format!("OPS-{}", 100 + self.rng.below(900));
+            m["metadata"] = serde_json::json!({"ticket": ticket, "author": "ivan", "reviewed": self.rng.next() < 0.5});
+        }
+        if self.rng.next() < 0.08 {
+            m["pinned"] = true.into();
+        }
+        if self.rng.next() < 0.45 {
+            let (a, u, c) = (self.rng.below(12), self.rng.below(6), self.rng.below(20));
+            let accessed = (a > 0).then(|| self.stamp(120.0));
+            let used = (u > 0).then(|| self.stamp(121.0));
+            let recalled = (c > 0).then(|| self.stamp(122.0));
+            m["usage"] = serde_json::json!({
+                "access_count": a, "use_count": u, "recall_count": c,
+                "last_accessed_at": accessed, "last_used_at": used, "last_recalled_at": recalled,
+            });
+        }
+        if self.rng.next() < 0.5 {
+            m["consolidated_at"] = self.stamp(123.0).into();
+        }
+        if self.rng.next() < 0.15 {
+            let summary = self.sentence(words, 6);
+            m["summary"] = summary.chars().take(80).collect::<String>().into();
+        }
+        for (key, value) in extra.as_object().unwrap() {
+            m[key] = value.clone();
+        }
+        self.memories.push(m);
+        let index = self.memories.len() - 1;
+        self.by_scope.entry(scope).or_default().push(index);
+        index
+    }
+
+    fn id(&self, index: usize) -> String {
+        self.memories[index]["id"].as_str().unwrap().to_owned()
+    }
+
+    fn link(&mut self, from: String, to: String, relation: &str) {
+        self.links.push(serde_json::json!({"type": "link", "from": from, "to": to, "relation": relation, "created_at": "2026-11-20T10:00:00Z"}));
+    }
+
+    fn link_index(&mut self, from: usize, to: usize, relation: &str) {
+        self.link(self.id(from), self.id(to), relation);
+    }
+
+    /// Live, unpinned, non-insight records of a scope, in creation order.
+    fn plain(&self, scope: &str) -> Vec<usize> {
+        self.by_scope[scope]
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let m = &self.memories[i];
+                m.get("state").is_none() && m["pinned"] != true && m["kind"] != "insight"
+            })
+            .collect()
+    }
+
+    fn set(&mut self, index: usize, fields: Value) {
+        for (key, value) in fields.as_object().unwrap() {
+            self.memories[index][key] = value.clone();
+        }
+    }
+}
+
+/// Rework data set (`MEMI_UI_FIXTURE_REWORK`): 304 imported memories in 20 scopes with
+/// `fleet:` and `project:` groups and bare scopes, an empty scope, two forgotten-only scopes
+/// superseded into `fleet:*`, supersede chains, insights with `derived_from`, `split_from` and
+/// `depends_on` links, near-duplicate pairs, pinned and used records, versions, metadata with an
+/// original note path and nested values, a few far outlier points and one failed embedding.
+fn seed_rework(server: &TestServer, fake: &FakeEmbedder) {
+    let mut g = Rework {
+        rng: Lcg(42),
+        counter: 0,
+        day: 0.0,
+        memories: Vec::new(),
+        links: Vec::new(),
+        by_scope: Default::default(),
+    };
+    for (scope, count, ..) in DOMAINS {
+        for _ in 0..count {
+            g.memory(scope, serde_json::json!({}));
+        }
+    }
+    // Supersede chains inside scopes; two of them three records long.
+    for scope in [
+        "fleet:lstr",
+        "project:memi",
+        "fleet:nixos",
+        "global",
+        "project:qmt",
+    ] {
+        let pool = g.plain(scope);
+        let (a, b, c) = (pool[1], pool[4], pool[7]);
+        g.set(a, serde_json::json!({"state": "superseded", "status_reason": "superseded by a newer note"}));
+        g.link_index(b, a, "supersedes");
+        if scope == "project:memi" || scope == "fleet:lstr" {
+            g.set(
+                b,
+                serde_json::json!({"state": "superseded", "status_reason": "superseded"}),
+            );
+            g.link_index(c, b, "supersedes");
+        }
+    }
+    // Two forgotten-only scopes, their records superseded into `fleet:*` and then forgotten.
+    for (old_scope, targets) in [
+        (
+            "project:fleet",
+            &["fleet", "fleet:nixos", "fleet:klbr", "fleet", "fleet:lstr"][..],
+        ),
+        (
+            "project:flkr",
+            &["fleet:flkr", "fleet:flkr", "fleet:flkr", "fleet:flkr"][..],
+        ),
+    ] {
+        for &target in targets {
+            let old = g.memory(old_scope, serde_json::json!({
+                "state": "forgotten", "status_before_forget": "superseded", "status_reason": format!("moved to {target}"),
+                "forgotten_at": "2026-11-21T09:00:00Z",
+            }));
+            let text = format!(
+                "{} Moved from {old_scope}.",
+                g.memories[old]["text"].as_str().unwrap()
+            );
+            let new = g.memory(target, serde_json::json!({"text": text}));
+            g.link_index(new, old, "supersedes");
+        }
+    }
+    // Other lifecycle states.
+    for scope in ["project:dotfiles", "fleet:nano", "project:blog"] {
+        let i = g.by_scope[scope][2];
+        g.set(i, serde_json::json!({"state": "forgotten", "status_before_forget": "live", "forgotten_at": "2026-11-21T09:00:00Z"}));
+    }
+    let i = g.by_scope["fleet:klbr"][3];
+    g.set(i, serde_json::json!({"state": "invalidated", "invalidated_at": "2026-11-19T12:00:00Z", "status_reason": "uplink changed"}));
+    let i = g.by_scope["project:qmt"][0];
+    g.set(
+        i,
+        serde_json::json!({"state": "expired", "expires_at": "2026-10-20T00:00:00Z"}),
+    );
+    let i = g.by_scope["project:homelab"][0];
+    g.set(i, serde_json::json!({"state": "inactive"}));
+    // Insights derived from three live records each.
+    for scope in ["fleet:lstr", "project:qmt", "fleet"] {
+        let sources: Vec<usize> = g.plain(scope).into_iter().skip(10).take(3).collect();
+        let text = sources
+            .iter()
+            .map(|&i| {
+                g.memories[i]["text"]
+                    .as_str()
+                    .unwrap()
+                    .split('.')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        let insight = g.memory(scope, serde_json::json!({"kind": "insight", "text": format!("Insight: {text}."), "importance": 0.8}));
+        for source in sources {
+            g.link_index(insight, source, "derived_from");
+        }
+    }
+    // Custom relations: split_from and depends_on.
+    for scope in ["project:memi", "fleet:nixos"] {
+        let pool: Vec<usize> = g.plain(scope).into_iter().skip(12).take(3).collect();
+        g.link_index(pool[1], pool[0], "split_from");
+        g.link_index(pool[2], pool[0], "split_from");
+    }
+    let (from, to) = (g.by_scope["fleet:lstr"][5], g.by_scope["fleet:nixos"][5]);
+    g.link_index(from, to, "depends_on");
+    // Near-duplicate pairs: one word of 28 differs.
+    for scope in ["project:memi", "fleet:nixos", "fleet:lstr", "project:qmt"] {
+        let words = domain(scope).2;
+        for _ in 0..2 {
+            let mut text: Vec<String> = (0..28)
+                .map(|i| {
+                    if i % 3 == 0 {
+                        g.rng.pick(words).to_owned()
+                    } else {
+                        format!("{}_{i}", g.rng.pick(words))
+                    }
+                })
+                .collect();
+            let first = format!("{}.", text.join(" "));
+            text[5] = "differs".into();
+            let second = format!("{}.", text.join(" "));
+            g.memory(scope, serde_json::json!({"text": first}));
+            g.memory(scope, serde_json::json!({"text": second}));
+        }
+    }
+    // One insight in project:memi derived from seven records and one purged source, for long groups.
+    let pool: Vec<usize> = g
+        .plain("project:memi")
+        .into_iter()
+        .skip(16)
+        .take(7)
+        .collect();
+    let big = g.memory("project:memi", serde_json::json!({
+        "kind": "insight", "summary": "Recall tuning lessons from the first month", "importance": 0.75,
+        "text": "Recall tuning lessons from the first month: keep keyword and semantic ranks separate, fuse with RRF, and weight importance and activation lightly.",
+    }));
+    for source in pool {
+        g.link_index(big, source, "derived_from");
+    }
+    g.link(g.id(big), REWORK_MISSING.to_owned(), "derived_from");
+
+    // The record the detail specs open: a pinned imported insight with a defaulted summary, nested
+    // metadata, lineage of every kind and one near-duplicate, all in fleet:thor.
+    let hero_text = "Thor GPU driver pinned to 550 after the CUDA regression in the 560 series. Llama.cpp crashed on model load with the 560 driver; keep the pin until the regression is fixed upstream and test again with the quantized gguf models and the embedding server batch size.";
+    let fixed = |id: &str, scope: &str, kind: &str, text: &str, extra: Value| {
+        let mut m = serde_json::json!({"type": "memory", "id": id, "scope": scope, "kind": kind, "text": text, "created_at": "2026-10-02T09:30:00Z", "importance": 0.6});
+        for (key, value) in extra.as_object().unwrap() {
+            m[key] = value.clone();
+        }
+        m
+    };
+    let thor = |n: u32| format!("01940000-0000-7000-8000-00000000a{n:03}");
+    g.memories.extend([
+        fixed(&thor(2), "fleet:thor", "fact", "Thor uses the 560 driver from unstable for CUDA 12.4 support.", serde_json::json!({
+            "state": "superseded", "status_reason": "replaced by the pinned 550 driver", "created_at": "2026-09-12T08:00:00Z"})),
+        fixed(&thor(3), "fleet:thor", "event", "Llama.cpp crashed on model load with the 560 driver on thor.", serde_json::json!({"consolidated_at": "2026-11-02T10:00:00Z"})),
+        fixed(&thor(4), "fleet:thor", "fact", "The CUDA regression in the 560 series is tracked upstream; 550 is the last good driver.", serde_json::json!({"consolidated_at": "2026-11-02T10:00:00Z"})),
+        fixed(&thor(5), "fleet:thor", "note", "Quantized gguf models run fine on thor with the 550 driver and 8k context.", serde_json::json!({"consolidated_at": "2026-11-02T10:00:00Z"})),
+        fixed(&thor(6), "fleet:thor", "note", "Thor host notes, part 1: GPU, driver and inference server setup.", serde_json::json!({"summary": "Thor host notes, part 1"})),
+        fixed(REWORK_HERO, "fleet:thor", "insight", hero_text, serde_json::json!({
+            "pinned": true, "importance": 0.8, "source": "import", "topics": ["gpu", "inference"], "entities": ["thor", "llama.cpp"],
+            "created_at": "2026-10-20T09:30:00Z",
+            "metadata": {"original_path": "notes/fleet/thor/thor-53.md", "imported_from": "obsidian", "tags": ["#gpu", "#cuda"],
+                "review": {"by": "ivan", "checked": "2026-11-20", "hosts": ["thor"]}, "attempts": 3},
+            "usage": {"access_count": 7, "use_count": 3, "recall_count": 12, "last_accessed_at": "2026-11-28T10:00:00Z",
+                "last_used_at": "2026-11-27T10:00:00Z", "last_recalled_at": "2026-11-29T10:00:00Z"},
+        })),
+        fixed(&thor(7), "fleet:thor", "note", &hero_text.replace("test again", "retest"), serde_json::json!({"created_at": "2026-10-25T09:30:00Z"})),
+        fixed(&thor(8), "fleet:thor", "insight", "Insight: GPU hosts keep a known-good driver pinned and re-test inference after each driver release.", serde_json::json!({"importance": 0.7})),
+        fixed(&thor(9), "project:memi", "note", "The memi embedding endpoint runs on thor and depends on its pinned driver.", serde_json::json!({})),
+    ]);
+    g.link(REWORK_HERO.into(), thor(2), "supersedes");
+    for n in [3, 4, 5] {
+        g.link(REWORK_HERO.into(), thor(n), "derived_from");
+    }
+    g.link(REWORK_HERO.into(), thor(6), "split_from");
+    g.link(thor(8), REWORK_HERO.into(), "derived_from");
+    g.link(thor(9), REWORK_HERO.into(), "depends_on");
+
+    let scopes = DOMAINS.iter().map(|d| d.0).chain([
+        "project:fleet",
+        "project:flkr",
+        "scratch",
+        "project:archive",
+    ]);
+    let mut lines = vec![
+        serde_json::json!({"type": "header", "format": "memi-export", "version": 1, "schema": 1, "exported_at": "2026-11-30T00:00:00Z"}),
+    ];
+    lines.extend(scopes.map(|name| serde_json::json!({"type": "scope", "name": name, "created_at": "2026-08-01T00:00:00Z"})));
+    lines.extend(g.memories);
+    lines.extend(g.links);
+    let path = server.home.path().join("rework.jsonl");
+    fs::write(
+        &path,
+        lines
+            .iter()
+            .map(|line| format!("{line}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    server.ok(&["import", "--in", path.to_str().unwrap()]);
+    let wait = |what: &str| {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        while server.ok(&["embeddings", "status"])["pending"] != 0 {
+            assert!(Instant::now() < deadline, "{what} did not embed");
+            thread::sleep(Duration::from_millis(40));
+        }
+    };
+    wait("rework seed");
+    // Two saved versions of the hero record (importance only, so its vector and near-duplicate stay).
+    server.ok(&["update", REWORK_HERO, "--importance", "0.85"]);
+    server.ok(&["update", REWORK_HERO, "--importance", "0.9"]);
+    // A few far outliers for the Map fit.
+    for (n, text) in [
+        "Outlier probe one far from every topic",
+        "Outlier probe two far from every topic",
+        "Outlier probe three far from every topic",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let mut vector = vec![0.0; 768];
+        vector[760 + n] = 1.0;
+        vector[767] = 0.6;
+        fake.configure(|behavior| {
+            behavior
+                .vectors
+                .insert(format!("title: none | text: {text}"), vector);
+        });
+        let id = remember(server, "global", "note", text, &[]);
+        server.wait_embedding(&id, "embedded");
+    }
+    // One failed embedding: the endpoint rejects the next request with a non-transient error.
+    fake.configure(|behavior| {
+        behavior
+            .errors
+            .push_back((400, "input rejected by the fixture".to_owned()))
+    });
+    let rejected = remember(
+        server,
+        "project:memi",
+        "note",
+        "Embedding probe that the endpoint rejects",
+        &[],
+    );
+    server.wait_embedding(&rejected, "failed");
+    wait("rework seed");
+}
+
 /// Runs one command written by the browser tests into `<lease dir>/commands/<n>.cmd`.
 /// `embedder down|slow|up` changes the fake endpoint; `remember <scope> <text>` makes one change;
 /// `churn <n>` toggles the pin on one memory n times (n changes). The result goes to `<n>.done`.
@@ -373,6 +1057,9 @@ fn main() {
     seed(&server, &fake, map);
     if map {
         seed_map(&server);
+    }
+    if env::var_os("MEMI_UI_FIXTURE_REWORK").is_some() {
+        seed_rework(&server, &fake);
     }
     if env::var_os("MEMI_UI_FIXTURE_REINDEX").is_some() {
         fake.configure(|behavior| behavior.latency = Duration::from_secs(2));

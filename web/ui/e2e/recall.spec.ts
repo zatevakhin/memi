@@ -71,7 +71,7 @@ test('playground_displays_the_actual_explanation', async ({ page, fixtureUrl }) 
   const panel = page.getByRole('complementary', { name: 'Memory detail' });
   await rows(page).first().getByRole('link').click();
   await expect(page).toHaveURL(new RegExp(`#recall/${results[0].id}$`));
-  await expect(panel.getByRole('heading', { name: results[0].summary })).toBeVisible();
+  await expect(panel.locator('.memory-text').first()).toHaveText(results[0].summary);
   await expect(rows(page)).toHaveCount(7);
   await expect(rows(page).first()).toHaveAttribute('data-selected', 'true');
   // Near duplicates are named by their summaries, with the ID as the link target and title.

@@ -33,17 +33,19 @@ export async function control(fixtureUrl: string, line: string, timeoutMs = 60_0
   }
 }
 
-export const test = base.extend<{ fixtureUrl: string; reindex: boolean; mapData: boolean }>({
+export const test = base.extend<{ fixtureUrl: string; reindex: boolean; mapData: boolean; reworkData: boolean }>({
   reindex: [false, { option: true }],
   // Adds the extra memories that give the Map clusters, scopes, kinds and states to tell apart.
   mapData: [false, { option: true }],
-  fixtureUrl: async ({ reindex, mapData }, use) => {
+  // Adds the rework data set: about 20 scopes in prefix groups, lineage of each relation kind, metadata, near-duplicates.
+  reworkData: [false, { option: true }],
+  fixtureUrl: async ({ reindex, mapData, reworkData }, use) => {
     await mkdir(artifacts, { recursive: true });
     const dir = await mkdtemp(resolve(artifacts, 'fixture-'));
     const lease = resolve(dir, 'lease');
     await writeFile(lease, '');
     const child = spawn('timeout', ['120s', process.env.MEMI_UI_FIXTURE_BIN!], {
-      env: { ...process.env, MEMI_UI_FIXTURE_LEASE: lease, ...(reindex ? { MEMI_UI_FIXTURE_REINDEX: '1' } : {}), ...(mapData ? { MEMI_UI_FIXTURE_MAP: '1' } : {}) },
+      env: { ...process.env, MEMI_UI_FIXTURE_LEASE: lease, ...(reindex ? { MEMI_UI_FIXTURE_REINDEX: '1' } : {}), ...(mapData ? { MEMI_UI_FIXTURE_MAP: '1' } : {}), ...(reworkData ? { MEMI_UI_FIXTURE_REWORK: '1' } : {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
@@ -103,7 +105,9 @@ export async function screenshots(page: Page, view: string) {
           ['text', 'muted', 'accent', 'bad'].includes(color) ? 4.5 : 3,
         );
       }
-      await page.screenshot({ fullPage: true, path: resolve(artifacts, `${view}-${choice.toLowerCase()}-${width}.png`) });
+      // Viewport captures: at most 2000 px per side. The pointer rests on the brand so no row shows its hover state.
+      await page.mouse.move(1, 1);
+      await page.screenshot({ path: resolve(artifacts, `${view}-${choice.toLowerCase()}-${width}.png`) });
     }
   }
 }

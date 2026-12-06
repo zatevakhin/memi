@@ -1,0 +1,87 @@
+import type { Link, Memory, MemoryDetails } from './memories';
+
+/**
+ * Whether the summary is the one memi derives from the text (`default_summary` in src/model.rs: the
+ * first 200 characters, plus `…` when the text is longer). The read API does not return
+ * `summary_defaulted`, so the detail compares; a written summary equal to that prefix says nothing new.
+ */
+export function summaryIsDerived(summary: string, text: string | undefined) {
+  if (text === undefined) return false;
+  const chars = Array.from(text);
+  return summary === chars.slice(0, 200).join('') + (chars.length > 200 ? '\u2026' : '');
+}
+
+export type RelationGroup = { key: string; label: string; ids: string[] };
+
+const reserved: [relation: string, incoming: boolean, label: string][] = [
+  ['supersedes', false, 'Supersedes'],
+  ['supersedes', true, 'Superseded by'],
+  ['derived_from', false, 'Derived from'],
+  ['derived_from', true, 'Derived into'],
+];
+
+/**
+ * Links grouped by relation and direction: the reserved relations first in a fixed order, then every
+ * other relation by its stored name, outgoing as `relation` and incoming as `relation (incoming)`.
+ */
+export function relationGroups(links: { incoming: Link[]; outgoing: Link[] }): RelationGroup[] {
+  const groups = new Map<string, RelationGroup>();
+  const add = (link: Link, incoming: boolean) => {
+    const key = `${incoming ? 'in' : 'out'}:${link.relation}`;
+    const known = reserved.find(([relation, direction]) => relation === link.relation && direction === incoming);
+    const group = groups.get(key) ?? { key, label: known ? known[2] : incoming ? `${link.relation} (incoming)` : link.relation, ids: [] };
+    const id = incoming ? link.from : link.to;
+    if (!group.ids.includes(id)) group.ids.push(id);
+    groups.set(key, group);
+  };
+  links.outgoing.forEach((link) => add(link, false));
+  links.incoming.forEach((link) => add(link, true));
+  const first = reserved.map(([relation, incoming]) => groups.get(`${incoming ? 'in' : 'out'}:${relation}`)).filter((group) => group !== undefined);
+  const custom = [...groups.values()].filter((group) => !first.includes(group))
+    .sort((a, b) => a.label < b.label ? -1 : a.label > b.label ? 1 : 0);
+  return [...first, ...custom];
+}
+
+/** Every linked and near-duplicate ID, sorted, for the one no-touch `get` that names them. */
+export const relatedIds = (data: Pick<MemoryDetails, 'links' | 'near_duplicates'>) => [...new Set([
+  ...data.links.outgoing.map((item) => item.to), ...data.links.incoming.map((item) => item.from),
+  ...(data.near_duplicates ?? []).map((item) => item.id),
+])].sort();
+
+export type MetadataRow = { key: string; value: string; json: boolean };
+
+/** Top-level metadata keys in the order received: strings and numbers as text, anything else as indented JSON. */
+export function metadataRows(metadata: unknown): MetadataRow[] {
+  if (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return metadata == null ? [] : [{ key: '(value)', value: JSON.stringify(metadata, null, 2), json: true }];
+  }
+  return Object.entries(metadata).map(([key, value]) => typeof value === 'string' || typeof value === 'number'
+    ? { key, value: String(value), json: false }
+    : { key, value: JSON.stringify(value, null, 2), json: true });
+}
+
+/** Items shown before `Show N more` in a link group. */
+export const GROUP_LIMIT = 5;
+
+export const day = (time: string) => time.slice(0, 10);
+
+const compared: [keyof Memory, string][] = [
+  ['summary', 'summary'], ['text', 'text'], ['kind', 'kind'], ['state', 'state'], ['status_reason', 'state reason'],
+  ['importance', 'importance'], ['pinned', 'pinned'], ['topics', 'topics'], ['entities', 'entities'],
+  ['connections', 'connections'], ['source', 'source'], ['metadata', 'metadata'], ['expires_at', 'expires'],
+];
+
+const shown = (key: keyof Memory, value: unknown) => {
+  if (value === null || value === undefined) return 'none';
+  if (key === 'importance' && typeof value === 'number') return value.toFixed(2);
+  if (Array.isArray(value)) return value.join(', ') || 'none';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+};
+
+/** Fields that differ between a saved version and the version that replaced it, as `[label, before, after]`. */
+export function changedFields(before: Memory, after: Memory): [string, string, string][] {
+  return compared
+    .filter(([key]) => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
+    .map(([key, label]) => [label, key === 'text' ? 'changed' : shown(key, before[key]), key === 'text' ? '' : shown(key, after[key])]);
+}

@@ -6,7 +6,8 @@ import {
 } from './map';
 import { MemoryDetail } from './MemoryDetail';
 import { useRecall } from './recall';
-import { LoadState } from './ui';
+import { focusView, LoadState, Toolbar } from './ui';
+import type { ReactNode } from 'react';
 import { useResolvedTheme } from './mapTheme';
 import { useUmap } from './mapUmap';
 
@@ -24,7 +25,7 @@ function Legend({ colors, by, groups, overlay, results, query }: {
   overlay: { total: number; shown: number } | undefined; results: string; query: string | undefined;
 }) {
   return <aside className="map-legend" aria-label="Legend">
-    <h2>{groupingLabel[by]}</h2>
+    <h2 className="section-label">{groupingLabel[by]}</h2>
     <ul>
       {groups.map((group) => <li key={group.label}>
         <span className="swatch" style={{ background: colors[group.color] }} aria-hidden="true" />
@@ -33,7 +34,7 @@ function Legend({ colors, by, groups, overlay, results, query }: {
     </ul>
     {groups.length > colors.length && <p className="hint">Colors repeat after {colors.length} groups.</p>}
     {(overlay || query) && <>
-      <h2>Playground</h2>
+      <h2 className="section-label">Playground</h2>
       <ul>
         {overlay && <li>
           <span className="swatch result" aria-hidden="true" /><span className="label">Latest recall results</span>
@@ -47,7 +48,7 @@ function Legend({ colors, by, groups, overlay, results, query }: {
   </aside>;
 }
 
-function Plot({ projection, mode, by, id }: { projection: Projection; mode: ProjectionMode; by: Grouping; id?: string }) {
+function Plot({ projection, mode, by, id, controls }: { projection: Projection; mode: ProjectionMode; by: Grouping; id?: string; controls: ReactNode }) {
   const theme = useResolvedTheme();
   const recall = useRecall().latest;
   const unavailable = mode === 'umap' ? umapUnavailable(projection) : undefined;
@@ -69,7 +70,9 @@ function Plot({ projection, mode, by, id }: { projection: Projection; mode: Proj
   const failed = !!unavailable || umap?.status === 'failed';
   const select = (selected: string) => { window.location.hash = memoryHref(selected); };
   return <>
-    <p className="map-status" role="status" aria-label="Map status" data-state={failed ? 'unavailable' : layout ? 'ready' : 'working'}>{status}</p>
+    <Toolbar labelled summary={<p className="map-status" role="status" aria-label="Map status" data-state={failed ? 'unavailable' : layout ? 'ready' : 'working'}>{status}</p>}>
+      {controls}
+    </Toolbar>
     {recall && highlighted.length === 0 && recall.ids.length > 0 && <p className="map-note">None of the latest recall results has a point on this map.</p>}
     {note && <p className="map-note">{note}</p>}
     <div className="map-body">
@@ -96,34 +99,38 @@ export function MapView({ id }: { id?: string }) {
   const embeddings = useRead<Embeddings>('embeddings.status');
   const [mode, setMode] = useState<ProjectionMode>('pca');
   const [by, setBy] = useState<Grouping>('scope');
-  const heading = useRef<HTMLHeadingElement>(null);
   const lastId = useRef(id);
   useEffect(() => {
-    if (lastId.current && !id) heading.current?.focus({ preventScroll: true });
+    if (lastId.current && !id) {
+      const canvas = document.querySelector<HTMLElement>('.map-frame canvas');
+      if (canvas) canvas.focus({ preventScroll: true });
+      else focusView();
+    }
     lastId.current = id;
   }, [id]);
   const decoded = useMemo(() => {
     if (!response?.data) return undefined;
     try { return { projection: decodeMap(response.data) }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   }, [response]);
-  return <>
-    <h1 ref={heading} tabIndex={-1}>Map</h1>
-    <form className="map-controls" aria-label="Map options" onSubmit={(event) => event.preventDefault()}>
+  const controls = <form className="map-controls" aria-label="Map options" onSubmit={(event) => event.preventDefault()}>
       <label><span>Projection</span><select value={mode} onChange={(e) => setMode(e.target.value as ProjectionMode)}>
         {projections.map((item) => <option key={item} value={item}>{item.toUpperCase()}</option>)}
       </select></label>
       <label><span>Color by</span><select value={by} onChange={(e) => setBy(e.target.value as Grouping)}>
         {groupings.map((item) => <option key={item} value={item}>{groupingLabel[item]}</option>)}
       </select></label>
-    </form>
-    <div className={`memory-layout stack-narrow${id ? ' with-detail' : ''}`}>
+    </form>;
+  const plotted = !!decoded?.projection && decoded.projection.rows.length > 0;
+  return <>
+    {!plotted && <Toolbar labelled>{controls}</Toolbar>}
+    <div className={`memory-layout${id ? ' with-detail' : ''}`}>
       <section aria-label="Embedding map">
         {!response ? <LoadState subject="map" />
           : response.error !== undefined ? <LoadState subject="map" error={response.error} />
             : decoded?.error !== undefined ? <p className="notice" role="alert">Could not read the map: {decoded.error}</p>
               : decoded && decoded.projection.rows.length === 0
                 ? <p className="notice" role="status">{embeddings?.data || embeddings?.error !== undefined ? emptyText(embeddings?.data) : 'Loading embedding status'}</p>
-                : decoded?.projection && <Plot projection={decoded.projection} mode={mode} by={by} id={id} />}
+                : decoded?.projection && <Plot projection={decoded.projection} mode={mode} by={by} id={id} controls={controls} />}
       </section>
       {id && <MemoryDetail id={id} href={memoryHref} closeHref={viewHref} />}
     </div>

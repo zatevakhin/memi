@@ -1,124 +1,197 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useRead } from './api';
-import type { History, Link, Memory, MemoryDetails, MemoryGet } from './memories';
+import { changedFields, day, GROUP_LIMIT, metadataRows, relatedIds, relationGroups, summaryIsDerived, type RelationGroup } from './detail';
+import type { History, Memory, MemoryDetails, MemoryGet } from './memories';
 import { Fields, healthTone, LoadState, Status, yesNo } from './ui';
 
 type MemoryHref = (id: string) => string;
-const label = (relation: string, incoming: boolean) => {
-  if (relation === 'supersedes') return incoming ? 'Superseded by' : 'Supersedes';
-  if (relation === 'derived_from') return incoming ? 'Source for' : 'Derived from';
-  return relation;
-};
+type Related = Map<string, MemoryDetails> | undefined;
 
-/** IDs of the records this memory links to or nearly duplicates, sorted so the request is stable. */
-const relatedIds = (data: MemoryDetails) => [...new Set([
-  ...data.links.outgoing.map((item) => item.to), ...data.links.incoming.map((item) => item.from),
-  ...(data.near_duplicates ?? []).map((item) => item.id),
-])].sort();
+/** One line per linked record: its summary as the link, then scope, kind and state; a bare ID when unreadable. */
+function Item({ id, related, href, similarity }: { id: string; related: Related; href: MemoryHref; similarity?: number }) {
+  const memory = related?.get(id);
+  return <li>
+    {similarity !== undefined && <span className="mono similarity">{similarity.toFixed(3)}</span>}{similarity !== undefined && ' '}
+    <a href={href(id)} title={id} className={memory ? undefined : 'mono'}>{memory ? memory.summary : id}</a>
+    {memory && <span className="item-meta"><span className="mono">{memory.scope}</span> {memory.kind} {memory.state}</span>}
+  </li>;
+}
+
+function Group({ group, related, href }: { group: RelationGroup; related: Related; href: MemoryHref }) {
+  const [open, setOpen] = useState(false);
+  const hidden = group.ids.length - GROUP_LIMIT;
+  return <div className="relation" role="group" aria-label={group.label}>
+    <h4>{group.label} <span className="muted">({group.ids.length})</span></h4>
+    <ul className="link-list">
+      {(open ? group.ids : group.ids.slice(0, GROUP_LIMIT)).map((id) => <Item key={id} id={id} related={related} href={href} />)}
+    </ul>
+    {hidden > 0 && !open && <button type="button" className="show-more" onClick={() => setOpen(true)}>Show {hidden} more</button>}
+  </div>;
+}
 
 function Lineage({ data, href }: { data: MemoryDetails; href: MemoryHref }) {
   const ids = relatedIds(data);
-  // One no-touch batch read names the related records; an ID stands in where that read fails.
-  const related = useRead<MemoryGet>('get', ids.length ? { ids, include_forgotten: true } : null);
-  const summaries = new Map(related?.data?.memories.map((memory) => [memory.id, memory.summary]));
-  const target = (id: string) => {
-    const summary = summaries.get(id);
-    return summary ? <a href={href(id)} title={id}>{summary}</a> : <a className="mono" href={href(id)}>{id}</a>;
-  };
-  const links = (items: Link[], incoming: boolean) => items.map((item) => {
-    const id = incoming ? item.from : item.to;
-    const source = data.derived_from?.find((source) => source.id === id);
-    return <li key={`${item.relation}:${id}`}>
-      <span>{label(item.relation, incoming)}</span> {target(id)}
-      {source && item.relation === 'derived_from' && <> <Status tone={healthTone(source.state)}>{source.state}</Status></>}
-    </li>;
-  });
-  return <section aria-labelledby="lineage-heading">
-    <h3 id="lineage-heading">Links and lineage</h3>
-    <h4>Outgoing</h4>
-    {data.links.outgoing.length ? <ul className="link-list">{links(data.links.outgoing, false)}</ul> : <p>None</p>}
-    <h4>Incoming</h4>
-    {data.links.incoming.length ? <ul className="link-list">{links(data.links.incoming, true)}</ul> : <p>None</p>}
-    {data.near_duplicates && data.near_duplicates.length > 0 && <>
-      <h4>Near duplicates <span className="hint">(similarity)</span></h4>
-      <ul className="link-list near-list">{data.near_duplicates.map((item) => <li key={item.id}>
-        <span className="mono">{item.similarity.toFixed(3)}</span> {target(item.id)}
-      </li>)}</ul>
-    </>}
+  // One no-touch batch names every linked and near-duplicate record. `links` already omits disallowed
+  // scopes and near-duplicates share the record's scope, so the read cannot fail on policy; purged IDs
+  // come back in `missing` and, like every ID while the read is pending or failed, show as the bare ID.
+  const read = useRead<MemoryGet>('get', ids.length ? { ids, include_forgotten: true } : null);
+  const related: Related = read?.data ? new Map(read.data.memories.map((memory) => [memory.id, memory])) : undefined;
+  const groups = relationGroups(data.links);
+  const near = data.near_duplicates ?? [];
+  return <>
+    <section className="detail-section" aria-labelledby="detail-links">
+      <h3 id="detail-links" className="section-label">Links</h3>
+      {groups.length ? groups.map((group) => <Group key={group.key} group={group} related={related} href={href} />)
+        : <p className="muted">No links</p>}
+    </section>
+    <section className="detail-section" aria-labelledby="detail-near">
+      <h3 id="detail-near" className="section-label">Near-duplicates <span>({near.length})</span></h3>
+      {near.length ? <ul className="link-list near-list">
+        {near.map((item) => <Item key={item.id} id={item.id} related={related} href={href} similarity={item.similarity} />)}
+      </ul> : <p className="muted">No near-duplicates</p>}
+    </section>
+  </>;
+}
+
+function SourceAndMetadata({ memory }: { memory: Memory }) {
+  const rows = metadataRows(memory.metadata);
+  return <section className="detail-section" aria-labelledby="detail-source">
+    <h3 id="detail-source" className="section-label">Source and metadata</h3>
+    <dl className="fields">
+      <div><dt>source</dt><dd>{memory.source}</dd></div>
+      {memory.managed && <>
+        <div><dt>managed source</dt><dd>{memory.managed.source}</dd></div>
+        {memory.managed.layer && <div><dt>managed layer</dt><dd>{memory.managed.layer}</dd></div>}
+        {memory.managed.key && <div><dt>managed key</dt><dd>{memory.managed.key}</dd></div>}
+      </>}
+      {rows.map((row) => <div key={row.key}><dt className="mono">{row.key}</dt><dd>{row.json ? <pre>{row.value}</pre> : row.value}</dd></div>)}
+    </dl>
+    {rows.length === 0 && <p className="muted">No metadata</p>}
   </section>;
 }
 
-function Metadata({ memory }: { memory: Memory }) {
-  const join = (values: string[]) => values.join(', ') || null;
-  return <Fields rows={[
-    ['Source', memory.source], ['Topics', join(memory.topics)], ['Entities', join(memory.entities)],
-    ['Connections', join(memory.connections)], ['Importance', memory.importance], ['Pinned', yesNo(memory.pinned)],
-    ['State reason', memory.status_reason], ['Created', memory.created_at], ['Updated', memory.updated_at],
+/** Topics, entities, connections, state reason and the lifecycle dates that are set. */
+function Context({ memory }: { memory: Memory }) {
+  const rows: [string, string | null][] = [
+    ['Topics', memory.topics.join(', ') || null], ['Entities', memory.entities.join(', ') || null],
+    ['Connections', memory.connections.join(', ') || null], ['State reason', memory.status_reason],
     ['Consolidated', memory.consolidated_at], ['Expires', memory.expires_at],
     ['Invalidated', memory.invalidated_at], ['Forgotten', memory.forgotten_at],
-    ['Metadata', memory.metadata == null ? null : <pre>{JSON.stringify(memory.metadata, null, 2)}</pre>],
-  ]} />;
+  ];
+  const set = rows.filter((row): row is [string, string] => !!row[1]);
+  if (!set.length) return null;
+  return <dl className="plain-rows">{set.map(([label, value]) => <div key={label}>
+    <dt>{label}</dt><dd>{['Consolidated', 'Expires', 'Invalidated', 'Forgotten'].includes(label) ? <time dateTime={value} title={value}>{day(value)}</time> : value}</dd>
+  </div>)}</dl>;
 }
 
-function Versions({ history }: { history: ReturnType<typeof useRead<History>> }) {
+function Versions({ memory, history }: { memory: Memory; history: ReturnType<typeof useRead<History>> }) {
   if (!history?.data) return <LoadState subject="version history" error={history?.error} />;
-  if (!history.data.versions.length) return <p>No saved versions</p>;
-  return <div className="versions">{history.data.versions.map(({ version, replaced_at, snapshot }) => (
-    <details key={version}>
-      <summary>Version <span className="mono">{version}</span> <time dateTime={replaced_at}>{replaced_at}</time></summary>
-      <div className="version-content">
-        <p><strong>{snapshot.summary}</strong></p>
-        <p className="memory-text">{snapshot.text || 'No text'}</p>
-        <Metadata memory={snapshot} />
-      </div>
-    </details>
-  ))}</div>;
+  const saved = [...history.data.versions].sort((a, b) => b.version - a.version);
+  return <ul className="versions">
+    <li><span className="mono">v{memory.version}</span> current, updated <time dateTime={memory.updated_at} title={memory.updated_at}>{day(memory.updated_at)}</time></li>
+    {saved.map(({ version, replaced_at, snapshot }, index) => {
+      const next = index === 0 ? memory : saved[index - 1].snapshot;
+      const changes = changedFields(snapshot, next);
+      return <li key={version}><details>
+        <summary><span className="mono">v{version}</span> replaced <time dateTime={replaced_at} title={replaced_at}>{day(replaced_at)}</time></summary>
+        <div className="version-body">
+          {!summaryIsDerived(snapshot.summary, snapshot.text) && <p><strong>{snapshot.summary}</strong></p>}
+          <p className="memory-text">{snapshot.text || 'No text'}</p>
+          {changes.length > 0 && <Fields rows={changes.map(([label, before, after]): [string, string] =>
+            [`${label} in v${next.version}`, after ? `${before} \u2192 ${after}` : before])} />}
+        </div>
+      </details></li>;
+    })}
+  </ul>;
 }
 
+function Body({ data, history, href }: { data: MemoryDetails; history: ReturnType<typeof useRead<History>>; href: MemoryHref }) {
+  const versions = history?.data ? history.data.versions.length + 1 : undefined;
+  return <>
+    <p className="detail-essentials">
+      <span className="mono">{data.scope}</span>
+      <span>{data.kind}</span>
+      <Status tone={healthTone(data.state)}>{data.state}</Status>
+      {data.pinned && <span>Pinned</span>}
+      <span>importance <span className="mono" title={String(data.importance)}>{data.importance.toFixed(2)}</span></span>
+    </p>
+    <p className="detail-dates">
+      <span className="mono" title={`version ${data.version}`}>v{data.version}</span>
+      <span>created <time dateTime={data.created_at} title={data.created_at}>{day(data.created_at)}</time></span>
+      <span>updated <time dateTime={data.updated_at} title={data.updated_at}>{day(data.updated_at)}</time></span>
+    </p>
+    <p className="detail-id mono">{data.id}</p>
+    {!summaryIsDerived(data.summary, data.text) && <h3 className="detail-summary">{data.summary}</h3>}
+    <p className="memory-text">{data.text || 'No text'}</p>
+    <Context memory={data} />
+    <SourceAndMetadata memory={data} />
+    <Lineage data={data} href={href} />
+    <details className="disclosure">
+      <summary>History{versions !== undefined && ` (${versions} ${versions === 1 ? 'version' : 'versions'})`}</summary>
+      <div><Versions memory={data} history={history} /></div>
+    </details>
+    <details className="disclosure">
+      <summary>Usage</summary>
+      <div><Fields rows={[
+        ['Accesses', data.usage.access_count], ['Last accessed', data.usage.last_accessed_at],
+        ['Uses', data.usage.use_count], ['Last used', data.usage.last_used_at],
+        ['Recalls', data.usage.recall_count], ['Last recalled', data.usage.last_recalled_at],
+      ]} /></div>
+    </details>
+    <details className="disclosure">
+      <summary>Embedding</summary>
+      <div><Fields rows={[
+        ['State', <Status tone={healthTone(data.embedding.state)}>{data.embedding.state}</Status>],
+        ['Chunks', data.embedding.chunks], ['Truncated', data.embedding.truncated == null ? null : yesNo(data.embedding.truncated)],
+        ['Attempts', data.embedding.attempts],
+        ['Error', data.embedding.error && `${data.embedding.error.code}: ${data.embedding.error.message}`],
+      ]} /></div>
+    </details>
+  </>;
+}
+
+/**
+ * The shared detail view (D4.5) for every page: a side column from 1200px, an overlay drawer below.
+ * Close, Escape and Back close it; the views return focus to the opener.
+ */
 export function MemoryDetail({ id, href, closeHref }: { id: string; href: MemoryHref; closeHref: string }) {
   const record = useRead<MemoryGet>('get', { ids: [id], include_forgotten: true });
   const history = useRead<History>('history', { id });
   const heading = useRef<HTMLHeadingElement>(null);
-  useEffect(() => { heading.current?.focus(); }, [id]);
+  const panel = useRef<HTMLElement>(null);
+  useEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+    panel.current?.scrollTo({ top: 0 });
+  }, [id]);
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      if ((event.target as Element | null)?.closest?.('select')) return;
+      window.location.hash = closeHref;
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [closeHref]);
   const data = record?.data?.memories[0];
-  return <aside className="detail" aria-labelledby="detail-heading">
+  // Below 1200px the detail is a drawer over the content: Tab cycles inside it, so focus never lands on
+  // controls hidden under it. Escape or Close leaves it.
+  const keepTabInside = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Tab' || !window.matchMedia('(max-width: 1199px)').matches) return;
+    const stops = [...event.currentTarget.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), summary, input, select, textarea, [tabindex]:not([tabindex="-1"])')]
+      .filter((element) => element.getClientRects().length > 0);
+    if (!stops.length) return;
+    const first = stops[0], last = stops[stops.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && (active === first || active === heading.current)) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && active === last) { event.preventDefault(); first.focus(); }
+  };
+  return <aside className="detail" aria-labelledby="detail-heading" ref={panel} onKeyDown={keepTabInside}>
     <header className="detail-header">
       <h2 id="detail-heading" tabIndex={-1} ref={heading}>Memory detail</h2>
       <a href={closeHref}>Close</a>
     </header>
-    <p className="detail-id mono">{id}</p>
-    {data ? <>
-      <h3 className="detail-summary">{data.summary}</h3>
-      <p className="memory-text">{data.text || 'No text'}</p>
-      <Fields rows={[
-        ['Scope', data.scope], ['Kind', data.kind], ['State', <Status tone={healthTone(data.state)}>{data.state}</Status>],
-        ['Version', data.version],
-        ['Managed source', data.managed?.source],
-        ...(data.managed ? [['Layer', data.managed.layer], ['Key', data.managed.key]] as [string, string | null][] : []),
-      ]} />
-      <Lineage data={data} href={href} />
-      <section aria-labelledby="versions-heading">
-        <h3 id="versions-heading">Version history</h3>
-        <Versions history={history} />
-      </section>
-      <section aria-labelledby="usage-heading">
-        <h3 id="usage-heading">Usage</h3>
-        <Fields rows={[
-          ['Accesses', data.usage.access_count], ['Last accessed', data.usage.last_accessed_at],
-          ['Uses', data.usage.use_count], ['Last used', data.usage.last_used_at],
-          ['Recall count', data.usage.recall_count], ['Last recalled', data.usage.last_recalled_at],
-        ]} />
-      </section>
-      <section aria-labelledby="embedding-heading">
-        <h3 id="embedding-heading">Embedding</h3>
-        <Fields rows={[
-          ['State', <Status tone={healthTone(data.embedding.state)}>{data.embedding.state}</Status>],
-          ['Chunks', data.embedding.chunks], ['Truncated', data.embedding.truncated == null ? null : yesNo(data.embedding.truncated)],
-          ['Attempts', data.embedding.attempts],
-          ['Error', data.embedding.error && `${data.embedding.error.code}: ${data.embedding.error.message}`],
-        ]} />
-      </section>
-      <section aria-labelledby="metadata-heading"><h3 id="metadata-heading">Metadata</h3><Metadata memory={data} /></section>
-    </> : <LoadState subject="memory" error={record?.error ?? (record?.data ? 'memory not found' : undefined)} />}
+    {data ? <Body data={data} history={history} href={href} />
+      : <LoadState subject="memory" error={record?.error ?? (record?.data ? 'memory not found' : undefined)} />}
   </aside>;
 }

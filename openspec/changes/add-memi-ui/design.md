@@ -299,14 +299,17 @@ One component for Memories, Recall, Map, Activity and Overview links. It is a pa
 
 - **Placement.** At 1200px and wider it is the right grid column, 480px wide, sticky below the
   header with its own scroll, so it is in view wherever the main column is scrolled. Below 1200px
-  it is an overlay drawer of 440px over the right side of the content with a 1px left border (no
-  shadow or backdrop); the content underneath keeps its scroll. `Close`, Escape and Back close it;
+  it is an overlay drawer of 440px over the right side of the content with a 1px left border and
+  an 8px `--background` gutter outside it (no shadow or backdrop); the content underneath keeps its
+  scroll and pointer use, and Tab cycles inside the drawer so focus never lands on covered controls. `Close`, Escape and Back close it;
   opening moves focus to its heading, closing returns focus to the opener.
 - **Order.**
   1. Header line: scope, kind, state stripe and text, `Pinned` when pinned, importance (2
      decimals), version; then created and updated dates; the ID in selectable monospace.
-  2. Summary in 16px semibold, only when it is not derived from the text (`summary_defaulted`
-     false); otherwise the text starts the view.
+  2. Summary in 16px semibold, only when it is not derived from the text; otherwise the text starts
+     the view. Reads do not return `summary_defaulted`, so the view compares the summary with the
+     server's default (`default_summary`: the first 200 Unicode scalar values, plus `…` when the
+     text is longer) and hides it when equal.
   3. Text at 15px/22px, `white-space: pre-wrap`, at most 72ch, full length.
   4. Topics and entities as plain comma-separated text; status reason and lifecycle dates
      (consolidated, expires, invalidated, forgotten) only when set.
@@ -320,11 +323,12 @@ One component for Memories, Recall, Map, Activity and Overview links. It is a pa
      one line: linked summary clamped to one line, then scope, kind and state in muted text.
      Groups over 5 items show 5 and `Show N more`.
   7. **Near-duplicates:** same one-line items with the similarity in monospace first.
-- **Item reads.** Linked IDs and near-duplicate IDs are read with two separate no-touch `get`
-  batches (`include_forgotten`), so one failing batch does not blank the other; an item whose
-  read fails or is missing shows its ID only. `links` already omits disallowed scopes; the
-  near-duplicate list relies on the server applying the scope policy to `near_duplicates` too,
-  which is a server fix outside this change. The UI adds no filtering of its own.
+- **Item reads.** Linked IDs and near-duplicate IDs are read together in one no-touch `get`
+  batch (`include_forgotten`). The combined read cannot fail on policy: `links` already omits
+  link targets in disallowed scopes, and near-duplicates are only recorded within one scope
+  (`record_duplicates` requires the same scope, and a memory's scope never changes). Missing or
+  purged IDs come back in `missing` and are shown as their bare ID, as is every item while the
+  read is pending or if it fails. The UI adds no filtering of its own.
   8. Closed sections: `History (N versions)`, `Usage` and `Embedding`, each a `<details>`. History
      lists versions newest first with their timestamp; opening one shows that snapshot's text and
      changed fields as in the main view.

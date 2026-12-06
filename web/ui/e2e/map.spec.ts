@@ -204,7 +204,7 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   const row = api.rows.find((candidate) => candidate.id === id)!;
   expect(row.scope).toBe('work:security');
   const detail = page.getByRole('complementary', { name: 'Memory detail' });
-  await expect(detail.getByRole('heading', { name: row.summary })).toBeVisible();
+  await expect(detail.locator('.memory-text').first()).toContainText(row.summary);
   await expect(detail.getByText(row.scope, { exact: true })).toBeVisible();
   // The detail heading takes focus, but a pointer click paints no keyboard focus ring on it.
   const detailHeading = detail.getByRole('heading', { name: 'Memory detail' });
