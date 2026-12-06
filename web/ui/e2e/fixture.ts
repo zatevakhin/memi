@@ -74,9 +74,20 @@ export const test = base.extend<{ fixtureUrl: string; reindex: boolean; mapData:
   },
 });
 
-export async function screenshots(page: Page, view: string) {
+/**
+ * Light and dark captures at 1440 and 1024 px wide. `height` sets the viewport height (at most 2000 px), or
+ * `fit` makes it as tall as the page at each width (at least 1000, at most 2000 px); `prepare` runs after each
+ * theme change, e.g. to reopen a popover that the theme control closed.
+ */
+export async function screenshots(page: Page, view: string, { height = 1000, prepare }: {
+  height?: number | 'fit'; prepare?: () => Promise<void>;
+} = {}) {
   for (const width of [1440, 1024]) {
-    await page.setViewportSize({ width, height: 1000 });
+    await page.setViewportSize({ width, height: height === 'fit' ? 1000 : Math.min(height, 2000) });
+    if (height === 'fit') {
+      const full = await page.evaluate(() => document.documentElement.scrollHeight);
+      await page.setViewportSize({ width, height: Math.max(1000, Math.min(2000, full)) });
+    }
     for (const choice of ['Light', 'Dark']) {
       await page.getByLabel('Theme').selectOption({ label: choice });
       await expect(page.locator('html')).toHaveAttribute('data-theme', choice.toLowerCase());
@@ -107,6 +118,7 @@ export async function screenshots(page: Page, view: string) {
       }
       // Viewport captures: at most 2000 px per side. The pointer rests on the brand so no row shows its hover state.
       await page.mouse.move(1, 1);
+      if (prepare) await prepare();
       await page.screenshot({ path: resolve(artifacts, `${view}-${choice.toLowerCase()}-${width}.png`) });
     }
   }

@@ -154,6 +154,9 @@ adds no server operation, route, field or setting.
 - Content is a two-column grid when a detail is open: main column `minmax(0, 1fr)` and the detail
   column (D4.5). Tables keep local horizontal overflow; the page never scrolls sideways.
 - Routes stay `#<view>` and `#<view>/<id>`; the browser Back button closes or changes the detail.
+  A link that opens Memories with criteria (Overview's near-duplicate row) uses the transient form
+  `#memories?scope=*&near_duplicates=1`: Memories applies the scope and that flag once and replaces
+  the URL with `#memories`, so it is not a saved route.
 
 ```
 +--------------------------------------------------------------------------------------+
@@ -179,9 +182,10 @@ selection; Overview uses the same grouping without selection.
   sends patterns only as the scope arguments of the reads `recall`, `list` and `stats`; the server
   applies the scope policy to each pattern (A). The UI never expands a pattern itself.
 - **Counts.** Each scope row shows its `live` count from `scopes`; each group header the sum.
-  Scopes with zero live records (empty or forgotten-only) are hidden behind one row
-  `N scopes without live memories` that expands them in place. With B, forgotten-only scopes no
-  longer come from `scopes` at all; before B the picker hides them by the same zero-live rule.
+  Scopes with zero live records are hidden behind one row
+  `N scopes without live memories` that expands them in place. With B, empty and forgotten-only
+  scopes no longer come from `scopes` at all, so the folded row holds scopes whose records are all
+  in other states (superseded, expired, ...); before B the picker hid them by the same zero-live rule.
 - **Search.** A text box filters scope names by case-insensitive substring; matching groups expand,
   others hide. Search also matches hidden zero-live scopes and shows them.
 - **Selection to patterns.** Checking a group header selects the pattern `p:*` (its members show as
@@ -211,8 +215,10 @@ Scopes [fleet:*, global       v]
 
 ### D4.3 Overview at a glance [A] [B]
 
-- **Totals line:** live memories, scopes with live memories, pinned, insights, embedded/live with a
-  4px meter. With B, totals and kind counts exclude forgotten records.
+- **Totals line:** live memories, scopes with live memories, pinned, insights, and embedding
+  coverage as embedded/(embedded + pending + failed) from `embeddings.status` with a 4px meter (the
+  same coverage as the embeddings block; its counts are not limited to live records, so embedded/live
+  could exceed 100 %). With B, totals and kind counts exclude forgotten records.
 - **Needs attention:** exactly three rows, each a count from an existing read, with a link where
   a filtered view exists: unconsolidated live memories (`stats`); memories with near-duplicates,
   from one `list` with scope `*`, `has_near_duplicates` and limit 50, shown as `50+` when a cursor
@@ -404,7 +410,10 @@ keeps at least 200px and ellipsizes its text).
 - Memories toolbar: the scope picker (single mode: one scope, one group pattern or `All scopes`)
   [A], Text contains, Order, and a closed `Filters` section for kind, state, pinned, stale for and
   has-near-duplicates, summarised like Recall's. A Scope column appears when the selection is a
-  pattern. Summaries are clamped to 2 lines.
+  pattern. Summaries are clamped to 2 lines. There is no Apply button: selects, the picker and the
+  checkbox apply on change, Text contains and Stale for on Enter or blur; every change restarts
+  paging. The Filters disclosure is a button in the toolbar row; when open, its controls form a
+  full-width row under the toolbar (see the disclosure rule in D6).
 - When a detail is opened by URL for a record outside the listed selection, the detail header shows
   its scope as usual and the list is unchanged; no automatic re-selection.
 - Activity keeps D3 unchanged and uses the shared row style (monospace time, scope, kind).
@@ -514,7 +523,9 @@ No mobile sizing, login screen, badges, inset shadows or spinning icon.
   - Breakpoint: 1200px viewport width. At 1200px and wider the detail is a side column; below,
     an overlay drawer (D4.5). No other layout breakpoint is added.
   - Disclosure (`<details>`) for secondary content, with a plain triangle marker; the summary
-    names what is inside and, for filters, what is active.
+    names what is inside and, for filters, what is active. Where the summary sits in a toolbar row
+    and the content opens in a row of its own (Memories Filters), use a `<button aria-expanded>` with
+    the same marker and summary text (WAI-ARIA disclosure).
   - Focus moves to the detail heading on open with the 2px ring only; no heavy box.
   - Popovers (scope picker) are `--surface` with a 1px `--border` and no shadow.
 - **Theme:** the document resolves Auto/Light/Dark before styles/app paint via a small synchronous

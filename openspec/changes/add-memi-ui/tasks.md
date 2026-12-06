@@ -414,7 +414,7 @@ snake_case in the file given.
 
 ## 9. Scopes at scale
 
-- [ ] 9.1 Add the shared scope picker of D4.2 **[A] [B]**: prefix grouping, live counts, folded
+- [x] 9.1 Add the shared scope picker of D4.2 **[A] [B]**: prefix grouping, live counts, folded
   zero-live scopes, search, group selection as `<prefix>:*`, all as `*`, single and multi mode,
   popover keyboard handling. Use it in Memories (single mode) with the scope column for patterns,
   2-line summaries and the collapsed Filters section of D4.7. In `web/ui/src/scopes.test.ts` use
@@ -431,7 +431,22 @@ snake_case in the file given.
   Screenshot gate: Memories with the picker closed and open (searching), and with a pattern
   selection.
 
-- [ ] 9.2 Rebuild Overview per D4.3 **[A] [B]**: totals line, Needs attention (with the bounded
+  Done: `web/ui/src/scopes.ts` (grouping, folding, search, single values and the multi-mode
+  selection model with `selectionPatterns`) and `web/ui/src/ScopePicker.tsx` (single and multi
+  mode; search focused on open; Escape, outside click and choice close it and return focus to the
+  button; arrow keys move through the rows). Memories: picker, Text contains and Order in one row,
+  the Filters disclosure with its summary (DEV-10), Scope column for `p:*` and `*`, 2-line clamps.
+  Fixture: two listed zero-live scopes (DEV-11). Kind/pinned request fix and apply-on-change
+  (DEV-12). Verified inside `nix develop -c`: `npm --prefix web/ui run test` 83 passed (9 in
+  `scopes.test.ts`, 15 in `memories.test.ts`); `npm --prefix web/ui run test:e2e -- scopes.spec.ts
+  memories.spec.ts views.spec.ts --reporter=line` 4 passed (`picker_filters_and_groups_scopes`,
+  extended `memory_filters_compose_across_pages` with `work:*`, `memory_detail_shows_lineage_and_versions`,
+  `views_follow_the_shell_and_hierarchy_rules`); `cargo fmt --check` and `cargo clippy --all-targets
+  --features test-hooks -- -D warnings` clean. Captures, reviewed against D6:
+  `web/ui/artifacts/memories-{picker-closed,picker-search,pattern}-{light,dark}-{1440,1024}.png`,
+  plus `memories-picker-open-*` and `memories-filters-open-*`.
+
+- [x] 9.2 Rebuild Overview per D4.3 **[A] [B]**: totals line, Needs attention (with the bounded
   `list` near-duplicate read and its link), Scopes by group with folded zero-live scopes, one-row
   state and kind totals, newest memories, compact embeddings/server block with `More server
   details`. In `web/ui/src/overview.test.ts` use vitest for group sums and the `50+` rule.
@@ -443,6 +458,21 @@ snake_case in the file given.
   - memory-ui / Overview groups scopes by prefix (`overview_groups_scopes_by_prefix`)
 
   Screenshot gate: Overview with groups collapsed and one expanded.
+
+  Done: `web/ui/src/Overview.tsx` with the pure rules in `web/ui/src/overview.ts`: totals line in
+  the toolbar row (coverage from `embeddings.status`, DEV-14), Needs attention with exactly three
+  rows (the bounded `list` `{scope: '*', has_near_duplicates: true, limit: 50}`, `50+` on a cursor,
+  `Show in Memories` to `#memories?scope=*&near_duplicates=1`, DEV-13), the 8 newest live memories
+  opening the shared detail at `#overview/<id>` plus `Live changes`, the scope table by group
+  (collapsed, expandable, zero-live scopes folded as in the picker), one States and one Kinds row,
+  and the compact embeddings/server rows with `More server details` closed. Verified inside
+  `nix develop -c`: `npm --prefix web/ui run test` 86 passed (3 in `overview.test.ts`);
+  `npm --prefix web/ui run test:e2e -- overview.spec.ts --reporter=line` 5 passed (the three
+  scenarios above plus the two theme scenarios); all e2e specs headless 20 passed; `cargo fmt
+  --check`, `cargo clippy --all-targets -- -D warnings` and with `--features test-hooks` clean;
+  `cargo test --features test-hooks --no-fail-fast` 396 passed, 0 failed, 5 ignored; `openspec
+  validate add-memi-ui --strict` valid. Captures (viewport as tall as the page, 1000 to 1242 px),
+  reviewed against D6: `web/ui/artifacts/overview-{collapsed,expanded}-{light,dark}-{1440,1024}.png`.
 
 # Milestone U7: Recall form
 

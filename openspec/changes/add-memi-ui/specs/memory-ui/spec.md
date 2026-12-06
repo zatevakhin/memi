@@ -71,8 +71,8 @@ Overview SHALL first show live totals, a Needs attention block (unconsolidated, 
 - **THEN** Needs attention shows the actual unconsolidated count, the number of memories with a near-duplicate, the failed count and the last embedding error, the near-duplicate row opens Memories filtered to them across all scopes, and a newest memory row opens its detail
 
 #### Scenario: Overview groups scopes by prefix
-- **WHEN** a fixture has grouped and ungrouped scopes, an empty scope and a forgotten-only scope
-- **THEN** each group shows the sum of its scopes' live counts and expands to them, and the empty and forgotten-only scopes appear only after expanding the row of scopes without live memories
+- **WHEN** a fixture has grouped and ungrouped scopes, an empty scope, a forgotten-only scope and two scopes whose records are all superseded or expired
+- **THEN** each group shows the sum of its scopes' live counts and expands to them, the empty and forgotten-only scopes are not listed, and the two scopes without live memories appear only after expanding their folded row
 
 ### Requirement: Memories can be filtered and paged
 
@@ -183,8 +183,8 @@ Map SHALL show PCA and UMAP modes and colour points by scope group, scope, kind 
 Recall and Memories SHALL choose scopes with one picker that searches names, groups scopes by the prefix before the first colon with summed live counts, and folds scopes without live memories into one expandable row. Selecting a group SHALL send `<prefix>:*`, selecting all SHALL send `*`, and other selections SHALL send exact names.
 
 #### Scenario: Picker filters and groups scopes
-- **WHEN** a fixture has 20 scopes with `fleet:` and `project:` groups, an empty scope and a forgotten-only scope, and a user types part of one `fleet:` scope name in the picker
-- **THEN** before typing it shows the groups with summed live counts and one folded row for the two scopes, and after typing only the matching scopes and their group remain
+- **WHEN** a fixture has 20 scopes with `fleet:` and `project:` groups, an empty scope, a forgotten-only scope and two scopes whose records are all superseded or expired, and a user types part of one `fleet:` scope name in the picker
+- **THEN** before typing it shows the groups with summed live counts, no empty or forgotten-only scope, and one folded row for the two scopes without live memories, and after typing only the matching scopes and their group remain
 
 #### Scenario: Group selection sends a pattern
 - **WHEN** a user selects the `fleet:` group and `global` in Recall, runs it, then unchecks one `fleet:` scope and runs again

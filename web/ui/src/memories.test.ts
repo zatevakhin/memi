@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { initialCriteria, listParams, paging, startPaging, type Criteria } from './memories';
+import { filterSummary, initialCriteria, listParams, paging, presetCriteria, startPaging, type Criteria } from './memories';
 
 const scope = ' Work // \u00e9quipe:%_ ';
 const criteria = initialCriteria(scope);
@@ -12,7 +12,7 @@ describe('memory queries', () => {
     };
     const next = paging(startPaging(filtered), { type: 'next', cursor: 'opaque|cursor' });
     expect(listParams(next)).toEqual({
-      scope, filters: { kind: 'fact', pinned: false }, state: 'superseded', order: 'last_used',
+      scope, kind: 'fact', pinned: false, state: 'superseded', order: 'last_used',
       stale: '7d', has_near_duplicates: true, text_contains: ' A_B% ', cursor: 'opaque|cursor',
     });
     expect(listParams(paging(next, { type: 'previous' })).cursor).toBeUndefined();
@@ -20,8 +20,38 @@ describe('memory queries', () => {
 
   it('omits predicates that are not enabled', () => {
     expect(JSON.parse(JSON.stringify(listParams(startPaging(criteria))))).toEqual({
-      scope, filters: {}, state: 'live', order: 'newest',
+      scope, state: 'live', order: 'newest',
     });
+  });
+
+  it.each(['fleet:*', '*'])('sends the pattern %s unchanged as the list scope', (pattern) => {
+    const next = paging(startPaging({ ...criteria, scope: pattern }), { type: 'next', cursor: 'c2' });
+    expect(listParams(next)).toMatchObject({ scope: pattern, cursor: 'c2' });
+  });
+
+  it('restarts paging when the scope changes from a name to a pattern and back', () => {
+    let pages = paging(startPaging(criteria), { type: 'next', cursor: 'c2' });
+    pages = paging(pages, { type: 'apply', criteria: { ...criteria, scope: 'fleet:*' } });
+    expect(pages.cursors).toEqual([undefined]);
+    pages = paging(paging(pages, { type: 'next', cursor: 'p2' }), { type: 'next', cursor: 'p3' });
+    expect(listParams(pages)).toMatchObject({ scope: 'fleet:*', cursor: 'p3' });
+    pages = paging(pages, { type: 'apply', criteria: { ...criteria, scope: '*' } });
+    expect(listParams(pages)).toMatchObject({ scope: '*', cursor: undefined });
+  });
+
+  it('summarises the active non-default filters', () => {
+    expect(filterSummary(criteria)).toBe('Filters');
+    expect(filterSummary({ ...criteria, text: 'x', order: 'oldest', scope: '*' })).toBe('Filters');
+    expect(filterSummary({ ...criteria, kind: 'fact', state: 'superseded', pinned: 'no', stale: ' 30d ', nearDuplicates: true }))
+      .toBe('Filters: kind fact, state superseded, not pinned, stale 30d, near duplicates');
+    expect(filterSummary({ ...criteria, pinned: 'yes' })).toBe('Filters: pinned');
+  });
+
+  it('takes the scope and near-duplicate filter from a link', () => {
+    expect(presetCriteria(undefined, criteria)).toBeUndefined();
+    expect(presetCriteria('other=1', criteria)).toBeUndefined();
+    expect(presetCriteria('scope=*&near_duplicates=1', criteria)).toEqual({ ...criteria, scope: '*', nearDuplicates: true });
+    expect(presetCriteria('scope=fleet%3A*', criteria)).toEqual({ ...criteria, scope: 'fleet:*' });
   });
 
   it.each<Partial<Criteria>>([

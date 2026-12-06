@@ -45,6 +45,15 @@ export function healthTone(value: string) {
 
 export const yesNo = (value: boolean) => value ? 'Yes' : 'No';
 
+/** `12,345`: grouped digits for counts. */
+export const formatCount = (value: number) => new Intl.NumberFormat('en-US').format(value);
+
+/** A count in tabular figures: zero muted, grouped digits with the raw value in the title. */
+export function Count({ value }: { value: number }) {
+  const text = formatCount(value);
+  return <span className={value === 0 ? 'count muted' : 'count'} title={text === String(value) ? undefined : String(value)}>{text}</span>;
+}
+
 /** Binary size with one decimal above 1 KiB, e.g. `9.3 MiB`. */
 export function bytes(value: number) {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];

@@ -20,19 +20,22 @@ const views = [
   { name: 'activity', label: 'Activity' },
 ] as const;
 
-/** `#memories`, `#memories/<id>`, and likewise for views that open a memory detail. */
+/**
+ * `#memories`, `#memories/<id>`, and likewise for every view that opens a memory detail. Memories also takes
+ * criteria from a link, `#memories?scope=*&near_duplicates=1`, which it applies once and drops from the URL.
+ */
 function route(hash: string) {
-  const match = hash.match(/^#(memories|recall|map|activity)(?:\/([^/]+))?$/);
-  if (!match) return { view: 'overview', id: undefined };
+  const match = hash.match(/^#(overview|memories|recall|map|activity)(?:\/([^/?]+))?(?:\?(.*))?$/);
+  if (!match) return { view: 'overview', id: undefined, query: undefined };
   let id = match[2];
   if (id) {
     try { id = decodeURIComponent(id); } catch { /* Let the catalog reject an invalid ID. */ }
   }
-  return { view: match[1], id };
+  return { view: match[1], id, query: match[3] };
 }
 
 function App() {
-  const { view, id } = route(useSyncExternalStore(subscribe, () => window.location.hash));
+  const { view, id, query } = route(useSyncExternalStore(subscribe, () => window.location.hash));
   return <>
     <header className="shell">
       <span className="brand">memi</span>
@@ -42,9 +45,9 @@ function App() {
       <ThemeControl />
     </header>
     <main>
-      {view === 'memories' ? <Memories id={id} /> : view === 'recall' ? <Recall id={id} />
+      {view === 'memories' ? <Memories id={id} query={query} /> : view === 'recall' ? <Recall id={id} />
         : view === 'map' ? <MapView id={id} />
-        : view === 'activity' ? <Activity id={id} /> : <Overview />}
+        : view === 'activity' ? <Activity id={id} /> : <Overview id={id} />}
     </main>
   </>;
 }

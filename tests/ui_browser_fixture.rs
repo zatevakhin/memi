@@ -728,7 +728,8 @@ impl Rework {
 
 /// Rework data set (`MEMI_UI_FIXTURE_REWORK`): 304 imported memories in 20 scopes with
 /// `fleet:` and `project:` groups and bare scopes, an empty scope, two forgotten-only scopes
-/// superseded into `fleet:*`, supersede chains, insights with `derived_from`, `split_from` and
+/// superseded into `fleet:*`, two listed scopes without live memories (`project:legacy`
+/// superseded, `inbox` expired), supersede chains, insights with `derived_from`, `split_from` and
 /// `depends_on` links, near-duplicate pairs, pinned and used records, versions, metadata with an
 /// original note path and nested values, a few far outlier points and one failed embedding.
 fn seed_rework(server: &TestServer, fake: &FakeEmbedder) {
@@ -898,6 +899,51 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder) {
         fixed(&thor(8), "fleet:thor", "insight", "Insight: GPU hosts keep a known-good driver pinned and re-test inference after each driver release.", serde_json::json!({"importance": 0.7})),
         fixed(&thor(9), "project:memi", "note", "The memi embedding endpoint runs on thor and depends on its pinned driver.", serde_json::json!({})),
     ]);
+    // Two listed scopes without live memories (the picker and Overview fold them): one in the
+    // `project:` group with superseded records, one bare scope with expired records.
+    let zero = |n: u32| format!("01940000-0000-7000-8000-00000000b{n:03}");
+    g.memories.extend([
+        fixed(
+            &zero(1),
+            "project:legacy",
+            "note",
+            "Legacy deploy script copied the store by hand before each release.",
+            serde_json::json!({
+            "state": "superseded", "status_reason": "replaced by the release checklist"}),
+        ),
+        fixed(
+            &zero(2),
+            "project:legacy",
+            "procedure",
+            "Legacy release steps: tag, build, copy the binary to every host.",
+            serde_json::json!({
+            "state": "superseded", "status_reason": "replaced by the release checklist"}),
+        ),
+        fixed(
+            &zero(3),
+            "project:legacy",
+            "fact",
+            "The legacy project kept its notes in a single text file.",
+            serde_json::json!({
+            "state": "superseded", "status_reason": "moved to project:memi"}),
+        ),
+        fixed(
+            &zero(4),
+            "inbox",
+            "note",
+            "Inbox: read the new kernel release notes this week.",
+            serde_json::json!({
+            "state": "expired", "expires_at": "2026-10-10T00:00:00Z"}),
+        ),
+        fixed(
+            &zero(5),
+            "inbox",
+            "event",
+            "Inbox: the backup disk arrives on Friday.",
+            serde_json::json!({
+            "state": "expired", "expires_at": "2026-10-12T00:00:00Z"}),
+        ),
+    ]);
     g.link(REWORK_HERO.into(), thor(2), "supersedes");
     for n in [3, 4, 5] {
         g.link(REWORK_HERO.into(), thor(n), "derived_from");
@@ -911,6 +957,8 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder) {
         "project:flkr",
         "scratch",
         "project:archive",
+        "project:legacy",
+        "inbox",
     ]);
     let mut lines = vec![
         serde_json::json!({"type": "header", "format": "memi-export", "version": 1, "schema": 1, "exported_at": "2026-11-30T00:00:00Z"}),

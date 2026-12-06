@@ -19,19 +19,19 @@ test('views_follow_the_shell_and_hierarchy_rules', async ({ page, fixtureUrl }) 
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(fixtureUrl);
-  await expect(page.getByRole('table', { name: 'Counts by state' })).toBeVisible();
+  await expect(page.getByRole('table', { name: 'Scopes' })).toBeVisible();
   await shell(page, 'Overview');
   // Zero counts are muted; section labels are one level.
-  const zero = page.getByRole('table', { name: 'Counts by state' }).locator('td .muted').first();
+  const zero = page.getByRole('table', { name: 'Scopes' }).locator('td .muted').first();
   await expect(zero).toHaveText('0');
   await expect(page.locator('.section-label').first()).toHaveCSS('text-transform', 'uppercase');
   await expect(page.locator('thead th').first()).toHaveCSS('text-transform', 'none');
   await screenshots(page, 'view-overview');
 
-  await page.getByRole('link', { name: 'Memories' }).click();
-  const filter = page.getByRole('form', { name: 'Memory filters' });
-  await filter.getByLabel('Scope').selectOption('fleet:thor');
-  await filter.getByRole('button', { name: 'Apply filters' }).click();
+  await page.getByRole('link', { name: 'Memories', exact: true }).click();
+  await page.getByRole('button', { name: /^Scope / }).click();
+  await page.getByRole('searchbox', { name: 'Search scopes' }).fill('thor');
+  await page.getByRole('dialog', { name: 'Choose scope' }).getByRole('button', { name: /^fleet:thor/ }).click();
   const table = page.getByRole('table', { name: 'Memories' });
   await expect(table.getByRole('rowheader').first()).toBeVisible();
   await shell(page, 'Memories');

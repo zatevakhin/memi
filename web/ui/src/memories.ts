@@ -28,15 +28,41 @@ export function paging(state: Paging, action: Action): Paging {
   }
 }
 
+/** The `list` request. Kind and pinned are top-level arguments (the catalog flattens its filters). */
 export function listParams({ criteria: c, cursors }: Paging) {
   return {
     scope: c.scope,
-    filters: { kind: c.kind || undefined, pinned: c.pinned ? c.pinned === 'yes' : undefined },
+    kind: c.kind || undefined, pinned: c.pinned ? c.pinned === 'yes' : undefined,
     state: c.state, order: c.order, stale: c.stale.trim() || undefined,
     has_near_duplicates: c.nearDuplicates || undefined,
     text_contains: c.text || undefined,
     cursor: cursors.at(-1),
   };
+}
+
+/** The closed Filters summary: the active non-default filters, e.g. `Filters: kind fact, near duplicates`. */
+export function filterSummary(c: Criteria) {
+  const active = [
+    c.kind && `kind ${c.kind}`,
+    c.state !== 'live' && `state ${c.state}`,
+    c.pinned && (c.pinned === 'yes' ? 'pinned' : 'not pinned'),
+    c.stale.trim() && `stale ${c.stale.trim()}`,
+    c.nearDuplicates && 'near duplicates',
+  ].filter(Boolean);
+  return active.length ? `Filters: ${active.join(', ')}` : 'Filters';
+}
+
+/**
+ * Memories opened with criteria from a link, e.g. Overview's `#memories?scope=*&near_duplicates=1`. Only the
+ * scope and the near-duplicate filter are taken; anything else in the query is ignored.
+ */
+export function presetCriteria(query: string | undefined, fallback: Criteria): Criteria | undefined {
+  if (!query) return undefined;
+  const params = new URLSearchParams(query);
+  const scope = params.get('scope');
+  const near = params.get('near_duplicates');
+  if (!scope && near === null) return undefined;
+  return { ...fallback, scope: scope || fallback.scope, nearDuplicates: near === '1' };
 }
 
 export type Memory = {
