@@ -280,7 +280,7 @@ Ship the interactive embedding view, including the overlay from the same app's p
 
 ## 6. User guide and verified examples
 
-- [ ] 6.1 Add `docs/ui.md` and a README section. Include foreground/detached startup, effective
+- [x] 6.1 Add `docs/ui.md` and a README section. Include foreground/detached startup, effective
   settings and URL inspection, restart, flag/env/config precedence, loopback default and what a
   non-loopback bind exposes, no-touch behavior, the theme, views, embedding limitations and the
   Node-free build. Document the local vitest and Chromium review commands and artifact location.
@@ -295,3 +295,8 @@ Ship the interactive embedding view, including the overlay from the same app's p
   check README navigation. In `tests/docs.rs` run the documented commands without using the
   reader's live home and verify the actual listening URL:
   - memory-ui / Documented UI examples work
+
+  - Passed: `cargo test --features test-hooks --test docs` (9 passed, 0 failed), including `documented_ui_examples_work` (runs `memi serve --ui` and the detached start/status/config show/restart commands of `docs/ui.md` in temporary homes with `MEMI_UI_PORT=0` instead of 3041, then probes the `ui.url` from `memi server status` for `200 OK` text/html) and `readme_links_resolve`. `cargo test --no-default-features --target-dir target/no-default-features --test docs` (8 passed; the UI test is feature-gated).
+  - Passed: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (also with `--features test-hooks`), `cargo test --features test-hooks --no-fail-fast` (359 passed, 0 failed, 5 ignored), `openspec validate add-memi-ui --strict`.
+  - `docs/ui.md` is 1071 words. The npm/Playwright commands in it are documented from `package.json` and `playwright.config.ts` and were not re-run here.
+  - Review: corrected restart-to-disable, the theme storage, the status exposure and the Playwright flag statements. Re-ran `cargo test --features test-hooks --test docs` (9 passed), `npm --prefix web/ui run test` (55 passed) and the documented headless `test:e2e` for overview/memories/recall/activity (9 passed). `map.spec.ts` (headed, GPU) was not re-run.

@@ -154,3 +154,150 @@ fn readme_quickstart() {
     assert_eq!(results[3]["results"][0]["id"], results[2]["memory"]["id"]);
     assert_eq!(results[4]["total"], 1);
 }
+
+#[cfg(feature = "ui")]
+fn probe_ui(url: &str) {
+    use std::io::{Read, Write};
+    let address = url.strip_prefix("http://").expect("http URL");
+    let mut stream = std::net::TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .write_all(b"GET / HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let head = response.lines().next().unwrap_or_default();
+    assert!(head.ends_with("200 OK"), "{url}: {head}");
+    assert!(
+        response.to_ascii_lowercase().contains("text/html"),
+        "{url}: {response}"
+    );
+}
+
+#[cfg(feature = "ui")]
+#[test]
+fn documented_ui_examples_work() {
+    let doc = include_str!("../docs/ui.md");
+    let section = doc
+        .split_once("## Start it")
+        .and_then(|(_, rest)| rest.split_once("\n## "))
+        .expect("start section")
+        .0;
+    let blocks: Vec<&str> = section
+        .split("```sh\n")
+        .skip(1)
+        .map(|block| block.split_once("```").expect("unterminated example").0)
+        .collect();
+    assert_eq!(blocks.len(), 2);
+
+    // The documented port 3041 is replaced by an ephemeral one through the environment.
+    let env = [("MEMI_UI_PORT", "0")];
+
+    // Foreground: the first block is `memi serve --ui`.
+    assert_eq!(blocks[0], "memi serve --ui\n");
+    let foreground = TestServer::start(TestHome::new(), &["--ui"], &env);
+    let status = foreground.ok(&["server", "status"]);
+    assert_eq!(status["ui"]["enabled"], true);
+    probe_ui(status["ui"]["url"].as_str().unwrap());
+    drop(foreground);
+
+    // Detached: run the commands in a temporary home, without the final stop.
+    let home = TestHome::new();
+    let mut script = String::from(
+        "set -o pipefail\nexport MEMI_UI_PORT=0\nmemi() { \"$MEMI_BIN\" --deadline 5s \"$@\"; }\n\
+         trap 'memi server stop --timeout 2s >/dev/null 2>&1 || :' EXIT\n",
+    );
+    let mut stops = 0;
+    for line in blocks[1].lines() {
+        if line.starts_with("memi server stop") {
+            stops += 1;
+        } else {
+            script.push_str(line);
+            script.push('\n');
+        }
+    }
+    assert_eq!(stops, 1);
+    // The script's trap stops the server; run it up to the last command and probe before it exits.
+    script.push_str("memi server status\ntest -n \"$MEMI_PROBE\" && eval \"$MEMI_PROBE\"\n");
+    let probe = "url=$(memi server status | sed -n 's/.*\"url\":\"\\([^\"]*\\)\".*/\\1/p'); \
+         hostport=${url#http://}; exec 3<>/dev/tcp/${hostport%:*}/${hostport##*:}; \
+         printf 'GET / HTTP/1.0\\r\\n\\r\\n' >&3; head -n 1 <&3 >&2";
+    let mut command = std::process::Command::new("bash");
+    command
+        .env_clear()
+        .env("HOME", home.path())
+        .env("MEMI_HOME", home.path())
+        .env("MEMI_BIN", env!("CARGO_BIN_EXE_memi"))
+        .env("MEMI_PROBE", probe)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .current_dir(home.path())
+        .args(["-ec", &script])
+        .stdin(std::process::Stdio::null());
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    // start, status, config show, restart, restart with options, final status
+    assert_eq!(results.len(), 6, "{results:?}");
+    assert!(results.iter().all(|result| result["ok"] == true));
+    assert_eq!(results[0]["status"]["ui"]["enabled"], true);
+    let url = results[1]["ui"]["url"].as_str().unwrap();
+    assert!(url.starts_with("http://127.0.0.1:") && !url.ends_with(":0"));
+    assert_eq!(
+        results[2]["server"]["ui"],
+        serde_json::json!({"value":true,"source":"flag"})
+    );
+    assert_eq!(
+        results[2]["server"]["ui_host"],
+        serde_json::json!({"value":"127.0.0.1","source":"default"})
+    );
+    assert_eq!(
+        results[2]["server"]["ui_port"],
+        serde_json::json!({"value":0,"source":"env"})
+    );
+    assert_eq!(results[3]["status"]["ui"]["enabled"], true);
+    assert_eq!(results[4]["status"]["ui"]["enabled"], true);
+    assert_eq!(
+        results[4]["status"]["config"]["ui_port"],
+        serde_json::json!({"value":0,"source":"flag"})
+    );
+    let last = results[5]["ui"]["url"].as_str().unwrap();
+    assert_ne!(last, url);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("200 OK"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn readme_links_resolve() {
+    let readme = include_str!("../README.md");
+    let mut links = 0;
+    for part in readme.split("](").skip(1) {
+        let target = part.split(')').next().unwrap();
+        if target.contains("://") || target.starts_with('#') {
+            continue;
+        }
+        let path = target.split('#').next().unwrap();
+        assert!(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(path)
+                .exists(),
+            "README link {target} does not resolve"
+        );
+        links += 1;
+    }
+    assert!(links > 0);
+    assert!(readme.contains("(docs/ui.md)"));
+}

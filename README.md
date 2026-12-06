@@ -22,7 +22,7 @@ to install it in your profile. With the Rust toolchain from `rust-toolchain.toml
 
 ## Server
 
-Run `memi serve` in the foreground or use `memi server start` for a detached server. The CLI does not start one automatically unless you pass `--start-server`. For a managed service, see [Deployment](docs/deploy.md).
+Run `memi serve` in the foreground or use `memi server start` for a detached server. The CLI does not start one automatically unless you pass `--start-server`. For a managed service, see [Deployment](docs/deploy.md). For a read-only browser view of the store, see the [Web UI](docs/ui.md).
 
 Keyword search works without an embedder. To enable semantic search, configure an OpenAI-compatible embedding endpoint (see `memi config init --help`). Your server owns the SQLite store; the CLI talks only to its private Unix socket.
 
@@ -51,6 +51,10 @@ With `--mcp` enabled, register `memi mcp` as a stdio command in your client:
 ```
 
 The bridge uses the running server's default agent profile. For administration, pass `--profile admin`. The server also listens on the private `mcp.sock`; `memi server status` reports its path. To connect over TCP, configure a listener and use the `/mcp` endpoint. See [MCP configuration](docs/mcp.md) and [deployment examples](docs/deploy.md).
+
+## Web UI
+
+The UI is off by default. Start it with `memi serve --ui` or `memi server start --ui`, then open the `ui.url` that `memi server status` reports (default `http://127.0.0.1:3041`). It browses memories, runs recall, follows the change feed and plots the embeddings, without recording any access or use. The default build needs Node and npm unless `web/ui/dist` is prebuilt; `--no-default-features` builds without the UI. Settings, network exposure, the Map's WebGPU browser requirement and the development commands are in the [Web UI guide](docs/ui.md).
 
 ## Specification
 
