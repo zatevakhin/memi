@@ -52,7 +52,6 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .toolbar { display: flex; align-items: start; gap: 8px 24px; margin-bottom: 12px; min-height: 30px; }
 .toolbar > form, .toolbar > .connection { flex: 0 1 auto; min-width: 0; }
 .toolbar-summary { margin-left: auto; line-height: 30px; white-space: nowrap; color: var(--muted); }
-.toolbar.labelled .toolbar-summary { margin-top: 20px; }
 .toolbar-summary .mono { color: var(--text); }
 /* Labels above controls are not section labels: plain 12px muted text. */
 .field-label, .filter label > span, .map-controls label > span {
@@ -234,8 +233,8 @@ button.picker-fold:hover { color: var(--text); }
 .activity-table .ids a[aria-current] { font-weight: 600; }
 
 /* Map (D4.4): toolbar, then the plot filling the remaining height and a 220px legend column. */
-.map-controls { display: flex; align-items: end; gap: 8px; }
-.map-controls label { display: grid; gap: 4px; }
+.map-controls { display: flex; align-items: center; gap: 8px 16px; }
+.map-controls label { display: inline-flex; align-items: center; gap: 8px; }
 .map-controls select { width: 128px; }
 .fit-toggle[aria-pressed=true] { color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .map-status { color: var(--muted); }

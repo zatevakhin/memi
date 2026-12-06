@@ -126,7 +126,8 @@ detail fetch for each event, and no filters or pause.
 ## D4. Frontend and view data
 
 Use React 19, Vite, TypeScript and vitest, with plain CSS custom properties and no rounded
-radii, shadows or gradients. Use `lucide-react` sparingly. No Tailwind, UI kit, CDN or chart library.
+radii, shadows or gradients. No icon package: no icon aids recognition enough to need one (D6).
+No Tailwind, UI kit, CDN or chart library.
 Each view loads when opened; no background polling is needed. Navigation and detail links share one
 read-only shell and one memory-detail component. Ship only navigation for implemented views.
 

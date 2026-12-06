@@ -368,6 +368,19 @@ test('map_overlays_the_latest_playground_results', async ({ page, fixtureUrl }) 
   await expect(plot(page)).toHaveAttribute('data-theme-resolved', 'light');
   await expect.poll(async () => (await colors(page, (await groupColors(page, api.rows, 'group')).colors)).every((found) => found.count > 5)).toBe(true);
 
+  // Opened in the saved UMAP, the map asks for no query projection until PCA is shown.
+  await page.getByLabel('Projection').selectOption('umap');
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Recall' }).click();
+  const umapRequest = page.waitForRequest((request) => request.url().endsWith('/api/map'));
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Map' }).click();
+  expect((await umapRequest).postDataJSON()).toEqual({});
+  await expect(status(page)).toHaveText(`${api.rows.length} points, UMAP of the PCA components`, { timeout: 60_000 });
+  const pcaRequest = page.waitForRequest((request) => request.url().endsWith('/api/map'));
+  await page.getByLabel('Projection').selectOption('pca');
+  expect((await pcaRequest).postDataJSON()).toEqual({ query: 'certificate rotation' });
+  await ready(page);
+  await expect(legend(page).getByText('Query: certificate rotation')).toBeVisible();
+
   // A keyword run has no query vector: the map asks for none and says why there is no marker.
   await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Recall' }).click();
   const keywordIds = await run(page, 'guidance', 'keyword');

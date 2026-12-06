@@ -194,7 +194,7 @@ export function emptyText(status: { endpoint: string | null; embedded: number; p
   return 'No memories have a usable embedding.';
 }
 
-/** An Embedding Atlas viewport: centre in data units, and `scale` maps data units to [-1, 1] on the longer side. */
+/** A plot viewport: centre in data units, and `scale` maps data units to [-1, 1] on the longer side. */
 export type Viewport = { x: number; y: number; scale: number };
 
 /** The `rank`-th smallest value (0-based) of `values`. */

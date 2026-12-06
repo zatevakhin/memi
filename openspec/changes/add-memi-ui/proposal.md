@@ -104,6 +104,6 @@ Memories groups depend on it. No new server operation, route or setting is added
   configured OpenAI-compatible `POST <base>/embeddings` for semantic recall/query projection. No
   foreign database or new endpoint contract.
 - **Dependencies and build:** `rust-embed` with `axum`; React 19, Vite, TypeScript, vitest, plain CSS,
-  sparse `lucide-react`, and MIT `embedding-atlas` (standalone React view and WASM UMAP). Cargo or
+  and MIT `embedding-atlas` (its WASM UMAP module only, task 5.2). Cargo or
   Nix packages the assets into the same binary. A Node setup step supports the default build in CI;
   Playwright/Chromium is for local and review verification only.

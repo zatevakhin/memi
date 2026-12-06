@@ -14,8 +14,8 @@ export function Fields({ rows }: { rows: [string, ReactNode][] }) {
 }
 
 /** A view's first row: its controls on the left and a one-line summary on the right. */
-export function Toolbar({ children, summary, labelled = false }: { children?: ReactNode; summary?: ReactNode; labelled?: boolean }) {
-  return <div className={`toolbar${labelled ? ' labelled' : ''}`}>
+export function Toolbar({ children, summary }: { children?: ReactNode; summary?: ReactNode }) {
+  return <div className="toolbar">
     {children}
     {summary !== undefined && <div className="toolbar-summary">{summary}</div>}
   </div>;

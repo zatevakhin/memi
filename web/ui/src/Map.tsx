@@ -126,7 +126,7 @@ function Plot({ projection, mode, by, id, fitAll, controls }: {
   const failed = !!unavailable || umap?.status === 'failed';
   const select = (selected: string) => { window.location.hash = memoryHref(selected); };
   return <>
-    <Toolbar labelled summary={<p className="map-status" role="status" aria-label="Map status" data-state={failed ? 'unavailable' : layout ? 'ready' : 'working'}>{status}</p>}>
+    <Toolbar summary={<p className="map-status" role="status" aria-label="Map status" data-state={failed ? 'unavailable' : layout ? 'ready' : 'working'}>{status}</p>}>
       {controls}
     </Toolbar>
     {recall && highlighted.length === 0 && recall.ids.length > 0 && <p className="map-note">None of the latest recall results has a point on this map.</p>}
@@ -149,13 +149,15 @@ function Plot({ projection, mode, by, id, fitAll, controls }: {
 
 export function MapView({ id }: { id?: string }) {
   const recall = useRecall().latest;
-  // One response serves both projections: the rows and the PCA query point always come from the same read.
-  const request = useMemo(() => ({ query: queryText('pca', recall) }), [recall]);
-  const response = useRead<Parameters<typeof decodeMap>[0]>('map', request);
-  const embeddings = useRead<Embeddings>('embeddings.status');
   // The saved settings are read before the first draw, so a reload never draws the defaults first.
   const [saved] = useState(() => readMapSettings());
   const [mode, setMode] = useState<ProjectionMode>(saved.projection);
+  // No query projection is asked for while only UMAP has been shown (D5). Once PCA is shown, one response
+  // serves both projections: the rows and the PCA query point always come from the same read.
+  const [pcaShown, setPcaShown] = useState(saved.projection === 'pca');
+  const request = useMemo(() => ({ query: pcaShown ? queryText('pca', recall) : undefined }), [recall, pcaShown]);
+  const response = useRead<Parameters<typeof decodeMap>[0]>('map', request);
+  const embeddings = useRead<Embeddings>('embeddings.status');
   const [by, setBy] = useState<Grouping>(saved.color);
   const [fitAll, setFitAll] = useState(false);
   const lastId = useRef(id);
@@ -172,7 +174,11 @@ export function MapView({ id }: { id?: string }) {
     try { return { projection: decodeMap(response.data) }; } catch (error) { return { error: error instanceof Error ? error.message : String(error) }; }
   }, [response]);
   const plotted = !!decoded?.projection && decoded.projection.rows.length > 0;
-  const changeMode = (value: ProjectionMode) => { setMode(value); saveMapSetting(PROJECTION_KEY, value); };
+  const changeMode = (value: ProjectionMode) => {
+    setMode(value);
+    if (value === 'pca') setPcaShown(true);
+    saveMapSetting(PROJECTION_KEY, value);
+  };
   const changeBy = (value: Grouping) => { setBy(value); saveMapSetting(COLOR_KEY, value); };
   const controls = <form className="map-controls" aria-label="Map options" onSubmit={(event) => event.preventDefault()}>
       <label><span>Projection</span><select value={mode} onChange={(e) => changeMode(e.target.value as ProjectionMode)}>
@@ -184,7 +190,7 @@ export function MapView({ id }: { id?: string }) {
       {plotted && <button type="button" className="fit-toggle" aria-pressed={fitAll} onClick={() => setFitAll((value) => !value)}>Fit all</button>}
     </form>;
   return <>
-    {!plotted && <Toolbar labelled>{controls}</Toolbar>}
+    {!plotted && <Toolbar>{controls}</Toolbar>}
     <div className={`memory-layout${id ? ' with-detail' : ''}`}>
       <section aria-label="Embedding map">
         {!response ? <LoadState subject="map" />
