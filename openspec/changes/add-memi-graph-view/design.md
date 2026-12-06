@@ -175,7 +175,8 @@ label.
   - Line 1 is the summary, cut to 32 characters with `…`.
   - Line 2, in `--muted`, is `scope kind state` (the scope in monospace).
   - The centre and hop-1 nodes always show their label. Hop-2 nodes show it on hover and on keyboard
-    focus, to keep 40 nodes legible (see Decisions for review).
+    focus only, to keep 40 nodes legible (decided by the owner, see Decisions); their accessible
+    name always carries the full label.
   - Every node link has the accessible name `<summary>, <scope>, <kind>, <state>`, and an SVG
     `<title>` with the full summary and ID.
 - **Focus ring:** a 2px `--accent` square ring at 2px offset outside the node's square, drawn on
@@ -426,17 +427,16 @@ both keep their size underneath it, and the toolbar summary is covered.
 
 None requested.
 
-## Decisions for review
+## Decisions
 
-1. **Hop-2 labels.** Show the two-line label of hop-2 nodes only on hover and keyboard focus
-   (their square, its fill and their accessible name are always there), or always.
-   - **Recommendation:** on hover and focus. Up to 39 permanent two-line labels on two rings
-     overlap at 1024; the centre and hop 1 always keep theirs.
-2. **Test data in Rust.** The owner asked for no Rust change. The cap and edge scenarios need
-   links that the browser fixture does not have, and the fixture can only gain them in
-   `tests/ui_browser_fixture.rs` (G10). No product code changes.
-   - **Recommendation:** allow this test-only change; the alternative is to drop the capped case
-     from the browser tests and cover the cap with `graph.test.ts` only.
+1. **Decided (owner): hop-2 labels on hover and keyboard focus only.** The two-line label of a
+   hop-2 node is shown only on hover and keyboard focus; its square, its fill and its accessible
+   name are always there, and the accessible name always carries the full label (G4). Up to 39
+   permanent two-line labels on two rings would overlap at 1024; the centre and hop 1 always keep
+   theirs.
+2. **Decided (owner): test-only fixture change allowed.** The cap and edge scenarios need links
+   that the browser fixture does not have. Task 3.1 adds the opt-in `MEMI_UI_FIXTURE_GRAPH` data
+   set in `tests/ui_browser_fixture.rs` (G10). No product Rust code changes.
 
 Settled in review, as details of the owner's decisions:
 

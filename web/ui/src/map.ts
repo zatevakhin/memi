@@ -1,3 +1,4 @@
+import type { Kind } from './memories';
 import type { Latest } from './recall';
 
 export type MapRow = { id: string; scope: string; kind: string; state: string; summary: string };
@@ -92,6 +93,15 @@ export const SLATE = 7;
 export const OTHER = palette.length;
 export const paletteColors = (theme: 'light' | 'dark') => palette.map(([light, dark]) => theme === 'dark' ? dark : light);
 
+/**
+ * The fixed palette position of each kind, shared by the Map's Kind colouring and the Graph (design G7):
+ * note blue, fact orange, preference green, procedure teal, event ochre, insight rose. Brown (5) and
+ * `SLATE` are never a kind colour, so a kind is never grey.
+ */
+export const KIND_COLORS: Readonly<Record<Kind, number>> = {
+  note: 0, fact: 1, preference: 2, procedure: 3, event: 4, insight: 6,
+};
+
 /** `color` is a palette position, or `OTHER`. */
 export type Group = { label: string; count: number; color: number };
 /**
@@ -109,20 +119,30 @@ export function groupKey(row: MapRow, by: Grouping) {
 
 const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
+const kindColor = (label: string): number | undefined =>
+  Object.hasOwn(KIND_COLORS, label) ? KIND_COLORS[label as Kind] : undefined;
+
 /**
- * Groups ranked by point count, ties by name. Up to 8 groups each get the palette colour of their rank. With
- * more, the 7 largest get the 7 non-grey colours in rank order and the rest are one `Other`, so colours never
- * repeat and no row is dropped. The result depends only on the rows' values, not on their order.
+ * Groups ranked by point count, ties by name. By kind, every kind gets its fixed `KIND_COLORS` entry and
+ * an unknown kind falls into `Other`. Otherwise up to 8 groups each get the palette colour of their rank;
+ * with more, the 7 largest get the 7 non-grey colours in rank order and the rest are one `Other`, so
+ * colours never repeat and no row is dropped. The result depends only on the rows' values, not on their order.
  */
 export function groupRows(rows: MapRow[], by: Grouping): Grouped {
   const counts = new Map<string, number>();
   for (const row of rows) { const key = groupKey(row, by); counts.set(key, (counts.get(key) ?? 0) + 1); }
   const ranked = [...counts].map(([label, count]) => ({ label, count }))
     .sort((a, b) => b.count - a.count || byName(a.label, b.label));
-  const many = ranked.length > palette.length;
-  const colors = palette.map((_, index) => index).filter((index) => !many || index !== SLATE);
-  const groups = ranked.slice(0, colors.length).map((group, rank) => ({ ...group, color: colors[rank] }));
-  const other = ranked.slice(colors.length).map((group) => ({ ...group, color: OTHER }));
+  let groups: Group[], other: Group[];
+  if (by === 'kind') {
+    groups = ranked.flatMap((group) => { const color = kindColor(group.label); return color === undefined ? [] : [{ ...group, color }]; });
+    other = ranked.filter((group) => kindColor(group.label) === undefined).map((group) => ({ ...group, color: OTHER }));
+  } else {
+    const many = ranked.length > palette.length;
+    const colors = palette.map((_, index) => index).filter((index) => !many || index !== SLATE);
+    groups = ranked.slice(0, colors.length).map((group, rank) => ({ ...group, color: colors[rank] }));
+    other = ranked.slice(colors.length).map((group) => ({ ...group, color: OTHER }));
+  }
   const colorOf = new Map([...groups, ...other].map((group) => [group.label, group.color]));
   const category = Uint8Array.from(rows, (row) => colorOf.get(groupKey(row, by))!);
   return { groups, other, otherCount: other.reduce((sum, group) => sum + group.count, 0), category };

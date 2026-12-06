@@ -98,7 +98,7 @@ PCA is computed by the server on each request, over every memory in the allowed 
 
 - **Projection** PCA or UMAP, and **Color by** Scope group (the default), Scope, Kind or State. Both are saved in the browser (`localStorage`, keys `memi.map.projection` and `memi.map.color`) and restored on the next visit. A missing or unknown value means PCA and Scope group.
 - **Scope group** uses the picker's groups: `fleet:` holds every `fleet:*` scope, and a scope without a colon, such as `fleet`, is a group of its own.
-- **Colours**: groups are ranked by point count. Up to 8 groups each get their own colour. With more, the 7 largest get colours and the rest are drawn in grey as `Other`.
+- **Colours**: by Kind, each kind has one fixed colour, whatever its count: `note` blue, `fact` orange, `preference` green, `procedure` teal, `event` ochre, `insight` rose. No kind is grey. By Scope group, Scope and State, groups are ranked by point count. Up to 8 groups each get their own colour. With more, the 7 largest get colours and the rest are drawn in grey as `Other`.
 - **Legend**: each coloured group with its count, then `Other (N groups)` with its count. `Other` expands to list its groups and counts.
 - **Fit**: the view fits the 2nd to 98th percentile of the points on each axis, with the same scale on both axes, so a few far points do not shrink the rest. Points outside stay drawn; pan or zoom to reach them. `Fit all` fits every point; press it again to return. It is not saved.
 - **Overlays**: the results of your latest Recall submission are marked and listed in the legend. In PCA, a semantic or hybrid query also shows a query marker. UMAP has no query marker.

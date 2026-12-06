@@ -16,3 +16,20 @@
   3.2 and 3.3; G1's only scenario (`map_kind_colours_are_fixed`) is tested in G1. No requirement
   or design decision asks for a Graph browser test before the view exists, and tasks.md (task 1.2)
   already states the split, so no file needed a further change.
+
+## DEV-2: The Map section of docs/ui.md does not name the Graph yet
+- Ref: tasks.md, task 2.1
+- Planned: the `Map` section says Kind colouring uses one fixed colour per kind, "the same as the
+  Graph will use".
+- Implemented: the `Map` section names the fixed colour of each kind and says no kind is grey, and
+  that the other colourings keep the count ranking and `Other`. It does not mention the Graph, which
+  does not exist until Milestone G2; task 4.1 (Graph section) adds that the Graph uses the same
+  colours.
+- Why: the user guide describes the shipped UI; a reference to a view that is not there yet would be
+  wrong for anyone reading the docs at Milestone G1.
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted. No spec requirement or design decision asks the guide to name the Graph before
+  it ships; design G7 only fixes the colours, which the paragraph states per kind, and they match
+  `KIND_COLORS`. tasks.md now says so in task 2.1, and task 4.1 requires the Graph section and the
+  Map `Colours` item to state that the Graph uses the same kind colours, so Milestone G2 adds it.

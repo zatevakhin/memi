@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  bucketRows, COLOR_KEY, decodeF32, decodeMap, emptyText, fitViewport, groupKey, groupRows, hitTest, nearestRow, OTHER, palette, panViewport,
+  bucketRows, COLOR_KEY, decodeF32, KIND_COLORS, decodeMap, emptyText, fitViewport, groupKey, groupRows, hitTest, nearestRow, OTHER, palette, panViewport,
   parseGrouping, parseProjection, percentileExtent, pixelsPerUnit, PROJECTION_KEY, readMapSettings, saveMapSetting, SLATE, toData, toScreen,
   zoomViewport, overlayRows, paletteColors, queryNote, queryPoint, queryText, umapUnavailable, wantsQuery, type MapResponse, type MapRow,
 } from './map';
@@ -124,6 +124,71 @@ describe('grouping', () => {
     const tied = [row('a', 'b'), row('b', 'a'), row('c', 'c')];
     expect(groupRows(tied, 'scope').groups.map((group) => group.label)).toEqual(['a', 'b', 'c']);
     expect(groupRows([...tied].reverse(), 'scope').groups.map((group) => [group.label, group.color])).toEqual([['a', 0], ['b', 1], ['c', 2]]);
+  });
+
+  it('gives_six_kinds_six_distinct_fixed_non_slate_colours', () => {
+    expect(KIND_COLORS).toEqual({ note: 0, fact: 1, preference: 2, procedure: 3, event: 4, insight: 6 });
+    const colours = Object.values(KIND_COLORS);
+    expect(new Set(colours).size).toBe(6);
+    expect(colours).not.toContain(SLATE);
+    expect(colours.every((colour) => Number.isInteger(colour) && colour >= 0 && colour < palette.length)).toBe(true);
+    for (const theme of ['light', 'dark'] as const) {
+      const resolved = colours.map((colour) => paletteColors(theme)[colour]);
+      expect(new Set(resolved).size).toBe(6);
+      expect(resolved).not.toContain(paletteColors(theme)[SLATE]);
+    }
+  });
+
+  it('colours_kinds_by_kind_whatever_their_counts_ties_and_order', () => {
+    const kindRows = (counts: Record<string, number>) => Object.entries(counts)
+      .flatMap(([kind, n]) => Array.from({ length: n }, (_, k) => row(`${kind}-${k}`, 'work', kind)));
+    const colourOf = (rows: MapRow[]) => Object.fromEntries(groupRows(rows, 'kind').groups.map((group) => [group.label, group.color]));
+    const fixed = { ...KIND_COLORS };
+    // Different counts, so different ranks: the colours stay the same.
+    const a = kindRows({ note: 6, fact: 5, preference: 4, procedure: 3, event: 2, insight: 1 });
+    const b = kindRows({ insight: 6, event: 5, procedure: 4, preference: 3, fact: 2, note: 1 });
+    expect(colourOf(a)).toEqual(fixed);
+    expect(colourOf(b)).toEqual(fixed);
+    // Ties and any row order.
+    const tied = kindRows({ event: 2, fact: 2, insight: 2, note: 2, preference: 2, procedure: 2 });
+    expect(colourOf(tied)).toEqual(fixed);
+    expect(colourOf([...tied].reverse())).toEqual(fixed);
+    // A subset keeps each kind's colour; a single insight is still rose, never the first colour.
+    expect(colourOf([row('x', 'work', 'insight')])).toEqual({ insight: 6 });
+    expect(colourOf(kindRows({ event: 3, fact: 1 }))).toEqual({ event: 4, fact: 1 });
+    // Every row is drawn in its kind's colour, and nothing is Other or grey.
+    const grouped = groupRows(b, 'kind');
+    b.forEach((item, i) => expect(grouped.category[i]).toBe(KIND_COLORS[item.kind as keyof typeof KIND_COLORS]));
+    expect(grouped.other).toEqual([]);
+    expect(grouped.otherCount).toBe(0);
+    expect([...grouped.category]).not.toContain(SLATE);
+  });
+
+  it('puts_an_unknown_kind_into_other_and_keeps_the_known_kinds_fixed', () => {
+    const rows = [row('a', 'w', 'mystery'), row('b', 'w', 'mystery'), row('c', 'w', 'insight'), row('d', 'w', 'constructor')];
+    const grouped = groupRows(rows, 'kind');
+    expect(grouped.groups).toEqual([{ label: 'insight', count: 1, color: 6 }]);
+    expect(grouped.other).toEqual([{ label: 'mystery', count: 2, color: OTHER }, { label: 'constructor', count: 1, color: OTHER }]);
+    expect(grouped.otherCount).toBe(3);
+    expect([...grouped.category]).toEqual([OTHER, OTHER, 6, OTHER]);
+  });
+
+  it('keeps_the_kind_legend_largest_first_with_counts', () => {
+    const rows = [row('a', 'w', 'insight'), row('b', 'w', 'insight'), row('c', 'w', 'event'), row('d', 'w', 'fact'), row('e', 'w', 'fact'), row('f', 'w', 'insight')];
+    expect(groupRows(rows, 'kind').groups).toEqual([
+      { label: 'insight', count: 3, color: 6 }, { label: 'fact', count: 2, color: 1 }, { label: 'event', count: 1, color: 4 },
+    ]);
+  });
+
+  it('keeps_the_rank_colours_for_scope_group_scope_and_state', () => {
+    // The same labels as kinds, grouped by something else, still get the rank colour.
+    const rows = [row('a', 'insight', 'note', 'insight'), row('b', 'insight', 'note', 'insight'), row('c', 'note', 'note', 'note')];
+    for (const by of ['group', 'scope', 'state'] as const) {
+      expect(groupRows(rows, by).groups).toEqual([{ label: 'insight', count: 2, color: 0 }, { label: 'note', count: 1, color: 1 }]);
+    }
+    const states = ['live', 'superseded', 'forgotten', 'invalidated', 'inactive', 'expired'];
+    const many = states.flatMap((state, i) => Array.from({ length: 6 - i }, (_, k) => row(`${state}-${k}`, 'w', 'note', state)));
+    expect(groupRows(many, 'state').groups.map((group) => [group.label, group.color])).toEqual(states.map((state, i) => [state, i]));
   });
 
   it('keeps_category_colors_away_from_indigo_and_purple', () => {

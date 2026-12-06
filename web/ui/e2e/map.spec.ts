@@ -1,7 +1,7 @@
 import type { Locator, Page, Request } from '@playwright/test';
 import { expect, recallForm, screenshots, test } from './fixture';
 import {
-  decodeMap, fitViewport, groupRows, OTHER, palette, paletteColors, SLATE, type Grouped, type Grouping, type MapResponse, type MapRow,
+  decodeMap, fitViewport, groupRows, KIND_COLORS, OTHER, palette, paletteColors, SLATE, type Grouped, type Grouping, type MapResponse, type MapRow,
 } from '../src/map';
 
 test.use({ mapData: true });
@@ -673,6 +673,86 @@ test.describe('rework data', () => {
     expect(listed).toHaveLength(grouped.groups.length + 1 + grouped.other.length);
     await screenshots(page, 'map-other-open');
     await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  test('map_kind_colours_are_fixed', async ({ page, fixtureUrl }) => {
+    test.setTimeout(240_000);
+    const raw = await (await page.request.post(`${fixtureUrl}/api/map`, { data: {} })).json() as MapResponse;
+    const api = decodeMap(raw);
+    const present = [...new Set(api.rows.map((row) => row.kind))].sort();
+    expect(present.length, `kinds in the fixture: ${present.join(', ')}`).toBeGreaterThanOrEqual(4);
+    // The same points with every kind renamed to the next present kind: the counts, and so the ranks, move to other kinds.
+    const next = (kind: string) => present[(present.indexOf(kind) + 1) % present.length];
+    const rotated = { ...raw, rows: raw.rows.map((row) => ({ ...row, kind: next(row.kind) })) } satisfies MapResponse;
+    const ranks = (rows: MapRow[]) => groupRows(rows, 'kind').groups.map((group) => group.label);
+    expect(ranks(rotated.rows), 'the rotation changes the legend order').not.toEqual(ranks(api.rows));
+
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(`${fixtureUrl}/#map`);
+    await ready(page);
+    await page.getByLabel('Color by').selectOption('kind');
+    await expect(plot(page)).toHaveAttribute('data-grouping', 'kind');
+
+    for (const pass of ['stored', 'rotated'] as const) {
+      if (pass === 'rotated') {
+        await page.route('**/api/map', (route) => route.fulfill({ json: rotated }));
+        await page.reload();
+        await ready(page);
+        await expect(plot(page)).toHaveAttribute('data-grouping', 'kind');
+      }
+      const rows = pass === 'stored' ? api.rows : rotated.rows, shown = { ...api, rows };
+      await expect(legend(page).getByRole('heading', { name: 'Kind' })).toBeVisible();
+      await settled(page);
+      for (const theme of ['light', 'dark'] as const) {
+        await page.getByLabel('Theme').selectOption({ label: theme === 'dark' ? 'Dark' : 'Light' });
+        await expect(plot(page)).toHaveAttribute('data-theme-resolved', theme);
+        const colours = paletteColors(theme), fixed = (kind: string) => colours[KIND_COLORS[kind as keyof typeof KIND_COLORS]];
+        const { grouped, muted } = await groupColors(page, rows, 'kind');
+        // Every kind is listed with its count, largest first, and none is folded into Other.
+        expect(grouped.other).toEqual([]);
+        expect(await legendItems(page)).toEqual(legendText(grouped));
+        await expect(legend(page).locator('.legend-other')).toHaveCount(0);
+        // Each legend swatch is its kind's fixed colour: never the slate grey or the muted Other.
+        const swatches = await legend(page).locator('ul.legend-groups').first().locator(':scope > li').evaluateAll((items) => items.map((item) =>
+          [item.querySelector('.label')!.textContent!, getComputedStyle(item.querySelector('.swatch')!).backgroundColor] as const));
+        expect(swatches.map(([kind]) => kind)).toEqual(grouped.groups.map((group) => group.label));
+        for (const [kind, colour] of swatches) {
+          expect(rgb(colour), `${pass} ${theme}: ${kind} swatch`).toEqual(rgb(fixed(kind)));
+          expect(rgb(colour)).not.toEqual(rgb(colours[SLATE]));
+          expect(rgb(colour)).not.toEqual(rgb(muted));
+          expect(Math.max(...rgb(colour)) - Math.min(...rgb(colour)), `${kind} is not grey`).toBeGreaterThan(48);
+        }
+        // On the plot every kind is drawn in its fixed colour, and isolated points in their own kind's colour.
+        await expect.poll(async () => (await colors(page, grouped.groups.map((group) => fixed(group.label)))).every((found) => found.count > 0)).toBe(true);
+        const { at, inside } = await positions(page, shown);
+        const alone = inside.filter((i) => inside.every((j) => j === i || Math.hypot(at[i].x - at[j].x, at[i].y - at[j].y) > 6));
+        expect(new Set(alone.map((i) => rows[i].kind)).size, 'isolated points of several kinds').toBeGreaterThanOrEqual(3);
+        const pixels = await sample(page, alone.map((i) => at[i]));
+        alone.forEach((i, k) => expect(pixels[k], `${pass} ${theme}: row ${i} (${rows[i].kind})`).toEqual(rgb(fixed(rows[i].kind))));
+      }
+    }
+
+    // Captures of the stored data coloured by kind in PCA, with the detail closed and open.
+    await page.unroute('**/api/map');
+    await page.reload();
+    await ready(page);
+    await expect(plot(page)).toHaveAttribute('data-grouping', 'kind');
+    await expect(plot(page)).toHaveAttribute('data-projection', 'pca');
+    await screenshots(page, 'map-pca-kind');
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.getByLabel('Theme').selectOption({ label: 'Light' });
+    await ready(page);
+    await settled(page);
+    const { at, inside } = await positions(page, api);
+    const outer = (await plot(page).boundingBox())!;
+    const pick = inside.find((i) => api.rows[i].kind === 'insight' && inside.every((j) => j === i || Math.hypot(at[i].x - at[j].x, at[i].y - at[j].y) > 8))
+      ?? inside.find((i) => inside.every((j) => j === i || Math.hypot(at[i].x - at[j].x, at[i].y - at[j].y) > 8))!;
+    expect(pick).toBeDefined();
+    await page.mouse.click(outer.x + at[pick].x, outer.y + at[pick].y);
+    await expect(page).toHaveURL(new RegExp(`#map/${encodeURIComponent(api.rows[pick].id)}$`));
+    await expect(page.getByRole('complementary', { name: 'Memory detail' }).getByText(api.rows[pick].kind, { exact: true }).first()).toBeVisible();
+    await settled(page);
+    await screenshots(page, 'map-pca-kind-detail');
   });
 
   test('map_fits_the_plot_area', async ({ page, fixtureUrl }) => {

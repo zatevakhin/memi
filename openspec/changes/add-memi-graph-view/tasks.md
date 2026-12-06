@@ -29,7 +29,7 @@ and layout exist with their tests. No Graph view yet.
 
 ## 1. Kind colours and graph model
 
-- [ ] 1.1 Fixed kind colours (design G7).
+- [x] 1.1 Fixed kind colours (design G7).
   - Export `KIND_COLORS` from `web/ui/src/map.ts`: kind to palette index, `note` 0, `fact` 1,
     `preference` 2, `procedure` 3, `event` 4, `insight` 6, never `SLATE`.
   - In Kind colouring, make `groupRows` use it instead of the count rank. The legend order (largest
@@ -51,7 +51,22 @@ and layout exist with their tests. No Graph view yet.
 
   Screenshot gate: the Map coloured by kind in PCA, with the detail closed and open.
 
-- [ ] 1.2 Graph model and layout (design G2, G3, G5) in `web/ui/src/graph.ts`, pure functions
+  Done:
+  - `npm --prefix web/ui run test`: 9 files, 103 passed (map.test.ts 36, 4 new: six distinct non-slate kind
+    colours, kind colours independent of counts/ties/order, kind legend largest first, the other three
+    groupings unchanged). `tsc --noEmit -p web/ui`: clean.
+  - `npm --prefix web/ui run test:e2e -- map.spec.ts --reporter=line`: 8 passed, including
+    `map_kind_colours_are_fixed` (stored data and a stub with the kinds rotated so every count and rank
+    moves; legend swatches, canvas colours and isolated points in the fixed colour, light and dark) and
+    the kept `map_changes_projection_and_color_grouping`, `map_overlays_the_latest_playground_results`
+    and `map_handles_unavailable_data`.
+  - Captures (rework data, PCA, Kind): `web/ui/artifacts/map-pca-kind-{light,dark}-{1440,1024}.png` and
+    `web/ui/artifacts/map-pca-kind-detail-{light,dark}-{1440,1024}.png`. Reviewed at full size: flat
+    squares, fact orange, note blue, procedure teal, preference green, event ochre, insight rose, no grey;
+    the legend keeps largest first with counts (a row above the plot with the side column at 1440, the
+    drawer over the plot at 1024). Nothing else changed against the existing Map captures.
+
+- [x] 1.2 Graph model and layout (design G2, G3, G5) in `web/ui/src/graph.ts`, pure functions
   without React:
   - `hop1Ids` and `hop2Ids` (the IDs of reads 2 and 3, at most 100 each);
   - `graphModel` (nodes with hop and order, edges with relation, direction, style and label, the
@@ -78,15 +93,33 @@ and layout exist with their tests. No Graph view yet.
   - bowed parallel edges.
 
   Verify: `npm --prefix web/ui run test` (including `web/ui/src/graph.test.ts`). No scenario test
-  and no capture yet: the model has no view until task 2.2 (DEV-1).
+  and no capture yet: the model has no view until task 3.2 (DEV-1).
+
+  Done:
+  - `web/ui/src/graph.ts`: `GRAPH_NODE_LIMIT = 40`, `GET_LIMIT = 100`, `neighbours` (on `relationGroups`,
+    self-links dropped), `hop1Ids`, `hop2Ids`, `notFoundAsMissing` (one-ID `not_found` as `missing`),
+    `graphModel(centre, hop1, hop2)` (each read a `get` result, `'pending'` or `'failed'`), `edgeStyle`
+    and `graphLayout(model, width, height)`.
+  - `npm --prefix web/ui run test`: 10 files, 115 passed (graph.test.ts 12, covering every listed case).
+    `tsc --noEmit -p web/ui`: clean. No scenario test and no capture (DEV-1).
+  - Review (G1): added `handles_degenerate_inputs` (graph.test.ts) and
+    `puts_an_unknown_kind_into_other_and_keeps_the_known_kinds_fixed` (map.test.ts).
+    `npm --prefix web/ui run test`: 10 files, 117 passed (map.test.ts 37, graph.test.ts 13); all e2e
+    headless: 27 passed.
 
 ## 2. Docs (G1)
 
-- [ ] 2.1 Update the `Map` section of `docs/ui.md`: Kind colouring uses one fixed colour per kind,
-  the same as the Graph will use; the other colourings are unchanged.
+- [x] 2.1 Update the `Map` section of `docs/ui.md`: Kind colouring uses one fixed colour per kind,
+  named per kind; the other colourings are unchanged. The Graph is not named here until it ships:
+  task 4.1 adds that the Graph uses the same kind colours (DEV-2).
 
   Verify: `cargo test --features test-hooks --test docs` and a reviewer read of the paragraph
   against design G7. No new command is documented.
+
+  Done: `docs/ui.md` `Map`, the `Colours` item: by Kind one fixed colour per kind (note blue, fact orange,
+  preference green, procedure teal, event ochre, insight rose), never grey; Scope group, Scope and State
+  unchanged. The Graph is not named until task 4.1 (DEV-2). `cargo test --features test-hooks --test docs`:
+  9 passed.
 
 # Milestone G2: Graph view
 
@@ -166,6 +199,8 @@ and layout exist with their tests. No Graph view yet.
   - recentring by click or Enter, the centre node opening its detail, and Back;
   - the edge styles and labels, node fills, the hollow forgotten or superseded nodes, and
     unavailable nodes;
+  - that node fills use the same fixed kind colours as the Map's Kind colouring, stated in both the
+    `Graph` section and the `Colours` item of the `Map` section (DEV-2);
   - the detail placement;
   - that it only reads, without recording usage.
 
