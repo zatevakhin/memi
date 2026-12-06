@@ -55,7 +55,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .toolbar.labelled .toolbar-summary { margin-top: 20px; }
 .toolbar-summary .mono { color: var(--text); }
 /* Labels above controls are not section labels: plain 12px muted text. */
-.field-label, .filter label > span, .recall-row label:not(.check) > span, .recall-form legend, .map-controls label > span {
+.field-label, .filter label > span, .map-controls label > span {
   font-size: 12px; line-height: 16px; color: var(--muted); white-space: nowrap;
 }
 
@@ -182,7 +182,7 @@ button.picker-fold:hover { color: var(--text); }
 .memory-table tbody tr:hover, .recall-table tbody tr:hover, .activity-table tr[data-single]:hover,
 .memory-table [data-selected], .recall-table [data-selected], .activity-table [data-selected] { background: var(--background); }
 .memory-table tbody th a, .recall-table tbody th a { color: var(--text); display: block; }
-.memory-table tbody tr:hover th a, .recall-table tbody tr:hover th a, .memory-table tbody th a:focus, .recall-table tbody th a:focus { color: var(--accent); text-decoration: underline; }
+.memory-table tbody tr:hover th a, .recall-table tbody tr:hover th a, .memory-table tbody th a:focus-visible, .recall-table tbody th a:focus-visible { color: var(--accent); text-decoration: underline; }
 /* The selected row's 3px accent stripe, drawn without changing the cell's border or width. */
 .memory-table [data-selected] th, .recall-table [data-selected] th { position: relative; }
 .memory-table [data-selected] th::before, .recall-table [data-selected] th::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
@@ -191,32 +191,38 @@ button.picker-fold:hover { color: var(--text); }
 .memory-table td { white-space: nowrap; }
 .paging { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 
-/* Recall */
-.recall-form { display: grid; gap: 8px; }
-.recall-row { display: grid; gap: 8px; align-items: end; }
-.recall-row label:not(.check) { display: grid; gap: 4px; min-width: 0; }
-.recall-form input:not([type=checkbox]), .recall-form select { min-width: 0; width: 100%; }
-.recall-main { grid-template-columns: minmax(240px, 1fr) 128px 80px 112px; }
-.recall-filters { grid-template-columns: 104px 88px 120px minmax(136px, 1fr) minmax(136px, 1fr) minmax(112px, 1fr) minmax(112px, 1fr); }
-.recall-sets { grid-template-columns: minmax(0, 3fr) minmax(0, 1fr) auto; align-items: stretch; }
-/* Scope checkboxes in regular columns, not a ragged wrap. */
-.recall-form fieldset.scope-set { display: grid; grid-template-columns: repeat(auto-fill, minmax(184px, 1fr)); align-items: center; }
-.scope-set > .hint { grid-column: 1 / -1; }
-.recall-form fieldset { margin: 0; min-width: 0; padding: 4px 12px 8px; border: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 4px 16px; }
-.recall-form legend { padding: 0 4px; }
+/* Recall (D4.6): query, picker, mode and Run on one row; the filters in a closed section below it. */
+.toolbar > .recall-form { flex: 1 1 auto; }
+.recall-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; min-width: 0; }
+/* One row at 1024 and 1440: the query box shrinks first, the picker keeps 200px and ellipsizes its text. */
+.recall-main { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px; min-width: 0; }
+.recall-main > * { flex: none; }
+.recall-main > .recall-query { flex: 1 1 480px; min-width: 160px; max-width: 640px; }
+.recall-filters > summary { display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%; height: 24px; padding: 0 4px; cursor: pointer; list-style: none; white-space: nowrap; }
+.recall-filters > summary::-webkit-details-marker { display: none; }
+.recall-filters > summary .marker { color: var(--muted); }
+.recall-filters > summary .marker::before { content: '▸'; }
+.recall-filters[open] > summary .marker::before { content: '▾'; }
+.recall-filters > summary .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.recall-filter-grid { display: grid; width: fit-content; max-width: 100%; grid-template-columns: repeat(4, minmax(0, 200px)); gap: 8px 16px; align-items: end; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); }
+.recall-filter-grid label:not(.check) { display: grid; gap: 4px; min-width: 0; }
+.recall-filter-grid label:not(.check) > span, .recall-filter-grid legend { font-size: 12px; line-height: 16px; color: var(--muted); white-space: nowrap; }
+.recall-filter-grid input:not([type=checkbox]), .recall-filter-grid select { min-width: 0; width: 100%; }
+.recall-filter-grid fieldset { margin: 0; min-width: 0; padding: 0; border: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
+.recall-filter-grid legend { padding: 0 0 4px; }
+.recall-filter-grid .recall-states { grid-column: span 3; }
 .recall-table tbody th { width: 52ch; min-width: 200px; }
+.result-meta { display: block; color: var(--muted); font-size: 12px; line-height: 16px; }
+.result-meta .mono { margin-right: 8px; }
 .recall-table td { white-space: nowrap; }
 .recall-table td.number, .recall-table td.rank { font-family: var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
 .recall-table td.score { font-weight: 600; }
+.recall-table td.score .bar { margin: 6px 0 0 auto; }
 .recall-table td.rank.absent, .recall-table td.rank.off { color: var(--muted); }
-.recall-table .contribution { position: relative; text-align: right; }
-.recall-table .contribution .number { display: block; }
-/* Only Fused has a bar; it must not lift its number above the other columns. */
-.recall-table .contribution .bar { position: absolute; right: 8px; top: 25px; }
 .bar { display: block; width: 56px; height: 4px; background: var(--border); }
 .bar > span { display: block; height: 4px; background: var(--accent); }
 .legend { color: var(--muted); font-size: 12px; line-height: 16px; margin-top: 8px; max-width: 80ch; }
-.notice.degraded { border-left: 3px solid var(--warn); padding: 4px 8px; margin-bottom: 8px; background: var(--surface); }
+.notice.degraded { width: fit-content; max-width: 100%; border-left: 3px solid var(--warn); padding: 4px 8px; margin-bottom: 8px; background: var(--surface); }
 .notice.degraded p + p { margin-top: 4px; }
 
 /* Activity */

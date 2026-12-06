@@ -1,5 +1,5 @@
 import type { Locator, Page, Request } from '@playwright/test';
-import { expect, screenshots, test } from './fixture';
+import { expect, recallForm, screenshots, test } from './fixture';
 import { decodeMap, fitViewport, groupRows, paletteColors, type Grouping, type MapResponse } from '../src/map';
 
 test.use({ mapData: true });
@@ -277,12 +277,12 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
 });
 
 async function run(page: Page, query: string, mode: string) {
-  const form = page.getByRole('form', { name: 'Recall playground' });
-  await form.getByLabel('Query').fill(query);
-  await form.getByLabel('Mode').selectOption(mode);
-  await form.getByLabel('Limit').fill('6');
+  const recall = recallForm(page);
+  await recall.query.fill(query);
+  await recall.mode.selectOption(mode);
+  await recall.limit('6');
   const response = page.waitForResponse((r) => r.url().endsWith('/api/recall'));
-  await form.getByRole('button', { name: 'Run recall' }).click();
+  await recall.run.click();
   const { results } = await (await response).json() as { results: { id: string }[] };
   await expect(page.getByRole('table', { name: 'Recall results' }).locator('tbody tr')).toHaveCount(results.length);
   return results.map((result) => result.id);

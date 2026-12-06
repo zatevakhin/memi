@@ -2,60 +2,70 @@ import { useEffect, useRef } from 'react';
 import { read, useRead, type ScopeList } from './api';
 import { MemoryDetail } from './MemoryDetail';
 import {
-  contributions, editForm, fixed, includeStates, kinds, modes, rankCell, submitRecall, useRecall,
+  contributions, editForm, filterSummary, fixed, includeStates, kinds, modes, rankCell, scoreShare, submitRecall, useRecall,
   type Degraded, type Form, type RecallMatch, type RecallResponse,
 } from './recall';
+import { ScopePicker } from './ScopePicker';
+import type { ScopeRow } from './scopes';
 import { focusView, LoadState, Toolbar } from './ui';
 
 const viewHref = '#recall';
 const memoryHref = (id: string) => `${viewHref}/${encodeURIComponent(id)}`;
 
-function Controls({ form, scopes, busy }: { form: Form; scopes: string[]; busy: boolean }) {
+/**
+ * D4.6: query, the scope picker (multi mode), mode and Run on one row; Enter in the query runs recall. The limit
+ * and the other filters are in a closed `Filters` section below the row whose summary names the active ones.
+ */
+function Controls({ form, rows, busy }: { form: Form; rows: ScopeRow[]; busy: boolean }) {
   const change = <K extends keyof Form>(key: K, value: Form[K]) => editForm({ ...form, [key]: value });
-  const toggle = (key: 'scopes' | 'include', value: string, on: boolean) =>
-    change(key, on ? [...form[key], value] : form[key].filter((item) => item !== value));
-  return <form className="recall-form" aria-label="Recall playground" onSubmit={(event) => {
-    event.preventDefault();
-    void submitRecall((params, signal) => read<RecallResponse>('recall', params, signal));
-  }}>
-    <div className="recall-row recall-main">
-      <label><span>Query</span><input value={form.query} onChange={(e) => change('query', e.target.value)} /></label>
-      <label><span>Mode</span><select value={form.mode} onChange={(e) => change('mode', e.target.value as Form['mode'])}>
+  const toggle = (state: string, on: boolean) =>
+    change('include', on ? [...form.include, state] : form.include.filter((item) => item !== state));
+  const summary = filterSummary(form);
+  return <form className="recall-form" aria-label="Recall playground"
+    onKeyDown={(event) => {
+      // Enter in the picker's search box or on its checkboxes does not run recall. Its buttons (expand a group,
+      // the folded row) keep Enter, so only inputs are stopped.
+      if (event.key === 'Enter' && (event.target as Element).matches('.picker-popover input')) event.preventDefault();
+    }}
+    onSubmit={(event) => {
+      event.preventDefault();
+      void submitRecall((params, signal) => read<RecallResponse>('recall', params, signal));
+    }}>
+    <div className="recall-main">
+      <input className="recall-query" aria-label="Query" placeholder="Query" value={form.query}
+        onChange={(e) => change('query', e.target.value)} />
+      <ScopePicker mode="multi" label="Scopes" rows={rows} selection={form.scopes} onChange={(selection) => change('scopes', selection)} />
+      <select aria-label="Mode" value={form.mode} onChange={(e) => change('mode', e.target.value as Form['mode'])}>
         {modes.map((mode) => <option key={mode}>{mode}</option>)}
-      </select></label>
-      <label><span>Limit</span><input type="number" min={1} max={100} step={1} value={form.limit} onChange={(e) => change('limit', e.target.value)} /></label>
-      <button type="submit" disabled={busy}>Run recall</button>
+      </select>
+      <button type="submit" disabled={busy}>Run</button>
     </div>
-    <div className="recall-row recall-filters">
-      <label><span>Kind</span><select value={form.kind} onChange={(e) => change('kind', e.target.value as Form['kind'])}>
-        <option value="">Any</option>{kinds.map((kind) => <option key={kind}>{kind}</option>)}
-      </select></label>
-      <label><span>Pinned</span><select value={form.pinned} onChange={(e) => change('pinned', e.target.value as Form['pinned'])}>
-        <option value="">Any</option><option value="yes">Yes</option><option value="no">No</option>
-      </select></label>
-      <label><span>Min importance</span><input type="number" min={0} max={1} step={0.05} value={form.minImportance}
-        onChange={(e) => change('minImportance', e.target.value)} placeholder="0 to 1" /></label>
-      <label><span>Created since</span><input value={form.since} onChange={(e) => change('since', e.target.value)} placeholder="RFC 3339" /></label>
-      <label><span>Created until</span><input value={form.until} onChange={(e) => change('until', e.target.value)} placeholder="RFC 3339" /></label>
-      <label><span>Topics</span><input value={form.topics} onChange={(e) => change('topics', e.target.value)} placeholder="comma separated" /></label>
-      <label><span>Entities</span><input value={form.entities} onChange={(e) => change('entities', e.target.value)} placeholder="comma separated" /></label>
-    </div>
-    <div className="recall-row recall-sets">
-      <fieldset className="scope-set"><legend>Scopes</legend>
-        {scopes.map((scope) => <label className="check" key={scope}>
-          <input type="checkbox" checked={form.scopes.includes(scope)} onChange={(e) => toggle('scopes', scope, e.target.checked)} /> <span className="mono">{scope}</span>
-        </label>)}
-        {form.scopes.length === 0 && <span className="hint">None selected: default scope and global</span>}
-      </fieldset>
-      <fieldset><legend>Also search states</legend>
-        {includeStates.map((state) => <label className="check" key={state}>
-          <input type="checkbox" checked={form.include.includes(state)} onChange={(e) => toggle('include', state, e.target.checked)} /> {state}
-        </label>)}
-      </fieldset>
-      <fieldset><legend>Insights</legend>
-        <label className="check"><input type="checkbox" checked={form.excludeInsights} onChange={(e) => change('excludeInsights', e.target.checked)} /> Exclude insights</label>
-      </fieldset>
-    </div>
+    <details className="recall-filters">
+      <summary title={summary}><span aria-hidden="true" className="marker" /><span className="label">{summary}</span></summary>
+      <div className="recall-filter-grid">
+        <label><span>Limit</span><input type="number" min={1} max={100} step={1} value={form.limit} onChange={(e) => change('limit', e.target.value)} /></label>
+        <label><span>Kind</span><select value={form.kind} onChange={(e) => change('kind', e.target.value as Form['kind'])}>
+          <option value="">Any</option>{kinds.map((kind) => <option key={kind}>{kind}</option>)}
+        </select></label>
+        <label><span>Pinned</span><select value={form.pinned} onChange={(e) => change('pinned', e.target.value as Form['pinned'])}>
+          <option value="">Any</option><option value="yes">Yes</option><option value="no">No</option>
+        </select></label>
+        <label><span>Minimum importance</span><input type="number" min={0} max={1} step={0.05} value={form.minImportance}
+          onChange={(e) => change('minImportance', e.target.value)} placeholder="0 to 1" /></label>
+        <label><span>Created since</span><input value={form.since} onChange={(e) => change('since', e.target.value)} placeholder="RFC 3339" /></label>
+        <label><span>Created until</span><input value={form.until} onChange={(e) => change('until', e.target.value)} placeholder="RFC 3339" /></label>
+        <label><span>Topics</span><input value={form.topics} onChange={(e) => change('topics', e.target.value)} placeholder="comma separated" /></label>
+        <label><span>Entities</span><input value={form.entities} onChange={(e) => change('entities', e.target.value)} placeholder="comma separated" /></label>
+        <fieldset className="recall-states"><legend>Also search states</legend>
+          {includeStates.map((state) => <label className="check" key={state}>
+            <input type="checkbox" checked={form.include.includes(state)} onChange={(e) => toggle(state, e.target.checked)} /> {state}
+          </label>)}
+        </fieldset>
+        <fieldset><legend>Insights</legend>
+          <label className="check"><input type="checkbox" checked={form.excludeInsights} onChange={(e) => change('excludeInsights', e.target.checked)} /> Exclude insights</label>
+        </fieldset>
+      </div>
+    </details>
   </form>;
 }
 
@@ -91,11 +101,12 @@ function Row({ match, index, mode, degraded, selected, open }: {
     <td className="number">{index + 1}</td>
     <th scope="row"><a href={memoryHref(match.id)} aria-current={match.id === selected ? 'true' : undefined}
       onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) open(event.currentTarget); }}>
-      <span className="clamp">{match.summary || match.id}</span></a></th>
-    <td className="number score">{fixed(match.score)}</td>
+      <span className="clamp">{match.summary || match.id}</span></a>
+      <span className="result-meta"><span className="mono">{match.scope}</span> {match.kind}</span></th>
+    <td className="number score">{fixed(match.score)}<Bar value={scoreShare(match.score, explain)} /></td>
     {cell('keyword')}{cell('semantic')}
-    {explain ? contributions(explain).map((item) => <td className="contribution" key={item.label} title={item.title}>
-      <span className={item.value === 0 ? 'number muted' : 'number'}>{fixed(item.value)}</span>{item.label === 'Fused' && <Bar value={item.bar} />}
+    {explain ? contributions(explain).map((item) => <td className="number contribution" key={item.label} title={item.title}>
+      <span className={item.value === 0 ? 'muted' : undefined}>{fixed(item.value)}</span>
     </td>) : <td colSpan={4}>No explanation returned</td>}
   </tr>;
 }
@@ -140,10 +151,10 @@ export function Recall({ id }: { id?: string }) {
   const mode = state.submitted?.mode ?? state.form.mode;
   const count = state.status === 'done' ? state.response?.results.length : undefined;
   return <>
-    <Toolbar labelled summary={count !== undefined && <span>
+    <Toolbar summary={count !== undefined && <span>
       <span className="mono">{count}</span> {count === 1 ? 'result' : 'results'}, <span className="mono">{mode}</span>
     </span>}>
-      {scopes?.data ? <Controls form={state.form} scopes={scopes.data.scopes.map((row) => row.scope)} busy={busy} />
+      {scopes?.data ? <Controls form={state.form} rows={scopes.data.scopes} busy={busy} />
         : <LoadState subject="memory scopes" error={scopes?.error} />}
     </Toolbar>
     <div className={`memory-layout${id ? ' with-detail' : ''}`}>

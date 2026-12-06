@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, screenshots, test } from './fixture';
+import { expect, recallForm, screenshots, test } from './fixture';
 
 // Hand-made records of the rework data set (seed_rework in tests/ui_browser_fixture.rs).
 const hero = '01940000-0000-7000-8000-00000000a001';
@@ -125,11 +125,11 @@ test('detail_stays_visible_at_both_widths', async ({ page, fixtureUrl }) => {
     await page.setViewportSize({ width, height: 900 });
     // Recall: open the last result of a long list.
     await page.goto(`${fixtureUrl}/#recall`);
-    const form = page.getByRole('form', { name: 'Recall playground' });
-    for (const scope of ['fleet:thor', 'project:memi']) await form.getByRole('checkbox', { name: scope, exact: true }).check();
-    await form.getByLabel('Query').fill('thor driver memory embedding');
-    await form.getByLabel('Limit').fill('40');
-    await form.getByRole('button', { name: 'Run recall' }).click();
+    const recall = recallForm(page);
+    await recall.scopes(['fleet:thor', 'project:memi']);
+    await recall.query.fill('thor driver memory embedding');
+    await recall.limit('40');
+    await recall.run.click();
     const rows = page.getByRole('table', { name: 'Recall results' }).locator('tbody tr');
     await expect.poll(() => rows.count()).toBeGreaterThan(20);
     const last = rows.last().getByRole('link');
@@ -201,10 +201,10 @@ test.describe('detail screenshots', () => {
     await panel(page).locator('.versions summary').first().click();
     await screenshots(page, 'detail-memories-history');
     await page.goto(`${fixtureUrl}/#recall`);
-    const form = page.getByRole('form', { name: 'Recall playground' });
-    await form.getByRole('checkbox', { name: 'fleet:thor', exact: true }).check();
-    await form.getByLabel('Query').fill('thor gpu driver');
-    await form.getByRole('button', { name: 'Run recall' }).click();
+    const recall = recallForm(page);
+    await recall.scopes(['fleet:thor']);
+    await recall.query.fill('thor gpu driver');
+    await recall.run.click();
     await page.getByRole('table', { name: 'Recall results' }).locator(`a[href="#recall/${hero}"]`).click();
     await expect(text(page)).toContainText('Thor GPU driver pinned to 550');
     await screenshots(page, 'detail-recall');

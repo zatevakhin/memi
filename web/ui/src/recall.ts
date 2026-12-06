@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { ApiFailure } from './api';
 import type { Memory } from './memories';
 import { kinds, type Kind } from './memories';
+import { noSelection, selectionPatterns, type Selection } from './scopes';
 
 export const modes = ['keyword', 'semantic', 'hybrid'] as const;
 export type Mode = typeof modes[number];
@@ -9,24 +10,28 @@ export const includeStates = ['superseded', 'invalidated', 'inactive', 'expired'
 export { kinds };
 
 export type Form = {
-  query: string; mode: Mode; scopes: string[]; limit: string; kind: Kind | ''; pinned: '' | 'yes' | 'no';
+  query: string; mode: Mode; scopes: Selection; limit: string; kind: Kind | ''; pinned: '' | 'yes' | 'no';
   minImportance: string; since: string; until: string; topics: string; entities: string;
   include: string[]; excludeInsights: boolean;
 };
 
 export const initialForm: Form = {
-  query: '', mode: 'hybrid', scopes: [], limit: '10', kind: '', pinned: '', minImportance: '', since: '', until: '',
+  query: '', mode: 'hybrid', scopes: noSelection, limit: '10', kind: '', pinned: '', minImportance: '', since: '', until: '',
   topics: '', entities: '', include: [], excludeInsights: false,
 };
 
 const list = (text: string) => text.split(',').map((item) => item.trim()).filter(Boolean);
 
-/** Builds the catalog request. Unset filters are omitted so catalog defaults apply. */
+/**
+ * Builds the catalog request. Unset filters are omitted so catalog defaults apply. Scopes are the picker's
+ * patterns (`*`, `p:*`, exact names); with nothing selected they are omitted (server default and `global`).
+ */
 export function recallParams(form: Form) {
   const limit = form.limit.trim(), importance = form.minImportance.trim();
+  const scopes = selectionPatterns(form.scopes);
   return {
     query: form.query, mode: form.mode,
-    scopes: form.scopes.length ? form.scopes : undefined,
+    scopes: scopes.length ? scopes : undefined,
     kind: form.kind || undefined, pinned: form.pinned ? form.pinned === 'yes' : undefined,
     topics: list(form.topics).length ? list(form.topics) : undefined,
     entities: list(form.entities).length ? list(form.entities) : undefined,
@@ -36,6 +41,28 @@ export function recallParams(form: Form) {
     include_insights: form.excludeInsights ? false : undefined,
     limit: limit ? Number(limit) : undefined,
   };
+}
+
+/**
+ * The closed Filters summary (D4.6): the active non-default filters as text, e.g.
+ * `Filters: kind fact, since 2026-10-01, limit 20`, or `Filters` alone. Query, scopes and mode are on the
+ * common row and are not repeated here.
+ */
+export function filterSummary(form: Form) {
+  const limit = form.limit.trim(), importance = form.minImportance.trim();
+  const active = [
+    form.kind && `kind ${form.kind}`,
+    form.pinned && (form.pinned === 'yes' ? 'pinned' : 'not pinned'),
+    importance && `importance ${importance}+`,
+    form.since.trim() && `since ${form.since.trim()}`,
+    form.until.trim() && `until ${form.until.trim()}`,
+    list(form.topics).length && `topics ${list(form.topics).join(', ')}`,
+    list(form.entities).length && `entities ${list(form.entities).join(', ')}`,
+    form.include.length && `also ${form.include.join(', ')}`,
+    form.excludeInsights && 'no insights',
+    limit && limit !== initialForm.limit && `limit ${limit}`,
+  ].filter(Boolean);
+  return active.length ? `Filters: ${active.join(', ')}` : 'Filters';
 }
 
 export type Rank = { rank: number | null; score: number | null };
@@ -81,16 +108,23 @@ export function share(value: number, weight: number) {
   return weight > 0 && Number.isFinite(value) ? Math.min(1, Math.max(0, value / weight)) : 0;
 }
 
-export type Contribution = { label: 'Fused' | 'Importance' | 'Activation' | 'Pinned'; value: number; bar: number; title: string };
+/** The final score against the sum of the weights that bound it, for the Score meter. */
+export function scoreShare(score: number, explain?: Explanation) {
+  const { weights } = explain ?? {};
+  const total = weights ? weights.relevance + weights.importance + weights.activation + weights.pinned : 1;
+  return share(score, total);
+}
+
+export type Contribution = { label: 'Fused' | 'Importance' | 'Activation' | 'Pinned'; value: number; title: string };
 
 export function contributions(explain: Explanation): Contribution[] {
   const { weights } = explain;
   return [
-    { label: 'Fused', value: explain.fused, bar: share(explain.fused, 1), title: `Normalized RRF; relevance weight ${weights.relevance}` },
-    { label: 'Importance', value: explain.importance, bar: share(explain.importance, weights.importance), title: `Weight ${weights.importance}` },
-    { label: 'Activation', value: explain.activation.contribution, bar: share(explain.activation.contribution, weights.activation),
+    { label: 'Fused', value: explain.fused, title: `Normalized RRF; relevance weight ${weights.relevance}` },
+    { label: 'Importance', value: explain.importance, title: `Weight ${weights.importance}` },
+    { label: 'Activation', value: explain.activation.contribution,
       title: `Activation ${explain.activation.value.toFixed(3)}, ${explain.activation.uses} uses, last ${explain.activation.last_use}; weight ${weights.activation}` },
-    { label: 'Pinned', value: explain.pinned, bar: share(explain.pinned, weights.pinned), title: `Weight ${weights.pinned}` },
+    { label: 'Pinned', value: explain.pinned, title: `Weight ${weights.pinned}` },
   ];
 }
 

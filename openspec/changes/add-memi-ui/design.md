@@ -378,14 +378,19 @@ One component for Memories, Recall, Map, Activity and Overview links. It is a pa
 ### D4.6 Recall form
 
 - **Common row:** Query (flexible width), the scope picker (D4.2, multi-select), Mode, and `Run`.
-  Enter in the query runs recall.
+  Enter in the query runs recall; Enter in the picker's search box or on its checkboxes does not
+  (its expand and fold buttons keep Enter).
 - **Filters:** a closed `<details>` `Filters` below the row with Limit, Kind, Pinned, Minimum
   importance, Created since/until, Topics, Entities, Also search states and Exclude insights, laid
   out in a 4-column grid. When closed, its summary names the active non-default filters as text,
-  e.g. `Filters: kind fact, since 2026-10-01, limit 20`, or `Filters` alone.
+  e.g. `Filters: kind fact, since 2026-10-01, limit 20`, or `Filters` alone. The terms, in form
+  order: `kind <k>`, `pinned`/`not pinned`, `importance <n>+`, `since <t>`, `until <t>`,
+  `topics ...`, `entities ...`, `also <states>`, `no insights`, and `limit <n>` when not the
+  default 10. Query, scopes and mode are not repeated. Filters apply with the form, on Run or Enter.
 - **Results:** `#`, summary (clamped to 2 lines) with scope and kind in muted text below it, Score
-  in semibold with a 4px meter, then Keyword, Semantic, Fused, Importance, Activation and Pinned
-  as today. The results start within 140px of the top of the content at 1440 and 1024 (D6).
+  in semibold with the row's one 4px meter (the score over the sum of the four `explain` weights,
+  which bounds it), then Keyword, Semantic, Fused, Importance, Activation and Pinned as plain
+  numbers. The results start within 140px of the top of the content at 1440 and 1024 (D6).
 - Controls on the common row carry accessible names (`Query`, `Scopes`, `Mode`) rather than
   visible labels above them; the labels inside Filters stay visible.
 

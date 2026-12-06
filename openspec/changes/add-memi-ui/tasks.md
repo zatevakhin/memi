@@ -478,7 +478,7 @@ snake_case in the file given.
 
 ## 10. Recall
 
-- [ ] 10.1 Rework the Recall form and results per D4.6 **[A]**: one common row with the picker
+- [x] 10.1 Rework the Recall form and results per D4.6 **[A]**: one common row with the picker
   (multi mode), Enter to run, the collapsed Filters section with its active-filter summary, and
   scope and kind under each result summary. Extend `web/ui/src/recall.test.ts` for the filter
   summary text and the scope/pattern request parameters.
@@ -490,6 +490,35 @@ snake_case in the file given.
   - memory-ui / Playground displays the actual explanation (`playground_displays_the_actual_explanation`)
 
   Screenshot gate: Recall empty, with results, with Filters open, and with the detail open.
+
+  Done: `web/ui/src/Recall.tsx` `Controls`: Query (accessible name, placeholder), the shared
+  `ScopePicker` in multi mode (`Scopes`, `Default scopes` when nothing is selected), Mode and `Run`
+  on one row of 30px controls (the query shrinks first, the picker keeps 200px); Enter in the query
+  runs recall, Enter in the picker search does not. A closed `<details>` `Filters` below the row
+  holds Limit, Kind, Pinned, Minimum importance, Created since/until, Topics, Entities, Also search
+  states and Exclude insights in a 4-column grid; its summary names the active non-default filters
+  (`filterSummary`, DEV-16). `Form.scopes` is a `Selection`; `recallParams` sends
+  `selectionPatterns` and omits `scopes` when empty. Each result shows scope and kind in muted text
+  under its 2-line summary; Score has the row's one 4px meter (DEV-15); the explanation breakdown and
+  degraded-signal display are unchanged; `latestRecall()` keeps `{query, mode, ids, degraded}`.
+  With Filters closed the first result row starts about 112px below the header row at 1440 and
+  1024 (from the captures; asserted at most 140px, also with a filter set). Carry-over: the
+  table summary links use `:focus-visible` instead of `:focus` (`web/ui/index.css`), so a pointer
+  click no longer leaves an underline; keyboard focus still shows the 2px ring and underline on
+  Overview (Newest memories), Memories and Recall (asserted in `views_follow_the_shell_and_hierarchy_rules`,
+  `playground_displays_the_actual_explanation` and the updated `memory_detail_shows_lineage_and_versions`;
+  the Recall assertion fails against the old rule). Verified inside `nix develop -c`:
+  `npm --prefix web/ui run test` 90 passed (13 in `recall.test.ts`); `npm --prefix web/ui run test:e2e
+  -- recall.spec.ts --reporter=line` 5 passed (the three scenarios above plus the degraded and stale
+  scenarios); all e2e specs headless 22 passed, including the Map overlay; `cargo fmt --check`,
+  `cargo clippy --all-targets -- -D warnings` and with `--features test-hooks` clean; `cargo test
+  --no-default-features --test ui_build` 3 passed; `cargo test --features test-hooks --test
+  ui_build_support` 6 passed; `cargo test --features test-hooks --no-fail-fast` 396 passed, 0 failed,
+  5 ignored; `openspec validate add-memi-ui --strict` valid. Captures (1000px viewport), reviewed
+  against D6: `web/ui/artifacts/recall-{empty,results,filters-open,detail}-{light,dark}-{1440,1024}.png`,
+  plus `recall-degraded-*`. Review fix: the picker Enter guard now stops only the popover's inputs,
+  so Enter still works on its expand and fold buttons (asserted in `recall_common_case_is_one_row`);
+  the unused `Contribution.bar` is removed (DEV-15).
 
 # Milestone U8: Map
 

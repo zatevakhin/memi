@@ -1,5 +1,5 @@
-import type { Page } from '@playwright/test';
-import { control, expect, screenshots, test } from './fixture';
+import type { Locator, Page } from '@playwright/test';
+import { control, expect, recallForm, screenshots, test } from './fixture';
 
 test.use({ reworkData: true });
 
@@ -15,6 +15,19 @@ async function shell(page: Page, view: string) {
   expect(toolbar.y - (header.y + header.height)).toBeLessThanOrEqual(12);
 }
 
+/** Tabs to a table's first row link from the top of the page: it shows the 2px ring (`:focus-visible`), underlined. */
+async function keyboardRing(page: Page, link: Locator) {
+  await page.locator('.brand').click();
+  for (let presses = 0; presses < 40 && !await link.evaluate((node) => node === document.activeElement); presses += 1) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(link).toBeFocused();
+  await expect(link).toHaveCSS('outline-style', 'solid');
+  await expect(link).toHaveCSS('outline-width', '2px');
+  await expect(link).toHaveCSS('text-decoration-line', 'underline');
+  await link.blur();
+}
+
 test('views_follow_the_shell_and_hierarchy_rules', async ({ page, fixtureUrl }) => {
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -26,6 +39,7 @@ test('views_follow_the_shell_and_hierarchy_rules', async ({ page, fixtureUrl }) 
   await expect(zero).toHaveText('0');
   await expect(page.locator('.section-label').first()).toHaveCSS('text-transform', 'uppercase');
   await expect(page.locator('thead th').first()).toHaveCSS('text-transform', 'none');
+  await keyboardRing(page, page.getByRole('table', { name: 'Newest memories' }).getByRole('link').first());
   await screenshots(page, 'view-overview');
 
   await page.getByRole('link', { name: 'Memories', exact: true }).click();
@@ -41,16 +55,17 @@ test('views_follow_the_shell_and_hierarchy_rules', async ({ page, fixtureUrl }) 
   for (const row of await table.locator('tbody th .clamp').all()) {
     expect(await row.evaluate((node) => node.getBoundingClientRect().height)).toBeLessThanOrEqual(41);
   }
+  await keyboardRing(page, table.getByRole('rowheader').first().getByRole('link'));
   await screenshots(page, 'view-memories');
 
   await page.getByRole('link', { name: 'Recall' }).click();
-  const form = page.getByRole('form', { name: 'Recall playground' });
-  await form.getByRole('checkbox', { name: 'fleet:thor', exact: true }).check();
-  await form.getByRole('checkbox', { name: 'project:memi', exact: true }).check();
-  await form.getByLabel('Query').fill('thor gpu driver embedding');
-  await form.getByRole('button', { name: 'Run recall' }).click();
+  const recall = recallForm(page);
+  await recall.scopes(['fleet:thor', 'project:memi']);
+  await recall.query.fill('thor gpu driver embedding');
+  await recall.run.click();
   await expect(page.getByRole('table', { name: 'Recall results' }).locator('tbody tr').first()).toBeVisible();
   await shell(page, 'Recall');
+  await keyboardRing(page, page.getByRole('table', { name: 'Recall results' }).getByRole('rowheader').first().getByRole('link'));
   await screenshots(page, 'view-recall');
 
   await page.getByRole('link', { name: 'Map' }).click();

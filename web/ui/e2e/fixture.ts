@@ -124,4 +124,45 @@ export async function screenshots(page: Page, view: string, { height = 1000, pre
   }
 }
 
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The Recall form of D4.6: query, the multi-mode scope picker, mode and Run on one row, the other filters in a
+ * closed `Filters` `<details>` below it.
+ */
+export function recallForm(page: Page) {
+  const form = page.getByRole('form', { name: 'Recall playground' });
+  const picker = form.getByRole('button', { name: /^Scopes / });
+  const dialog = page.getByRole('dialog', { name: 'Choose scopes' });
+  const filters = form.locator('details.recall-filters');
+  const summary = filters.locator('> summary');
+  const isOpen = () => filters.evaluate((node) => (node as HTMLDetailsElement).open);
+  return {
+    form, picker, dialog, filters, summary,
+    query: form.getByLabel('Query'),
+    mode: form.getByLabel('Mode'),
+    run: form.getByRole('button', { name: 'Run', exact: true }),
+    /** A scope (`fleet:thor`) or group (`fleet:`) checkbox of the open picker, by its exact name. */
+    choice: (name: string) => dialog.getByRole('checkbox', { name: new RegExp(`^${escapeRegExp(name)}(?: \\(\\d+\\))? \\S+$`) }),
+    /** Checks (or unchecks) scopes or groups by name through the picker's search, then closes it with Escape. */
+    async scopes(names: string[], on = true) {
+      await picker.click();
+      for (const name of names) {
+        await dialog.getByRole('searchbox', { name: 'Search scopes' }).fill(name);
+        await this.choice(name).setChecked(on);
+      }
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+    },
+    async openFilters() { if (!await isOpen()) await summary.click(); await expect(filters).toHaveAttribute('open', ''); },
+    async closeFilters() { if (await isOpen()) await summary.click(); await expect(filters).not.toHaveAttribute('open'); },
+    /** Sets the limit inside Filters and closes Filters again. */
+    async limit(value: string) {
+      await this.openFilters();
+      await form.getByLabel('Limit').fill(value);
+      await this.closeFilters();
+    },
+  };
+}
+
 export { expect };

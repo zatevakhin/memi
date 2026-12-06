@@ -172,8 +172,15 @@ test('memory_detail_shows_lineage_and_versions', async ({ page, fixtureUrl }) =>
   await panel.getByRole('link', { name: 'Close' }).click();
   await expect(panel).toHaveCount(0);
   await expect(managed).toBeFocused();
-  // Summaries are underlined only on hover or focus; a click anywhere on the row opens the detail.
+  // Summaries are underlined only on hover or keyboard focus (`:focus-visible`), not on focus returned after a
+  // pointer click; a click anywhere on the row opens the detail.
+  await page.mouse.move(1, 1);
+  await expect(managed).toHaveCSS('text-decoration-line', 'none');
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await expect(managed).toBeFocused();
   await expect(managed).toHaveCSS('text-decoration-line', 'underline');
+  await expect(managed).toHaveCSS('outline-style', 'solid');
   const other = page.getByRole('table', { name: 'Memories' }).getByRole('row').filter({ hasText: 'The incident lead approves replica promotion' });
   await expect(other.getByRole('link')).toHaveCSS('text-decoration-line', 'none');
   await other.getByRole('cell').first().click();
