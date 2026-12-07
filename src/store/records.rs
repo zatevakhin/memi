@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use crate::{
     error::Result,
     model::{self, Embedding, Kind, Managed, Memory, Usage},
-    text::{extract_keywords, normalize_term, stem_keywords},
+    text::{extract_keywords, normalize_entity, normalize_term, stem_keywords},
 };
 
 pub(crate) const SELECT_MEMORY: &str =
@@ -152,15 +152,46 @@ pub(crate) fn write_index(tx: &Transaction<'_>, rowid: i64, memory: &Memory) -> 
     let mut statement = tx.prepare_cached(
         "INSERT INTO memory_terms (memory_id,field,value,normalized) VALUES (?1,?2,?3,?4)",
     )?;
-    for (field, values) in [("topic", &memory.topics), ("entity", &memory.entities)] {
-        for value in values {
-            statement.execute(params![rowid, field, value, normalize_term(value)])?;
-        }
+    for value in &memory.topics {
+        statement.execute(params![rowid, "topic", value, normalize_term(value)])?;
+    }
+    for value in &memory.entities {
+        statement.execute(params![rowid, "entity", value, normalize_entity(value)])?;
     }
     tx.execute("DELETE FROM memories_fts WHERE rowid=?1", [rowid])?;
     tx.execute("INSERT INTO memories_fts(rowid,summary,text,topics,entities,source) VALUES (?1,?2,?3,?4,?5,?6)",
         params![rowid, fts_column(&memory.summary), fts_column(&memory.text), fts_column(&memory.topics.join(" ")), fts_column(&memory.entities.join(" ")), fts_column(&memory.source)])?;
     Ok(())
+}
+
+/// Adds a memory-to-memory relation (a link, design D2) in `scope_id`; returns whether it was new.
+pub(crate) fn add_link(
+    tx: &Transaction<'_>,
+    from: &str,
+    to: &str,
+    relation: &str,
+    scope_id: i64,
+    created_at: &str,
+) -> Result<bool> {
+    Ok(tx.execute(
+        "INSERT INTO relations (from_kind,from_id,to_kind,to_id,relation,role,scope_id,created_at)
+        VALUES ('memory',?1,'memory',?2,?3,'',?4,?5) ON CONFLICT DO NOTHING",
+        params![from, to, relation, scope_id, created_at],
+    )? != 0)
+}
+
+/// Removes a memory-to-memory relation without a role; returns whether one existed.
+pub(crate) fn remove_link(
+    tx: &Transaction<'_>,
+    from: &str,
+    to: &str,
+    relation: &str,
+) -> Result<bool> {
+    Ok(tx.execute(
+        "DELETE FROM relations WHERE from_kind='memory' AND from_id=?1 AND to_kind='memory'
+        AND to_id=?2 AND relation=?3 AND role=''",
+        params![from, to, relation],
+    )? != 0)
 }
 
 fn fts_column(text: &str) -> std::borrow::Cow<'_, str> {

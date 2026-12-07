@@ -273,43 +273,82 @@ pub(crate) async fn supersede(
     let now = model::timestamp(instant);
     let policy = server.policy.clone();
     let embed = server.embed.clone();
-    server.store.write(move |tx, outbox| {
-        let mut previous = get_required(tx, &request.id, &now, &policy)?;
-        check_managed(&previous, request.force)?;
-        if previous.state != "live" {
-            let mut error = Error::new("invalid_state", "only a live memory can be superseded");
-            if previous.state == "superseded" {
-                let links = super::read::links(tx, &request.id, &policy)?;
-                if let Some(link) = links.incoming.into_iter().find(|link| link.relation == "supersedes") {
-                    error.message = format!("memory already superseded by {}", link.from);
-                    error.details = Some(json!({"superseded_by":link.from}));
+    server
+        .store
+        .write(move |tx, outbox| {
+            let mut previous = get_required(tx, &request.id, &now, &policy)?;
+            check_managed(&previous, request.force)?;
+            if previous.state != "live" {
+                let mut error = Error::new("invalid_state", "only a live memory can be superseded");
+                if previous.state == "superseded" {
+                    let links = super::read::links(tx, &request.id, &policy)?;
+                    if let Some(link) = links
+                        .incoming
+                        .into_iter()
+                        .find(|link| link.relation == "supersedes")
+                    {
+                        error.message = format!("memory already superseded by {}", link.from);
+                        error.details = Some(json!({"superseded_by":link.from}));
+                    }
                 }
+                return Err(error);
             }
-            return Err(error);
-        }
-        let text = request.text.ok_or_else(|| Error::usage("replacement text is required"))?;
-        if request.fields.kind == Some(Kind::Insight) { return Err(Error::usage("kind insight is reserved for consolidation")); }
-        // V0.2: every field the call does not set is inherited, except the expiry; the
-        // summary follows the new text unless given.
-        let mut fields = request.fields;
-        fields.source.get_or_insert_with(|| previous.source.clone());
-        fields.entities.get_or_insert_with(|| previous.entities.clone());
-        fields.topics.get_or_insert_with(|| previous.topics.clone());
-        fields.connections.get_or_insert_with(|| previous.connections.clone());
-        fields.importance.get_or_insert(model::Importance::Score(previous.importance));
-        fields.pinned.get_or_insert(previous.pinned);
-        fields.metadata.get_or_insert_with(|| previous.metadata.clone());
-        let kind = *fields.kind.get_or_insert(previous.kind);
-        let scope = request.scope.unwrap_or_else(|| previous.scope.clone());
-        let mut memory = super::records::prepare_memory(text, &fields, scope, kind, instant, max_text_bytes)?;
-        records::insert(tx, &mut memory, fields.summary.is_none(), None, embed.as_deref())?;
-        let scope_id = set_state(tx, &previous.id, &now, "superseded", None, None)?;
-        tx.execute("INSERT INTO links (from_id,to_id,relation,created_at) VALUES (?1,?2,'supersedes',?3)", params![memory.id, previous.id, now])?;
-        outbox.append(tx, &now, "memory.superseded", Some(scope_id), vec![previous.id.clone(), memory.id.clone()], json!({}))?;
-        previous.state = "superseded".into();
-        previous.updated_at = now;
-        Ok(SupersedeResult { previous, memory })
-    }).await
+            let text = request
+                .text
+                .ok_or_else(|| Error::usage("replacement text is required"))?;
+            if request.fields.kind == Some(Kind::Insight) {
+                return Err(Error::usage("kind insight is reserved for consolidation"));
+            }
+            // V0.2: every field the call does not set is inherited, except the expiry; the
+            // summary follows the new text unless given.
+            let mut fields = request.fields;
+            fields.source.get_or_insert_with(|| previous.source.clone());
+            fields
+                .entities
+                .get_or_insert_with(|| previous.entities.clone());
+            fields.topics.get_or_insert_with(|| previous.topics.clone());
+            fields
+                .connections
+                .get_or_insert_with(|| previous.connections.clone());
+            fields
+                .importance
+                .get_or_insert(model::Importance::Score(previous.importance));
+            fields.pinned.get_or_insert(previous.pinned);
+            fields
+                .metadata
+                .get_or_insert_with(|| previous.metadata.clone());
+            let kind = *fields.kind.get_or_insert(previous.kind);
+            let scope = request.scope.unwrap_or_else(|| previous.scope.clone());
+            let mut memory = super::records::prepare_memory(
+                text,
+                &fields,
+                scope,
+                kind,
+                instant,
+                max_text_bytes,
+            )?;
+            let new_scope = records::insert(
+                tx,
+                &mut memory,
+                fields.summary.is_none(),
+                None,
+                embed.as_deref(),
+            )?;
+            let scope_id = set_state(tx, &previous.id, &now, "superseded", None, None)?;
+            records::add_link(tx, &memory.id, &previous.id, "supersedes", new_scope, &now)?;
+            outbox.append(
+                tx,
+                &now,
+                "memory.superseded",
+                Some(scope_id),
+                vec![previous.id.clone(), memory.id.clone()],
+                json!({}),
+            )?;
+            previous.state = "superseded".into();
+            previous.updated_at = now;
+            Ok(SupersedeResult { previous, memory })
+        })
+        .await
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -525,19 +564,43 @@ pub(crate) async fn change_link(
     validate_relation(&request.relation)?;
     let now = model::timestamp(model::now());
     let policy = server.policy.clone();
-    server.store.write(move |tx, outbox| {
-        let from = get_required(tx, &request.from, &now, &policy)?;
-        let to = get_required(tx, &request.to, &now, &policy)?;
-        let changed = if add {
-            tx.execute("INSERT INTO links (from_id,to_id,relation,created_at) VALUES (?1,?2,?3,?4) ON CONFLICT DO NOTHING", params![request.from, request.to, request.relation, now])?
-        } else {
-            tx.execute("DELETE FROM links WHERE from_id=?1 AND to_id=?2 AND relation=?3", params![request.from, request.to, request.relation])?
-        } != 0;
-        if changed {
-            tx.execute("UPDATE scopes SET updated_at=?1 WHERE name IN (?2,?3)", params![now, from.scope, to.scope])?;
-            let scope = tx.query_row("SELECT id FROM scopes WHERE name=?1", [&from.scope], |row| row.get::<_, i64>(0))?;
-            outbox.append(tx, &now, if add { "link.added" } else { "link.removed" }, Some(scope), vec![request.from, request.to], json!({"relation":request.relation}))?;
-        }
-        Ok(LinkResult { changed })
-    }).await
+    server
+        .store
+        .write(move |tx, outbox| {
+            let from = get_required(tx, &request.from, &now, &policy)?;
+            let to = get_required(tx, &request.to, &now, &policy)?;
+            let scope = tx.query_row(
+                "SELECT id FROM scopes WHERE name=?1",
+                [&from.scope],
+                |row| row.get::<_, i64>(0),
+            )?;
+            let changed = if add {
+                records::add_link(
+                    tx,
+                    &request.from,
+                    &request.to,
+                    &request.relation,
+                    scope,
+                    &now,
+                )?
+            } else {
+                records::remove_link(tx, &request.from, &request.to, &request.relation)?
+            };
+            if changed {
+                tx.execute(
+                    "UPDATE scopes SET updated_at=?1 WHERE name IN (?2,?3)",
+                    params![now, from.scope, to.scope],
+                )?;
+                outbox.append(
+                    tx,
+                    &now,
+                    if add { "link.added" } else { "link.removed" },
+                    Some(scope),
+                    vec![request.from, request.to],
+                    json!({"relation":request.relation}),
+                )?;
+            }
+            Ok(LinkResult { changed })
+        })
+        .await
 }

@@ -1023,7 +1023,7 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
         "inbox",
     ]);
     let mut lines = vec![
-        serde_json::json!({"type": "header", "format": "memi-export", "version": 1, "schema": 1, "exported_at": "2026-11-30T00:00:00Z"}),
+        serde_json::json!({"type": "header", "format": "memi-export", "version": 1, "schema": 2, "exported_at": "2026-11-30T00:00:00Z"}),
     ];
     lines.extend(scopes.map(|name| serde_json::json!({"type": "scope", "name": name, "created_at": "2026-08-01T00:00:00Z"})));
     lines.extend(g.memories);

@@ -4,12 +4,13 @@ use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, auto_ext
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 pub mod events;
+mod migrate;
 pub(crate) mod records;
 use events::{Event, Outbox};
 
 use crate::error::{Error, Result};
 
-pub const SCHEMA: u32 = 1;
+pub const SCHEMA: u32 = 2;
 const READERS: usize = 4;
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -39,15 +40,9 @@ impl Store {
         writer.pragma_update(None, "journal_mode", "WAL")?;
         setup(&writer)?;
         if version == 0 {
-            let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            tx.execute_batch(include_str!("store/schema.sql"))?;
-            tx.execute(
-                "INSERT INTO meta (key,value) VALUES ('store_id',?1), ('creator_version',?2)",
-                (uuid::Uuid::now_v7().to_string(), crate::VERSION),
-            )?;
-            tx.pragma_update(None, "user_version", SCHEMA)?;
-            tx.commit()?;
-            tracing::info!(schema = SCHEMA, "store migrated");
+            migrate::create(&mut writer)?;
+        } else if version < SCHEMA {
+            migrate::upgrade(&mut writer, path, version)?;
         }
         let (return_reader, readers) = mpsc::unbounded_channel();
         for _ in 0..READERS {

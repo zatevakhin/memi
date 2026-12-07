@@ -213,6 +213,11 @@ enum Cmd {
         #[command(subcommand)]
         action: LinkAction,
     },
+    /// Read and change vocabularies of entity types and relations.
+    Vocab {
+        #[command(subcommand)]
+        action: VocabAction,
+    },
     /// Page or follow the durable change feed.
     Events(EventsArgs),
     /// Stream a portable JSONL export.
@@ -364,6 +369,73 @@ struct ConsolidateArgs {
     importance: Option<String>,
     #[arg(long)]
     pin: bool,
+}
+
+#[derive(Subcommand)]
+enum VocabAction {
+    /// Show the types and relations in effect for a scope (--scope, default the default
+    /// scope), or one vocabulary's definition (--name).
+    Show {
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// List vocabularies with their versions, bindings and counts.
+    List,
+    /// List stored entity strings and relations that break the vocabularies in effect.
+    ///
+    /// `--scope` (repeatable, patterns allowed) limits the scopes checked; `--name V` checks as
+    /// if V were also bound to them.
+    Check {
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Apply a vocabulary definition file; the stored definition becomes the file's.
+    Apply {
+        #[arg(long = "in")]
+        input: PathBuf,
+    },
+    /// Add an entity type to a vocabulary.
+    AddType {
+        vocabulary: String,
+        name: String,
+        #[arg(long)]
+        pattern: Option<String>,
+        #[arg(long, value_parser = parse_case, default_value = "lower")]
+        case: crate::vocab::CaseRule,
+        #[arg(long)]
+        description: String,
+        #[arg(long = "example")]
+        examples: Vec<String>,
+    },
+    /// Add a relation type to a vocabulary.
+    AddRelation {
+        vocabulary: String,
+        name: String,
+        #[arg(long, required = true, value_delimiter = ',')]
+        from: Vec<String>,
+        #[arg(long, required = true, value_delimiter = ',')]
+        to: Vec<String>,
+        #[arg(long)]
+        description: String,
+        #[arg(long)]
+        inverse: Option<String>,
+        #[arg(long = "role")]
+        roles: Vec<String>,
+    },
+    /// Bind a vocabulary to a scope pattern (an exact scope, `*` or `prefix*`).
+    Bind { vocabulary: String, pattern: String },
+    /// Remove a binding; refused while stored data would break.
+    Unbind { vocabulary: String, pattern: String },
+}
+
+fn parse_case(input: &str) -> Result<crate::vocab::CaseRule> {
+    match input {
+        "lower" => Ok(crate::vocab::CaseRule::Lower),
+        "exact" => Ok(crate::vocab::CaseRule::Exact),
+        _ => Err(Error::usage("case must be lower or exact")),
+    }
 }
 
 #[derive(Subcommand)]
@@ -1304,6 +1376,7 @@ impl Cli {
                     .await?,
                 ),
             },
+            Cmd::Vocab { action } => self.vocab(&config, action).await?,
             Cmd::Similar {
                 id,
                 query_text,
@@ -1400,6 +1473,132 @@ impl Cli {
             _ => unreachable!(),
         };
         Ok(Outcome::Result(method, result))
+    }
+
+    async fn vocab(&self, config: &Config, action: &VocabAction) -> Result<(&'static str, Value)> {
+        use ops::vocab::*;
+        Ok(match action {
+            VocabAction::Show { name } => {
+                // MEMI_SCOPE is read here; without it the server uses its default scope.
+                let scope = self.scope.last().cloned().or_else(|| {
+                    (name.is_none() && config.default_scope.source == "env")
+                        .then(|| config.default_scope.value.clone())
+                });
+                let request = VocabShowRequest {
+                    scope,
+                    name: name.clone(),
+                };
+                (
+                    VocabShowRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+            VocabAction::List => (
+                VocabListRequest::META.method,
+                self.operation(config, VocabListRequest {}).await?,
+            ),
+            VocabAction::Check { name, limit } => {
+                let request = VocabCheckRequest {
+                    scopes: self.scope.clone(),
+                    name: name.clone(),
+                    limit: *limit,
+                };
+                (
+                    VocabCheckRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+            VocabAction::Apply { input } => {
+                // memory-cli: the CLI reads the vocabulary file itself.
+                let text = std::fs::read_to_string(input).map_err(|error| {
+                    Error::usage(format!(
+                        "cannot read vocabulary file {}: {error}",
+                        input.display()
+                    ))
+                })?;
+                let definition = serde_json::from_str(&text).map_err(|error| {
+                    Error::usage(format!(
+                        "invalid vocabulary file {}: {error}",
+                        input.display()
+                    ))
+                })?;
+                (
+                    VocabApplyRequest::META.method,
+                    self.operation(config, VocabApplyRequest { definition })
+                        .await?,
+                )
+            }
+            VocabAction::AddType {
+                vocabulary,
+                name,
+                pattern,
+                case,
+                description,
+                examples,
+            } => {
+                let request = VocabAddTypeRequest {
+                    vocabulary: vocabulary.clone(),
+                    name: name.clone(),
+                    pattern: pattern.clone(),
+                    case: *case,
+                    description: description.clone(),
+                    examples: examples.clone(),
+                };
+                (
+                    VocabAddTypeRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+            VocabAction::AddRelation {
+                vocabulary,
+                name,
+                from,
+                to,
+                description,
+                inverse,
+                roles,
+            } => {
+                let request = VocabAddRelationRequest {
+                    vocabulary: vocabulary.clone(),
+                    name: name.clone(),
+                    from: from.clone(),
+                    to: to.clone(),
+                    description: description.clone(),
+                    inverse: inverse.clone(),
+                    roles: roles.clone(),
+                };
+                (
+                    VocabAddRelationRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+            VocabAction::Bind {
+                vocabulary,
+                pattern,
+            } => {
+                let request = VocabBindRequest {
+                    vocabulary: vocabulary.clone(),
+                    pattern: pattern.clone(),
+                };
+                (
+                    VocabBindRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+            VocabAction::Unbind {
+                vocabulary,
+                pattern,
+            } => {
+                let request = VocabUnbindRequest {
+                    vocabulary: vocabulary.clone(),
+                    pattern: pattern.clone(),
+                };
+                (
+                    VocabUnbindRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+        })
     }
 
     async fn doctor(&self, options: &ServeOptions) -> Result<Outcome> {

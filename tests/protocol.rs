@@ -115,7 +115,7 @@ fn catalog_protocol_and_cli_parity() {
     let memory_id = remembered["memory"]["id"].as_str().unwrap();
     let source = server.home.path().join("parity-notes");
     std::fs::create_dir(&source).unwrap();
-    let header = serde_json::json!({"type":"header","format":"memi-export","version":1,"schema":1,"exported_at":"2025-01-01T00:00:00Z"});
+    let header = serde_json::json!({"type":"header","format":"memi-export","version":1,"schema":2,"exported_at":"2025-01-01T00:00:00Z"});
     std::fs::write(
         server.home.path().join("parity-import.jsonl"),
         format!("{header}\n"),
@@ -228,6 +228,63 @@ fn catalog_protocol_and_cli_parity() {
                 (
                     vec!["link", action, memory_id, missing, "--relation", "related"],
                     serde_json::json!({"from":memory_id,"to":missing,"relation":"related"}),
+                )
+            }
+            "vocab.show" => (
+                vec!["vocab", "show", "--scope", "parity"],
+                serde_json::json!({"scope":"parity"}),
+            ),
+            "vocab.list" => (vec!["vocab", "list"], serde_json::json!({})),
+            "vocab.check" => (
+                vec!["vocab", "check", "--limit", "5"],
+                serde_json::json!({"limit":5}),
+            ),
+            "vocab.apply" => {
+                let definition =
+                    serde_json::json!({"name":"parity","description":"Parity fixture"});
+                std::fs::write(
+                    server.home.path().join("parity-vocab.json"),
+                    definition.to_string(),
+                )
+                .unwrap();
+                let args = vec!["vocab", "apply", "--in", "parity-vocab.json"];
+                server.ok(&args); // Seed it so both outputs are the same no-op.
+                (args, serde_json::json!({"definition":definition}))
+            }
+            "vocab.add_type" => {
+                let args = vec!["vocab", "add-type", "parity", "ptype", "--description", "x"];
+                server.ok(&args);
+                (
+                    args,
+                    serde_json::json!({"vocabulary":"parity","name":"ptype","description":"x"}),
+                )
+            }
+            "vocab.add_relation" => {
+                let args = vec![
+                    "vocab",
+                    "add-relation",
+                    "parity",
+                    "prel",
+                    "--from",
+                    "memory",
+                    "--to",
+                    "ptype",
+                    "--description",
+                    "x",
+                ];
+                server.ok(&args);
+                (
+                    args,
+                    serde_json::json!({"vocabulary":"parity","name":"prel","from":["memory"],"to":["ptype"],"description":"x"}),
+                )
+            }
+            method @ ("vocab.bind" | "vocab.unbind") => {
+                let (_, action) = method.split_once('.').unwrap();
+                let args = vec!["vocab", action, "parity", "parity:*"];
+                server.ok(&args);
+                (
+                    args,
+                    serde_json::json!({"vocabulary":"parity","pattern":"parity:*"}),
                 )
             }
             _ => panic!("missing parity fixture for {}", operation.method),

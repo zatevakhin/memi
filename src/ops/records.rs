@@ -242,7 +242,7 @@ pub(crate) async fn consolidate(
         let scope_id = records::insert(tx, &mut memory, false, request.idempotency_key.as_deref(), embed.as_deref())?;
         let ids = sources.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
         for id in &ids {
-            tx.execute("INSERT INTO links (from_id,to_id,relation,created_at) VALUES (?1,?2,'derived_from',?3)", params![memory.id, id, now])?;
+            records::add_link(tx, &memory.id, id, "derived_from", scope_id, &now)?;
             tx.execute("UPDATE memories SET consolidated_at=?1 WHERE public_id=?2 AND consolidated_at IS NULL", params![now, id])?;
         }
         outbox.append(tx, &now, "insight.created", Some(scope_id), vec![memory.id.clone()], json!({"derived_from": ids}))?;

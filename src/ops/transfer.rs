@@ -233,8 +233,9 @@ fn write_export(
     }
     let mut links = tx.prepare(
         "SELECT l.from_id,l.to_id,l.relation,l.created_at,sa.name,a.status,sb.name,b.status
-        FROM links l JOIN memories a ON a.public_id=l.from_id JOIN scopes sa ON sa.id=a.scope_id
+        FROM relations l JOIN memories a ON a.public_id=l.from_id JOIN scopes sa ON sa.id=a.scope_id
         LEFT JOIN memories b ON b.public_id=l.to_id LEFT JOIN scopes sb ON sb.id=b.scope_id
+        WHERE l.from_kind='memory' AND l.to_kind='memory'
         ORDER BY l.from_id,l.to_id,l.relation",
     )?;
     let mut rows = links.query([])?;

@@ -7,7 +7,7 @@
 Write one JSON object per line, starting with exactly one header. Use canonical lowercase UUIDv7 strings for public memory IDs. Keep referenced IDs stable across runs. Use RFC 3339 UTC timestamps; for timestamps you generate, use a consistent precision. Escape text with a JSON encoder instead of interpolating it into strings. The CLI accepts stdin or `--in FILE`, so no memi database access is needed in a converter.
 
 ```jsonl
-{"type":"header","format":"memi-export","version":1,"schema":1,"exported_at":"2025-01-01T00:00:00Z"}
+{"type":"header","format":"memi-export","version":1,"schema":2,"exported_at":"2025-01-01T00:00:00Z"}
 {"type":"scope","name":"notes","created_at":"2025-01-01T00:00:00Z"}
 {"type":"memory","id":"01940000-0000-7000-8000-000000000001","scope":"notes","kind":"preference","text":"Use short, focused commits.","created_at":"2025-01-01T00:00:00Z"}
 ```
@@ -18,7 +18,7 @@ memi import --in notes.jsonl
 
 | Record `type` | Fields |
 | --- | --- |
-| `header` | `format: "memi-export"`, `version: 1`, `schema: 1`, `exported_at`. Unknown format, version or schema is refused before any writes. |
+| `header` | `format: "memi-export"`, `version: 1`, `schema: 2`, `exported_at`. Unknown format, version or schema is refused before any writes. |
 | `scope` | `name`, `created_at`; optional `updated_at` defaults to `created_at`. Place scope records before their memories. A memory also creates its scope if there is no scope record. |
 | `memory` | Required: `id`, `scope`, `text`, `created_at`. Optional fields are listed below. |
 | `version` | `id` of a previously listed memory, `version` (positive integer), `snapshot` (the complete public memory object from that version), and `replaced_at`. The snapshot's `id` and `version` must match the record. |

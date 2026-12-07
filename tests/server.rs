@@ -5,7 +5,10 @@ use std::{
     os::unix::{fs::PermissionsExt, process::ExitStatusExt},
 };
 
-use support::server::{TestHome, TestServer, fault};
+use support::{
+    schema_v1::{self, V1Link, V1Memory},
+    server::{TestHome, TestServer, fault},
+};
 
 #[path = "support/fake_embedder.rs"]
 mod fake_embedder;
@@ -189,6 +192,180 @@ fn newer_store_is_refused() {
     assert_eq!(fs::read(&db).unwrap(), original);
     assert!(!home.socket().exists());
     assert!(!home.path().join("memi.db-wal").exists());
+}
+
+const V1_A: &str = "01900000-0000-7000-8000-00000000000a";
+const V1_B: &str = "01900000-0000-7000-8000-00000000000b";
+const V1_GONE: &str = "01900000-0000-7000-8000-0000000000ff";
+
+/// A schema 1 store with `person:Alex` and `Node1`, a `related` link and an unreachable link.
+fn v1_store(home: &TestHome) -> std::path::PathBuf {
+    let db = home.path().join("memi.db");
+    schema_v1::build(
+        &db,
+        &[
+            V1Memory {
+                id: V1_A,
+                scope: "s",
+                text: "alpha note",
+                entities: &["person:Alex"],
+            },
+            V1Memory {
+                id: V1_B,
+                scope: "s",
+                text: "beta note",
+                entities: &["Node1"],
+            },
+        ],
+        &[
+            V1Link {
+                from: V1_A,
+                to: V1_B,
+                relation: "related",
+                created_at: "2026-01-02T03:04:06.000Z",
+            },
+            V1Link {
+                from: V1_GONE,
+                to: "01900000-0000-7000-8000-0000000000fe",
+                relation: "related",
+                created_at: "2026-01-02T03:04:07.000Z",
+            },
+        ],
+    );
+    db
+}
+
+fn assert_v1_data(server: &TestServer) {
+    let got = server.ok(&["get", "--no-touch", V1_A, V1_B]);
+    let memories = got["memories"].as_array().unwrap();
+    assert_eq!(memories.len(), 2);
+    assert_eq!(memories[0]["id"], V1_A);
+    assert_eq!(memories[0]["text"], "alpha note");
+    assert_eq!(memories[0]["entities"], serde_json::json!(["person:Alex"]));
+    assert_eq!(memories[0]["created_at"], schema_v1::CREATED);
+    assert_eq!(memories[1]["text"], "beta note");
+    assert_eq!(memories[1]["entities"], serde_json::json!(["Node1"]));
+    let link = serde_json::json!([{"from": V1_A, "to": V1_B, "relation": "related",
+        "created_at": "2026-01-02T03:04:06.000Z"}]);
+    assert_eq!(memories[0]["links"]["outgoing"], link);
+    assert_eq!(memories[1]["links"]["incoming"], link);
+}
+
+#[test]
+fn schema_1_store_is_migrated_with_a_backup() {
+    let home = TestHome::new();
+    let db = v1_store(&home);
+    let original = fs::read(&db).unwrap();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    assert_v1_data(&server);
+    // The entity part of the scenario (`memi entity show person:alex`) is asserted from V2 on.
+    let log = server.stderr();
+    assert!(log.contains("store migrated"), "{log}");
+    assert!(log.contains("relations_moved=1"), "{log}");
+    assert!(log.contains("relations_dropped=1"), "{log}");
+    assert!(server.stop().success());
+    assert_eq!(schema_v1::user_version(&db), 2);
+    let backups = schema_v1::backups(&db);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    // The backup opens as the unchanged schema 1 store.
+    assert_eq!(schema_v1::user_version(&backups[0]), 1);
+    let backup = rusqlite::Connection::open(&backups[0]).unwrap();
+    let dump = |conn: &rusqlite::Connection, sql: &str| -> Vec<String> {
+        let mut statement = conn.prepare(sql).unwrap();
+        statement
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let memories = "SELECT public_id||'|'||text||'|'||entities_json||'|'||created_at FROM memories ORDER BY id";
+    let links =
+        "SELECT from_id||'|'||to_id||'|'||relation||'|'||created_at FROM links ORDER BY rowid";
+    let source = tempfile::NamedTempFile::new_in(home.path()).unwrap();
+    fs::write(source.path(), &original).unwrap();
+    let source = rusqlite::Connection::open(source.path()).unwrap();
+    assert_eq!(dump(&backup, memories), dump(&source, memories));
+    assert_eq!(dump(&backup, links), dump(&source, links));
+    assert_eq!(dump(&backup, links).len(), 2);
+    // Idempotence: a second start finds schema 2, migrates nothing and writes no backup.
+    let server = TestServer::start(home.clone(), &[], &[]);
+    assert_v1_data(&server);
+    assert!(!server.stderr().contains("store migrated"));
+    assert_eq!(schema_v1::backups(&db).len(), 1);
+}
+
+#[test]
+fn failed_migration_leaves_the_store_unchanged() {
+    let home = TestHome::new();
+    let db = v1_store(&home);
+    let original = fs::read(&db).unwrap();
+    let mut command = home.command(&["serve"]);
+    command
+        .env("MEMI_TEST_FAULT", "fail_migration:2")
+        .stdout(fs::File::create(home.path().join("failed.out")).unwrap())
+        .stderr(fs::File::create(home.path().join("failed.err")).unwrap());
+    let mut child = command.spawn().unwrap();
+    let status = support::server::wait_bounded(&mut child, std::time::Duration::from_secs(10))
+        .expect("serve did not exit");
+    let stderr = fs::read_to_string(home.path().join("failed.err")).unwrap();
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("store_unavailable"), "{stderr}");
+    assert!(stderr.contains("rolled back"), "{stderr}");
+    assert!(!home.socket().exists());
+    assert_eq!(fs::read(&db).unwrap(), original);
+    assert_eq!(schema_v1::user_version(&db), 1);
+    // The backup written before the failed migration is kept.
+    let backups = schema_v1::backups(&db);
+    assert_eq!(backups.len(), 1);
+    assert_eq!(schema_v1::user_version(&backups[0]), 1);
+    // A later start without the fault migrates the unchanged store.
+    let server = TestServer::start(home.clone(), &[], &[]);
+    assert_v1_data(&server);
+    assert_eq!(schema_v1::backups(&db).len(), 2);
+}
+
+/// Review of V1: recall and the entity filter work on a migrated store (DEV-10: migrated
+/// entity rows are lowercased, and the filter folds case without stemming).
+#[test]
+fn migrated_store_recalls_and_filters() {
+    let home = TestHome::new();
+    v1_store(&home);
+    let server = TestServer::start(home, &[], &[]);
+    let recalled = server.ok(&["recall", "--scope", "s", "--mode", "keyword", "alpha"]);
+    assert_eq!(recalled["results"][0]["id"], V1_A, "{recalled}");
+    for value in ["person:alex", "PERSON:ALEX", "person:Alex"] {
+        let listed = server.ok(&["list", "--scope", "s", "--entity", value]);
+        let ids = listed["memories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(ids, vec![V1_A.to_owned()], "{value}: {listed}");
+    }
+    let listed = server.ok(&["list", "--scope", "s", "--entity", "node1"]);
+    assert_eq!(listed["memories"][0]["id"], V1_B, "{listed}");
+}
+
+#[test]
+fn fresh_store_starts_at_schema_2() {
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    server.ok(&["remember", "x"]);
+    assert!(server.stop().success());
+    assert_eq!(schema_v1::user_version(&db), 2);
+    assert!(schema_v1::backups(&db).is_empty());
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let tables: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table'
+            AND name IN ('relations','vocabularies','entities','links')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(tables, 3);
 }
 
 #[test]

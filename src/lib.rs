@@ -17,6 +17,7 @@ pub mod text;
 #[cfg(feature = "ui")]
 mod ui;
 mod usage;
+pub mod vocab;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const BUILD: &str = env!("MEMI_BUILD_SHA");

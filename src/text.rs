@@ -313,6 +313,11 @@ pub fn normalize_term(term: &str) -> String {
     stemmed.into_owned()
 }
 
+/// Normalize an entity string for the filter index: lowercase, never stemmed (design D4).
+pub fn normalize_entity(entity: &str) -> String {
+    entity.to_lowercase()
+}
+
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[cfg(test)]

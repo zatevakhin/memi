@@ -51,6 +51,10 @@ memi list --scope "$scope" --order last_used
 memi list --scope "$scope" --stale 90d
 ```
 
+## Vocabularies and schema 2
+
+Entity types and relation types are defined by vocabularies: the built-in `core`, which applies to every scope, and vocabularies an admin applies and binds to scope patterns with `memi vocab apply|add-type|add-relation|bind|unbind`. `memi vocab show --scope <scope>` (`memory_vocab`) shows the rules in effect for a scope, and `memi vocab check` lists stored entity strings and relations that break them, with the closest valid form. Links are stored as relations: `get` still returns memory-to-memory links as `links.outgoing` and `links.incoming` with the same fields. Vocabularies need store schema 2; a newer server migrates a schema 1 store at start, after writing a `memi.db.schema1-<UTC time>.bak` copy beside it. The migration is a one-way door: rehearse it on a copy and keep the backup to roll back. See [vocabularies](vocabularies.md) for definitions, bindings, check, narrowing, the migration, rollback and the rehearsal.
+
 ## Batches
 
 `memi exec --in FILE` (or standard input) runs several commands over one connection. Each line is one CLI command without the leading `memi`, shell-quoted as on a command line; blank lines and lines starting with `#` are skipped. Global options such as `--scope` given to `exec` apply to lines without their own. The output is NDJSON: one result per command, with its `line` number, then a `{"type":"done",...}` line with the `succeeded` and `failed` counts. `--stop-on-error` stops at the first failure. Standard input (`-`), `--follow` and server commands are refused inside a batch. This batch remembers two memories:

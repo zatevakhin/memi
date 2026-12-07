@@ -12,6 +12,7 @@ pub mod records;
 pub mod retention;
 pub mod sources;
 pub mod transfer;
+pub mod vocab;
 pub mod wait;
 use changes::{
     HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest, RestoreRequest,
@@ -130,6 +131,14 @@ catalog!(
     sources::SourcesListRequest,
     transfer::ExportRequest,
     transfer::import::ImportRequest,
+    vocab::VocabShowRequest,
+    vocab::VocabListRequest,
+    vocab::VocabCheckRequest,
+    vocab::VocabApplyRequest,
+    vocab::VocabAddTypeRequest,
+    vocab::VocabAddRelationRequest,
+    vocab::VocabBindRequest,
+    vocab::VocabUnbindRequest,
 );
 
 pub(crate) fn decode<T: Operation>(params: Value) -> Result<T> {
@@ -263,6 +272,35 @@ pub async fn dispatch(
         }
         method if method == FollowRequest::META.method => {
             encode(feed::follow(server, decode(params)?, context).await?)
+        }
+        method if method == vocab::VocabShowRequest::META.method => {
+            encode(vocab::show(server, decode(params)?).await?)
+        }
+        method if method == vocab::VocabListRequest::META.method => {
+            encode(vocab::list(server, decode(params)?).await?)
+        }
+        method if method == vocab::VocabCheckRequest::META.method => {
+            encode(vocab::check(server, decode(params)?).await?)
+        }
+        method if method == vocab::VocabApplyRequest::META.method => {
+            encode(vocab::apply(server, decode(params)?).await?)
+        }
+        method if method == vocab::VocabAddTypeRequest::META.method => {
+            encode(vocab::add_type(server, decode(params)?).await?)
+        }
+        method if method == vocab::VocabAddRelationRequest::META.method => {
+            encode(vocab::add_relation(server, decode(params)?).await?)
+        }
+        method if method == vocab::VocabBindRequest::META.method => {
+            encode(vocab::bind(server, decode(params)?, true).await?)
+        }
+        method if method == vocab::VocabUnbindRequest::META.method => {
+            let request: vocab::VocabUnbindRequest = decode(params)?;
+            let request = vocab::VocabBindRequest {
+                vocabulary: request.vocabulary,
+                pattern: request.pattern,
+            };
+            encode(vocab::bind(server, request, false).await?)
         }
         _ => unreachable!("catalog entry without a handler"),
     }

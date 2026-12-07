@@ -143,7 +143,7 @@ vocabularies. Writes are not yet checked against them.
 
 ## 1. Store migration
 
-- [ ] 1.1 Add a versioned step list to `Store::open` (`src/store.rs`) and the schema 2 tables and
+- [x] 1.1 Add a versioned step list to `Store::open` (`src/store.rs`) and the schema 2 tables and
   indexes to `src/store/schema.sql` (design D1, D21, D22). Before the `1 -> 2` step, write the
   `VACUUM INTO` backup; in one transaction move `links` rows into `relations` (D2), re-normalize
   `memory_terms` entity rows to lowercase, set `user_version` 2; log the counts. Route every link
@@ -162,9 +162,19 @@ vocabularies. Writes are not yet checked against them.
   `memory-records / Link appears on both ends`, `memory-records / Reserved relation is refused`,
   `memory-sync / Export round-trips through import` and all of `tests/retention.rs` pass.
 
+  Run: `nix develop -c cargo test --features test-hooks --test server --test records --test
+  retention --test sync --lib`: server 21, records 67, retention 10, sync 22, lib 23 passed, 0
+  failed. Tests: `schema_1_store_is_migrated_with_a_backup` (also starts twice: no second backup,
+  data unchanged), `failed_migration_leaves_the_store_unchanged` (`MEMI_TEST_FAULT=
+  fail_migration:2`: exit 2, same bytes, schema 1, backup kept; a later start migrates),
+  `fresh_store_starts_at_schema_2`, `link_keeps_its_shape_after_the_migration`, unit
+  `migrated_schema_equals_fresh_schema`; existing `newer_store_is_refused`,
+  `link_appears_on_both_ends`, `reserved_relation_is_refused`,
+  `export_round_trips_through_import` pass. See DEV-10, DEV-11.
+
 ## 2. Vocabularies and bindings
 
-- [ ] 2.1 Vocabulary model, validation and the built-in core (design D6): names, anchored
+- [x] 2.1 Vocabulary model, validation and the built-in core (design D6): names, anchored
   patterns compiled with the `regex` crate (new dependency), case rules, examples, ends, roles,
   inverse labels, store-wide unique names, reserved relation names. Core as a constant in code.
   Tests in `tests/vocab.rs`:
@@ -172,7 +182,11 @@ vocabularies. Writes are not yet checked against them.
   - `memory-vocabularies / An example that breaks its type is refused`
   - `memory-vocabularies / Core cannot be changed`
 
-- [ ] 2.2 Admin operations `vocab.apply`, `vocab.add_type`, `vocab.add_relation`, `vocab.bind`,
+  Run: `--test vocab` 14 passed, 0 failed (`a_duplicate_name_across_vocabularies_is_refused`,
+  `an_example_that_breaks_its_type_is_refused`, `core_cannot_be_changed`); `--lib` 26 passed
+  (`vocab::tests` resolver, core and pattern units). Model in `src/vocab.rs`; `regex` added.
+
+- [x] 2.2 Admin operations `vocab.apply`, `vocab.add_type`, `vocab.add_relation`, `vocab.bind`,
   `vocab.unbind` (catalog, CLI `memi vocab ...` with `--in` read by the CLI, Admin tool
   `memory_vocab_admin`, tool description, protocol parity fixtures), versions and history, no-ops
   and `conflict`, the unrestricted-policy rule, read-only mode, `vocabulary.changed` events
@@ -191,7 +205,18 @@ vocabularies. Writes are not yet checked against them.
   `memory-cli / Sync from another directory` and `memory-cli / Export file is written by the CLI`
   pass.
 
-- [ ] 2.3 Reads `vocab.show`, `vocab.list` (Agent tool `memory_vocab`, CLI `memi vocab show|list`)
+  Run: `--test vocab` 14 passed (`a_vocabulary_is_applied_and_shown` incl. the
+  `vocabulary.changed` event, `additive_change_bumps_the_version` incl. `conflict`,
+  `restricted_session_cannot_change_vocabularies`, plus
+  `vocabulary_changes_in_read_only_mode_are_refused`); `--test mcp` 54 passed
+  (`agents_cannot_extend_a_vocabulary`, `parity_check`, `tools_describe_themselves`); `--test cli`
+  42 passed (`vocabulary_file_is_read_by_the_cli`, `sync_from_another_directory`,
+  `export_file_is_written_by_the_cli`); `--test protocol` 8 passed (parity fixtures for all eight
+  `vocab.*` methods). All 0 failed. Default counts 17 -> 18 in `tests/mcp.rs` and
+  `tests/lifecycle.rs:222` (`restart_keeps_options`, not listed in D19); `memory_vocab` added to
+  the read-only list of `read_only_tools_for_plan_modes`.
+
+- [x] 2.3 Reads `vocab.show`, `vocab.list` (Agent tool `memory_vocab`, CLI `memi vocab show|list`)
   (design D14). Split the `vocab` group into two tools in the parity test. Tests in
   `tests/vocab.rs`:
   - `memory-vocabularies / Show returns the union for a scope`
@@ -200,29 +225,57 @@ vocabularies. Writes are not yet checked against them.
   Test in `tests/mcp.rs`:
   - `memory-mcp / Split groups map to two tools`
 
+  Run: `--test vocab` (`show_returns_the_union_for_a_scope`, `list_shows_bindings_and_versions`)
+  and `--test mcp` (`split_groups_map_to_two_tools`) pass, 0 failed. The split needs no parity
+  test code: `parity_check` derives tools from the catalog, so `memory_vocab` and
+  `memory_vocab_admin` are two tools.
+
 ## 3. Check and narrowing
 
-- [ ] 3.1 The resolver (design D4, D5) as a pure function over the rules in effect, used by `check`
+- [x] 3.1 The resolver (design D4, D5) as a pure function over the rules in effect, used by `check`
   now and by writes in V2; `vocab.check` (action `check` of `memory_vocab`) with `--name`,
   `--scope`, `limit`, the policy filter (design D9, D15). Tests in `tests/vocab.rs`:
   - `memory-vocabularies / Check lists legacy strings`
   - `memory-vocabularies / Check tries a binding first`
   - `memory-vocabularies / Check reads only allowed scopes`
 
-- [ ] 3.2 Narrowing checks for apply and unbind, in the change's transaction, with `invalid_state`
+  Run: `--test vocab` (`check_lists_legacy_strings`, `check_tries_a_binding_first`,
+  `check_reads_only_allowed_scopes`) pass, 0 failed. Resolver `Rules::resolve` and
+  `check_relation` in `src/vocab.rs`; `collect` in `src/ops/vocab.rs`. The untyped suggestion
+  (D5 rule 1) needs entities and comes with V2.
+
+- [x] 3.2 Narrowing checks for apply and unbind, in the change's transaction, with `invalid_state`
   and `details.violations` (design D10). Tests in `tests/vocab.rs`:
   - `memory-vocabularies / Unbind refused while in use`
   - `memory-vocabularies / Unused type can be removed`
 
+  Run: `--test vocab` (`unbind_refused_while_in_use`, `unused_type_can_be_removed`, which also
+  refuses removing a type in use) pass, 0 failed. See DEV-12. Review added
+  `narrowing_refuses_a_listed_item_that_breaks_anew` (the comparison includes the rule) and
+  `restricted_reads_hide_disallowed_bindings` (DEV-13).
+
 ## 4. Docs and checks (V1)
 
-- [ ] 4.1 Document vocabularies, bindings, check and the migration (one-way door, backup, rollback,
+- [x] 4.1 Document vocabularies, bindings, check and the migration (one-way door, backup, rollback,
   rehearsal on a copy) in `docs/records.md` and a new `docs/vocabularies.md`; add
   `docs/vocabularies/software.json` (design D11) and a docs test in `tests/docs.rs` that applies it
   to a test server. Verify: `cargo test --features test-hooks --test docs` passes.
-- [ ] 4.2 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+
+  Run: `--test docs` 11 passed, 0 failed (`software_vocabulary_documented_example` runs the
+  "Defining and binding" block of `docs/vocabularies.md` with `docs/vocabularies/software.json`).
+  Also `docs/events.md`, `docs/mcp.md` (18 agent tools), `docs/export-format.md` (schema 2),
+  README link.
+- [x] 4.2 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test --features test-hooks` and `openspec validate add-memi-vocabularies --strict`. Review
   V1.
+
+  Run (inside `nix develop -c`, bounded): `cargo fmt --check` ok; `cargo clippy --all-targets --
+  -D warnings` ok, and with `--features test-hooks` ok; `cargo test --features test-hooks
+  --no-fail-fast` 432 passed, 0 failed, 5 ignored; `cargo test --no-default-features --target-dir
+  target/no-default-features --test ui_build` 3 passed; `npm --prefix web/ui run test` 119
+  passed; `npm --prefix web/ui run test:e2e` 35 passed (the browser fixture's export header is
+  now schema 2); `openspec validate add-memi-vocabularies --strict` valid. Review of V1 is the
+  reviewer's.
 
 # Milestone V2: Entities as nodes and enforcement on every write path
 
@@ -311,6 +364,10 @@ aliases, filters match keys and aliases.
   Verify: the existing `memory-records / Inflected filter matches` and
   `memory-retrieval / Kind filter` pass.
 
+  Since V1 (DEV-10) the entity rows, the `--entity` filter and recall's structured signal already
+  compare lowercased values without stemming; this task adds the key and alias matching and
+  `entity_type`.
+
 - [ ] 7.2 Recall reads query tokens as entities (`type:key`, alias, or a key without its type) and
   feeds memories mentioning them to the entity signal, independent of the FTS tokenizer (design
   V0, D14). Tests in `tests/graph.rs`:
@@ -394,7 +451,9 @@ export format imports; older exports are refused (decision 5).
 
 ## 13. Transfer
 
-- [ ] 13.1 Export format 2 records and header (design D18). Test in `tests/sync.rs`:
+- [ ] 13.1 Export format 2 records and header (design D18); since V1 the header already carries
+  `schema` 2 with format `version` 1 (DEV-11), so this task bumps `version` to 2. Test in
+  `tests/sync.rs`:
   - `memory-sync / Export holds vocabularies, entities and relations`
 
   Verify: the existing `memory-sync / Export round-trips through import` and

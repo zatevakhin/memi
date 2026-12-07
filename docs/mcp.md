@@ -43,7 +43,7 @@ Successful calls return `structuredContent` and a text block, for clients that s
 
 ## Profiles
 
-`/mcp` and `/mcp/default` select the `default` profile (the 17 `agent` tools). `/mcp/admin` selects all tools; it does not bypass server policy. A custom profile is selected by `/mcp/<name>` or `memi mcp --profile <name>`:
+`/mcp` and `/mcp/default` select the `default` profile (the 18 `agent` tools). `/mcp/admin` selects all tools; it does not bypass server policy. A custom profile is selected by `/mcp/<name>` or `memi mcp --profile <name>`:
 
 ```toml
 [mcp.profiles.notes]

@@ -471,6 +471,45 @@ fn link_appears_on_both_ends() {
 }
 
 #[test]
+fn link_keeps_its_shape_after_the_migration() {
+    let home = TestHome::new();
+    let (a, b) = (
+        "01900000-0000-7000-8000-0000000000a1",
+        "01900000-0000-7000-8000-0000000000b1",
+    );
+    support::schema_v1::build(
+        &home.path().join("memi.db"),
+        &[
+            support::schema_v1::V1Memory {
+                id: a,
+                scope: "s",
+                text: "a",
+                entities: &[],
+            },
+            support::schema_v1::V1Memory {
+                id: b,
+                scope: "s",
+                text: "b",
+                entities: &[],
+            },
+        ],
+        &[support::schema_v1::V1Link {
+            from: a,
+            to: b,
+            relation: "related",
+            created_at: "2026-01-02T03:04:06.000Z",
+        }],
+    );
+    let server = TestServer::start(home, &[], &[]);
+    let outgoing = &server.ok(&["get", a])["memories"][0]["links"]["outgoing"];
+    assert_eq!(
+        outgoing,
+        &serde_json::json!([{"from": a, "to": b, "relation": "related",
+            "created_at": "2026-01-02T03:04:06.000Z"}])
+    );
+}
+
+#[test]
 fn reserved_relation_is_refused() {
     let server = TestServer::new();
     let a = server.ok(&["remember", "a"]);

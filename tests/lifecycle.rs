@@ -219,7 +219,7 @@ async fn restart_keeps_options() {
             ().serve(StreamableHttpClientTransport::with_client(http, config))
                 .await
                 .unwrap();
-        assert_eq!(client.list_all_tools().await.unwrap().len(), 17);
+        assert_eq!(client.list_all_tools().await.unwrap().len(), 18);
         client.cancel().await.unwrap();
     })
     .await

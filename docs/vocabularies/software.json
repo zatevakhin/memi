@@ -1,0 +1,39 @@
+{
+  "name": "software",
+  "description": "Software work: repositories, changes, sessions and the services they run",
+  "types": [
+    {"name": "agent", "pattern": "^[a-z0-9][a-z0-9._-]*$", "case": "lower", "description": "An agent, by its name", "examples": ["reviewer-bot"]},
+    {"name": "branch", "case": "exact", "description": "A branch name, as written", "examples": ["feature/login"]},
+    {"name": "ci", "pattern": "^[a-z0-9._/-]*[0-9]+$", "case": "lower", "description": "A CI run: optional pipeline path, then its number", "examples": ["build/12"]},
+    {"name": "code", "case": "exact", "description": "A code symbol, as written", "examples": ["Store::open"]},
+    {"name": "commit", "pattern": "^([a-z0-9._-]+@)?[0-9a-f]{7,40}$", "case": "lower", "description": "A commit hash, optionally <repo>@<hash>", "examples": ["abc1234", "webapp@0123abcd"]},
+    {"name": "endpoint", "case": "exact", "description": "An API endpoint, as written", "examples": ["GET /api/items"]},
+    {"name": "env", "case": "exact", "description": "A deployment environment", "examples": ["staging"]},
+    {"name": "issue", "pattern": "^[a-z0-9][a-z0-9._-]*#[0-9]+$", "case": "lower", "description": "An issue <repo>#<n>", "examples": ["webapp#12"]},
+    {"name": "model", "pattern": "^[a-z0-9._-]+/.+$", "case": "exact", "description": "A model <provider>/<id>: lowercase provider, id as written", "examples": ["example/Model-1"]},
+    {"name": "mr", "pattern": "^[a-z0-9][a-z0-9._-]*![0-9]+$", "case": "lower", "description": "A merge request <repo>!<n>", "examples": ["webapp!61"]},
+    {"name": "path", "case": "exact", "description": "A file path, as written", "examples": ["src/main.rs"]},
+    {"name": "pr", "pattern": "^[a-z0-9][a-z0-9._-]*#[0-9]+$", "case": "lower", "description": "A pull request <repo>#<n>", "examples": ["webapp#1286"]},
+    {"name": "profile", "pattern": "^[a-z0-9][a-z0-9._-]*$", "case": "lower", "description": "A configuration profile", "examples": ["default"]},
+    {"name": "release", "pattern": "^[a-z0-9][a-z0-9._-]*@[0-9][0-9a-z.+-]*$", "case": "lower", "description": "A release <name>@<version>", "examples": ["webapp@1.2.0"]},
+    {"name": "repo", "pattern": "^[a-z0-9][a-z0-9._-]*$", "case": "lower", "description": "A repository", "examples": ["webapp"]},
+    {"name": "service", "pattern": "^[a-z0-9][a-z0-9._-]*$", "case": "lower", "description": "A running service", "examples": ["cache"]},
+    {"name": "session", "pattern": "^01[0-9a-f]{6}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "case": "lower", "description": "An agent session ID (full UUIDv7)", "examples": ["01900000-0000-7000-8000-000000000001"]},
+    {"name": "skill", "pattern": "^[a-z0-9][a-z0-9._-]*$", "case": "lower", "description": "An agent skill", "examples": ["memi"]},
+    {"name": "spec", "case": "exact", "description": "A specification or capability name", "examples": ["memory-records"]}
+  ],
+  "relations": [
+    {"name": "caused_by", "from": ["memory", "issue"], "to": ["memory", "entity"], "description": "The source was caused by the target (because, root cause)", "roles": []},
+    {"name": "closes", "from": ["commit", "pr", "mr"], "to": ["issue"], "description": "The change closes the issue", "roles": []},
+    {"name": "delegated_to", "from": ["session", "agent", "person"], "to": ["session", "agent", "person"], "description": "The source delegated work to the target", "roles": []},
+    {"name": "dispatched", "from": ["session", "agent", "person"], "to": ["session", "agent"], "description": "The source dispatched the target to do work", "roles": []},
+    {"name": "explains", "from": ["memory"], "to": ["memory", "entity"], "description": "The memory explains the target", "roles": []},
+    {"name": "fixes", "from": ["commit", "pr", "mr"], "to": ["issue", "memory"], "description": "The change fixes the issue or the problem a memory records", "roles": []},
+    {"name": "merged_as", "from": ["pr", "mr"], "to": ["commit"], "description": "The change was merged as the commit", "roles": []},
+    {"name": "pins", "from": ["entity"], "to": ["release", "commit", "model"], "description": "The thing pins the release, commit or model", "roles": []},
+    {"name": "reverts", "from": ["commit", "pr", "mr"], "to": ["commit", "pr", "mr"], "description": "The source reverts the target", "roles": []},
+    {"name": "runs_on", "from": ["service", "agent", "model", "env"], "to": ["host", "device"], "description": "The source runs on the host or device", "roles": []},
+    {"name": "stacked_on", "from": ["pr", "mr", "branch"], "to": ["pr", "mr", "branch"], "description": "The source is stacked on the target", "inverse": "stacked_under", "roles": []},
+    {"name": "worked_on", "from": ["session", "agent", "person"], "to": ["entity"], "description": "The source worked on the thing, in a role", "roles": ["operator", "worker", "reviewer"]}
+  ]
+}

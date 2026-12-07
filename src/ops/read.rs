@@ -9,7 +9,7 @@ use crate::{
     retrieval::{ScopeSelection, add_scopes},
     server::{ScopePolicy, Server},
     store::records::{self, SELECT_MEMORY, Stored},
-    text::normalize_term,
+    text::{normalize_entity, normalize_term},
     usage::Signal,
 };
 
@@ -84,10 +84,11 @@ pub(crate) fn validate_ids(ids: &[String]) -> Result<()> {
 
 pub(crate) fn links(conn: &Connection, id: &str, policy: &ScopePolicy) -> Result<Links> {
     let mut statement = conn.prepare_cached(
-        "SELECT l.from_id,l.to_id,l.relation,l.created_at,s.name FROM links l
+        "SELECT l.from_id,l.to_id,l.relation,l.created_at,s.name FROM relations l
         LEFT JOIN memories m ON m.public_id=CASE WHEN l.from_id=?1 THEN l.to_id ELSE l.from_id END
         LEFT JOIN scopes s ON s.id=m.scope_id
-        WHERE l.from_id=?1 OR l.to_id=?1 ORDER BY l.from_id,l.to_id,l.relation",
+        WHERE l.from_kind='memory' AND l.to_kind='memory' AND (l.from_id=?1 OR l.to_id=?1)
+        ORDER BY l.from_id,l.to_id,l.relation",
     )?;
     let mut links = Links::default();
     for row in statement.query_map([id], |r| {
@@ -415,10 +416,15 @@ impl Conditions {
         if let Some(until) = filters.until {
             self.add("m.created_at<=?", [model::parse_timestamp(&until)?.into()]);
         }
-        for (field, values) in [("topic", filters.topics), ("entity", filters.entities)] {
+        type Normalize = fn(&str) -> String;
+        let fields: [(&str, Vec<String>, Normalize); 2] = [
+            ("topic", filters.topics, normalize_term),
+            ("entity", filters.entities, normalize_entity),
+        ];
+        for (field, values, normalize) in fields {
             if !values.is_empty() {
                 self.add(&format!("EXISTS(SELECT 1 FROM memory_terms t WHERE t.memory_id=m.id AND t.field=? AND t.normalized IN ({}))", placeholders(values.len())),
-                    std::iter::once(Sql::Text(field.into())).chain(values.iter().map(|value| Sql::Text(normalize_term(value)))));
+                    std::iter::once(Sql::Text(field.into())).chain(values.iter().map(|value| Sql::Text(normalize(value)))));
             }
         }
         Ok(())

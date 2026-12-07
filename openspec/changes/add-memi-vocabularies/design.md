@@ -376,7 +376,11 @@ Narrowing changes apply only if no stored data would break: removing a type, rel
 adding or changing a pattern, changing a case rule, and unbinding. The operation runs the check for
 the narrowed rule over every scope it affects, in the same transaction; if any item breaks, it
 fails with `invalid_state`, writes nothing, and returns the first 100 items in
-`details.violations` and the total. Existing data is never rewritten.
+`details.violations` and the total. Existing data is never rewritten. The check runs over the
+whole store with the rules before and after the change; an item breaks when it is listed after
+and was not listed before with the same rule, so data `check` already lists blocks only a change
+that makes it break another rule (DEV-12). Removing a type that another vocabulary's relation names
+as an end fails with `invalid_argument` (D6: a named end must exist).
 
 `memi vocab apply` is declarative: the stored definition becomes the file's, so a type missing from
 the file is a removal. Applying an identical definition is a no-op (`changed` false, same version).
@@ -601,10 +605,12 @@ pattern's result is the same whether or not disallowed scopes match (archived DE
 | entity `memories`/`relations` counts | allowed scopes only (intersected with `--scope`) |
 | `vocab check` | allowed scopes only |
 | suggestions in errors | visible entities only |
-| vocabularies, bindings, curated attributes | store-level admin data, readable by every session |
+| vocabularies, bindings, curated attributes | store-level admin data, readable by every session; a restricted session sees only the bindings that can match an allowed scope, and `vocab show --scope` of a disallowed scope fails with `permission_denied` (DEV-13) |
 | admin changes | need an unrestricted policy (D10) |
 
 Bindings reveal patterns, not scopes: a binding to `home:*` says nothing about which scopes exist.
+A binding names a scope or prefix, though, so a restricted session sees only bindings that can
+match one of its allowed scopes (memory-records: "Listings SHALL omit disallowed scopes").
 Tests repeat the DEV-10 style: run each read with and without data in a disallowed scope and expect
 identical results.
 

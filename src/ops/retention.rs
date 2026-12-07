@@ -172,7 +172,8 @@ pub(crate) async fn purge(server: &Server, request: PurgeRequest) -> Result<Purg
                 crate::embed::queue::delete_vectors(tx, rowid)?;
                 tx.execute("DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1", [id])?;
                 tx.execute(
-                    "DELETE FROM links WHERE from_id=?1 OR (to_id=?1 AND relation<>'derived_from')",
+                    "DELETE FROM relations WHERE (from_kind='memory' AND from_id=?1)
+                    OR (to_kind='memory' AND to_id=?1 AND relation<>'derived_from')",
                     [id],
                 )?;
                 tx.execute("DELETE FROM memories WHERE id=?1", [rowid])?;

@@ -349,3 +349,64 @@ fn readme_links_resolve() {
     assert!(links > 0);
     assert!(readme.contains("(docs/ui.md)"));
 }
+
+#[test]
+fn software_vocabulary_documented_example() {
+    let server = TestServer::new();
+    let file: serde_json::Value =
+        serde_json::from_str(include_str!("../docs/vocabularies/software.json")).unwrap();
+    let docs = server.home.path().join("docs/vocabularies");
+    std::fs::create_dir_all(&docs).unwrap();
+    std::fs::write(
+        docs.join("software.json"),
+        include_str!("../docs/vocabularies/software.json"),
+    )
+    .unwrap();
+    // The "Defining and binding" block of docs/vocabularies.md, run as written.
+    let doc = include_str!("../docs/vocabularies.md");
+    let (_, block) = doc.split_once("```sh\n").unwrap();
+    let (commands, _) = block.split_once("```").unwrap();
+    let script =
+        format!("set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\n{commands}");
+    let output = server.home.run_script(&script);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let shown = server.ok(&["vocab", "show", "--name", "software"]);
+    // apply (1), add-type (2), add-relation (3); binding keeps the version.
+    assert_eq!(shown["version"], 3);
+    assert_eq!(shown["bindings"], serde_json::json!(["project:*"]));
+    let names = |value: &serde_json::Value, key: &str| -> Vec<String> {
+        value[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for ty in file["types"].as_array().unwrap() {
+        let stored = shown["types"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == ty["name"])
+            .unwrap();
+        assert_eq!(stored, ty);
+    }
+    for relation in file["relations"].as_array().unwrap() {
+        let stored = shown["relations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == relation["name"])
+            .unwrap();
+        assert_eq!(stored, relation);
+    }
+    assert!(names(&shown, "types").contains(&"ticket".to_owned()));
+    assert!(names(&shown, "relations").contains(&"backports".to_owned()));
+    let effective = server.ok(&["vocab", "show", "--scope", "project:demo"]);
+    assert!(names(&effective, "types").contains(&"mr".to_owned()));
+    assert!(names(&effective, "types").contains(&"person".to_owned()));
+}

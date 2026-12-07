@@ -333,7 +333,7 @@ impl Batch<'_, '_> {
                 relation,
                 created_at,
             } => {
-                self.require_id(&from)?;
+                let (_, scope_id) = self.require_id(&from)?;
                 if self.lookup_id(&to)?.is_none()
                     && (relation != "derived_from" || self.policy.restricted())
                 {
@@ -341,8 +341,7 @@ impl Batch<'_, '_> {
                 }
                 model::parse_timestamp(&created_at)?;
                 super::super::changes::validate_relation(&relation)?;
-                tx.execute("INSERT INTO links(from_id,to_id,relation,created_at) VALUES (?1,?2,?3,?4) ON CONFLICT DO NOTHING",
-                    params![from, to, relation, created_at])?;
+                crate::store::records::add_link(tx, &from, &to, &relation, scope_id, &created_at)?;
             }
             Record::Vectors {
                 id,

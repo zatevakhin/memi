@@ -531,7 +531,7 @@ fn interrupted_import_keeps_committed_batches() {
 
     let server = TestServer::new();
     let file = server.home.path().join("big.jsonl");
-    let header = json!({"type":"header","format":"memi-export","version":1,"schema":1,"exported_at":"2025-01-01T00:00:00Z"});
+    let header = json!({"type":"header","format":"memi-export","version":1,"schema":2,"exported_at":"2025-01-01T00:00:00Z"});
     let mut jsonl = format!("{header}\n");
     for i in 0..5000 {
         let record = json!({"type":"memory","id":format!("01940000-0000-7000-8000-{i:012x}"),"scope":"s","text":"x","created_at":"2025-01-01T00:00:00Z"});
@@ -602,6 +602,26 @@ fn sync_from_another_directory() {
         server.ok(&["list"])["memories"][0]["text"],
         "relative document"
     );
+}
+
+#[test]
+fn vocabulary_file_is_read_by_the_cli() {
+    let server = TestServer::new();
+    let out = server.home.run_script(
+        r#"
+        set -eu
+        mkdir -p work
+        printf '%s' '{"name":"software","description":"Software work","types":[{"name":"mr","pattern":"^[a-z0-9][a-z0-9._-]*![0-9]+$","description":"Merge request"}]}' > work/software.json
+        cd work
+        "$MEMI_BIN" vocab apply --in ./software.json
+    "#,
+    );
+    assert_eq!(ok(&out)["version"], 1);
+    let shown = server.ok(&["vocab", "show", "--name", "software"]);
+    assert_eq!(shown["types"][0]["name"], "mr");
+    // The server cannot read a file the CLI was not given: a missing file fails in the CLI.
+    let missing = server.run(&["vocab", "apply", "--in", "./absent.json"]);
+    assert_eq!(missing.status.code(), Some(1));
 }
 
 #[test]

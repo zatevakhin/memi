@@ -142,7 +142,7 @@ async fn client_over_the_socket() {
         0o600
     );
     let client = unix(&server.home, "/mcp").await;
-    assert_eq!(tools(&client).await.len(), 17);
+    assert_eq!(tools(&client).await.len(), 18);
     cancel(client).await;
 }
 
@@ -184,7 +184,7 @@ async fn clean_stdout() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(tools(&client).await.len(), 17);
+    assert_eq!(tools(&client).await.len(), 18);
     let result = call(
         &client,
         "memory_remember",
@@ -211,7 +211,7 @@ async fn server_goes_away() {
     let mut server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let mut child = bridge(&server.home, &["mcp"]);
     let client = stdio(&mut child).await;
-    assert_eq!(tools(&client).await.len(), 17);
+    assert_eq!(tools(&client).await.len(), 18);
     assert!(server.stop().success());
     assert_eq!(
         timeout(BOUND, child.wait()).await.unwrap().unwrap().code(),
@@ -235,7 +235,7 @@ async fn bridge_with_opt_in_start() {
     let home = TestHome::new();
     let mut child = bridge(&home, &["mcp", "--start-server"]);
     let client = stdio(&mut child).await;
-    assert_eq!(tools(&client).await.len(), 17);
+    assert_eq!(tools(&client).await.len(), 18);
     assert_eq!(ok(&home.run(&["server", "status"]))["mcp"]["enabled"], true);
     cancel(client).await;
     assert!(
@@ -253,7 +253,7 @@ async fn loopback_listener_without_a_token() {
     let address = address(&server);
     assert!(address.starts_with("127.0.0.1:"));
     let client = tcp(&address, "/mcp", None).await;
-    assert_eq!(tools(&client).await.len(), 17);
+    assert_eq!(tools(&client).await.len(), 18);
     cancel(client).await;
 }
 
@@ -267,7 +267,7 @@ async fn host_from_the_environment() {
     let address = address(&server);
     assert!(address.starts_with("0.0.0.0:"));
     let client = tcp(&address.replacen("0.0.0.0", "127.0.0.1", 1), "/mcp", None).await;
-    assert_eq!(tools(&client).await.len(), 17);
+    assert_eq!(tools(&client).await.len(), 18);
     cancel(client).await;
 }
 
@@ -412,7 +412,7 @@ async fn profile_hides_a_tool() {
         chosen.into_iter().collect::<Vec<_>>()
     ));
     let client = unix(&server.home, "/mcp/custom").await;
-    assert_eq!(tools(&client).await.len(), 16);
+    assert_eq!(tools(&client).await.len(), 17);
     let error = timeout(
         BOUND,
         client.call_tool(CallToolRequestParams::new("memory_used")),
@@ -717,7 +717,7 @@ async fn default_toolset() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp/default").await;
     let catalog = tools(&client).await;
-    assert_eq!(catalog.len(), 17);
+    assert_eq!(catalog.len(), 18);
     assert!(catalog.iter().all(|tool| {
         memi::ops::CATALOG
             .iter()
@@ -781,6 +781,7 @@ async fn read_only_tools_for_plan_modes() {
         let annotation = tool.annotations.unwrap();
         let readonly = [
             "recall", "context", "get", "list", "history", "used", "similar", "stats", "scopes",
+            "vocab",
         ]
         .contains(&name);
         assert_eq!(annotation.read_only_hint, Some(readonly), "{name}");
@@ -1230,10 +1231,10 @@ async fn documented_connections() {
         .unwrap();
         let server = TestServer::start(home, &[], &[]);
         let client = unix(&server.home, "/mcp").await;
-        assert_eq!(tools(&client).await.len(), 17);
+        assert_eq!(tools(&client).await.len(), 18);
         cancel(client).await;
         let client = tcp(&address(&server), "/mcp", token).await;
-        assert_eq!(tools(&client).await.len(), 17);
+        assert_eq!(tools(&client).await.len(), 18);
         cancel(client).await;
         let client = unix(&server.home, "/mcp/admin").await;
         assert!(
@@ -1256,7 +1257,7 @@ async fn documented_connections() {
         cancel(client).await;
         let mut child = bridge(&server.home, &["mcp", "--start-server"]);
         let client = stdio(&mut child).await;
-        assert_eq!(tools(&client).await.len(), 17);
+        assert_eq!(tools(&client).await.len(), 18);
         cancel(client).await;
         assert!(
             timeout(BOUND, child.wait())
@@ -1523,5 +1524,72 @@ async fn get_text_lists_missing_ids() {
         text.lines().last(),
         Some(format!("missing: {unknown}").as_str())
     );
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn agents_cannot_extend_a_vocabulary() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let before = server.ok(&["vocab", "list"]);
+    let client = unix(&server.home, "/mcp/default").await;
+    let listed = tools(&client).await;
+    assert!(listed.iter().all(|tool| tool.name != "memory_vocab_admin"));
+    assert!(listed.iter().any(|tool| tool.name == "memory_vocab"));
+    let args = json!({"action":"apply","definition":{"name":"extra","description":"x"}});
+    let params = CallToolRequestParams::new("memory_vocab_admin")
+        .with_arguments(args.as_object().unwrap().clone());
+    let reply = timeout(BOUND, client.call_tool(params)).await.unwrap();
+    assert!(
+        reply.is_err() || reply.as_ref().unwrap().is_error == Some(true),
+        "{reply:?}"
+    );
+    assert_eq!(server.ok(&["vocab", "list"]), before);
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn split_groups_map_to_two_tools() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let file = server.home.path().join("software.json");
+    fs::write(
+        &file,
+        json!({"name":"software","description":"Software work","types":[
+            {"name":"mr","pattern":"^[a-z0-9][a-z0-9._-]*![0-9]+$","description":"Merge request"}]})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let listed = tools(&client).await;
+    let read = listed
+        .iter()
+        .find(|tool| tool.name == "memory_vocab")
+        .unwrap();
+    assert!(listed.iter().any(|tool| tool.name == "memory_vocab_admin"));
+    let schema = serde_json::to_string(&*read.input_schema).unwrap();
+    assert!(!schema.contains("\"bind\""), "{schema}");
+    for action in ["show", "list", "check"] {
+        assert!(schema.contains(&format!("\"{action}\"")), "{schema}");
+    }
+    let list = call(&client, "memory_vocab", json!({"action":"list"})).await;
+    assert_eq!(
+        list.structured_content.unwrap(),
+        server.ok(&["vocab", "list"])
+    );
+    let bind = json!({"action":"bind","vocabulary":"software","pattern":"project:*"});
+    let tool = call(&client, "memory_vocab_admin", bind)
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(tool["changed"], true);
+    server.ok(&["vocab", "unbind", "software", "project:*"]);
+    assert_eq!(tool, server.ok(&["vocab", "bind", "software", "project:*"]));
+    let wrong = call(
+        &client,
+        "memory_vocab",
+        json!({"action":"bind","vocabulary":"software","pattern":"x"}),
+    )
+    .await;
+    assert_eq!(wrong.is_error, Some(true));
     cancel(client).await;
 }

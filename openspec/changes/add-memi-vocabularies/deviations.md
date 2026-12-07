@@ -80,3 +80,39 @@
 - Contradicts a requirement or design decision: no
 - Status: accepted
 - Ruling: accepted. Same ground as DEV-5. memory-ui "The scope picker scales with many scopes" requires the folded row to be "read with the `scopes` option `all`", so the new assertion tests the requirement. The diff of `web/ui` changes only the request inputs (`scopes: [...]`, `{all:true}` in Memories and Recall); the picker's folding code is unchanged. tasks 0.1 and 0.6 already list these scenarios.
+
+## DEV-10: Entity index lowercased in V1, not stemmed, for writes, filters and recall
+- Ref: tasks.md 1.1 and 7.1; design D4, D14, D21; `src/store/records.rs` `write_index`, `src/ops/read.rs` filter, `src/retrieval.rs` structured signal
+- Planned: V1's migration re-normalizes `memory_terms` entity rows to lowercase; the filters stop stemming in V2 (7.1, `memory-graph / Filters no longer stem keys`).
+- Implemented: from V1 on, `write_index` stores entity rows lowercased (`text::normalize_entity`), the `--entity` filter compares lowercased values, and recall's structured signal and `matched_by` compare lowercased query keywords with entity rows (topics keep stemming). V2's 7.1 still adds alias and key matching, `entity_type` and its named tests.
+- Why: the 1 -> 2 step is the only place the stored rows are rewritten. If writes and filters kept stemming after it, migrated rows (lowercased) and new rows (stemmed) would disagree, and a filter on a migrated entity would stop matching.
+- Contradicts a requirement or design decision: no (it applies D4's index rule one milestone earlier)
+- Status: accepted
+- Ruling: accepted. The change's memory-records delta says topics stay stemmed and entity filters match as memory-graph specifies, without stemming, and memory-graph's fallback is a case-insensitive match of the stored string, which is what V1 does. Rewriting the rows only in the 1 -> 2 step and stemming new writes would split migrated and new rows, so this is the only consistent order. Topics still stem (`inflected_filter_matches`; the migration test checks the topic rows are untouched). Review added `migrated_store_recalls_and_filters` (recall and `--entity` in any case on a migrated store). tasks.md 7.1 notes it.
+
+## DEV-11: Export header carries schema 2 with format version 1 until V4
+- Ref: tasks.md 1.1 and 13.1; design D18; `src/ops/transfer.rs`, `src/ops/transfer/import.rs`; `docs/export-format.md`
+- Planned: export format 2 (`version` 2, `schema` 2) in V4; V1 routes export and import through `relations` with unchanged results.
+- Implemented: the export records are unchanged (format `version` 1, `link` records), but the header's `schema` is the store schema (`SCHEMA`), now 2, and import accepts `version` 1 only with `schema` 2, as before (`schema == SCHEMA`). Test fixtures and `docs/export-format.md` that wrote `"schema":1` now write 2. No schema 1 import path is added.
+- Why: the header has always stated the store schema; keeping 1 would need a compatibility exception, which the owner ruled out. V4 bumps the format version.
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted. It is an interim state between V1 and V4: records and format are unchanged, and the import check stays `schema == SCHEMA`, as before. D18's final header (version 2, schema 2) is reached in 13.1, and exports made by a V1 build are refused then, as decision 5 intends (only the current format). tasks.md 13.1 notes it.
+
+## DEV-12: Narrowing compares check results before and after the change
+- Ref: design D10; specs/memory-vocabularies "Narrowing is refused while stored data would break"; task 3.2; `src/ops/vocab.rs` `narrowing`
+- Planned: a narrowing runs the check for the narrowed rule over every scope it affects and fails if any item breaks.
+- Implemented: apply (with a difference) and unbind run the whole check over every scope with the current and with the changed rules, in the change's transaction, and refuse with `invalid_state` only for items that break after and did not break before (compared by memory, index, ends, role and value). Data already listed by `check` (for example a legacy `Node1`) therefore does not block an unrelated narrowing. Applying a definition that removes a type which another vocabulary's relation names as an end is refused with `invalid_argument`. `add-type` and `add-relation` only add, so they run no check.
+- Why: one generic comparison covers every narrowing kind (type, relation, end, role, pattern, case rule, binding) without a per-kind rule, and old data never blocks a change it is not affected by (decision 4). The store is small (D22).
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted, with one fix. The comparison left out the rule, so an item listed as `entity_not_canonical` that a new pattern makes `entity_key_invalid` passed, though it breaks the narrowed rule (spec "Narrowing is refused while stored data would break"). `CheckItem::subject` now includes the rule (test `narrowing_refuses_a_listed_item_that_breaks_anew`). The `invalid_argument` for removing a type another vocabulary's relation names follows D6 (a named end must exist). design D10 now describes the comparison.
+
+## DEV-13: Check suggests no entity for untyped strings, and `vocab show --scope` takes no policy check
+- Ref: design D5 rule 1, D14, D15; tasks 2.3, 3.1
+- Planned: the closest valid form of an untyped string lists visible entities whose key or alias matches.
+- Implemented: in V1 an untyped string gets no suggestion: entities and aliases exist from V2 (task 5.1), which should add rule 1. Rules 2 to 4 are implemented. `vocab show --scope S` returns the rules for any literal scope without checking the policy, because vocabularies and bindings are store-level data readable by every session (D15) and the result does not depend on whether S exists.
+- Why: no entity table is populated before V2.
+- Contradicts a requirement or design decision: no
+- Status: resolved
+- Ruling: two parts. (1) Accepted: rule 1 (untyped suggestions) needs entity rows, which come with V2, where tasks 5.1 and 6.1 (`The closest valid form is suggested`, `An untyped key finds its entity`) cover it. (2) Resolved in code: "no policy check" contradicted memory-records "An access policy restricts scopes" (an operation that reads a scope outside the policy SHALL fail with `permission_denied` and disclose nothing; listings omit disallowed scopes), and an exact or prefix binding names a disallowed scope. Simplest rule that keeps the invariant: `vocab show --scope S` checks S against the policy, and `show`, `show --name` and `list` return only bindings that can match an allowed scope (`ScopePolicy::may_match`, `Catalog::visible`). The rules in effect for an allowed scope are unchanged, because every binding that matches it is kept; unrestricted sessions see everything. Test `restricted_reads_hide_disallowed_bindings`; design D15 and `docs/vocabularies.md` say so.

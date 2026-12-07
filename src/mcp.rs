@@ -649,6 +649,12 @@ fn tool_description(name: &str) -> &'static str {
         }
         "memory_update" => "Edit a memory in place. The prior version is kept in history.",
         "memory_used" => "Mark memories that helped with a task, boosting them in future recall.",
+        "memory_vocab" => {
+            "Read the entity types and relations in effect for a scope (show), list vocabularies (list), or list stored entities and relations that break them (check). Read it before writing type:key entities in a new scope."
+        }
+        "memory_vocab_admin" => {
+            "Change vocabularies: apply a definition, add a type or relation, bind or unbind a scope pattern. Needs an unrestricted scope policy; narrowing is refused while stored data would break."
+        }
         "memory_wait" => {
             "Wait until embeddings for the given memories or pending jobs finish, or the timeout passes."
         }

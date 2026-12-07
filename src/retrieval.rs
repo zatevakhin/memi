@@ -17,7 +17,7 @@ use crate::{
     },
     server::{ScopePolicy, Server},
     store::records::{SELECT_MEMORY, Stored},
-    text::{extract_keywords, normalize_term, stem_keywords},
+    text::{extract_keywords, normalize_entity, normalize_term, stem_keywords},
     usage::Signal,
 };
 
@@ -394,6 +394,11 @@ pub(crate) async fn recall_in_scopes(
         .iter()
         .map(|word| normalize_term(word))
         .collect::<BTreeSet<_>>();
+    // D4: entity rows are lowercased, never stemmed; the keywords are already lowercase.
+    let entity_terms = keywords
+        .iter()
+        .map(|word| normalize_entity(word))
+        .collect::<BTreeSet<_>>();
     let stems = stem_keywords(&keywords, &language);
     let fts_terms = keywords
         .iter()
@@ -468,10 +473,10 @@ pub(crate) async fn recall_in_scopes(
         if mode != Mode::Semantic && !terms.is_empty() {
             let sql = format!("SELECT m.id, count(DISTINCT t.field || ':' || t.normalized) AS matches
                 FROM memory_terms t JOIN memories m ON m.id=t.memory_id JOIN scopes s ON s.id=m.scope_id
-                WHERE t.normalized IN ({}) AND {base} GROUP BY m.id
-                ORDER BY matches DESC, m.created_at DESC, m.public_id DESC LIMIT ?", placeholders(terms.len()));
+                WHERE ((t.field='topic' AND t.normalized IN ({})) OR (t.field='entity' AND t.normalized IN ({}))) AND {base} GROUP BY m.id
+                ORDER BY matches DESC, m.created_at DESC, m.public_id DESC LIMIT ?", placeholders(terms.len()), placeholders(entity_terms.len()));
             let mut stmt = tx.prepare(&sql)?;
-            let args = terms.iter().cloned().map(Sql::Text).chain(conditions.values.iter().cloned()).chain([Sql::Integer(ceiling as i64)]);
+            let args = terms.iter().chain(&entity_terms).cloned().map(Sql::Text).chain(conditions.values.iter().cloned()).chain([Sql::Integer(ceiling as i64)]);
             for (index, id) in stmt.query_map(params_from_iter(args), |r| r.get::<_, i64>(0))?.enumerate() {
                 candidates.entry(id?).or_default().structured = Some(index + 1);
             }
@@ -528,9 +533,9 @@ pub(crate) async fn recall_in_scopes(
             let mut matched_by = Vec::new();
             if signals.keyword.is_some() { matched_by.push("keyword".into()); }
             if signals.semantic.is_some() { matched_by.push("semantic".into()); }
-            let matched = |values: &[String]| -> Vec<String> { values.iter().filter(|value| terms.contains(&normalize_term(value))).cloned().collect() };
-            let topics = if mode == Mode::Semantic { Vec::new() } else { matched(&memory.topics) };
-            let entities = if mode == Mode::Semantic { Vec::new() } else { matched(&memory.entities) };
+            let matched = |values: &[String], terms: &BTreeSet<String>, normalize: fn(&str) -> String| -> Vec<String> { values.iter().filter(|value| terms.contains(&normalize(value))).cloned().collect() };
+            let topics = if mode == Mode::Semantic { Vec::new() } else { matched(&memory.topics, &terms, normalize_term) };
+            let entities = if mode == Mode::Semantic { Vec::new() } else { matched(&memory.entities, &entity_terms, normalize_entity) };
             if signals.structured.is_some() && !topics.is_empty() { matched_by.push("topic".into()); }
             if signals.structured.is_some() && !entities.is_empty() { matched_by.push("entity".into()); }
             let snippet_text = if let Some((_, hit)) = &signals.semantic && signals.keyword.is_none() {
@@ -708,7 +713,8 @@ fn snippet(text: &str, terms: &BTreeSet<String>) -> String {
 }
 
 pub(crate) fn sources(conn: &Connection, id: &str, now: &str) -> Result<Vec<Source>> {
-    let mut stmt = conn.prepare_cached("SELECT l.to_id, m.status, m.expires_at FROM links l LEFT JOIN memories m ON m.public_id=l.to_id WHERE l.from_id=?1 AND l.relation='derived_from' ORDER BY l.to_id")?;
+    let mut stmt = conn.prepare_cached("SELECT l.to_id, m.status, m.expires_at FROM relations l LEFT JOIN memories m ON m.public_id=l.to_id
+        WHERE l.from_kind='memory' AND l.from_id=?1 AND l.to_kind='memory' AND l.relation='derived_from' ORDER BY l.to_id")?;
     let entries = stmt
         .query_map([id], |r| {
             let state: Option<String> = r.get(1)?;

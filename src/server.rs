@@ -68,6 +68,11 @@ impl std::ops::Deref for Server {
 pub(crate) struct ScopePolicy(Option<Arc<[String]>>);
 
 impl ScopePolicy {
+    /// A policy that allows every scope.
+    pub(crate) fn unrestricted() -> Self {
+        Self(None)
+    }
+
     pub(crate) fn narrow(&self, scopes: Option<&[String]>) -> Self {
         let Some(scopes) = scopes else {
             return self.clone();
@@ -110,6 +115,21 @@ impl ScopePolicy {
             patterns
                 .iter()
                 .any(|pattern| crate::model::scope_matches(pattern, scope))
+        })
+    }
+
+    /// Whether some scope the policy allows can match `pattern` (an exact scope, `*` or
+    /// `prefix*`), so that showing the pattern discloses nothing about disallowed scopes.
+    pub(crate) fn may_match(&self, pattern: &str) -> bool {
+        self.0.as_ref().is_none_or(|patterns| {
+            patterns.iter().any(|allowed| {
+                match (allowed.strip_suffix('*'), pattern.strip_suffix('*')) {
+                    (Some(a), Some(p)) => a.starts_with(p) || p.starts_with(a),
+                    (Some(a), None) => pattern.starts_with(a),
+                    (None, Some(p)) => allowed.starts_with(p),
+                    (None, None) => allowed == pattern,
+                }
+            })
         })
     }
 
