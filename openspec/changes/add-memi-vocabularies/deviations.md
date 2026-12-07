@@ -270,3 +270,12 @@
 - Contradicts a requirement or design decision: yes (D5 rule 1 is not applied by `check`, whose requirement asks for the closest valid form)
 - Status: resolved
 - Ruling: resolved (reviewer). `check` (`src/ops/vocab.rs`) now applies D5 rule 1 through the write path's own `untyped_matches` (`src/store/entities.rs`, made `pub(crate)`): an `entity_untyped` item whose value matches exactly one entity visible under the session's policy gets it as `suggestion` (one lookup per distinct value). Narrowing checks (`collect` in `narrowing`) are unchanged. The rehearsal test now asserts `Node1` -> `host:node1`.
+
+## DEV-31: The graph read queries per frontier node, not once per hop
+- Ref: design.md D22 ("Graph: one batched query per hop and direction"); D14 "Graph read"; `src/ops/graph.rs` `Walk::edges`, `read`
+- Planned: one batched query per hop and direction, at most 3 hops, capped at 100 nodes.
+- Implemented (unchanged code, design text corrected): for each node of a hop's frontier, one relation query over both directions, one `mentions` query and, for a memory, one near-duplicate query; the other ends are looked up by ID, memory lookups cached for the read. The 100-node cap bounds the frontier, and the unit test `graph_of_a_10k_hub_is_bounded_and_deterministic` bounds a 10 000-neighbour hub.
+- Why: found in the whole-change review: D22's sentence did not describe the code. Batching per hop would be a code change with no requirement behind it.
+- Contradicts a requirement or design decision: yes (D22's cost sentence; no requirement in the specs names the graph read's query count)
+- Status: accepted
+- Ruling: accepted (whole-change reviewer). As in DEV-28, only the design's cost statement was wrong; memory-graph and memory-retrieval name no query count, the read stays capped at 100 nodes and 3 hops, and it records no usage. D22 now states the per-node queries.

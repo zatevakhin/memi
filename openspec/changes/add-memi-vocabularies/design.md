@@ -796,8 +796,10 @@ sequenceDiagram
   binding or alias change also clears it inside the writer thread (DEV-15).
 - Neighbour summaries: two relation queries per page plus one lookup per 500 distinct neighbour
   memories and one per 500 distinct neighbour things (D14, DEV-28); the count grows only with a
-  hub's neighbours, never per memory. Graph: one batched query per hop
-  and direction, at most 3 hops, capped at 100 nodes.
+  hub's neighbours, never per memory. Graph: for each node of a hop's frontier, one relation
+  query over both directions, one `mentions` query and, for a memory, one near-duplicate query;
+  other ends are looked up by ID (memory lookups cached for the read); at most 3 hops, capped at
+  100 nodes, so the frontier never exceeds 100 nodes (DEV-31).
 - `check` scans the affected scopes' entity terms and relations once. Re-resolution (apply,
   add-type, bind, unbind, alias, unalias, entity remove) re-indexes every stored entity string of
   the store in the change's writer transaction, a superset of the affected scopes: about 0.4 s for
