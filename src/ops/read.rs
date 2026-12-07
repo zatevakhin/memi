@@ -9,7 +9,7 @@ use crate::{
     retrieval::{ScopeSelection, add_scopes},
     server::{ScopePolicy, Server},
     store::records::{self, SELECT_MEMORY, Stored},
-    text::{normalize_entity, normalize_term},
+    text::normalize_term,
     usage::Signal,
 };
 
@@ -258,9 +258,13 @@ pub struct Filters {
     /// Match any listed topic after normalization.
     #[serde(default)]
     pub topics: Vec<String>,
-    /// Match any listed entity after normalization.
+    /// Match any listed entity: its canonical key or an alias by the type's case rule, or,
+    /// for a value that names no entity, the stored string ignoring case. No stemming.
     #[serde(default)]
     pub entities: Vec<String>,
+    /// Match memories mentioning an entity of any listed type.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entity_types: Vec<String>,
     /// Earliest creation time, inclusive, in RFC 3339.
     pub since: Option<String>,
     /// Latest creation time, inclusive, in RFC 3339.
@@ -403,7 +407,13 @@ impl Conditions {
         self.clauses.push(sql.into());
         self.values.extend(values);
     }
-    pub fn filters(&mut self, filters: Filters) -> Result<()> {
+    /// Adds the filters; `entities` are `filters.entities` resolved with
+    /// `store::entities::filter_matches` (design D14).
+    pub fn filters(
+        &mut self,
+        filters: Filters,
+        entities: &[crate::store::entities::FilterMatch],
+    ) -> Result<()> {
         if let Some(kind) = filters.kind {
             self.add("m.kind=?", [kind.as_str().to_owned().into()]);
         }
@@ -416,16 +426,52 @@ impl Conditions {
         if let Some(until) = filters.until {
             self.add("m.created_at<=?", [model::parse_timestamp(&until)?.into()]);
         }
-        type Normalize = fn(&str) -> String;
-        let fields: [(&str, Vec<String>, Normalize); 2] = [
-            ("topic", filters.topics, normalize_term),
-            ("entity", filters.entities, normalize_entity),
-        ];
-        for (field, values, normalize) in fields {
-            if !values.is_empty() {
-                self.add(&format!("EXISTS(SELECT 1 FROM memory_terms t WHERE t.memory_id=m.id AND t.field=? AND t.normalized IN ({}))", placeholders(values.len())),
-                    std::iter::once(Sql::Text(field.into())).chain(values.iter().map(|value| Sql::Text(normalize(value)))));
+        let topics = filters.topics;
+        if !topics.is_empty() {
+            self.add(&format!("EXISTS(SELECT 1 FROM memory_terms t WHERE t.memory_id=m.id AND t.field='topic' AND t.normalized IN ({}))", placeholders(topics.len())),
+                topics.iter().map(|value| Sql::Text(normalize_term(value))));
+        }
+        if !filters.entities.is_empty() {
+            debug_assert_eq!(filters.entities.len(), entities.len());
+            let lower = entities
+                .iter()
+                .flat_map(|m| m.lower.iter().cloned())
+                .collect::<Vec<_>>();
+            let exact = entities
+                .iter()
+                .flat_map(|m| m.exact.iter().cloned())
+                .collect::<Vec<_>>();
+            let ids = entities.iter().filter_map(|m| m.entity).collect::<Vec<_>>();
+            let mut alternatives = Vec::new();
+            let mut values = Vec::new();
+            if !lower.is_empty() {
+                alternatives.push(format!("t.normalized IN ({})", placeholders(lower.len())));
+                values.extend(lower.into_iter().map(Sql::Text));
             }
+            if !exact.is_empty() {
+                alternatives.push(format!("t.value IN ({})", placeholders(exact.len())));
+                values.extend(exact.into_iter().map(Sql::Text));
+            }
+            let mut clause = if alternatives.is_empty() {
+                "0".to_owned()
+            } else {
+                format!(
+                    "EXISTS(SELECT 1 FROM memory_terms t WHERE t.memory_id=m.id AND t.field='entity' AND ({}))",
+                    alternatives.join(" OR ")
+                )
+            };
+            if !ids.is_empty() {
+                clause = format!(
+                    "({clause} OR EXISTS(SELECT 1 FROM memory_entities me WHERE me.memory_id=m.id AND me.entity_id IN ({})))",
+                    placeholders(ids.len())
+                );
+                values.extend(ids.into_iter().map(Sql::Integer));
+            }
+            self.add(&clause, values);
+        }
+        if !filters.entity_types.is_empty() {
+            self.add(&format!("EXISTS(SELECT 1 FROM memory_entities me JOIN entities e ON e.id=me.entity_id WHERE me.memory_id=m.id AND e.type IN ({}))", placeholders(filters.entity_types.len())),
+                filters.entity_types.iter().map(|t| Sql::Text(t.trim().to_lowercase())));
         }
         Ok(())
     }
@@ -433,6 +479,21 @@ impl Conditions {
     pub fn where_sql(&self) -> String {
         self.clauses.join(" AND ")
     }
+}
+
+/// Resolves `--entity` filter values in one read (design D14).
+pub(crate) async fn entity_filter(
+    server: &Server,
+    values: &[String],
+) -> Result<Vec<crate::store::entities::FilterMatch>> {
+    if values.is_empty() {
+        return Ok(Vec::new());
+    }
+    let values = values.to_vec();
+    server
+        .store
+        .read(move |conn| crate::store::entities::filter_matches(conn, &values))
+        .await
 }
 
 pub(crate) fn placeholders(count: usize) -> String {
@@ -458,8 +519,9 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
     if !(1..=100).contains(&limit) {
         return Err(Error::usage("limit must be from 1 to 100"));
     }
+    let entity_filter = entity_filter(server, &request.filters.entities).await?;
     let mut conditions = Conditions::default();
-    conditions.filters(request.filters)?;
+    conditions.filters(request.filters, &entity_filter)?;
     match request.state.as_deref().unwrap_or("live") {
         "live" => conditions.add(
             "m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)",

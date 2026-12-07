@@ -49,6 +49,22 @@ fn apply(server: &TestServer, definition: &Value) -> Value {
     server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()])
 }
 
+/// A server on a migrated schema 1 store holding one memory `LEGACY` with `entities`.
+fn legacy_server(scope: &str, entities: &[&str]) -> TestServer {
+    let home = TestHome::new();
+    schema_v1::build(
+        &home.path().join("memi.db"),
+        &[V1Memory {
+            id: LEGACY,
+            scope,
+            text: "legacy entities",
+            entities,
+        }],
+        &[],
+    );
+    TestServer::start(home, &[], &[])
+}
+
 fn restricted(home: &TestHome) {
     fs::write(
         home.path().join("config.toml"),
@@ -381,16 +397,9 @@ fn check_lists_legacy_strings() {
 
 #[test]
 fn check_tries_a_binding_first() {
-    let server = TestServer::new();
+    // Since V2 a write refuses the unbound type, so the string is legacy data.
+    let server = legacy_server("project:a", &["mr:WebApp!61"]);
     apply(&server, &software());
-    server.ok(&[
-        "remember",
-        "--scope",
-        "project:a",
-        "--entity",
-        "mr:WebApp!61",
-        "x",
-    ]);
     let checked = server.ok(&[
         "vocab",
         "check",
@@ -535,18 +544,11 @@ fn unused_type_can_be_removed() {
 /// pattern change that makes its canonical form invalid, while an unrelated narrowing passes.
 #[test]
 fn narrowing_refuses_a_listed_item_that_breaks_anew() {
-    let server = TestServer::new();
+    // Since V2 a write stores the canonical form, so the non-canonical string is legacy data.
+    let server = legacy_server("project:a", &["mr:WebApp!612"]);
     let mut definition = software();
     apply(&server, &definition);
     server.ok(&["vocab", "bind", "software", "project:*"]);
-    server.ok(&[
-        "remember",
-        "--scope",
-        "project:a",
-        "--entity",
-        "mr:WebApp!612",
-        "x",
-    ]);
     assert_eq!(
         server.ok(&["vocab", "check"])["items"][0]["rule"],
         "entity_not_canonical"
@@ -592,4 +594,253 @@ fn vocabulary_changes_in_read_only_mode_are_refused() {
         "read_only",
     );
     ok(&server.run(&["vocab", "list"]));
+}
+
+// ─── Enforcement (task 6.1) ──────────────────────────────────────────────────
+
+fn rule(error: &Value) -> &str {
+    error["details"]["violations"][0]["rule"].as_str().unwrap()
+}
+
+fn bound_server(pattern: &str) -> TestServer {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    apply(&server, &software());
+    server.ok(&["vocab", "bind", "software", pattern]);
+    server
+}
+
+#[test]
+fn core_works_in_an_unbound_scope() {
+    let server = TestServer::new();
+    let memory = server.ok(&[
+        "remember",
+        "--scope",
+        "global",
+        "--entity",
+        "person:Alex",
+        "x",
+    ]);
+    assert_eq!(memory["memory"]["entities"], json!(["person:alex"]));
+}
+
+#[test]
+fn a_binding_applies_to_matching_scopes_only() {
+    let server = bound_server("project:*");
+    server.ok(&[
+        "remember",
+        "--scope",
+        "project:new",
+        "--entity",
+        "mr:demo!1",
+        "x",
+    ]);
+    let error = fault(
+        &server.run(&[
+            "remember",
+            "--scope",
+            "global",
+            "--entity",
+            "mr:demo!1",
+            "y",
+        ]),
+        1,
+        "invalid_argument",
+    );
+    assert_eq!(rule(&error), "entity_type_unknown");
+}
+
+#[test]
+fn the_union_of_bindings_applies() {
+    let server = bound_server("project:*");
+    apply(
+        &server,
+        &json!({"name":"workspace","description":"Workspace records","types":[
+            {"name":"decision","pattern":"^[0-9]{4}$","case":"lower",
+             "description":"Decision record","examples":["0067"]}]}),
+    );
+    server.ok(&["vocab", "bind", "workspace", "project:a"]);
+    let memory = server.ok(&[
+        "remember",
+        "--scope",
+        "project:a",
+        "--entity",
+        "mr:demo!1",
+        "--entity",
+        "decision:0067",
+        "x",
+    ]);
+    assert_eq!(
+        memory["memory"]["entities"],
+        json!(["mr:demo!1", "decision:0067"])
+    );
+}
+
+#[test]
+fn case_is_normalized_by_the_types_rule() {
+    let server = bound_server("*");
+    let memory = server.ok(&[
+        "remember",
+        "--entity",
+        "MR:WebApp!61",
+        "--entity",
+        "path:src/Main.rs",
+        "x",
+    ]);
+    assert_eq!(
+        memory["memory"]["entities"],
+        json!(["mr:webapp!61", "path:src/Main.rs"])
+    );
+}
+
+#[test]
+fn untyped_and_broken_entities_are_refused() {
+    let server = bound_server("*");
+    for (entity, text, expected) in [
+        ("Node1", "x", "entity_untyped"),
+        ("mr:webapp 61", "y", "entity_key_invalid"),
+    ] {
+        let error = fault(
+            &server.run(&["remember", "--entity", entity, text]),
+            1,
+            "invalid_argument",
+        );
+        assert_eq!(rule(&error), expected, "{error}");
+    }
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+}
+
+#[tokio::test]
+async fn every_write_refuses_an_unknown_type() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let id = server.ok(&["remember", "--entity", "person:alex", "first"])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let state = || {
+        (
+            server.ok(&["get", "--no-touch", &id]),
+            server.ok(&["stats"]),
+            server.ok(&["history", &id]),
+        )
+    };
+    let before = state();
+    for args in [
+        vec!["update", &id, "--entity", "thing:x"],
+        vec!["supersede", &id, "--entity", "thing:x", "second"],
+        vec![
+            "consolidate",
+            "--summary",
+            "s",
+            "--insight",
+            "insight",
+            "--source",
+            &id,
+            "--entity",
+            "thing:x",
+        ],
+    ] {
+        let error = fault(&server.run(&args), 1, "invalid_argument");
+        assert_eq!(rule(&error), "entity_type_unknown", "{args:?}: {error}");
+    }
+    let client = mcp_client::connect(&server.home, "/mcp").await;
+    let reply = mcp_client::call(
+        &client,
+        "memory_remember",
+        json!({"text":"third","entities":["thing:x"]}),
+    )
+    .await;
+    assert_eq!(reply.is_error, Some(true));
+    let error = reply.structured_content.unwrap()["error"].clone();
+    assert_eq!(error["code"], "invalid_argument");
+    assert_eq!(rule(&error), "entity_type_unknown");
+    mcp_client::cancel(client).await;
+    assert_eq!(state(), before);
+}
+
+#[test]
+fn old_data_does_not_block_other_changes() {
+    let server = legacy_server("global", &["Node1"]);
+    server.ok(&["update", LEGACY, "--pin"]);
+    let updated = server.ok(&["update", LEGACY, "--summary", "s"]);
+    assert_eq!(updated["memory"]["entities"], json!(["Node1"]), "{updated}");
+    let memory = server.ok(&["get", "--no-touch", LEGACY])["memories"][0].clone();
+    assert_eq!(memory["entities"], json!(["Node1"]));
+    assert_eq!(memory["pinned"], true);
+    assert_eq!(memory["summary"], "s");
+}
+
+#[test]
+fn the_closest_valid_form_is_suggested() {
+    let server = bound_server("*");
+    let error = fault(
+        &server.run(&["remember", "--entity", "mr:WebApp !61", "x"]),
+        1,
+        "invalid_argument",
+    );
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("entity_key_invalid")
+            && message.contains("`mr`")
+            && message.contains("`software`"),
+        "{message}"
+    );
+    assert_eq!(
+        error["recovery"]["suggestions"],
+        json!({"mr:WebApp !61": "mr:webapp!61"})
+    );
+    assert_eq!(
+        error["details"]["violations"][0]["suggestion"],
+        "mr:webapp!61"
+    );
+    assert_eq!(error["details"]["violations"][0]["field"], "entities");
+    assert_eq!(error["details"]["violations"][0]["index"], 0);
+}
+
+#[test]
+fn an_untyped_key_finds_its_entity() {
+    let server = TestServer::new();
+    server.ok(&["remember", "--entity", "host:node1", "x"]);
+    let error = fault(
+        &server.run(&["remember", "--entity", "Node1", "y"]),
+        1,
+        "invalid_argument",
+    );
+    assert_eq!(rule(&error), "entity_untyped");
+    assert_eq!(
+        error["recovery"]["suggestions"],
+        json!({"Node1": "host:node1"})
+    );
+}
+
+#[test]
+fn suggestions_disclose_no_disallowed_scope() {
+    let run = |with_hidden: bool| {
+        let home = TestHome::new();
+        {
+            let server = TestServer::start(home.clone(), &[], &[]);
+            server.ok(&["remember", "--scope", "work:a", "visible"]);
+            if with_hidden {
+                server.ok(&[
+                    "remember",
+                    "--scope",
+                    "home:a",
+                    "--entity",
+                    "host:node1",
+                    "hidden",
+                ]);
+            }
+        }
+        restricted(&home);
+        let server = TestServer::start(home, &[], &[]);
+        fault(
+            &server.run(&["remember", "--scope", "work:a", "--entity", "Node1", "x"]),
+            1,
+            "invalid_argument",
+        )
+    };
+    let with = run(true);
+    assert_eq!(with, run(false));
+    assert_eq!(rule(&with), "entity_untyped");
+    assert_eq!(with["recovery"]["suggestions"], json!({}));
+    assert_eq!(with["details"]["violations"][0]["suggestion"], Value::Null);
 }

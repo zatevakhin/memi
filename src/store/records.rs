@@ -161,7 +161,8 @@ pub(crate) fn write_index(tx: &Transaction<'_>, rowid: i64, memory: &Memory) -> 
     tx.execute("DELETE FROM memories_fts WHERE rowid=?1", [rowid])?;
     tx.execute("INSERT INTO memories_fts(rowid,summary,text,topics,entities,source) VALUES (?1,?2,?3,?4,?5,?6)",
         params![rowid, fts_column(&memory.summary), fts_column(&memory.text), fts_column(&memory.topics.join(" ")), fts_column(&memory.entities.join(" ")), fts_column(&memory.source)])?;
-    Ok(())
+    // Design D8, D13: every writer of `entities_json` passes here, so no path skips the index.
+    super::entities::index(tx, rowid, memory)
 }
 
 /// Adds a memory-to-memory relation (a link, design D2) in `scope_id`; returns whether it was new.

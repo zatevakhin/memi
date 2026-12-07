@@ -1,5 +1,8 @@
 mod support;
 
+#[path = "support/mcp_client.rs"]
+mod mcp_client;
+
 use std::{
     io::{BufRead, BufReader, Write},
     net::Shutdown,
@@ -287,12 +290,46 @@ fn catalog_protocol_and_cli_parity() {
                     serde_json::json!({"vocabulary":"parity","pattern":"parity:*"}),
                 )
             }
+            "entity.list" => (vec!["entity", "list"], serde_json::json!({})),
+            "entity.show" => {
+                server.ok(&["entity", "add", "host:parity", "--name", "Parity"]);
+                (
+                    vec!["entity", "show", "host:parity"],
+                    serde_json::json!({"entity":"host:parity"}),
+                )
+            }
+            method @ ("entity.add" | "entity.set") => {
+                let (_, action) = method.split_once('.').unwrap();
+                let args = vec!["entity", action, "host:parity", "--name", "Parity"];
+                (
+                    args,
+                    serde_json::json!({"entity":"host:parity","name":"Parity"}),
+                )
+            }
+            method @ ("entity.alias" | "entity.unalias") => {
+                let (_, action) = method.split_once('.').unwrap();
+                let alias = if action == "alias" {
+                    "host:parity-alias"
+                } else {
+                    "host:parity-none"
+                };
+                let args = vec!["entity", action, "host:parity", alias];
+                server.ok(&args);
+                (
+                    args,
+                    serde_json::json!({"entity":"host:parity","alias":alias}),
+                )
+            }
+            "entity.remove" => (
+                vec!["entity", "remove", "host:parity-missing"],
+                serde_json::json!({"entity":"host:parity-missing"}),
+            ),
             _ => panic!("missing parity fixture for {}", operation.method),
         };
         assert!(args.starts_with(operation.cli_path));
         let fault_fixture = match operation.method {
             "supersede" | "invalidate" | "restore" | "forget" | "purge" | "link.add"
-            | "link.remove" => Some((3, "not_found")),
+            | "link.remove" | "entity.remove" => Some((3, "not_found")),
             "embeddings.retry" | "embeddings.reindex" => Some((2, "embedding_unavailable")),
             "similar" => Some((3, "embedding_pending")),
             _ => None,
@@ -486,4 +523,49 @@ fn protocol_documented_examples() {
     let interrupted = read(&mut stream);
     assert_eq!(interrupted["id"], 4);
     assert_eq!(interrupted["error"]["data"]["code"], "interrupted");
+}
+
+#[tokio::test]
+async fn cli_and_mcp_report_the_same_violation() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let file = server.home.path().join("software.json");
+    std::fs::write(
+        &file,
+        serde_json::json!({"name":"software","description":"Software work","types":[
+            {"name":"mr","pattern":"^[a-z0-9][a-z0-9._-]*![0-9]+$","case":"lower",
+             "description":"Merge request","examples":["webapp!61"]}]})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["vocab", "bind", "software", "project:*"]);
+    let cli = fault(
+        &server.run(&[
+            "remember",
+            "--scope",
+            "project:a",
+            "--entity",
+            "mr:WebApp !61",
+            "x",
+        ]),
+        1,
+        "invalid_argument",
+    );
+    let client = mcp_client::connect(&server.home, "/mcp").await;
+    let reply = mcp_client::call(
+        &client,
+        "memory_remember",
+        serde_json::json!({"text":"x","scope":"project:a","entities":["mr:WebApp !61"]}),
+    )
+    .await;
+    mcp_client::cancel(client).await;
+    assert_eq!(reply.is_error, Some(true));
+    let tool = reply.structured_content.unwrap()["error"].clone();
+    assert_eq!(tool["code"], "invalid_argument");
+    assert_eq!(tool["message"], cli["message"]);
+    assert_eq!(tool["details"], cli["details"]);
+    assert_eq!(
+        cli["details"]["violations"][0]["rule"],
+        "entity_key_invalid"
+    );
 }

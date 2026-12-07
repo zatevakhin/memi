@@ -5,6 +5,7 @@ use serde_json::Value;
 pub mod changes;
 pub mod doctor;
 pub mod embeddings;
+pub mod entity;
 pub mod feed;
 use feed::{EventsRequest, FollowRequest};
 pub mod read;
@@ -139,6 +140,13 @@ catalog!(
     vocab::VocabAddRelationRequest,
     vocab::VocabBindRequest,
     vocab::VocabUnbindRequest,
+    entity::EntityListRequest,
+    entity::EntityShowRequest,
+    entity::EntityAddRequest,
+    entity::EntitySetRequest,
+    entity::EntityAliasRequest,
+    entity::EntityUnaliasRequest,
+    entity::EntityRemoveRequest,
 );
 
 pub(crate) fn decode<T: Operation>(params: Value) -> Result<T> {
@@ -301,6 +309,32 @@ pub async fn dispatch(
                 pattern: request.pattern,
             };
             encode(vocab::bind(server, request, false).await?)
+        }
+        method if method == entity::EntityListRequest::META.method => {
+            encode(entity::list(server, decode(params)?).await?)
+        }
+        method if method == entity::EntityShowRequest::META.method => {
+            encode(entity::show(server, decode(params)?).await?)
+        }
+        method if method == entity::EntityAddRequest::META.method => {
+            encode(entity::add(server, decode(params)?).await?)
+        }
+        method if method == entity::EntitySetRequest::META.method => {
+            encode(entity::set(server, decode(params)?).await?)
+        }
+        method if method == entity::EntityAliasRequest::META.method => {
+            encode(entity::alias(server, decode(params)?, true).await?)
+        }
+        method if method == entity::EntityUnaliasRequest::META.method => {
+            let request: entity::EntityUnaliasRequest = decode(params)?;
+            let request = entity::EntityAliasRequest {
+                entity: request.entity,
+                alias: request.alias,
+            };
+            encode(entity::alias(server, request, false).await?)
+        }
+        method if method == entity::EntityRemoveRequest::META.method => {
+            encode(entity::remove(server, decode(params)?).await?)
         }
         _ => unreachable!("catalog entry without a handler"),
     }

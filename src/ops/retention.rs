@@ -176,7 +176,19 @@ pub(crate) async fn purge(server: &Server, request: PurgeRequest) -> Result<Purg
                     OR (to_kind='memory' AND to_id=?1 AND relation<>'derived_from')",
                     [id],
                 )?;
+                // D17: the memory's entity rows go, and with them every uncurated entity that
+                // nothing references any more, so a key seen only in purged text is gone.
+                let mentioned = {
+                    let mut statement = tx.prepare_cached(
+                        "SELECT entity_id FROM memory_entities WHERE memory_id=?1",
+                    )?;
+                    statement
+                        .query_map([rowid], |r| r.get::<_, i64>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                };
+                tx.execute("DELETE FROM memory_entities WHERE memory_id=?1", [rowid])?;
                 tx.execute("DELETE FROM memories WHERE id=?1", [rowid])?;
+                crate::store::entities::prune(tx, &mentioned)?;
                 events.entry(scope).or_default().push(id.clone());
             }
             for (scope, ids) in events {

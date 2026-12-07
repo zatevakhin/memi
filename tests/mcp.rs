@@ -1471,7 +1471,7 @@ async fn get_text_shows_the_whole_memory() {
         &client,
         "memory_remember",
         json!({"scope":"s","text":"first line\nsecond line","summary":"Two lines",
-            "kind":"fact","topics":["tides"],"entities":["harbour"],"metadata":{"k":"v"}}),
+            "kind":"fact","topics":["tides"],"entities":["place:harbour"],"metadata":{"k":"v"}}),
     )
     .await;
     let id = stored.structured_content.unwrap()["memory"]["id"]
@@ -1488,7 +1488,7 @@ async fn get_text_shows_the_whole_memory() {
         "state: live".into(),
         "pinned: false".into(),
         "topics: tides".into(),
-        "entities: harbour".into(),
+        "entities: place:harbour".into(),
         "summary: Two lines".into(),
         r#"metadata: {"k":"v"}"#.into(),
         format!("link: related -> {target}"),

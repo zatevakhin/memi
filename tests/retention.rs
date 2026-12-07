@@ -205,3 +205,39 @@ fn expired_memories_can_be_cleaned_up() {
     assert_eq!(server.ok(&["purge", &a, &b, "--yes"])["ids"], json!([a, b]));
     assert_eq!(server.ok(&["stats"])["total"], 0);
 }
+
+#[test]
+fn entity_of_a_purged_memory_is_gone() {
+    let server = TestServer::new();
+    let id = remember(&server, "a note", &["--entity", "person:zebracanary"]);
+    remember(&server, "another note", &["--entity", "person:alex"]);
+    assert_eq!(
+        server.ok(&["entity", "show", "person:zebracanary"])["memories"],
+        1
+    );
+    server.ok(&["forget", &id]);
+    server.ok(&["purge", &id, "--yes", "--vacuum"]);
+    fault(
+        &server.run(&["entity", "show", "person:zebracanary"]),
+        3,
+        "not_found",
+    );
+    assert_eq!(
+        server.ok(&["entity", "list", "--match", "zebracanary"])["entities"],
+        json!([])
+    );
+    let needle = b"zebracanary";
+    for name in ["memi.db", "memi.db-wal"] {
+        let data = match std::fs::read(server.home.path().join(name)) {
+            Ok(data) => data,
+            Err(e) if name.ends_with("-wal") && e.kind() == std::io::ErrorKind::NotFound => {
+                continue;
+            }
+            Err(e) => panic!("read {name}: {e}"),
+        };
+        assert!(
+            !data.windows(needle.len()).any(|s| s == needle),
+            "{name} holds the purged key"
+        );
+    }
+}

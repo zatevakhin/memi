@@ -185,7 +185,8 @@ An entity string is `<type>:<key>`, split at the first `:`. Rules applied to eve
 
 The result is the canonical string stored in `entities` and returned. No stemming: the stemmer stays
 for topics and FTS only. `memory_terms` entity rows store the lowercased value (not stemmed), so a
-filter on a legacy string still folds case (D14).
+filter on a legacy string still folds case (D14). A write that names two strings with one canonical
+form (`person:Alex`, `person:alex`) stores that form once (DEV-16).
 
 Case normalization and alias replacement are applied silently, because they never change what the
 string names. Anything else (removing spaces, guessing a type) is only suggested (D5).
@@ -733,9 +734,12 @@ sequenceDiagram
 - Migration steps: create the new tables; copy links into relations (D2); rewrite `memory_terms`
   entity rows to the lowercased value; resolve entity strings under core only and create those
   entities and `memory_entities` rows (strings needing other vocabularies resolve when those are
-  applied and bound: applying, binding and aliasing re-resolve affected scopes); set
+  applied and bound: applying, binding and aliasing re-resolve the stored strings, D22); set
   `user_version` 2. The log reports counts: relations moved, dropped, entities created, strings
   left unresolved.
+- The entity step is one idempotent backfill keyed on the `meta` row `entities.indexed`: it runs
+  in the `1 -> 2` transaction, and once on open for a schema 2 store without the marker (one made
+  by a build without entities), in its own transaction. Fresh stores carry the marker (DEV-14).
 - Backfill rules: stored strings are never rewritten; case variants of one key resolve to one
   entity; stem collisions disappear because the index no longer stems; strings that do not resolve
   stay as they are and are listed by `check`.
@@ -755,13 +759,18 @@ sequenceDiagram
   relation)`; `relations_evidence(evidence_id) WHERE evidence_id IS NOT NULL`;
   `relations_scope(scope_id)`; `memory_entities(entity_id, memory_id)`; `entities(type, key)`
   unique; `entity_aliases(type, alias)` unique; `entities(public_id)` unique.
-- The rules in effect per scope are computed once and cached in the writer, with compiled patterns;
-  every vocabulary or binding change clears the cache inside the writer thread.
+- The rules in effect per scope are computed once and cached per thread (the writer's included),
+  with compiled patterns and aliases. The cache is checked against a stamp of the vocabulary,
+  binding and alias tables (and an `aliases.version` counter) on each use, and every vocabulary,
+  binding or alias change also clears it inside the writer thread (DEV-15).
 - Neighbour summaries: a fixed number of queries per page (D14). Graph: one batched query per hop
   and direction, at most 3 hops, capped at 100 nodes.
-- `check` and re-resolution scan the affected scopes' entity terms and relations once, which is
-  fine at the store's size (hundreds to thousands); a perf test in `tests/perf.rs` covers 10 000
-  memories.
+- `check` scans the affected scopes' entity terms and relations once. Re-resolution (apply,
+  add-type, bind, unbind, alias, unalias, entity remove) re-indexes every stored entity string of
+  the store in the change's writer transaction, a superset of the affected scopes: about 0.4 s for
+  10 000 memories with three strings each in a debug build (unit test
+  `whole_store_reindex_of_10k_memories_is_bounded`), fine at the store's size (DEV-15). A perf
+  test in `tests/perf.rs` covers 10 000 memories.
 
 ## Research risks and answers
 

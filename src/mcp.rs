@@ -613,6 +613,9 @@ fn tool_description(name: &str) -> &'static str {
         "memory_embeddings" => {
             "Inspect embedding coverage, retry failed embeddings, or re-embed all memories."
         }
+        "memory_entity" => {
+            "List and show entities (things named type:key) with their aliases and counts, or curate one: add, set name, description and metadata, alias, unalias, remove. Changes need an unrestricted scope policy."
+        }
         "memory_events" => "Read memory change events after a sequence cursor, one page at a time.",
         "memory_export" => "Export memories as inline JSONL, up to 5 MiB.",
         "memory_forget" => {

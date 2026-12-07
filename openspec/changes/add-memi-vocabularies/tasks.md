@@ -284,7 +284,7 @@ aliases, filters match keys and aliases.
 
 ## 5. Entities
 
-- [ ] 5.1 Entity rows, `memory_entities`, creation on write, alias resolution, removal of
+- [x] 5.1 Entity rows, `memory_entities`, creation on write, alias resolution, removal of
   unreferenced uncurated entities, all inside `write_index` (`src/store/records.rs`) so every
   writer of `entities_json` follows; re-resolution on apply, bind and alias changes; migration
   backfill under core (design D13, D21). Tests in `tests/graph.rs`:
@@ -296,7 +296,16 @@ aliases, filters match keys and aliases.
   Extend `memory-server / Schema 1 store is migrated with a backup` in `tests/server.rs` with the
   entity assertion.
 
-- [ ] 5.2 The `entity` group as one Admin tool `memory_entity` (CLI `memi entity ...`, like
+  Run: `nix develop -c cargo test --features test-hooks --test graph --test server`: graph 5
+  passed (`one_entity_across_scopes`, `first_write_creates_the_entity`,
+  `alias_resolves_to_the_canonical_key`, `unreferenced_entity_is_removed`,
+  `binding_re_resolves_stored_strings`), server 23 passed (`schema_1_store_is_migrated_with_a_backup`
+  with the entity part, `schema_2_store_without_entities_is_backfilled_once`); 0 failed. Full
+  `cargo test --features test-hooks --no-fail-fast` 442 passed, 0 failed, 5 ignored. See DEV-14,
+  DEV-15, DEV-16. Review added unit `whole_store_reindex_of_10k_memories_is_bounded` (DEV-15) and
+  `removing_an_aliased_unreferenced_entity_deletes_it` in `tests/graph.rs` (fix in `entity remove`).
+
+- [x] 5.2 The `entity` group as one Admin tool `memory_entity` (CLI `memi entity ...`, like
   `memory_embeddings`): changes `entity.add|set|alias|unalias|remove` with `entity.changed` events
   and read-only mode, and reads `entity.list|show` with visibility and counts (design D13, D15,
   D16, D19).
@@ -315,9 +324,16 @@ aliases, filters match keys and aliases.
 
   Verify: the tests and the existing `memory-records / Remember in read-only mode` pass.
 
+  Run: `nix develop -c cargo test --features test-hooks --test graph --test events --test
+  records`: graph 15 passed (`alias_makes_a_short_id_findable`, `conflicting_alias_is_refused`,
+  `match_finds_an_entity_by_alias` over `/mcp/admin` against `memi entity list --match LOCAL`,
+  `entity_counts_honour_the_policy`, `entity_from_a_disallowed_scope_stays_hidden`), events 15
+  passed (`vocabulary_and_entity_events`), records 70 passed
+  (`vocabulary_and_entity_changes_in_read_only_mode`, `remember_in_read_only_mode`); 0 failed.
+
 ## 6. Enforcement
 
-- [ ] 6.1 Check entities on remember, update, supersede and consolidate with the resolver, before
+- [x] 6.1 Check entities on remember, update, supersede and consolidate with the resolver, before
   idempotency and duplicate lookups; errors with `details.violations` and
   `recovery.suggestions` (design D5, D8). Tests in `tests/vocab.rs`:
   - `memory-vocabularies / Core works in an unbound scope`
@@ -342,16 +358,27 @@ aliases, filters match keys and aliases.
   `memory-records / Insight kind is reserved` and the remember, update, supersede and consolidate
   tests in `tests/records.rs` pass (fixtures that used free entity strings move to `type:key`).
 
-- [ ] 6.2 Sources sync: frontmatter entities through the resolver, a violating file skipped with an
+  Run: `--test vocab` 26 passed (the ten tests named after the scenarios above, from
+  `core_works_in_an_unbound_scope` to `suggestions_disclose_no_disallowed_scope`;
+  `every_write_refuses_an_unknown_type` covers update, supersede, consolidate and
+  `memory_remember`); `--test protocol` 9 passed (`cli_and_mcp_report_the_same_violation`);
+  `--test records` 70 passed (`entity_outside_the_vocabulary_is_rejected`,
+  `supersede_keeps_legacy_entities`, `importance_out_of_range`, `insight_kind_is_reserved`); all
+  0 failed. Fixture moves: DEV-16.
+
+- [x] 6.2 Sources sync: frontmatter entities through the resolver, a violating file skipped with an
   error diagnostic (design D8). Test in `tests/sync.rs`:
   - `memory-sync / Document with an invalid entity`
 
   Verify: the existing `memory-sync / One broken file`, `memory-sync / Unsupported importance` and
   `memory-sync / Broken file defers removals` tests pass.
 
+  Run: `--test sync` 23 passed, 0 failed (`document_with_an_invalid_entity`, `one_broken_file`,
+  `unsupported_importance`, `broken_file_defers_removals`).
+
 ## 7. Entity filters
 
-- [ ] 7.1 Entity filters through `memory_entities` and aliases, lowercase fallback without stemming,
+- [x] 7.1 Entity filters through `memory_entities` and aliases, lowercase fallback without stemming,
   `entity_type` on list and recall, recall's structured signal (`src/retrieval.rs`) on the same
   match (design D14). Tests in `tests/graph.rs`:
   - `memory-graph / Short ID filter matches through an alias`
@@ -368,25 +395,50 @@ aliases, filters match keys and aliases.
   compare lowercased values without stemming; this task adds the key and alias matching and
   `entity_type`.
 
-- [ ] 7.2 Recall reads query tokens as entities (`type:key`, alias, or a key without its type) and
+  Run: `--test graph` 15 passed (`short_id_filter_matches_through_an_alias`,
+  `filters_no_longer_stem_keys`, `entity_type_filter`); `--test retrieval` 49 passed
+  (`entity_type_filter_in_recall`, `kind_filter`); `--test records` 70 passed
+  (`inflected_filter_matches`); 0 failed. Fix in `src/retrieval.rs`: the structured signal now
+  also runs when an entity filter is given, so `recall --entity session:01abcdef "x"` (a query
+  with only stop words or one-letter words) returns the memory with `entity` in `matched_by`;
+  before, it ran only on non-stop-word query terms and returned nothing.
+
+- [x] 7.2 Recall reads query tokens as entities (`type:key`, alias, or a key without its type) and
   feeds memories mentioning them to the entity signal, independent of the FTS tokenizer (design
   V0, D14). Tests in `tests/graph.rs`:
   - `memory-graph / Query names an entity with or without its type`
   - `memory-graph / Query names an alias`
 
+  Run: `--test graph` 15 passed, 0 failed (`query_names_an_entity_with_or_without_its_type`,
+  `query_names_an_alias`).
+
 ## 8. Purge (entities)
 
-- [ ] 8.1 Purge removes `memory_entities` rows and unreferenced uncurated entities (design D17).
+- [x] 8.1 Purge removes `memory_entities` rows and unreferenced uncurated entities (design D17).
   Test in `tests/retention.rs`:
   - `memory-retention / Entity of a purged memory is gone`
 
   Verify: the existing `memory-retention / Vacuumed purge` and
   `memory-retention / Purged memory is gone everywhere` pass.
 
+  Run: `--test retention` 11 passed, 0 failed (`entity_of_a_purged_memory_is_gone`, which also
+  searches the `-wal` file, `vacuumed_purge`, `purged_memory_is_gone_everywhere`).
+
 ## 9. Docs and checks (V2)
 
-- [ ] 9.1 Document entities, aliases, curation, enforcement and the closest valid form in
+- [x] 9.1 Document entities, aliases, curation, enforcement and the closest valid form in
   `docs/vocabularies.md` and `docs/records.md`. Run the full checks as in 4.2. Review V2.
+
+  Docs: `docs/vocabularies.md` sections "Writing entities" and "Entities" (and the migration's
+  entity backfill), `docs/records.md` "Vocabularies and schema 2". New docs test
+  `entity_alias_documented_example` runs the "Entities" block.
+
+  Run (inside `nix develop -c`, bounded): `cargo fmt --check` ok; `cargo clippy --all-targets --
+  -D warnings` ok, and with `--features test-hooks` ok; `cargo test --features test-hooks
+  --no-fail-fast` 471 passed, 0 failed, 5 ignored; `--test docs` 12 passed; `cargo test
+  --no-default-features --target-dir target/no-default-features --test ui_build` 3 passed; `npm
+  --prefix web/ui run test` 119 passed; `npm --prefix web/ui run test:e2e` 35 passed;
+  `openspec validate add-memi-vocabularies --strict` valid. Review of V2 is the reviewer's.
 
 # Milestone V3: Typed relations and the graph read
 

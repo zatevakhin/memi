@@ -17,6 +17,8 @@ pub(crate) struct Report {
     pub relations_moved: usize,
     pub relations_dropped: usize,
     pub entity_terms: usize,
+    pub entities_created: usize,
+    pub strings_unresolved: usize,
 }
 
 type Step = fn(&Transaction<'_>, &mut Report) -> Result<()>;
@@ -28,8 +30,12 @@ pub(crate) fn create(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(include_str!("schema.sql"))?;
     tx.execute(
-        "INSERT INTO meta (key,value) VALUES ('store_id',?1), ('creator_version',?2)",
-        (uuid::Uuid::now_v7().to_string(), crate::VERSION),
+        "INSERT INTO meta (key,value) VALUES ('store_id',?1), ('creator_version',?2), (?3,'1')",
+        (
+            uuid::Uuid::now_v7().to_string(),
+            crate::VERSION,
+            super::entities::INDEXED,
+        ),
     )?;
     tx.pragma_update(None, "user_version", SCHEMA)?;
     tx.commit()?;
@@ -59,9 +65,27 @@ pub(crate) fn upgrade(conn: &mut Connection, path: &Path, from: u32) -> Result<(
         relations_moved = report.relations_moved,
         relations_dropped = report.relations_dropped,
         entity_terms = report.entity_terms,
+        entities_created = report.entities_created,
+        strings_unresolved = report.strings_unresolved,
         "store migrated"
     );
     Ok((backup, report))
+}
+
+/// Design D21: a store at the current schema whose entity strings were never resolved (made
+/// by a build without entities) is backfilled once, in one transaction, under the
+/// vocabularies it holds. Stores migrated or created by this build carry the marker already.
+pub(crate) fn backfill_entities(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if let Some(report) = super::entities::backfill(&tx)? {
+        tx.commit()?;
+        tracing::info!(
+            entities_created = report.entities_created,
+            strings_unresolved = report.strings_unresolved,
+            "entities backfilled"
+        );
+    }
+    Ok(())
 }
 
 fn run_steps(conn: &mut Connection, from: u32) -> Result<Report> {
@@ -160,6 +184,12 @@ fn to_2(tx: &Transaction<'_>, report: &mut Report) -> Result<()> {
     for (rowid, value) in terms {
         update.execute(params![rowid, crate::text::normalize_entity(&value)])?;
         report.entity_terms += 1;
+    }
+    // D21: resolve the stored strings under core (no vocabulary exists yet) and mark the
+    // store indexed, in the same transaction.
+    if let Some(entities) = super::entities::backfill(tx)? {
+        report.entities_created += entities.entities_created;
+        report.strings_unresolved += entities.strings_unresolved;
     }
     Ok(())
 }
@@ -299,6 +329,9 @@ mod tests {
         assert_eq!(report.relations_moved, N - 1 + 2);
         assert_eq!(report.relations_dropped, 1);
         assert_eq!(report.entity_terms, N);
+        // D21: every `Person:AlexN` resolves under core to its own entity `person:alexn`.
+        assert_eq!(report.entities_created, N);
+        assert_eq!(report.strings_unresolved, 0);
         let one = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
         assert_eq!(
             one(

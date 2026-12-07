@@ -410,3 +410,40 @@ fn software_vocabulary_documented_example() {
     assert!(names(&effective, "types").contains(&"mr".to_owned()));
     assert!(names(&effective, "types").contains(&"person".to_owned()));
 }
+
+#[test]
+fn entity_alias_documented_example() {
+    let server = TestServer::new();
+    // The "Entities" block of docs/vocabularies.md, run as written.
+    let doc = include_str!("../docs/vocabularies.md");
+    let (_, section) = doc.split_once("## Entities\n").unwrap();
+    let (_, block) = section.split_once("```sh\n").unwrap();
+    let (commands, _) = block.split_once("```").unwrap();
+    let script =
+        format!("set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\n{commands}");
+    let output = server.home.run_script(&script);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let entity = server.ok(&["entity", "show", "host:node1"]);
+    assert_eq!(entity["name"], "Build host");
+    assert_eq!(entity["aliases"], serde_json::json!(["host:node1.local"]));
+    assert_eq!(entity["memories"], 2);
+    let listed = server.ok(&[
+        "list",
+        "--scope",
+        "project:demo",
+        "--entity",
+        "host:node1.local",
+    ]);
+    assert_eq!(listed["memories"].as_array().unwrap().len(), 2, "{listed}");
+    assert!(
+        listed["memories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["entities"] == serde_json::json!(["host:node1"]))
+    );
+}

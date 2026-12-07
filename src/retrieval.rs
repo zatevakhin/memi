@@ -322,9 +322,13 @@ pub(crate) fn add_scopes(conditions: &mut Conditions, names: &[String]) {
 
 /// The recall conditions without the scope restriction, which `add_scopes` appends once the
 /// selection is resolved.
-fn conditions(request: &RecallRequest, now: &str) -> Result<Conditions> {
+fn conditions(
+    request: &RecallRequest,
+    now: &str,
+    entities: &[crate::store::entities::FilterMatch],
+) -> Result<Conditions> {
     let mut conditions = Conditions::default();
-    conditions.filters(request.filters.clone())?;
+    conditions.filters(request.filters.clone(), entities)?;
     let mut states =
         vec!["m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)".to_owned()];
     let mut state_values = vec![Sql::Text(now.into())];
@@ -386,7 +390,10 @@ pub(crate) async fn recall_in_scopes(
     }
     let instant = model::now();
     let now = model::timestamp(instant);
-    let conditions = conditions(&request, &now)?;
+    let entity_filter = crate::ops::read::entity_filter(server, &request.filters.entities).await?;
+    let conditions = conditions(&request, &now, &entity_filter)?;
+    let policy = server.policy.clone();
+    let query_text = request.query.clone();
     let touch = !no_touch && !request.explain;
     let mode = request.mode;
     let (keywords, language) = extract_keywords(&request.query);
@@ -436,10 +443,15 @@ pub(crate) async fn recall_in_scopes(
     let weights = server.retrieval_weights;
     let count_recall = server.recall_counts_as_use;
     let literals = literal_tokens(&request.query);
+    // The structured signal runs on the query's terms and, memory-graph "Entity filters match
+    // keys and aliases", on the entity filter's match, so a filter finds its memories even when
+    // every query word is a stop word.
+    let structured =
+        mode != Mode::Semantic && !recent && (!terms.is_empty() || !entity_filter.is_empty());
     // V0.4: relevance is divided by the most the signals that ran can reach.
     let reach = (f64::from(u8::from(mode != Mode::Semantic && !fts_terms.is_empty()))
         + f64::from(u8::from(vector.is_some()))
-        + 0.5 * f64::from(u8::from(mode != Mode::Semantic && !terms.is_empty())))
+        + 0.5 * f64::from(u8::from(structured)))
         / 61.0;
     let (results, reembedding, searched_scopes, warnings) = server.store.read(move |conn| {
         let tx = conn.unchecked_transaction()?;
@@ -469,14 +481,51 @@ pub(crate) async fn recall_in_scopes(
                 candidates.entry(id).or_default().keyword = Some((index + 1, score));
             }
         }
-        // A blank query has no terms, so this never runs for the recent fallback.
-        if mode != Mode::Semantic && !terms.is_empty() {
-            let sql = format!("SELECT m.id, count(DISTINCT t.field || ':' || t.normalized) AS matches
+        // memory-graph: entities named in the query (key, alias, or key without its type) feed
+        // the entity signal through `memory_entities`, whatever the FTS tokenizer splits.
+        let mut recognised = if mode != Mode::Semantic && !terms.is_empty() {
+            crate::store::entities::recognise(&tx, &query_text, &policy)?
+        } else {
+            Default::default()
+        };
+        // D14: the entity filter feeds the structured signal through the same match.
+        let mut entity_terms = entity_terms;
+        for filter in entity_filter.iter().filter(|_| mode != Mode::Semantic) {
+            if let (Some(id), Some(key)) = (filter.entity, &filter.key) {
+                recognised.insert(id, key.clone());
+            }
+            entity_terms.extend(filter.lower.iter().cloned());
+        }
+        let mut mentions = HashMap::<String, Vec<String>>::new();
+        if !recognised.is_empty() {
+            let ids = recognised.keys().copied().map(Sql::Integer).collect::<Vec<_>>();
+            let mut stmt = tx.prepare(&format!("SELECT m.public_id, me.entity_id FROM memory_entities me
+                JOIN memories m ON m.id=me.memory_id WHERE me.entity_id IN ({})", placeholders(ids.len())))?;
+            for row in stmt.query_map(params_from_iter(ids), |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+                let (memory, entity) = row?;
+                mentions.entry(memory).or_default().push(recognised[&entity].clone());
+            }
+        }
+        // Never runs for the recent fallback of a blank query.
+        if structured {
+            let mentioned = if recognised.is_empty() { String::new() } else {
+                format!("UNION ALL SELECT m.id AS id, 'entity:' || lower(e.type || ':' || e.key) AS k
+                    FROM memory_entities me JOIN entities e ON e.id=me.entity_id JOIN memories m ON m.id=me.memory_id
+                    JOIN scopes s ON s.id=m.scope_id WHERE me.entity_id IN ({}) AND {base}", placeholders(recognised.len()))
+            };
+            let sql = format!("SELECT m.id, count(DISTINCT x.k) AS matches FROM (
+                SELECT m.id AS id, t.field || ':' || t.normalized AS k
                 FROM memory_terms t JOIN memories m ON m.id=t.memory_id JOIN scopes s ON s.id=m.scope_id
-                WHERE ((t.field='topic' AND t.normalized IN ({})) OR (t.field='entity' AND t.normalized IN ({}))) AND {base} GROUP BY m.id
+                WHERE ((t.field='topic' AND t.normalized IN ({})) OR (t.field='entity' AND t.normalized IN ({}))) AND {base}
+                {mentioned}) x JOIN memories m ON m.id=x.id GROUP BY m.id
                 ORDER BY matches DESC, m.created_at DESC, m.public_id DESC LIMIT ?", placeholders(terms.len()), placeholders(entity_terms.len()));
             let mut stmt = tx.prepare(&sql)?;
-            let args = terms.iter().chain(&entity_terms).cloned().map(Sql::Text).chain(conditions.values.iter().cloned()).chain([Sql::Integer(ceiling as i64)]);
+            let mut args = terms.iter().chain(&entity_terms).cloned().map(Sql::Text).chain(conditions.values.iter().cloned()).collect::<Vec<_>>();
+            if !recognised.is_empty() {
+                args.extend(recognised.keys().copied().map(Sql::Integer));
+                args.extend(conditions.values.iter().cloned());
+            }
+            args.push(Sql::Integer(ceiling as i64));
             for (index, id) in stmt.query_map(params_from_iter(args), |r| r.get::<_, i64>(0))?.enumerate() {
                 candidates.entry(id?).or_default().structured = Some(index + 1);
             }
@@ -535,7 +584,10 @@ pub(crate) async fn recall_in_scopes(
             if signals.semantic.is_some() { matched_by.push("semantic".into()); }
             let matched = |values: &[String], terms: &BTreeSet<String>, normalize: fn(&str) -> String| -> Vec<String> { values.iter().filter(|value| terms.contains(&normalize(value))).cloned().collect() };
             let topics = if mode == Mode::Semantic { Vec::new() } else { matched(&memory.topics, &terms, normalize_term) };
-            let entities = if mode == Mode::Semantic { Vec::new() } else { matched(&memory.entities, &entity_terms, normalize_entity) };
+            let mut entities = if mode == Mode::Semantic { Vec::new() } else { matched(&memory.entities, &entity_terms, normalize_entity) };
+            for key in mentions.get(&memory.id).into_iter().flatten() {
+                if !entities.contains(key) { entities.push(key.clone()); }
+            }
             if signals.structured.is_some() && !topics.is_empty() { matched_by.push("topic".into()); }
             if signals.structured.is_some() && !entities.is_empty() { matched_by.push("entity".into()); }
             let snippet_text = if let Some((_, hit)) = &signals.semantic && signals.keyword.is_none() {
@@ -791,7 +843,7 @@ pub(crate) async fn context_in_scopes(
     let now = model::timestamp(instant);
     let cutoff = model::timestamp(instant - chrono::Duration::days(30));
     let count_recall = server.recall_counts_as_use;
-    let conditions = conditions(&RecallRequest::default(), &now)?;
+    let conditions = conditions(&RecallRequest::default(), &now, &[])?;
     let briefing_selection = selection.clone();
     let (mut briefing, searched_scopes, warnings) = server.store.read(move |conn| {
         let mut conditions = conditions;

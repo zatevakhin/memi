@@ -122,7 +122,7 @@ fn fields_from_frontmatter() {
     write(
         &root,
         "database.md",
-        "---\ntitle: DB access\ntags: [db, security]\nimportance: high\nowner: ops\nkind: fact\nentities: [database]\npinned: true\ncontent: unused\n---\nbody",
+        "---\ntitle: DB access\ntags: [db, security]\nimportance: high\nowner: ops\nkind: fact\nentities: [project:database]\npinned: true\ncontent: unused\n---\nbody",
     );
     write(
         &root,
@@ -137,7 +137,7 @@ fn fields_from_frontmatter() {
     assert_eq!(m["metadata"], serde_json::json!({"owner":"ops"}));
     assert_eq!(m["text"], "body");
     assert_eq!(m["kind"], "fact");
-    assert_eq!(m["entities"], serde_json::json!(["database"]));
+    assert_eq!(m["entities"], serde_json::json!(["project:database"]));
     assert_eq!(m["pinned"], true);
     let m = list.iter().find(|m| m["summary"] == "some text").unwrap();
     assert_eq!(m["text"], "  some   text  ");
@@ -687,4 +687,54 @@ fn export_to_standard_output_or_a_file() {
     assert_eq!(stdout[0]["type"], "header");
     assert_eq!(stdout[1..], records[1..]);
     assert_eq!(stdout.len(), 3); // no extra `done` record
+}
+
+#[test]
+fn document_with_an_invalid_entity() {
+    let server = TestServer::new();
+    let root = docs(&server);
+    write(&root, "style.md", "shared style");
+    write(&root, "keep.md", "kept memory");
+    sync(&server, &[]);
+    let style = || {
+        listed(&server)
+            .into_iter()
+            .find(|m| m["managed"]["key"] == "agentdocs:workspace:style")
+            .unwrap()
+    };
+    let before = style();
+    write(
+        &root,
+        "style.md",
+        "---\nentities: [Node1]\n---\nshared style, edited",
+    );
+    let output = server.run(&[
+        "sources",
+        "sync",
+        "notes",
+        "--source",
+        "agentdocs",
+        "--scope",
+        "myapp",
+    ]);
+    assert_eq!(output.status.code(), Some(3));
+    let report = value(&output);
+    let diagnostic = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["path"].as_str().unwrap().ends_with("style.md"))
+        .unwrap_or_else(|| panic!("{report}"))
+        .clone();
+    assert_eq!(diagnostic["level"], "error");
+    assert!(
+        diagnostic.to_string().contains("entity_untyped"),
+        "{diagnostic}"
+    );
+    let after = style();
+    assert_eq!(after["id"], before["id"]);
+    assert_eq!(after["version"], before["version"]);
+    assert_eq!(after["state"], "live");
+    assert_eq!(after["text"], before["text"]);
+    assert_eq!(listed(&server).len(), 2);
 }

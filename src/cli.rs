@@ -218,6 +218,11 @@ enum Cmd {
         #[command(subcommand)]
         action: VocabAction,
     },
+    /// List, show and curate entities (things named `type:key`).
+    Entity {
+        #[command(subcommand)]
+        action: EntityAction,
+    },
     /// Page or follow the durable change feed.
     Events(EventsArgs),
     /// Stream a portable JSONL export.
@@ -430,6 +435,51 @@ enum VocabAction {
     Unbind { vocabulary: String, pattern: String },
 }
 
+#[derive(Subcommand)]
+enum EntityAction {
+    /// List visible entities ordered by key; `--scope` (repeatable, patterns allowed) counts
+    /// and keeps only entities with memories or relations there.
+    List {
+        #[arg(long = "type")]
+        types: Vec<String>,
+        /// Case-insensitive substring of the key, an alias or the name.
+        #[arg(long = "match")]
+        match_text: Option<String>,
+        #[arg(long)]
+        limit: Option<u32>,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Show one entity by key, alias or ID, with its counts and type definition.
+    Show { entity: String },
+    /// Curate an entity, creating it if needed; the key must pass its type in some vocabulary.
+    Add {
+        entity: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long, value_parser = parse_metadata)]
+        metadata: Option<Value>,
+    },
+    /// Set an entity's name, description or metadata (an empty value clears it).
+    Set {
+        entity: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long, value_parser = parse_metadata)]
+        metadata: Option<Value>,
+    },
+    /// Add an alias (`type:alias`, same type) that resolves to the entity on every write.
+    Alias { entity: String, alias: String },
+    /// Remove an alias.
+    Unalias { entity: String, alias: String },
+    /// Clear an entity's curated attributes and aliases; deletes it if nothing references it.
+    Remove { entity: String },
+}
+
 fn parse_case(input: &str) -> Result<crate::vocab::CaseRule> {
     match input {
         "lower" => Ok(crate::vocab::CaseRule::Lower),
@@ -472,6 +522,8 @@ struct FilterArgs {
     topics: Vec<String>,
     #[arg(long = "entity")]
     entities: Vec<String>,
+    #[arg(long = "entity-type")]
+    entity_types: Vec<String>,
     #[arg(long)]
     since: Option<String>,
     #[arg(long)]
@@ -486,6 +538,7 @@ impl From<FilterArgs> for Filters {
             kind: args.kind,
             topics: args.topics,
             entities: args.entities,
+            entity_types: args.entity_types,
             since: args.since,
             until: args.until,
             pinned: args.pinned.then_some(true),
@@ -1377,6 +1430,7 @@ impl Cli {
                 ),
             },
             Cmd::Vocab { action } => self.vocab(&config, action).await?,
+            Cmd::Entity { action } => self.entity(&config, action).await?,
             Cmd::Similar {
                 id,
                 query_text,
@@ -1473,6 +1527,108 @@ impl Cli {
             _ => unreachable!(),
         };
         Ok(Outcome::Result(method, result))
+    }
+
+    async fn entity(
+        &self,
+        config: &Config,
+        action: &EntityAction,
+    ) -> Result<(&'static str, Value)> {
+        use ops::entity::*;
+        Ok(match action {
+            EntityAction::List {
+                types,
+                match_text,
+                limit,
+                cursor,
+            } => {
+                let request = EntityListRequest {
+                    types: types.clone(),
+                    match_text: match_text.clone(),
+                    scopes: self.scope.clone(),
+                    limit: *limit,
+                    cursor: cursor.clone(),
+                };
+                (
+                    EntityListRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+            EntityAction::Show { entity } => (
+                EntityShowRequest::META.method,
+                self.operation(
+                    config,
+                    EntityShowRequest {
+                        entity: entity.clone(),
+                    },
+                )
+                .await?,
+            ),
+            EntityAction::Add {
+                entity,
+                name,
+                description,
+                metadata,
+            } => {
+                let request = EntityAddRequest {
+                    entity: entity.clone(),
+                    name: name.clone(),
+                    description: description.clone(),
+                    metadata: metadata.clone(),
+                };
+                (
+                    EntityAddRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+            EntityAction::Set {
+                entity,
+                name,
+                description,
+                metadata,
+            } => {
+                let request = EntitySetRequest {
+                    entity: entity.clone(),
+                    name: name.clone(),
+                    description: description.clone(),
+                    metadata: metadata.clone(),
+                };
+                (
+                    EntitySetRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+            EntityAction::Alias { entity, alias } => {
+                let request = EntityAliasRequest {
+                    entity: entity.clone(),
+                    alias: alias.clone(),
+                };
+                (
+                    EntityAliasRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+            EntityAction::Unalias { entity, alias } => {
+                let request = EntityUnaliasRequest {
+                    entity: entity.clone(),
+                    alias: alias.clone(),
+                };
+                (
+                    EntityUnaliasRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+            EntityAction::Remove { entity } => (
+                EntityRemoveRequest::META.method,
+                self.operation(
+                    config,
+                    EntityRemoveRequest {
+                        entity: entity.clone(),
+                    },
+                )
+                .await?,
+            ),
+        })
     }
 
     async fn vocab(&self, config: &Config, action: &VocabAction) -> Result<(&'static str, Value)> {

@@ -148,19 +148,22 @@ pub(crate) async fn sync(server: &Server, mut request: SyncRequest) -> Result<Sy
     }
     let max_text = server.max_text_bytes;
     let dry_run = request.dry_run;
+    let policy = server.policy.clone();
     let work = tokio::task::spawn_blocking(move || Scan::read(request, layer, scope, max_text))
         .await
         .map_err(|_| Error::new("internal_error", "source scan failed"))??;
     if dry_run {
         server
             .store
-            .read(move |conn| work.reconcile(conn, None, None))
+            .read(move |conn| work.reconcile(conn, None, None, &policy))
             .await
     } else {
         let embed = server.embed.clone();
         server
             .store
-            .write(move |tx, outbox| work.reconcile(tx, Some((tx, outbox)), embed.as_deref()))
+            .write(move |tx, outbox| {
+                work.reconcile(tx, Some((tx, outbox)), embed.as_deref(), &policy)
+            })
             .await
     }
 }
@@ -181,6 +184,7 @@ struct Frontmatter {
 }
 
 struct Document {
+    path: PathBuf,
     fingerprint: String,
     memory: Option<Memory>,
     summary_defaulted: bool,
@@ -370,6 +374,7 @@ impl Scan {
         self.documents.insert(
             key,
             Document {
+                path: path.to_owned(),
                 fingerprint: format!("{:x}", Sha256::digest(&bytes)),
                 memory: (front.enabled != Some(false)).then_some(memory),
                 summary_defaulted,
@@ -383,6 +388,7 @@ impl Scan {
         conn: &Connection,
         mut write: Option<(&Transaction<'_>, &mut Outbox)>,
         embed: Option<&crate::embed::EmbedClient>,
+        policy: &crate::server::ScopePolicy,
     ) -> Result<SyncResult> {
         let now = model::timestamp(self.now);
         let mut stmt = conn.prepare(
@@ -426,6 +432,26 @@ impl Scan {
                 continue;
             }
             let old = owned.remove(&key);
+            // D8: frontmatter entities go through the resolver; a violating file is skipped with
+            // an error diagnostic and its memory stays as it is.
+            if let Some(memory) = doc.memory.as_mut()
+                && !memory.entities.is_empty()
+            {
+                match crate::store::entities::enforce(
+                    conn,
+                    policy,
+                    &self.scope,
+                    "entities",
+                    &memory.entities,
+                ) {
+                    Ok(canonical) => memory.entities = canonical,
+                    Err(error) if error.code == "invalid_argument" => {
+                        self.diagnostic(&doc.path, "error", error.message);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             if let Some(mut memory) = doc.memory.take() {
                 match old {
                     None => {

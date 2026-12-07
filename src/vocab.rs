@@ -45,7 +45,7 @@ pub enum CaseRule {
 }
 
 impl CaseRule {
-    fn apply(self, key: &str) -> String {
+    pub fn apply(self, key: &str) -> String {
         match self {
             Self::Lower => key.to_lowercase(),
             Self::Exact => key.to_owned(),
@@ -445,6 +445,12 @@ impl Catalog {
         Rules::new(self.in_effect(scope, extra))
     }
 
+    /// Every type and relation in the store, bound or not: reads are not bound to a scope
+    /// (design D14, entity filters).
+    pub fn all_rules(&self) -> Result<Rules> {
+        Rules::new(self.vocabularies.iter().collect())
+    }
+
     /// Checks a definition against the other vocabularies (design D6). `self` must not hold it.
     pub fn validate(&self, definition: &Definition) -> Result<()> {
         slug(&definition.name, "vocabulary")?;
@@ -645,6 +651,16 @@ impl TypeRule {
 
     /// Applies the case rule and the pattern to a key, returning the canonical key.
     pub fn resolve_key(&self, key: &str) -> std::result::Result<String, Violation> {
+        self.resolve_key_with(key, &|_, _| None)
+    }
+
+    /// As `resolve_key`, but a cased key that is an alias of the type (design D13) is replaced
+    /// by its entity's canonical key before the pattern is checked.
+    pub fn resolve_key_with(
+        &self,
+        key: &str,
+        alias: &dyn Fn(&str, &str) -> Option<String>,
+    ) -> std::result::Result<String, Violation> {
         let broken = |suggestion| Violation {
             rule: "entity_key_invalid",
             type_name: Some(self.def.name.clone()),
@@ -661,6 +677,9 @@ impl TypeRule {
             return Err(broken(self.repair(key)));
         }
         let cased = self.def.case.apply(key);
+        if let Some(canonical) = alias(&self.def.name, &cased) {
+            return Ok(canonical);
+        }
         if self
             .regex
             .as_ref()
@@ -750,6 +769,16 @@ impl Rules {
 
     /// Resolves an entity string to its canonical form (design D4, D5).
     pub fn resolve(&self, value: &str) -> std::result::Result<String, Violation> {
+        self.resolve_with(value, &|_, _| None)
+    }
+
+    /// Resolves an entity string, replacing an alias (`alias(type, cased key)` returns the
+    /// canonical key of its entity) by its entity's canonical key (design D4, D13).
+    pub fn resolve_with(
+        &self,
+        value: &str,
+        alias: &dyn Fn(&str, &str) -> Option<String>,
+    ) -> std::result::Result<String, Violation> {
         let Some((ty, key)) = value
             .split_once(':')
             .filter(|(ty, _)| !ty.trim().is_empty())
@@ -763,7 +792,8 @@ impl Rules {
             violation.suggestion = self.closest_type(&ty, key);
             return Err(violation);
         };
-        rule.resolve_key(key).map(|key| format!("{ty}:{key}"))
+        rule.resolve_key_with(key, alias)
+            .map(|key| format!("{ty}:{key}"))
     }
 
     /// D5 rule 2: a type in effect within edit distance 2 under which the key passes.

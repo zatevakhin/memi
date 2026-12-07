@@ -8,7 +8,7 @@ use crate::{
     error::{Error, Result},
     model::{self, Fields, Kind, Memory},
     server::{ScopePolicy, Server},
-    store::records,
+    store::{entities, records},
 };
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -70,7 +70,12 @@ pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<Me
     let policy = server.policy.clone();
     let embed = server.embed.clone();
     server.store.write(move |tx, outbox| {
+        let mut request = request;
         let mut memory = get_required(tx, &request.id, &now, &policy)?;
+        // D8: entities are checked when the call sets them (a full replace).
+        if let Some(values) = &request.fields.entities {
+            request.fields.entities = Some(entities::enforce(tx, &policy, &memory.scope, "entities", values)?);
+        }
         if request.text.is_some() || has_non_pin_fields(&request.fields) {
             check_managed(&memory, request.force)?;
         }
@@ -299,9 +304,14 @@ pub(crate) async fn supersede(
             if request.fields.kind == Some(Kind::Insight) {
                 return Err(Error::usage("kind insight is reserved for consolidation"));
             }
+            let scope = request.scope.unwrap_or_else(|| previous.scope.clone());
+            let mut fields = request.fields;
+            // D8: only entities the call sets are checked; inherited ones are not set by it.
+            if let Some(values) = &fields.entities {
+                fields.entities = Some(entities::enforce(tx, &policy, &scope, "entities", values)?);
+            }
             // V0.2: every field the call does not set is inherited, except the expiry; the
             // summary follows the new text unless given.
-            let mut fields = request.fields;
             fields.source.get_or_insert_with(|| previous.source.clone());
             fields
                 .entities
@@ -318,7 +328,6 @@ pub(crate) async fn supersede(
                 .metadata
                 .get_or_insert_with(|| previous.metadata.clone());
             let kind = *fields.kind.get_or_insert(previous.kind);
-            let scope = request.scope.unwrap_or_else(|| previous.scope.clone());
             let mut memory = super::records::prepare_memory(
                 text,
                 &fields,

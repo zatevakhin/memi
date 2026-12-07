@@ -9,7 +9,7 @@ use crate::{
     error::{Error, Result},
     model::{self, Embedding, Fields, Kind, Memory},
     server::Server,
-    store::records,
+    store::{entities, records},
 };
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -118,6 +118,7 @@ pub(crate) async fn remember(server: &Server, request: RememberRequest) -> Resul
         return Err(Error::usage("kind insight is reserved for consolidation"));
     }
     let embed = server.embed.clone();
+    let policy = server.policy.clone();
     let mut prepared = prepare_memory(
         request.text,
         &request.fields,
@@ -128,6 +129,8 @@ pub(crate) async fn remember(server: &Server, request: RememberRequest) -> Resul
     )?;
     server.store.write(move |tx, outbox| {
         let now = prepared.created_at.clone();
+        // D8: entities are checked before the idempotency and duplicate lookups.
+        prepared.entities = entities::enforce(tx, &policy, &prepared.scope, "entities", &prepared.entities)?;
         if let Some(key) = &request.idempotency_key
             && let Some(stored) = records::find(tx, &now, "WHERE s.name=?1 AND m.idempotency_key=?2", params![prepared.scope, key])?
         {
@@ -213,6 +216,7 @@ pub(crate) async fn consolidate(
         }
         let scope = request.scope.or_else(|| sources.iter().find_map(|(_, m)| m.as_ref().map(|m| m.scope.clone()))).unwrap_or(default_scope);
         policy.check(&scope)?;
+        let insight_entities = entities::enforce(tx, &policy, &scope, "entities", &request.entities)?;
         if let Some(key) = &request.idempotency_key
             && let Some(stored) = records::find(tx, &now, "WHERE s.name=?1 AND m.idempotency_key=?2", params![scope, key])?
         {
@@ -234,7 +238,7 @@ pub(crate) async fn consolidate(
             return Err(Error::usage("consolidation has invalid sources").with_details(json!({"sources": invalid})));
         }
         let fields = Fields {
-            summary: Some(request.summary), topics: Some(request.topics), entities: Some(request.entities),
+            summary: Some(request.summary), topics: Some(request.topics), entities: Some(insight_entities),
             connections: Some(request.connections), importance: request.importance, pinned: Some(request.pinned),
             ..Default::default()
         };

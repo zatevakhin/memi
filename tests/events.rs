@@ -313,3 +313,46 @@ fn no_cursor_starts_at_the_oldest_kept_event() {
     let server = with_pruned_events();
     assert_eq!(server.ok(&["events"])["events"][0]["seq"], 4);
 }
+
+#[test]
+fn vocabulary_and_entity_events() {
+    let server = TestServer::new();
+    let file = server.home.path().join("software.json");
+    fs::write(
+        &file,
+        json!({"name":"software","description":"Software work"}).to_string(),
+    )
+    .unwrap();
+    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["remember", "--entity", "host:node1", "x"]);
+    let prev = server.ok(&["events"])["next_since"].to_string();
+    server.ok(&["vocab", "add-type", "software", "ci", "--description", "x"]);
+    server.ok(&["vocab", "bind", "software", "project:*"]);
+    server.ok(&["entity", "set", "host:node1", "--name", "Node1"]);
+    let id = server.ok(&["entity", "show", "host:node1"])["id"].clone();
+    let events = server.ok(&["events", "--since", &prev])["events"].clone();
+    let events = events.as_array().unwrap();
+    let vocabulary = events
+        .iter()
+        .filter(|e| e["kind"] == "vocabulary.changed")
+        .map(|e| (e["data"]["vocabulary"].clone(), e["data"]["action"].clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        vocabulary,
+        vec![
+            (json!("software"), json!("add_type")),
+            (json!("software"), json!("bind"))
+        ]
+    );
+    let entity = events
+        .iter()
+        .filter(|e| e["kind"] == "entity.changed")
+        .collect::<Vec<_>>();
+    assert_eq!(entity.len(), 1, "{events:?}");
+    assert_eq!(entity[0]["ids"], json!([id]));
+    assert_eq!(entity[0]["data"]["action"], "set");
+    assert_eq!(events.len(), 3, "{events:?}");
+    // D16: no keys, names or definitions in events.
+    let text = serde_json::to_string(events).unwrap();
+    assert!(!text.contains("node1") && !text.contains("Node1"), "{text}");
+}

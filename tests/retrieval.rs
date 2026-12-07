@@ -999,3 +999,48 @@ fn literal_tokens_rank_first() {
     let results = recall(&server, "demo --version prints 0.1.0", &scope);
     assert_eq!(results[0]["id"], literal.as_str(), "{results}");
 }
+
+#[test]
+fn entity_type_filter_in_recall() {
+    let server = TestServer::new();
+    let file = server.home.path().join("software.json");
+    std::fs::write(
+        &file,
+        json!({"name":"software","description":"Software work","types":[
+            {"name":"pr","pattern":"^[a-z0-9][a-z0-9._-]*#[0-9]+$","case":"lower",
+             "description":"Pull request","examples":["webapp#1"]}]})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["vocab", "bind", "software", "*"]);
+    let mut prs = Vec::new();
+    for n in 0..15 {
+        let entity = format!("pr:demo#{n}");
+        prs.push(remember(
+            &server,
+            &format!("review of change {n}"),
+            &["--entity", &entity],
+        ));
+        let person = format!("person:p{n}");
+        remember(
+            &server,
+            &format!("review with colleague {n}"),
+            &["--entity", &person],
+        );
+    }
+    let results = recall(&server, "review", &["--entity-type", "pr", "--limit", "10"]);
+    let hits = results.as_array().unwrap();
+    assert_eq!(hits.len(), 10, "{results}");
+    for hit in hits {
+        assert!(
+            hit["entities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e.as_str().unwrap().starts_with("pr:")),
+            "{hit}"
+        );
+        assert!(prs.contains(&hit["id"].as_str().unwrap().to_owned()));
+    }
+}

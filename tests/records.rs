@@ -1345,3 +1345,96 @@ fn scope_without_live_memories_is_hidden() {
     all.as_object_mut().unwrap().remove("ok");
     assert_eq!(all, cli_all);
 }
+
+// ─── Vocabularies and entities (milestone V2) ────────────────────────────────
+
+#[test]
+fn vocabulary_and_entity_changes_in_read_only_mode() {
+    let home = TestHome::new();
+    {
+        let server = TestServer::start(home.clone(), &[], &[]);
+        let file = home.path().join("software.json");
+        std::fs::write(
+            &file,
+            serde_json::json!({"name":"software","description":"Software work"}).to_string(),
+        )
+        .unwrap();
+        server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
+        server.ok(&["remember", "--entity", "host:node1", "x"]);
+    }
+    std::fs::write(
+        home.path().join("config.toml"),
+        "[server]\nread_only = true\n",
+    )
+    .unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let before = (
+        server.ok(&["vocab", "list"]),
+        server.ok(&["entity", "show", "host:node1"]),
+    );
+    fault(
+        &server.run(&["vocab", "bind", "software", "project:*"]),
+        3,
+        "read_only",
+    );
+    fault(
+        &server.run(&["entity", "set", "host:node1", "--name", "Node1"]),
+        3,
+        "read_only",
+    );
+    ok(&server.run(&["vocab", "show"]));
+    let after = (
+        server.ok(&["vocab", "list"]),
+        server.ok(&["entity", "show", "host:node1"]),
+    );
+    assert_eq!(before, after);
+    assert_eq!(after.1["name"], serde_json::Value::Null);
+}
+
+#[test]
+fn entity_outside_the_vocabulary_is_rejected() {
+    let server = TestServer::new();
+    let error = fault(
+        &server.run(&[
+            "remember",
+            "--scope",
+            "global",
+            "--entity",
+            "mr:demo!1",
+            "x",
+        ]),
+        1,
+        "invalid_argument",
+    );
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("entity_type_unknown"),
+        "{error}"
+    );
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+}
+
+#[test]
+fn supersede_keeps_legacy_entities() {
+    const LEGACY: &str = "01900000-0000-7000-8000-0000000000f1";
+    let home = TestHome::new();
+    support::schema_v1::build(
+        &home.path().join("memi.db"),
+        &[support::schema_v1::V1Memory {
+            id: LEGACY,
+            scope: "global",
+            text: "legacy node",
+            entities: &["Node1"],
+        }],
+        &[],
+    );
+    let server = TestServer::start(home, &[], &[]);
+    let replaced = server.ok(&["supersede", LEGACY, "x"]);
+    assert_eq!(
+        replaced["memory"]["entities"],
+        serde_json::json!(["Node1"]),
+        "{replaced}"
+    );
+}

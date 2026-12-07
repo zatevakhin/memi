@@ -394,6 +394,8 @@ fn collect(
         cache.insert(scope.to_owned(), rules.clone());
         Ok(rules)
     };
+    let aliases = crate::store::entities::aliases(conn)?;
+    let alias = |ty: &str, key: &str| aliases.get(&(ty.to_owned(), key.to_owned())).cloned();
     let mut items = Vec::new();
     let mut memories = conn.prepare(
         "SELECT m.public_id,s.name,m.entities_json FROM memories m JOIN scopes s ON s.id=m.scope_id
@@ -416,7 +418,7 @@ fn collect(
             .map_err(|_| Error::new("store_unavailable", "invalid stored entities"))?;
         let rules = rules(&scope)?;
         for (index, value) in entities.into_iter().enumerate() {
-            let violation = match rules.resolve(&value) {
+            let violation = match rules.resolve_with(&value, &alias) {
                 Ok(canonical) if canonical == value => continue,
                 Ok(canonical) => vocab::Violation {
                     rule: "entity_not_canonical",
@@ -817,6 +819,7 @@ pub(crate) async fn apply(
                 1
             };
             record(tx, outbox, &now, &name, version, "apply", json!(definition))?;
+            crate::store::entities::reindex(tx)?;
             Ok(VocabChangeResult { vocabulary: name, version, changed: true })
         })
         .await
@@ -871,6 +874,7 @@ pub(crate) async fn add_type(
             catalog.validate_type(&vocabulary, &ty)?;
             let version = bump(tx, &vocabulary, &now)?;
             insert_type(tx, &vocabulary, &ty, version)?;
+            crate::store::entities::reindex(tx)?;
             record(
                 tx,
                 outbox,
@@ -1010,6 +1014,7 @@ pub(crate) async fn bind(
                     params![vocabulary, pattern],
                 )?;
             }
+            crate::store::entities::reindex(tx)?;
             let action = if add { "bind" } else { "unbind" };
             record(
                 tx,

@@ -3,6 +3,7 @@ use std::{path::Path, sync::OnceLock, thread, time::Duration};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, auto_extension};
 use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
+pub(crate) mod entities;
 pub mod events;
 mod migrate;
 pub(crate) mod records;
@@ -44,6 +45,7 @@ impl Store {
         } else if version < SCHEMA {
             migrate::upgrade(&mut writer, path, version)?;
         }
+        migrate::backfill_entities(&mut writer)?;
         let (return_reader, readers) = mpsc::unbounded_channel();
         for _ in 0..READERS {
             let reader = Connection::open_with_flags(

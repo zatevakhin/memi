@@ -258,11 +258,17 @@ fn schema_1_store_is_migrated_with_a_backup() {
     let original = fs::read(&db).unwrap();
     let mut server = TestServer::start(home.clone(), &[], &[]);
     assert_v1_data(&server);
-    // The entity part of the scenario (`memi entity show person:alex`) is asserted from V2 on.
+    // D21: `person:Alex` resolves under core to one entity; `Node1` stays unresolved.
+    let entity = server.ok(&["entity", "show", "person:alex"]);
+    assert_eq!(entity["key"], "person:alex");
+    assert_eq!(entity["memories"], 1);
+    fault(&server.run(&["entity", "show", "Node1"]), 3, "not_found");
     let log = server.stderr();
     assert!(log.contains("store migrated"), "{log}");
     assert!(log.contains("relations_moved=1"), "{log}");
     assert!(log.contains("relations_dropped=1"), "{log}");
+    assert!(log.contains("entities_created=1"), "{log}");
+    assert!(log.contains("strings_unresolved=1"), "{log}");
     assert!(server.stop().success());
     assert_eq!(schema_v1::user_version(&db), 2);
     let backups = schema_v1::backups(&db);
@@ -291,7 +297,58 @@ fn schema_1_store_is_migrated_with_a_backup() {
     let server = TestServer::start(home.clone(), &[], &[]);
     assert_v1_data(&server);
     assert!(!server.stderr().contains("store migrated"));
+    assert!(!server.stderr().contains("entities backfilled"));
     assert_eq!(schema_v1::backups(&db).len(), 1);
+    assert_eq!(server.ok(&["entity", "show", "person:alex"])["memories"], 1);
+}
+
+/// D21 backfill: a schema 2 store written by a build without entities (V1) has the entity
+/// tables but no rows and no `entities.indexed` marker; the server resolves its strings once
+/// on open, under the vocabularies and bindings it holds, and a later start does nothing.
+#[test]
+fn schema_2_store_without_entities_is_backfilled_once() {
+    let home = TestHome::new();
+    let db = v1_store(&home);
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let vocab = home.path().join("hosts.json");
+    fs::write(
+        &vocab,
+        serde_json::json!({"name":"hosts","description":"Hosts","types":[
+            {"name":"node","pattern":"^node[0-9]+$","description":"A node"}]})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["vocab", "apply", "--in", vocab.to_str().unwrap()]);
+    server.ok(&["vocab", "bind", "hosts", "s"]);
+    assert!(server.stop().success());
+    {
+        // Back to what a V1 build left: no entity rows, no marker.
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "DELETE FROM memory_entities; DELETE FROM entity_aliases; DELETE FROM entities;
+            DELETE FROM meta WHERE key='entities.indexed';",
+        )
+        .unwrap();
+    }
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let log = server.stderr();
+    assert!(log.contains("entities backfilled"), "{log}");
+    assert!(log.contains("entities_created=1"), "{log}");
+    assert_eq!(server.ok(&["entity", "show", "person:alex"])["memories"], 1);
+    // `Node1` is untyped under every vocabulary, so it stays unresolved and listed by check.
+    assert_eq!(server.ok(&["vocab", "check"])["total"], 2);
+    assert_eq!(
+        server.ok(&["entity", "list"])["entities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(server.stop().success());
+    let server = TestServer::start(home.clone(), &[], &[]);
+    assert!(!server.stderr().contains("entities backfilled"));
+    assert_eq!(server.ok(&["entity", "show", "person:alex"])["memories"], 1);
+    assert_v1_data(&server);
 }
 
 #[test]
