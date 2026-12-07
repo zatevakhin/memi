@@ -2,8 +2,8 @@
 
 ## Why
 
-QueryMT's `knowledge_*` tools give agents a scoped memory that consolidates raw entries into insights.
-But the store lives inside the QueryMT runtime, and only QueryMT agents can reach it. Its retrieval is
+The upstream runtime's `knowledge_*` tools give agents a scoped memory that consolidates raw entries into insights.
+But the store lives inside the upstream runtime, and only its agents can reach it. Its retrieval is
 keyword-only: FTS5 BM25 plus entity, topic and importance boosts. A memory phrased differently from
 the question is not found.
 
@@ -35,7 +35,7 @@ an MCP add-on of the same server. Everything lives in one SQLite database.
     PID files are only hints.
   - Clients never start a server unless asked with `--start-server`.
   - Logs go to stderr through `tracing`; a systemd user service runs it permanently.
-- **Records.** The model is taken from QueryMT's knowledge tools:
+- **Records.** The model is taken from the upstream runtime's knowledge tools:
   - scoped memories with public UUIDv7 IDs, a summary and raw text, entities, topics and importance;
   - consolidation of memories into insights that keep their source lineage.
 
@@ -61,7 +61,7 @@ an MCP add-on of the same server. Everything lives in one SQLite database.
 
   Alongside recall: context briefings, similarity search and near-duplicate detection.
 - **Embeddings.** Vectors come only from an external OpenAI-compatible endpoint: llama.cpp, Ollama,
-  vLLM, TEI or a hosted API. The server provides:
+  TEI or a hosted API. The server provides:
   - per-model task templates, with an EmbeddingGemma 2 preset;
   - Matryoshka truncation and chunking;
   - a durable queue with retries;
@@ -76,7 +76,7 @@ an MCP add-on of the same server. Everything lives in one SQLite database.
     one-off conversion scripts, not built-in importers.
 - **Change feed.** Every mutation appends a durable, sequence-numbered event, and followers get it
   within a second.
-- **CLI (`memi`)**, in the style of qmacp. Each command is a client of the server:
+- **CLI (`memi`)**, in the style of the agent client CLI. Each command is a client of the server:
   - one request per invocation, under a deadline;
   - JSON or NDJSON on stdout, and stable exit codes;
   - explicit bounded waits, and recovery data;
@@ -98,14 +98,14 @@ an MCP add-on of the same server. Everything lives in one SQLite database.
 ## Non-goals
 
 - **Models inside memi.** memi runs no embedding or language model and makes no LLM calls. Agents
-  decide what to remember and how to consolidate, as in QueryMT ("the LLM decides what to consolidate;
+  decide what to remember and how to consolidate, as in the upstream runtime ("the LLM decides what to consolidate;
   the tools provide CRUD"). Consolidation by the server through MCP sampling is a follow-up.
 - **A CLI that works without the server.** Commands never open the store themselves, and fall back to
   nothing.
 - **Knowing where an agent works.** memi has no notion of projects or workspaces and never asks
   clients for roots. The agent chooses the scope of every memory.
-- **Compatibility with QueryMT.** memi has its own tools and formats. It does not offer QueryMT's
-  `knowledge_*` tool names or import QueryMT's database. QueryMT, like any MCP client, can use memi
+- **Compatibility with the upstream runtime.** memi has its own tools and formats. It does not offer the upstream runtime's
+  `knowledge_*` tool names or import the upstream runtime's database. The upstream runtime, like any MCP client, can use memi
   through its MCP support.
 - **Multimodal memories**, although EmbeddingGemma 2 embeds images, audio and video.
 - **Approximate nearest-neighbour indexes.** v1 uses sqlite-vec's exact `vec0` search. The ANN indexes
@@ -169,7 +169,7 @@ None. This is the repository's first change.
   - axum and hyper, for HTTP over Unix and TCP sockets;
   - tokio, reqwest (rustls), clap, serde, schemars, uuid (v7), toml and fs2;
   - tracing and tracing-subscriber (`env-filter`, `json`), for logs on stderr;
-  - whatlang, stop-words and rust-stemmers, for the keyword processing taken from QueryMT.
+  - whatlang, stop-words and rust-stemmers, for the keyword processing taken from the upstream runtime.
 - **Files it writes:**
   - the store, configuration, state, logs, PID hint and sockets: under the platform's data, config,
     state and runtime directories, or under `MEMI_HOME`;
@@ -181,6 +181,6 @@ None. This is the repository's first change.
 - **External interfaces:**
   - Unix domain sockets;
   - the OpenAI embeddings HTTP API (`POST <base>/embeddings`, float encoding), as served by llama.cpp,
-    Ollama, vLLM, TEI and hosted providers;
+    Ollama, TEI and hosted providers;
   - MCP 2025-11-25: tools with opt-in output schemas, resources, prompts and cancellation;
   - the MCP Skills extension (`io.modelcontextprotocol/skills`), as implemented by rmcp 3.12.

@@ -25,7 +25,7 @@ test('picker_filters_and_groups_scopes', async ({ page, fixtureUrl }) => {
   const scopes: ScopeRow[] = (await (await page.request.post(`${fixtureUrl}/api/scopes`, { data: {} })).json()).scopes;
   const names = scopes.map((row) => row.scope);
   // B: forgotten-only and empty scopes are not listed at all; zero-live scopes with other records are.
-  for (const hidden of ['project:fleet', 'project:flkr', 'scratch', 'project:archive']) expect(names).not.toContain(hidden);
+  for (const hidden of ['project:fleet', 'project:gallery', 'scratch', 'project:archive']) expect(names).not.toContain(hidden);
   expect(scopes.filter((row) => row.live === 0).map((row) => row.scope).sort()).toEqual(['inbox', 'project:legacy']);
   const sum = (prefix: string) => scopes.filter((row) => row.scope.startsWith(prefix) && row.live > 0).reduce((n, row) => n + row.live, 0);
   const members = (prefix: string) => scopes.filter((row) => row.scope.startsWith(prefix) && row.live > 0).length;
@@ -75,15 +75,15 @@ test('picker_filters_and_groups_scopes', async ({ page, fixtureUrl }) => {
 
   // After typing part of one `fleet:` scope name: only that scope and its group remain. The group row still
   // stands for `fleet:*`, so it keeps the whole group's size and live sum.
-  await search.fill('THO');
-  expect(await rowsOf(page)).toEqual([`fleet: (${members('fleet:')}) ${fmt(sum('fleet:'))}`, `fleet:thor ${fmt(live('fleet:thor'))}`]);
+  await search.fill('IG6');
+  expect(await rowsOf(page)).toEqual([`fleet: (${members('fleet:')}) ${fmt(sum('fleet:'))}`, `fleet:rig6 ${fmt(live('fleet:rig6'))}`]);
   await search.fill('legacy');
   expect(await rowsOf(page)).toEqual(['1 scope without live memories', 'project:legacy 0']);
-  await search.fill('thor');
+  await search.fill('rig6');
   await screenshots(page, 'memories-picker-search', {
     prepare: async () => {
       if (!(await dialog.isVisible())) await button.click();
-      await search.fill('thor');
+      await search.fill('rig6');
     },
   });
 

@@ -13,12 +13,12 @@ Defines how memories move into and out of memi in bulk:
 `sources sync <dir> --source <name>` SHALL treat each `*.md` file under `<dir>`, recursively, as one managed memory in the target scope. Hidden files and directories are skipped. The memory's source key SHALL be `<name>:<layer>:<id>`. `<layer>` is given with `--layer` (default `workspace`). `<id>` is the frontmatter `id`, else the path relative to `<dir>` without `.md`, trimmed and lowercased. The fingerprint SHALL be the SHA-256 of the file's bytes.
 
 #### Scenario: First sync creates memories
-- **WHEN** `<dir>` holds `style.md` and `infra/db.md`, and `memi sources sync <dir> --source dotagents --scope myapp` runs
-- **THEN** two memories are created in scope `myapp` with source keys `dotagents:workspace:style` and `dotagents:workspace:infra/db`, and the result reports `created` 2
+- **WHEN** `<dir>` holds `style.md` and `infra/db.md`, and `memi sources sync <dir> --source agentdocs --scope myapp` runs
+- **THEN** two memories are created in scope `myapp` with source keys `agentdocs:workspace:style` and `agentdocs:workspace:infra/db`, and the result reports `created` 2
 
 #### Scenario: Frontmatter ID is normalized
-- **WHEN** a document `notes.md` has frontmatter `id: " Style "` and is synced with `--source dotagents`
-- **THEN** its source key is `dotagents:workspace:style`
+- **WHEN** a document `notes.md` has frontmatter `id: " Style "` and is synced with `--source agentdocs`
+- **THEN** its source key is `agentdocs:workspace:style`
 
 ### Requirement: Frontmatter maps onto memory fields
 
@@ -58,7 +58,7 @@ Sync SHALL deactivate each managed memory of the same source name, layer and sco
 - **THEN** the first sync reports its memory deactivated with reason `removed`, and the second reports it `reactivated` under the same ID
 
 #### Scenario: Layers do not deactivate each other
-- **WHEN** `~/.agents/memories` is synced with `--source dotagents --layer global --scope s`, then `.agents/memories` with `--source dotagents --layer workspace --scope s`
+- **WHEN** `~/.agents/memories` is synced with `--source agentdocs --layer global --scope s`, then `.agents/memories` with `--source agentdocs --layer workspace --scope s`
 - **THEN** the memories of both layers are live, and the second sync deactivates none of the first sync's memories
 
 ### Requirement: Removals wait for a complete scan
@@ -74,7 +74,7 @@ A sync that skipped a document whose key is unknown, because the document (or a 
 Sync SHALL never create, change or deactivate a memory that is not managed by the same source name and layer in the same scope. This includes memories created by remember, by import, or by another source name or layer.
 
 #### Scenario: User memories survive a sync
-- **WHEN** a scope holds a remembered memory and a directory with no files is synced into it with `--source dotagents`
+- **WHEN** a scope holds a remembered memory and a directory with no files is synced into it with `--source agentdocs`
 - **THEN** the remembered memory stays live and unchanged
 
 ### Requirement: Managed memories are changed only through their source

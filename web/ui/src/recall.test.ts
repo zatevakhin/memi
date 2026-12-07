@@ -68,9 +68,9 @@ describe('recall filters summary', () => {
       .toBe('Filters: kind fact, since 2026-10-01, limit 20');
     expect(filterSummary({
       ...initialForm, kind: 'note', pinned: 'no', minImportance: '0.4', since: '2026-01-01', until: '2026-02-01',
-      topics: 'gpu, ,driver', entities: 'thor', include: ['superseded', 'expired'], excludeInsights: true, limit: '5',
+      topics: 'gpu, ,driver', entities: 'rig6', include: ['superseded', 'expired'], excludeInsights: true, limit: '5',
     })).toBe('Filters: kind note, not pinned, importance 0.4+, since 2026-01-01, until 2026-02-01, topics gpu, driver, '
-      + 'entities thor, also superseded, expired, no insights, limit 5');
+      + 'entities rig6, also superseded, expired, no insights, limit 5');
     expect(filterSummary({ ...initialForm, pinned: 'yes' })).toBe('Filters: pinned');
   });
 });
@@ -89,7 +89,7 @@ describe('recall request', () => {
   });
 
   it('sends the picker selection as scope patterns', () => {
-    const rows: ScopeRow[] = ['fleet:flkr', 'fleet:klbr', 'fleet:thor', 'fleet', 'global'].map((scope) => ({ scope, live: 1 }));
+    const rows: ScopeRow[] = ['fleet:node1', 'fleet:node2', 'fleet:rig6', 'fleet', 'global'].map((scope) => ({ scope, live: 1 }));
     const scopes = (selection: typeof initialForm.scopes) => recallParams({ ...initialForm, scopes: selection }).scopes;
     // Nothing selected: omitted, so the server default and `global` apply.
     expect(scopes(initialForm.scopes)).toBeUndefined();
@@ -98,9 +98,9 @@ describe('recall request', () => {
     // A group is one pattern; its members are not sent separately. A bare `fleet` is not in `fleet:`.
     const group = toggleScope(toggleGroup(initialForm.scopes, 'fleet:', true, rows), 'global', true, rows);
     expect(scopes(group)).toEqual(['fleet:*', 'global']);
-    expect(scopes(toggleScope(group, 'fleet:thor', true, rows))).toEqual(['fleet:*', 'global']);
+    expect(scopes(toggleScope(group, 'fleet:rig6', true, rows))).toEqual(['fleet:*', 'global']);
     // Unchecking one member sends the remaining names instead of the pattern.
-    expect(scopes(toggleScope(group, 'fleet:klbr', false, rows))).toEqual(['fleet:flkr', 'fleet:thor', 'global']);
+    expect(scopes(toggleScope(group, 'fleet:node2', false, rows))).toEqual(['fleet:node1', 'fleet:rig6', 'global']);
     // Narrowing `All scopes` sends every group pattern and ungrouped name but the unchecked one.
     expect(scopes(toggleScope(selectAll(true), 'global', false, rows))).toEqual(['fleet:*', 'fleet']);
   });

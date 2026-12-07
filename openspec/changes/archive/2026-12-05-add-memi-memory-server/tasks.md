@@ -23,7 +23,7 @@ embeddings.
 ## 1. Repository scaffold
 
 - [x] 1.1 Create the package on top of the existing scaffold. `main` already holds the output of
-  `nix flake init -t github:zatevakhin/nix-templates#rust`: `flake.nix` (flake-parts devShell with the
+  `nix flake init` from a Rust flake template: `flake.nix` (flake-parts devShell with the
   rust-overlay toolchain, `pkg-config` and `openssl`), `rust-toolchain.toml` (`stable`), `.envrc`,
   `.gitignore` and a placeholder `README.md`. Steps:
   - run `nix develop -c cargo init --vcs none .`, then shape `Cargo.toml` as package `memi` with a
@@ -136,7 +136,7 @@ embeddings.
   - `memory-records / Invalid scope is rejected`
   - `memory-records / Scopes are opaque`
   - `nix develop -c cargo test --features test-hooks`: 4 scope tests passed, 0 failed.
-- [x] 3.2 Copy QueryMT's `text_processing.rs` with its tests and an origin header naming the source
+- [x] 3.2 Copy the upstream runtime's `text_processing.rs` with its tests and an origin header naming the source
   commit, and use it to normalize terms into `memory_terms`. Verify: the copied unit tests pass.
   - `nix develop -c cargo test --features test-hooks`: all 13 copied unit tests passed, 0 failed; `inflected_filter_matches` passed (1 passed, 0 failed). `cmp` verified byte identity after the origin header.
 - [x] 3.3 Implement `remember`: validation and defaults, named importance levels and kinds, `-` for
@@ -332,7 +332,7 @@ embeddings.
   - `nix develop -c cargo test --features test-hooks --test cli`: 4 named scenarios passed, 0 failed.
 - [x] 6.5 Write `docs/protocol.md` and `docs/events.md` (with the D14 watcher). Verify: every protocol
   example runs over a raw socket in `tests/protocol.rs`, and the watcher runs against a `TestServer`
-  with a fake `qmacp` script on `PATH`.
+  with a fake `agentctl` script on `PATH`.
   - `nix develop -c cargo test --features test-hooks --test protocol` and `--test docs`: 2 named documentation tests passed, 0 failed.
   - Review: the watcher now starts at the current tail when no cursor is given (DEV-9); its test seeds 3 older memories and asserts they are not counted. `nix develop -c cargo test --features test-hooks --test docs`: 2 passed, 0 failed (watcher test 5 consecutive runs, 0 failed).
 

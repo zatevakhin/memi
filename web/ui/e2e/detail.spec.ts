@@ -3,7 +3,7 @@ import { expect, recallForm, screenshots, test } from './fixture';
 
 // Hand-made records of the rework data set (seed_rework in tests/ui_browser_fixture.rs).
 const hero = '01940000-0000-7000-8000-00000000a001';
-const thor = (n: number) => `01940000-0000-7000-8000-00000000a${String(n).padStart(3, '0')}`;
+const rig6 = (n: number) => `01940000-0000-7000-8000-00000000a${String(n).padStart(3, '0')}`;
 const missing = '01940000-0000-7000-8000-0000000fffff';
 
 test.use({ reworkData: true });
@@ -36,7 +36,7 @@ test('detail_puts_the_record_essentials_first', async ({ page, fixtureUrl }) => 
   await page.goto(`${fixtureUrl}/#memories/${hero}`);
   const record = (await read(page, fixtureUrl, 'get', { ids: [hero], include_forgotten: true })).memories[0];
   expect(record.pinned).toBe(true);
-  expect(record.metadata.original_path).toBe('notes/fleet/thor/thor-53.md');
+  expect(record.metadata.original_path).toBe('notes/fleet/rig6/rig6-53.md');
   await expect(text(page)).toHaveText(record.text);
   const essentials = panel(page).locator('.detail-essentials');
   await expect(essentials).toHaveText(`${record.scope}${record.kind}livePinnedimportance ${record.importance.toFixed(2)}`);
@@ -61,7 +61,7 @@ test('detail_puts_the_record_essentials_first', async ({ page, fixtureUrl }) => 
   await expect(panel(page).locator('details.disclosure > summary')).toHaveText(['History (3 versions)', 'Usage', 'Embedding']);
   for (const details of await panel(page).locator('details.disclosure').all()) await expect(details).not.toHaveAttribute('open');
   // One read for the record and one no-touch batch for every linked and near-duplicate record.
-  await expect(group(page, 'Supersedes').getByRole('link')).toHaveText('Thor uses the 560 driver from unstable for CUDA 12.4 support.');
+  await expect(group(page, 'Supersedes').getByRole('link')).toHaveText('Rig6 uses the 560 driver from unstable for CUDA 12.4 support.');
   const related = [...record.links.outgoing.map((link: { to: string }) => link.to), ...record.links.incoming.map((link: { from: string }) => link.from),
     ...record.near_duplicates.map((item: { id: string }) => item.id)].sort();
   expect(gets.filter((body) => JSON.stringify(body) === JSON.stringify({ ids: related, include_forgotten: true }))).toHaveLength(1);
@@ -72,18 +72,18 @@ test('detail_puts_the_record_essentials_first', async ({ page, fixtureUrl }) => 
 test('detail_navigates_lineage_and_near_duplicates', async ({ page, fixtureUrl }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${fixtureUrl}/#memories/${hero}`);
-  const usage = (await read(page, fixtureUrl, 'get', { ids: [hero, thor(2)], include_forgotten: true })).memories
+  const usage = (await read(page, fixtureUrl, 'get', { ids: [hero, rig6(2)], include_forgotten: true })).memories
     .map((memory: { usage: object }) => memory.usage);
-  await expect(text(page)).toContainText('Thor GPU driver pinned to 550');
+  await expect(text(page)).toContainText('Rig6 GPU driver pinned to 550');
   const labels = panel(page).locator('.relation h4');
   await expect(labels).toHaveText(['Supersedes (1)', 'Derived from (3)', 'Derived into (1)', 'depends_on (incoming) (1)', 'split_from (1)']);
   // One line per item: the linked summary, then scope, kind and state.
-  await expect(group(page, 'Supersedes').locator('li .item-meta')).toHaveText('fleet:thor fact superseded');
+  await expect(group(page, 'Supersedes').locator('li .item-meta')).toHaveText('fleet:rig6 fact superseded');
   await expect(group(page, 'Derived from').locator('li')).toHaveCount(3);
-  await expect(group(page, 'split_from').locator('li')).toHaveText('Thor host notes, part 1fleet:thor note live');
+  await expect(group(page, 'split_from').locator('li')).toHaveText('Rig6 host notes, part 1fleet:rig6 note live');
   await expect(group(page, 'depends_on (incoming)').locator('li .item-meta')).toHaveText('project:memi note live');
   const near = panel(page).getByRole('region', { name: /^Near-duplicates/ });
-  await expect(near.locator('li')).toHaveText(/^0\.9\d\d Thor GPU driver pinned to 550 .*fleet:thor note live$/);
+  await expect(near.locator('li')).toHaveText(/^0\.9\d\d Rig6 GPU driver pinned to 550 .*fleet:rig6 note live$/);
 
   const follow = async (link: ReturnType<Page['locator']>, id: string, expected: string) => {
     await link.click();
@@ -91,14 +91,14 @@ test('detail_navigates_lineage_and_near_duplicates', async ({ page, fixtureUrl }
     await expect(text(page)).toContainText(expected);
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`#memories/${hero}$`));
-    await expect(text(page)).toContainText('Thor GPU driver pinned to 550');
+    await expect(text(page)).toContainText('Rig6 GPU driver pinned to 550');
   };
-  await follow(group(page, 'Supersedes').getByRole('link'), thor(2), 'Thor uses the 560 driver');
-  await follow(group(page, 'Derived from').getByRole('link').first(), thor(3), 'Llama.cpp crashed on model load');
-  await follow(group(page, 'Derived into').getByRole('link'), thor(8), 'GPU hosts keep a known-good driver');
-  await follow(group(page, 'split_from').getByRole('link'), thor(6), 'Thor host notes, part 1: GPU');
-  await follow(group(page, 'depends_on (incoming)').getByRole('link'), thor(9), 'The memi embedding endpoint');
-  await follow(near.getByRole('link'), thor(7), 'and retest with the quantized gguf models');
+  await follow(group(page, 'Supersedes').getByRole('link'), rig6(2), 'Rig6 uses the 560 driver');
+  await follow(group(page, 'Derived from').getByRole('link').first(), rig6(3), 'Llama.cpp crashed on model load');
+  await follow(group(page, 'Derived into').getByRole('link'), rig6(8), 'GPU hosts keep a known-good driver');
+  await follow(group(page, 'split_from').getByRole('link'), rig6(6), 'Rig6 host notes, part 1: GPU');
+  await follow(group(page, 'depends_on (incoming)').getByRole('link'), rig6(9), 'The memi embedding endpoint');
+  await follow(near.getByRole('link'), rig6(7), 'and retest with the quantized gguf models');
 
   // Long groups show five items and `Show N more`; a purged source is its bare ID.
   const [big] = (await read(page, fixtureUrl, 'list', { scope: 'project:memi', text_contains: 'Recall tuning lessons', limit: 5 })).memories;
@@ -114,7 +114,7 @@ test('detail_navigates_lineage_and_near_duplicates', async ({ page, fixtureUrl }
 
   // Following links read without touching usage, even after the two-second usage flush.
   await new Promise((resolve) => setTimeout(resolve, 2200));
-  const after = (await read(page, fixtureUrl, 'get', { ids: [hero, thor(2)], include_forgotten: true })).memories
+  const after = (await read(page, fixtureUrl, 'get', { ids: [hero, rig6(2)], include_forgotten: true })).memories
     .map((memory: { usage: object }) => memory.usage);
   expect(after).toEqual(usage);
 });
@@ -126,8 +126,8 @@ test('detail_stays_visible_at_both_widths', async ({ page, fixtureUrl }) => {
     // Recall: open the last result of a long list.
     await page.goto(`${fixtureUrl}/#recall`);
     const recall = recallForm(page);
-    await recall.scopes(['fleet:thor', 'project:memi']);
-    await recall.query.fill('thor driver memory embedding');
+    await recall.scopes(['fleet:rig6', 'project:memi']);
+    await recall.query.fill('rig6 driver memory embedding');
     await recall.limit('40');
     await recall.run.click();
     const rows = page.getByRole('table', { name: 'Recall results' }).locator('tbody tr');
@@ -202,15 +202,15 @@ test.describe('detail screenshots', () => {
     await screenshots(page, 'detail-memories-history');
     await page.goto(`${fixtureUrl}/#recall`);
     const recall = recallForm(page);
-    await recall.scopes(['fleet:thor']);
-    await recall.query.fill('thor gpu driver');
+    await recall.scopes(['fleet:rig6']);
+    await recall.query.fill('rig6 gpu driver');
     await recall.run.click();
     await page.getByRole('table', { name: 'Recall results' }).locator(`a[href="#recall/${hero}"]`).click();
-    await expect(text(page)).toContainText('Thor GPU driver pinned to 550');
+    await expect(text(page)).toContainText('Rig6 GPU driver pinned to 550');
     await screenshots(page, 'detail-recall');
     await page.goto(`${fixtureUrl}/#map/${hero}`);
     await expect(page.locator('.map-plot')).toHaveAttribute('data-ready', 'true', { timeout: 30_000 });
-    await expect(text(page)).toContainText('Thor GPU driver pinned to 550');
+    await expect(text(page)).toContainText('Rig6 GPU driver pinned to 550');
     await screenshots(page, 'detail-map');
   });
 });

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the `memi` command-line contract. Operational commands are short-lived clients of the memi server, in the style of qmacp:
+Defines the `memi` command-line contract. Operational commands are short-lived clients of the memi server, in the style of the agent client CLI:
 - one bounded request per invocation;
 - JSON on stdout and diagnostics on stderr, with stable exit codes;
 - errors with codes and recovery data;

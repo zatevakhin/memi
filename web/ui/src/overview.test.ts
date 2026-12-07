@@ -9,8 +9,8 @@ const counts = (live: number, rest: Partial<Counts> = {}): Counts => ({
 const stats: Stats = {
   ...counts(0),
   scopes: {
-    'fleet:thor': counts(27, { unconsolidated: 3, pinned: 1, insights: 2, never_used: 10, latest_memory_at: '2026-10-25T09:30:00Z' }),
-    'fleet:nano': counts(18, { unconsolidated: 9, pinned: 0, insights: 0, never_used: 4, latest_memory_at: '2026-11-02T10:00:00Z' }),
+    'fleet:rig6': counts(27, { unconsolidated: 3, pinned: 1, insights: 2, never_used: 10, latest_memory_at: '2026-10-25T09:30:00Z' }),
+    'fleet:node4': counts(18, { unconsolidated: 9, pinned: 0, insights: 0, never_used: 4, latest_memory_at: '2026-11-02T10:00:00Z' }),
     fleet: counts(21, { unconsolidated: 5, pinned: 2, insights: 1, never_used: 8, latest_memory_at: '2026-11-08T00:00:00Z' }),
     'project:legacy': counts(0, { states: { live: 0, superseded: 3 }, total: 3, latest_memory_at: '2026-10-02T09:30:00Z' }),
     global: counts(13),

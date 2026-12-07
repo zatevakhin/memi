@@ -31,7 +31,7 @@ fn sync(server: &TestServer, extra: &[&str]) -> Value {
         "sync",
         "notes",
         "--source",
-        "dotagents",
+        "agentdocs",
         "--scope",
         "myapp",
     ];
@@ -63,11 +63,11 @@ fn first_sync_creates_memories() {
     keys.sort();
     assert_eq!(
         keys,
-        ["dotagents:workspace:infra/db", "dotagents:workspace:style"]
+        ["agentdocs:workspace:infra/db", "agentdocs:workspace:style"]
     );
     let sources = server.ok(&["sources", "list", "--scope", "myapp"]);
     let source = &sources["sources"][0];
-    assert_eq!(source["name"], "dotagents");
+    assert_eq!(source["name"], "agentdocs");
     assert_eq!(source["layer"], "workspace");
     assert_eq!(source["scope"], "myapp");
     assert_eq!(source["counts"]["live"], 2);
@@ -99,7 +99,7 @@ fn linked_documents_are_synced() {
     keys.sort();
     assert_eq!(
         keys,
-        ["dotagents:workspace:infra/db", "dotagents:workspace:style"]
+        ["agentdocs:workspace:infra/db", "agentdocs:workspace:style"]
     );
     assert_eq!(sync(&server, &[])["unchanged"], 2);
 }
@@ -111,7 +111,7 @@ fn frontmatter_id_is_normalized() {
     sync(&server, &[]);
     assert_eq!(
         listed(&server)[0]["managed"]["key"],
-        "dotagents:workspace:style"
+        "agentdocs:workspace:style"
     );
 }
 
@@ -235,7 +235,7 @@ fn layers_do_not_deactivate_each_other() {
         "sync",
         ".agents/memories",
         "--source",
-        "dotagents",
+        "agentdocs",
         "--scope",
         "myapp",
     ]);
@@ -274,7 +274,7 @@ fn one_broken_file() {
         "sync",
         "notes",
         "--source",
-        "dotagents",
+        "agentdocs",
         "--scope",
         "myapp",
     ]);
@@ -303,7 +303,7 @@ fn broken_file_defers_removals() {
     let id = |key: &str| {
         listed(&server)
             .into_iter()
-            .find(|m| m["managed"]["key"] == format!("dotagents:workspace:{key}"))
+            .find(|m| m["managed"]["key"] == format!("agentdocs:workspace:{key}"))
             .unwrap()["id"]
             .as_str()
             .unwrap()
@@ -318,7 +318,7 @@ fn broken_file_defers_removals() {
         "sync",
         "notes",
         "--source",
-        "dotagents",
+        "agentdocs",
         "--scope",
         "myapp",
     ]);
@@ -415,7 +415,7 @@ fn direct_edit_is_refused() {
         vec!["forget", id],
     ] {
         let error = support::server::fault(&server.run(&args), 3, "managed_by_source");
-        assert_eq!(error["details"]["key"], "dotagents:workspace:style");
+        assert_eq!(error["details"]["key"], "agentdocs:workspace:style");
     }
     assert_eq!(listed(&server), before);
     server.ok(&["update", id, "--text", "forced override", "--force"]);

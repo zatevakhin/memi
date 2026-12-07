@@ -344,19 +344,19 @@ The current text of the modified detail requirement:
 +--------------------------------------------------------------------------------------------------+
 | memi   Overview  Memories  Recall  Map  Graph  Activity                           Theme [Auto v] |
 +--------------------------------------------------------------------------------------------------+
-| Centre  Box1 GPU driver pinned to 550 ...  fleet:box1 insight live |  +------------------------+ |
+| Centre  Rig6 GPU driver pinned to 550 ...  fleet:rig6 insight live |  +------------------------+ |
 |                                                  14 nodes, 17 edges|  | Memory detail          | |
 | EDGES -- supersedes  - - derived_from  .... near-dup  -.-> other   |  |  Show graph  Close     | |
-| KINDS [#] note [#] fact [#] event [#] insight   NODES [ ] secondary|  | fleet:box1 insight     | |
+| KINDS [#] note [#] fact [#] event [#] insight   NODES [ ] secondary|  | fleet:rig6 insight     | |
 | +----------------------------------------------------------------+ |  | |live Pinned imp 0.90  | |
 | |                       [#] Quantized gguf ...                   | |  | v3 created 2026-10-20  | |
-| |                        fleet:box1 note live                    | |  |                        | |
-| |       [#] Model load crashed ...      :                        | |  | Box1 GPU driver pinned | |
+| |                        fleet:rig6 note live                    | |  |                        | |
+| |       [#] Model load crashed ...      :                        | |  | Rig6 GPU driver pinned | |
 | |                 \ derived_from     : 0.981                     | |  | to 550 after the CUDA  | |
-| |   [ ] Box1 uses the 560 ... --supersedes--> [##] centre        | |  | ... (full text)        | |
-| |    fleet:box1 fact superseded     /    |  \                    | |  |------------------------| |
+| |   [ ] Rig6 uses the 560 ... --supersedes--> [##] centre        | |  | ... (full text)        | |
+| |    fleet:rig6 fact superseded     /    |  \                    | |  |------------------------| |
 | |                     <-.- split_from    |   - - derived_from    | |  | LINKS                  | |
-| |          [#] Box1 host notes ...   depends_on   [#] Insight .. | |  | Supersedes (1)         | |
+| |          [#] Rig6 host notes ...   depends_on   [#] Insight .. | |  | Supersedes (1)         | |
 | |                                 [#] The memi embedding ...     | |  | ...                    | |
 | |        . (hop 2 on the outer ring, labels on hover/focus) .    | |  | > History (3 versions) | |
 | +----------------------------------------------------------------+ |  +------------------------+ |
@@ -370,14 +370,14 @@ The current text of the modified detail requirement:
 +------------------------------------------------------------------------------------+
 | memi   Overview  Memories  Recall  Map  Graph  Activity             Theme [Auto v] |
 +------------------------------------------------------------------------------------+
-| Centre  Box1 GPU driver pinned to ...  fleet:box1 insight live  14 nodes, 17 edges |
+| Centre  Rig6 GPU driver pinned to ...  fleet:rig6 insight live  14 nodes, 17 edges |
 | +------------------------------------------------------------+ +----------------+  |
 | |                    [#] Quantized gguf ...                  | | EDGES          |  |
 | |      [#] Model load crashed ...    :                       | | -- supersedes  |  |
 | |              \ derived_from      : 0.981                   | | - - derived_.. |  |
-| |  [ ] Box1 uses ... --supersedes--> [##] centre             | | .... near-dup  |  |
+| |  [ ] Rig6 uses ... --supersedes--> [##] centre             | | .... near-dup  |  |
 | |                   <-.- split_from  |   \ derived_from      | | -.-> other     |  |
-| |       [#] Box1 host notes ...  depends_on  [#] Insight ..  | | KINDS          |  |
+| |       [#] Rig6 host notes ...  depends_on  [#] Insight ..  | | KINDS          |  |
 | |                          [#] The memi embedding ...        | | [#] note ...   |  |
 | +------------------------------------------------------------+ | > 3 more       |  |
 |                                                                +----------------+  |
@@ -386,12 +386,12 @@ The current text of the modified detail requirement:
 +------------------------------------------------------------------------------------+
 | memi   Overview  Memories  Recall  Map  Graph  Activity             Theme [Auto v] |
 +------------------------------------------------------------------------------------+
-| Centre  Box1 GPU driver pinned ...                 +-----------------------------+ |
+| Centre  Rig6 GPU driver pinned ...                 +-----------------------------+ |
 | +------------------------------------------------+ | Memory detail               | |
 | |                    [#] Quantized gguf ...      | |       Show graph  Close     | |
-| |      [#] Model load crashed ...    :           | | fleet:box1 insight |live    | |
-| |  [ ] Box1 uses ... --supersedes--> [##] centre | | Box1 GPU driver pinned to   | |
-| |       [#] Box1 host notes ...  depends_on      | | 550 after the CUDA ...      | |
+| |      [#] Model load crashed ...    :           | | fleet:rig6 insight |live    | |
+| |  [ ] Rig6 uses ... --supersedes--> [##] centre | | Rig6 GPU driver pinned to   | |
+| |       [#] Rig6 host notes ...  depends_on      | | 550 after the CUDA ...      | |
 | |                          [#] The memi embed... | | LINKS ...                   | |
 | +------------------------------------------------+ | (440px overlay drawer)      | |
 |                                                    +-----------------------------+ |

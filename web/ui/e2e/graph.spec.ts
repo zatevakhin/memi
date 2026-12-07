@@ -4,11 +4,11 @@ import { KIND_COLORS, paletteColors, SLATE } from '../src/map';
 
 // Hand-made records of the rework data set and the centres of the graph data set (tests/ui_browser_fixture.rs).
 const hero = '01940000-0000-7000-8000-00000000a001';
-const thor = (n: number) => `01940000-0000-7000-8000-00000000a${String(n).padStart(3, '0')}`;
+const rig6 = (n: number) => `01940000-0000-7000-8000-00000000a${String(n).padStart(3, '0')}`;
 const missing = '01940000-0000-7000-8000-0000000fffff';
 /** `project:dotfiles`: 12 `depends_on` neighbours with 3 more each, 49 memories within two hops. */
 const capped = '01940000-0000-7000-8000-0000000000d8';
-/** `project:homelab`: 7 memories within two hops, one link to `fleet:flkr`. */
+/** `project:homelab`: 7 memories within two hops, one link to `fleet:node1`. */
 const small = '01940000-0000-7000-8000-0000000000e9';
 
 test.use({ reworkData: true, graphData: true });
@@ -65,10 +65,10 @@ test('graph_opens_centred_and_recentres', async ({ page, fixtureUrl }) => {
   await panel(page).getByRole('link', { name: 'Show graph' }).click();
   await expect(page).toHaveURL(new RegExp(`#graph/${hero}/${hero}$`));
   await ready(page, hero);
-  await expect(panel(page).locator('.memory-text').first()).toContainText('Thor GPU driver pinned to 550');
-  await expect(page.locator('.graph-centre')).toContainText('Thor GPU driver pinned to 550');
+  await expect(panel(page).locator('.memory-text').first()).toContainText('Rig6 GPU driver pinned to 550');
+  await expect(page.locator('.graph-centre')).toContainText('Rig6 GPU driver pinned to 550');
   // Inside the Graph the detail's items change the detail without recentring.
-  await expect(panel(page).getByRole('group', { name: 'Supersedes', exact: true }).getByRole('link')).toHaveAttribute('href', `#graph/${hero}/${thor(2)}`);
+  await expect(panel(page).getByRole('group', { name: 'Supersedes', exact: true }).getByRole('link')).toHaveAttribute('href', `#graph/${hero}/${rig6(2)}`);
   await screenshots(page, 'graph-hero-detail');
 
   // Close: the detail closes and focus returns to the centre node.
@@ -79,30 +79,30 @@ test('graph_opens_centred_and_recentres', async ({ page, fixtureUrl }) => {
   await screenshots(page, 'graph-hero');
 
   // A click on a neighbour recentres with the detail still closed, focus on the new centre.
-  await node(page, thor(9)).locator('.graph-square').click();
-  await expect(page).toHaveURL(new RegExp(`#graph/${thor(9)}$`));
-  await ready(page, thor(9));
+  await node(page, rig6(9)).locator('.graph-square').click();
+  await expect(page).toHaveURL(new RegExp(`#graph/${rig6(9)}$`));
+  await ready(page, rig6(9));
   await expect(centre(page)).toBeFocused();
   await expect(panel(page)).toHaveCount(0);
   // Enter on another focused node recentres too.
-  await node(page, thor(3)).focus();
+  await node(page, rig6(3)).focus();
   await page.keyboard.press('Enter');
-  await expect(page).toHaveURL(new RegExp(`#graph/${thor(3)}$`));
-  await ready(page, thor(3));
+  await expect(page).toHaveURL(new RegExp(`#graph/${rig6(3)}$`));
+  await ready(page, rig6(3));
   await expect(centre(page)).toBeFocused();
   // The centre node opens its detail.
   await centre(page).locator('.graph-square').click();
-  await expect(page).toHaveURL(new RegExp(`#graph/${thor(3)}/${thor(3)}$`));
+  await expect(page).toHaveURL(new RegExp(`#graph/${rig6(3)}/${rig6(3)}$`));
   await expect(panel(page).locator('.memory-text').first()).toContainText('Llama.cpp crashed on model load');
   await expect(panel(page).getByRole('heading', { name: 'Memory detail' })).toBeFocused();
   // Back first closes the detail, then restores the previous centre.
   await page.goBack();
-  await expect(page).toHaveURL(new RegExp(`#graph/${thor(3)}$`));
+  await expect(page).toHaveURL(new RegExp(`#graph/${rig6(3)}$`));
   await expect(panel(page)).toHaveCount(0);
   await expect(centre(page)).toBeFocused();
   await page.goBack();
-  await expect(page).toHaveURL(new RegExp(`#graph/${thor(9)}$`));
-  await ready(page, thor(9));
+  await expect(page).toHaveURL(new RegExp(`#graph/${rig6(9)}$`));
+  await ready(page, rig6(9));
   await expect(centre(page)).toBeFocused();
 });
 
@@ -131,9 +131,9 @@ test('graph_detail_follows_the_page_width', async ({ page, fixtureUrl }) => {
   await expect(page).toHaveURL(new RegExp(`#graph/${hero}$`));
   await expect(panel(page)).toHaveCount(0);
   await expect(centre(page)).toBeFocused();
-  await node(page, thor(4)).locator('.graph-square').click();
-  await expect(page).toHaveURL(new RegExp(`#graph/${thor(4)}$`));
-  await ready(page, thor(4));
+  await node(page, rig6(4)).locator('.graph-square').click();
+  await expect(page).toHaveURL(new RegExp(`#graph/${rig6(4)}$`));
+  await ready(page, rig6(4));
   await expect(panel(page)).toHaveCount(0);
 });
 
@@ -205,7 +205,7 @@ test('graph_shows_two_hops_and_caps_the_rest', async ({ page, fixtureUrl }) => {
   // The cross-scope link is drawn like any other.
   await expect(plot(page).locator('.graph-edge[data-relation="runs_on"]')).toHaveCount(1);
   const scopes = await nodes(page).evaluateAll((items) => items.map((item) => item.getAttribute('aria-label')!.split(', ').at(-3)));
-  expect(new Set(scopes)).toEqual(new Set(['project:homelab', 'fleet:flkr']));
+  expect(new Set(scopes)).toEqual(new Set(['project:homelab', 'fleet:node1']));
   const smallPlaced = await positions(page);
   requests.length = 0;
   await page.reload();
@@ -216,7 +216,7 @@ test('graph_shows_two_hops_and_caps_the_rest', async ({ page, fixtureUrl }) => {
 
 test('graph_reads_leave_usage_unchanged', async ({ page, fixtureUrl }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
-  const known = [hero, ...[2, 3, 4, 5, 6, 7, 8, 9].map(thor)];
+  const known = [hero, ...[2, 3, 4, 5, 6, 7, 8, 9].map(rig6)];
   const usage = async () => (await read(page, fixtureUrl, 'get', { ids: known, include_forgotten: true })).memories
     .map((memory: { id: string; usage: object }) => [memory.id, memory.usage]);
   const before = await usage();
@@ -225,8 +225,8 @@ test('graph_reads_leave_usage_unchanged', async ({ page, fixtureUrl }) => {
   await page.goto(`${fixtureUrl}/#graph/${hero}`);
   await ready(page, hero);
   await collect();
-  await node(page, thor(3)).locator('.graph-square').click();
-  await ready(page, thor(3));
+  await node(page, rig6(3)).locator('.graph-square').click();
+  await ready(page, rig6(3));
   await collect();
   await node(page, hero).locator('.graph-square').click();
   await ready(page, hero);
@@ -266,11 +266,11 @@ test('graph_edges_follow_the_relation', async ({ page, fixtureUrl }) => {
     await expect(label(from, to)).toHaveText(relation);
     expect(await pointsTo(from, to), `${relation} ${from} -> ${to}`).toBe(true);
   };
-  await expectLink(hero, thor(2), 'supersedes', 'supersedes', null);
-  for (const n of [3, 4, 5]) await expectLink(hero, thor(n), 'derived_from', 'derived_from', '6 4');
-  await expectLink(thor(8), hero, 'derived_from', 'derived_from', '6 4');
-  await expectLink(hero, thor(6), 'other', 'split_from', '8 3 2 3');
-  await expectLink(thor(9), hero, 'other', 'depends_on', '8 3 2 3');
+  await expectLink(hero, rig6(2), 'supersedes', 'supersedes', null);
+  for (const n of [3, 4, 5]) await expectLink(hero, rig6(n), 'derived_from', 'derived_from', '6 4');
+  await expectLink(rig6(8), hero, 'derived_from', 'derived_from', '6 4');
+  await expectLink(hero, rig6(6), 'other', 'split_from', '8 3 2 3');
+  await expectLink(rig6(9), hero, 'other', 'depends_on', '8 3 2 3');
   // The near-duplicate: dotted, no arrowhead, labelled with the similarity the detail shows.
   const near = plot(page).locator('.graph-edge[data-type="near_duplicate"]');
   await expect(near).toHaveCount(1);
@@ -310,8 +310,8 @@ test('graph_edges_follow_the_relation', async ({ page, fixtureUrl }) => {
   await expect(legend(page).locator('.legend-section').first().locator('li')).toHaveText(['supersedes', 'derived_from', 'near-duplicate (similarity)', 'other relation (name)']);
 
   // Centred on the record the hero supersedes, the hero is hop 1 and its other neighbours hop 2.
-  await page.goto(`${fixtureUrl}/#graph/${thor(2)}`);
-  await ready(page, thor(2));
+  await page.goto(`${fixtureUrl}/#graph/${rig6(2)}`);
+  await ready(page, rig6(2));
   const { hops, outer } = await edgesByHop();
   expect(outer.length).toBeGreaterThan(0);
   const links = plot(page).locator('a.graph-node');
@@ -343,7 +343,7 @@ test('graph_edges_follow_the_relation', async ({ page, fixtureUrl }) => {
   await ready(page, far);
   await page.mouse.move(1, 1);
   await page.goBack();
-  await ready(page, thor(2));
+  await ready(page, rig6(2));
   await expect(plot(page).locator('.graph-label-overlay')).toHaveCount(0);
   await expect(label(outerFrom, outerTo)).toHaveCount(0);
 });
@@ -412,7 +412,7 @@ test('graph_kind_colours_match_the_map', async ({ page, fixtureUrl }) => {
         await expect(square).toHaveCSS('fill', surface);
       }
     }
-    await expect(node(page, thor(2)).locator('.graph-square')).toHaveClass(/hollow/);
+    await expect(node(page, rig6(2)).locator('.graph-square')).toHaveClass(/hollow/);
     await expect(centre(page).locator('.graph-outline')).toHaveCSS('stroke', accent);
   }
 });
@@ -423,7 +423,7 @@ test('detail_opens_the_graph_from_every_view', async ({ page, fixtureUrl }) => {
   const open = async (link: Locator | string) => {
     if (typeof link === 'string') await page.goto(`${fixtureUrl}/${link}`);
     else await link.click();
-    await expect(panel(page).locator('.memory-text').first()).toContainText('Thor GPU driver pinned to 550');
+    await expect(panel(page).locator('.memory-text').first()).toContainText('Rig6 GPU driver pinned to 550');
     const show = panel(page).getByRole('link', { name: 'Show graph', exact: true });
     await expect(show).toHaveAttribute('href', `#graph/${hero}/${hero}`);
     return show;
@@ -433,15 +433,15 @@ test('detail_opens_the_graph_from_every_view', async ({ page, fixtureUrl }) => {
     await expect(page).toHaveURL(new RegExp(`#graph/${hero}/${hero}$`));
     await expect(page.locator('.shell nav [aria-current=page]')).toHaveText('Graph');
     await ready(page, hero);
-    await expect(panel(page).locator('.memory-text').first()).toContainText('Thor GPU driver pinned to 550');
+    await expect(panel(page).locator('.memory-text').first()).toContainText('Rig6 GPU driver pinned to 550');
   };
   // Memories.
   await follow(await open(`#memories/${hero}`));
   // Recall: open a result.
   await page.goto(`${fixtureUrl}/#recall`);
   const recall = recallForm(page);
-  await recall.scopes(['fleet:thor']);
-  await recall.query.fill('thor gpu driver');
+  await recall.scopes(['fleet:rig6']);
+  await recall.query.fill('rig6 gpu driver');
   await recall.run.click();
   const show = await open(page.getByRole('table', { name: 'Recall results' }).locator(`a[href="#recall/${hero}"]`));
   await follow(show);
@@ -452,7 +452,7 @@ test('detail_opens_the_graph_from_every_view', async ({ page, fixtureUrl }) => {
   await follow(await open(`#activity/${hero}`));
   await follow(await open(`#overview/${hero}`));
   // In the Graph, Show graph recentres on the record shown in the detail.
-  await page.goto(`${fixtureUrl}/#graph/${thor(3)}/${hero}`);
-  await ready(page, thor(3));
+  await page.goto(`${fixtureUrl}/#graph/${rig6(3)}/${hero}`);
+  await ready(page, rig6(3));
   await follow(panel(page).getByRole('link', { name: 'Show graph', exact: true }));
 });

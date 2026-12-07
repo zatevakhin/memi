@@ -52,7 +52,7 @@ starts from, at `main` `7b9950a`:
   `id<TAB>summary` line. A `get` result has `memories`, not `memory`, so its text comes from
   `render::text`: one `id<TAB>summary` line per memory, without the memory's text.
 
-Nothing in this change is taken from QueryMT.
+Nothing in this change is taken from the upstream runtime.
 
 ## Goals / Non-Goals
 
@@ -226,14 +226,14 @@ missing IDs:
 
 ```text
 id: 0199...
-scope: fleet:lstr
+scope: fleet:node3
 kind: fact
 state: live
 importance: 0.8
 pinned: false
 topics: backup, zfs
-entities: lstr
-summary: Nightly ZFS snapshots on lstr
+entities: node3
+summary: Nightly ZFS snapshots on node3
 metadata: {"source_file":"notes.md"}
 link: supersedes -> 0198...
 link: related <- 0197...

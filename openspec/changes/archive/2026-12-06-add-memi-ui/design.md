@@ -203,8 +203,8 @@ Scopes [fleet:*, global       v]
 | [search scopes.......................]   |
 | [ ] All scopes                       273 |
 | [x] fleet:                (6)        112 |  <- selects fleet:*
-|     [x] fleet:flkr                    18 |
-|     [x] fleet:klbr                    12 |
+|     [x] fleet:node1                   18 |
+|     [x] fleet:node2                   12 |
 |     ...                                  |
 | [ ] project:              (7)        117 |  (collapsed until expanded or searched)
 | [ ] fleet                             21 |
@@ -241,7 +241,7 @@ Scopes [fleet:*, global       v]
 | 273 live   16 scopes   29 pinned   5 insights   embedded 273/273 [==========]       |
 +------------------------------------------+-------------------------------------------+
 | NEEDS ATTENTION                          | NEWEST MEMORIES                           |
-| Unconsolidated            126            | 12-06 04:57 fleet:thor  fact   Thor GPU.. |
+| Unconsolidated            126            | 12-06 04:57 fleet:rig6  fact   Rig6 GPU.. |
 | With near-duplicates      16  > Memories | 12-06 04:57 project:memi note  Map leg.. |
 | Failed embeddings         None           | ...                          Live changes |
 +------------------------------------------+-------------------------------------------+
@@ -355,7 +355,7 @@ One component for Memories, Recall, Map, Activity and Overview links. It is a pa
 ```
 +------------------------------------------------+
 | Memory                                 [Close] |
-| fleet:thor  procedure  |live  Pinned  imp 0.90 |
+| fleet:rig6  procedure  |live  Pinned  imp 0.90 |
 | v3  created 2026-09-20  updated 2026-12-06     |
 | 01940000-0000-7000-8000-000000000050           |
 |                                                |
@@ -363,20 +363,20 @@ One component for Memories, Recall, Map, Activity and Overview links. It is a pa
 | Driver pinned after the regression; keep the   |
 | pin until the fix ships and re-test then ...   |
 | (full text, pre-wrap, 72ch)                    |
-| Topics gpu        Entities thor                |
+| Topics gpu        Entities rig6                |
 |------------------------------------------------|
 | SOURCE AND METADATA                            |
 | source          import                         |
 | imported_from   markdown                       |
-| original_path   notes/fleet/thor/thor-53.md    |
+| original_path   notes/fleet/rig6/rig6-53.md    |
 |------------------------------------------------|
 | LINKS                                          |
 | Supersedes (1)                                 |
-|   Old thor driver note ...  project:fleet fact |
+|   Old rig6 driver note ...  project:fleet fact |
 | Derived into (1)                               |
-|   Insight: Gguf on embedding ... fleet:thor    |
+|   Insight: Gguf on embedding ... fleet:rig6    |
 | split_from (1)                                 |
-|   Thor host notes, part 1 ...   fleet:thor note|
+|   Rig6 host notes, part 1 ...   fleet:rig6 note|
 | NEAR-DUPLICATES (1)                            |
 |   0.966  Cuda every and change model ...       |
 |------------------------------------------------|
@@ -412,9 +412,9 @@ One component for Memories, Recall, Map, Activity and Overview links. It is a pa
 +--------------------------------------------------------------------------------------+
 | #  Summary                                   Score   Kw  Sem  Fused  Imp  Act  Pin   |
 | 1  Revised summary after review ...          0.884    9    4  0.929 .135 .098 .000   |
-|    fleet:thor  preference                    [=====]                                 |
+|    fleet:rig6  preference                    [=====]                                 |
 | 2  Insight: Gguf on embedding server ...     0.876   13   10  0.871 .120 .096 .050   |
-|    fleet:thor  insight                                                               |
+|    fleet:rig6  insight                                                               |
 +--------------------------------------------------------------------------------------+
 ```
 
@@ -438,8 +438,8 @@ keeps at least 200px and ellipsizes its text).
 +--------------------------------------------------------------------------------------+
 | Scope [fleet:* v]  Text [............]  Order [Newest v]  > Filters: state live      |
 | Summary                                         Scope        Kind   State  Created  |
-| Thor GPU driver pinned to 550 after the ...     fleet:thor   fact   |live  12-06    |
-| Backup runs nightly at 02:00 via restic ...     fleet:lstr   proc.  |live  12-05    |
+| Rig6 GPU driver pinned to 550 after the ...     fleet:rig6   fact   |live  12-06    |
+| Backup runs nightly at 02:00 via restic ...     fleet:node3  proc.  |live  12-05    |
 | [Previous] page 1 [Next]                                                             |
 +--------------------------------------------------------------------------------------+
 ```

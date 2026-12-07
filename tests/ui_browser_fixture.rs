@@ -328,18 +328,18 @@ const DOMAINS: [Domain; 16] = [
             "prefer", "concise", "answers", "british", "spelling", "commits", "review", "tests",
             "rust", "clippy", "timezone", "berlin",
         ],
-        &["ivan"],
+        &["alex"],
         &["style", "workflow"],
     ),
     (
-        "yorha",
+        "webapp",
         10,
         &[
-            "persona", "android", "tone", "calm", "mission", "log", "operator", "pod", "report",
-            "bunker", "briefing",
+            "webapp", "frontend", "routes", "forms", "login", "log", "api", "cache", "report",
+            "assets", "bundle",
         ],
-        &["2B", "9S"],
-        &["persona", "tone"],
+        &["frontend", "api"],
+        &["frontend", "api"],
     ),
     (
         "fleet",
@@ -362,10 +362,10 @@ const DOMAINS: [Domain; 16] = [
         &["deploy", "network"],
     ),
     (
-        "fleet:lstr",
+        "fleet:node3",
         22,
         &[
-            "lstr",
+            "node3",
             "storage",
             "zfs",
             "pool",
@@ -377,14 +377,14 @@ const DOMAINS: [Domain; 16] = [
             "retention",
             "disk",
         ],
-        &["lstr", "restic", "zfs"],
+        &["node3", "restic", "zfs"],
         &["backup", "storage"],
     ),
     (
-        "fleet:flkr",
+        "fleet:node1",
         14,
         &[
-            "flkr",
+            "node1",
             "photos",
             "immich",
             "gallery",
@@ -394,14 +394,14 @@ const DOMAINS: [Domain; 16] = [
             "upload",
             "album",
         ],
-        &["flkr", "immich"],
+        &["node1", "immich"],
         &["media"],
     ),
     (
-        "fleet:thor",
+        "fleet:rig6",
         20,
         &[
-            "thor",
+            "rig6",
             "gpu",
             "llama",
             "inference",
@@ -414,24 +414,24 @@ const DOMAINS: [Domain; 16] = [
             "gguf",
             "batch",
         ],
-        &["thor", "llama.cpp"],
+        &["rig6", "llama.cpp"],
         &["inference", "gpu"],
     ),
     (
-        "fleet:klbr",
+        "fleet:node2",
         12,
         &[
-            "klbr", "router", "firewall", "nftables", "dns", "unbound", "dhcp", "vlan", "uplink",
+            "node2", "router", "firewall", "nftables", "dns", "unbound", "dhcp", "vlan", "uplink",
             "ipv6",
         ],
-        &["klbr", "unbound"],
+        &["node2", "unbound"],
         &["network"],
     ),
     (
-        "fleet:nixos",
+        "fleet:node5",
         24,
         &[
-            "nixos",
+            "node5",
             "module",
             "option",
             "systemd",
@@ -443,14 +443,14 @@ const DOMAINS: [Domain; 16] = [
             "kernel",
             "rebuild",
         ],
-        &["nixos", "systemd"],
-        &["nixos"],
+        &["node5", "systemd"],
+        &["os"],
     ),
     (
-        "fleet:nano",
+        "fleet:node4",
         9,
         &[
-            "nano",
+            "node4",
             "raspberry",
             "sensor",
             "mqtt",
@@ -460,7 +460,7 @@ const DOMAINS: [Domain; 16] = [
             "card",
             "readonly",
         ],
-        &["nano", "mqtt"],
+        &["node4", "mqtt"],
         &["iot"],
     ),
     (
@@ -485,10 +485,10 @@ const DOMAINS: [Domain; 16] = [
         &["design", "retrieval"],
     ),
     (
-        "project:qmt",
+        "project:runner",
         22,
         &[
-            "qmt",
+            "runner",
             "agent",
             "orchestrator",
             "worktree",
@@ -499,11 +499,11 @@ const DOMAINS: [Domain; 16] = [
             "handoff",
             "prompt",
         ],
-        &["qmt"],
+        &["runner"],
         &["agents"],
     ),
     (
-        "project:yorha-site",
+        "project:website",
         10,
         &[
             "site",
@@ -664,7 +664,7 @@ impl Rework {
             });
         } else if self.rng.next() < 0.1 {
             let ticket = format!("OPS-{}", 100 + self.rng.below(900));
-            m["metadata"] = serde_json::json!({"ticket": ticket, "author": "ivan", "reviewed": self.rng.next() < 0.5});
+            m["metadata"] = serde_json::json!({"ticket": ticket, "author": "alex", "reviewed": self.rng.next() < 0.5});
         }
         if self.rng.next() < 0.08 {
             m["pinned"] = true.into();
@@ -735,7 +735,7 @@ const GRAPH_SMALL: &str = "01940000-0000-7000-8000-0000000000e9";
 /// - `GRAPH_CAPPED` in `project:dotfiles` `depends_on` 12 records, each `depends_on` 3 more in other
 ///   scopes: 49 memories within two hops, more than the Graph's 40.
 /// - `GRAPH_SMALL` in `project:homelab`: 3 `depends_on` neighbours, two of them `monitors` one more
-///   each, and one `runs_on` link to `fleet:flkr` (cross-scope): 7 memories within two hops.
+///   each, and one `runs_on` link to `fleet:node1` (cross-scope): 7 memories within two hops.
 fn seed_graph(g: &mut Rework) {
     let dotfiles = g.plain("project:dotfiles");
     assert!(
@@ -744,12 +744,12 @@ fn seed_graph(g: &mut Rework) {
         dotfiles.len()
     );
     let outer: Vec<usize> = [
-        "yorha",
-        "project:yorha-site",
+        "webapp",
+        "project:website",
         "project:openspec",
-        "fleet:nano",
+        "fleet:node4",
         "project:blog",
-        "fleet:klbr",
+        "fleet:node2",
     ]
     .iter()
     .flat_map(|scope| g.plain(scope))
@@ -764,14 +764,14 @@ fn seed_graph(g: &mut Rework) {
         }
     }
     let homelab = g.plain("project:homelab");
-    let flkr = g.plain("fleet:flkr");
+    let node1 = g.plain("fleet:node1");
     assert_eq!(g.id(homelab[0]), GRAPH_SMALL);
     for n in 1..4 {
         g.link_index(homelab[0], homelab[n], "depends_on");
     }
     g.link_index(homelab[1], homelab[4], "monitors");
     g.link_index(homelab[2], homelab[5], "monitors");
-    g.link_index(homelab[3], flkr[0], "runs_on");
+    g.link_index(homelab[3], node1[0], "runs_on");
 }
 
 /// Rework data set (`MEMI_UI_FIXTURE_REWORK`): 304 imported memories in 20 scopes with
@@ -796,17 +796,17 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
     }
     // Supersede chains inside scopes; two of them three records long.
     for scope in [
-        "fleet:lstr",
+        "fleet:node3",
         "project:memi",
-        "fleet:nixos",
+        "fleet:node5",
         "global",
-        "project:qmt",
+        "project:runner",
     ] {
         let pool = g.plain(scope);
         let (a, b, c) = (pool[1], pool[4], pool[7]);
         g.set(a, serde_json::json!({"state": "superseded", "status_reason": "superseded by a newer note"}));
         g.link_index(b, a, "supersedes");
-        if scope == "project:memi" || scope == "fleet:lstr" {
+        if scope == "project:memi" || scope == "fleet:node3" {
             g.set(
                 b,
                 serde_json::json!({"state": "superseded", "status_reason": "superseded"}),
@@ -818,11 +818,17 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
     for (old_scope, targets) in [
         (
             "project:fleet",
-            &["fleet", "fleet:nixos", "fleet:klbr", "fleet", "fleet:lstr"][..],
+            &[
+                "fleet",
+                "fleet:node5",
+                "fleet:node2",
+                "fleet",
+                "fleet:node3",
+            ][..],
         ),
         (
-            "project:flkr",
-            &["fleet:flkr", "fleet:flkr", "fleet:flkr", "fleet:flkr"][..],
+            "project:gallery",
+            &["fleet:node1", "fleet:node1", "fleet:node1", "fleet:node1"][..],
         ),
     ] {
         for &target in targets {
@@ -839,13 +845,13 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
         }
     }
     // Other lifecycle states.
-    for scope in ["project:dotfiles", "fleet:nano", "project:blog"] {
+    for scope in ["project:dotfiles", "fleet:node4", "project:blog"] {
         let i = g.by_scope[scope][2];
         g.set(i, serde_json::json!({"state": "forgotten", "status_before_forget": "live", "forgotten_at": "2026-11-21T09:00:00Z"}));
     }
-    let i = g.by_scope["fleet:klbr"][3];
+    let i = g.by_scope["fleet:node2"][3];
     g.set(i, serde_json::json!({"state": "invalidated", "invalidated_at": "2026-11-19T12:00:00Z", "status_reason": "uplink changed"}));
-    let i = g.by_scope["project:qmt"][0];
+    let i = g.by_scope["project:runner"][0];
     g.set(
         i,
         serde_json::json!({"state": "expired", "expires_at": "2026-10-20T00:00:00Z"}),
@@ -853,7 +859,7 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
     let i = g.by_scope["project:homelab"][0];
     g.set(i, serde_json::json!({"state": "inactive"}));
     // Insights derived from three live records each.
-    for scope in ["fleet:lstr", "project:qmt", "fleet"] {
+    for scope in ["fleet:node3", "project:runner", "fleet"] {
         let sources: Vec<usize> = g.plain(scope).into_iter().skip(10).take(3).collect();
         let text = sources
             .iter()
@@ -874,15 +880,20 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
         }
     }
     // Custom relations: split_from and depends_on.
-    for scope in ["project:memi", "fleet:nixos"] {
+    for scope in ["project:memi", "fleet:node5"] {
         let pool: Vec<usize> = g.plain(scope).into_iter().skip(12).take(3).collect();
         g.link_index(pool[1], pool[0], "split_from");
         g.link_index(pool[2], pool[0], "split_from");
     }
-    let (from, to) = (g.by_scope["fleet:lstr"][5], g.by_scope["fleet:nixos"][5]);
+    let (from, to) = (g.by_scope["fleet:node3"][5], g.by_scope["fleet:node5"][5]);
     g.link_index(from, to, "depends_on");
     // Near-duplicate pairs: one word of 28 differs.
-    for scope in ["project:memi", "fleet:nixos", "fleet:lstr", "project:qmt"] {
+    for scope in [
+        "project:memi",
+        "fleet:node5",
+        "fleet:node3",
+        "project:runner",
+    ] {
         let words = domain(scope).2;
         for _ in 0..2 {
             let mut text: Vec<String> = (0..28)
@@ -918,8 +929,8 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
     g.link(g.id(big), REWORK_MISSING.to_owned(), "derived_from");
 
     // The record the detail specs open: a pinned imported insight with a defaulted summary, nested
-    // metadata, lineage of every kind and one near-duplicate, all in fleet:thor.
-    let hero_text = "Thor GPU driver pinned to 550 after the CUDA regression in the 560 series. Llama.cpp crashed on model load with the 560 driver; keep the pin until the regression is fixed upstream and test again with the quantized gguf models and the embedding server batch size.";
+    // metadata, lineage of every kind and one near-duplicate, all in fleet:rig6.
+    let hero_text = "Rig6 GPU driver pinned to 550 after the CUDA regression in the 560 series. Llama.cpp crashed on model load with the 560 driver; keep the pin until the regression is fixed upstream and test again with the quantized gguf models and the embedding server batch size.";
     let fixed = |id: &str, scope: &str, kind: &str, text: &str, extra: Value| {
         let mut m = serde_json::json!({"type": "memory", "id": id, "scope": scope, "kind": kind, "text": text, "created_at": "2026-10-02T09:30:00Z", "importance": 0.6});
         for (key, value) in extra.as_object().unwrap() {
@@ -927,25 +938,25 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
         }
         m
     };
-    let thor = |n: u32| format!("01940000-0000-7000-8000-00000000a{n:03}");
+    let rig6 = |n: u32| format!("01940000-0000-7000-8000-00000000a{n:03}");
     g.memories.extend([
-        fixed(&thor(2), "fleet:thor", "fact", "Thor uses the 560 driver from unstable for CUDA 12.4 support.", serde_json::json!({
+        fixed(&rig6(2), "fleet:rig6", "fact", "Rig6 uses the 560 driver from unstable for CUDA 12.4 support.", serde_json::json!({
             "state": "superseded", "status_reason": "replaced by the pinned 550 driver", "created_at": "2026-09-12T08:00:00Z"})),
-        fixed(&thor(3), "fleet:thor", "event", "Llama.cpp crashed on model load with the 560 driver on thor.", serde_json::json!({"consolidated_at": "2026-11-02T10:00:00Z"})),
-        fixed(&thor(4), "fleet:thor", "fact", "The CUDA regression in the 560 series is tracked upstream; 550 is the last good driver.", serde_json::json!({"consolidated_at": "2026-11-02T10:00:00Z"})),
-        fixed(&thor(5), "fleet:thor", "note", "Quantized gguf models run fine on thor with the 550 driver and 8k context.", serde_json::json!({"consolidated_at": "2026-11-02T10:00:00Z"})),
-        fixed(&thor(6), "fleet:thor", "note", "Thor host notes, part 1: GPU, driver and inference server setup.", serde_json::json!({"summary": "Thor host notes, part 1"})),
-        fixed(REWORK_HERO, "fleet:thor", "insight", hero_text, serde_json::json!({
-            "pinned": true, "importance": 0.8, "source": "import", "topics": ["gpu", "inference"], "entities": ["thor", "llama.cpp"],
+        fixed(&rig6(3), "fleet:rig6", "event", "Llama.cpp crashed on model load with the 560 driver on rig6.", serde_json::json!({"consolidated_at": "2026-11-02T10:00:00Z"})),
+        fixed(&rig6(4), "fleet:rig6", "fact", "The CUDA regression in the 560 series is tracked upstream; 550 is the last good driver.", serde_json::json!({"consolidated_at": "2026-11-02T10:00:00Z"})),
+        fixed(&rig6(5), "fleet:rig6", "note", "Quantized gguf models run fine on rig6 with the 550 driver and 8k context.", serde_json::json!({"consolidated_at": "2026-11-02T10:00:00Z"})),
+        fixed(&rig6(6), "fleet:rig6", "note", "Rig6 host notes, part 1: GPU, driver and inference server setup.", serde_json::json!({"summary": "Rig6 host notes, part 1"})),
+        fixed(REWORK_HERO, "fleet:rig6", "insight", hero_text, serde_json::json!({
+            "pinned": true, "importance": 0.8, "source": "import", "topics": ["gpu", "inference"], "entities": ["rig6", "llama.cpp"],
             "created_at": "2026-10-20T09:30:00Z",
-            "metadata": {"original_path": "notes/fleet/thor/thor-53.md", "imported_from": "obsidian", "tags": ["#gpu", "#cuda"],
-                "review": {"by": "ivan", "checked": "2026-11-20", "hosts": ["thor"]}, "attempts": 3},
+            "metadata": {"original_path": "notes/fleet/rig6/rig6-53.md", "imported_from": "obsidian", "tags": ["#gpu", "#cuda"],
+                "review": {"by": "alex", "checked": "2026-11-20", "hosts": ["rig6"]}, "attempts": 3},
             "usage": {"access_count": 7, "use_count": 3, "recall_count": 12, "last_accessed_at": "2026-11-28T10:00:00Z",
                 "last_used_at": "2026-11-27T10:00:00Z", "last_recalled_at": "2026-11-29T10:00:00Z"},
         })),
-        fixed(&thor(7), "fleet:thor", "note", &hero_text.replace("test again", "retest"), serde_json::json!({"created_at": "2026-10-25T09:30:00Z"})),
-        fixed(&thor(8), "fleet:thor", "insight", "Insight: GPU hosts keep a known-good driver pinned and re-test inference after each driver release.", serde_json::json!({"importance": 0.7})),
-        fixed(&thor(9), "project:memi", "note", "The memi embedding endpoint runs on thor and depends on its pinned driver.", serde_json::json!({})),
+        fixed(&rig6(7), "fleet:rig6", "note", &hero_text.replace("test again", "retest"), serde_json::json!({"created_at": "2026-10-25T09:30:00Z"})),
+        fixed(&rig6(8), "fleet:rig6", "insight", "Insight: GPU hosts keep a known-good driver pinned and re-test inference after each driver release.", serde_json::json!({"importance": 0.7})),
+        fixed(&rig6(9), "project:memi", "note", "The memi embedding endpoint runs on rig6 and depends on its pinned driver.", serde_json::json!({})),
     ]);
     // Two listed scopes without live memories (the picker and Overview fold them): one in the
     // `project:` group with superseded records, one bare scope with expired records.
@@ -992,20 +1003,20 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
             "state": "expired", "expires_at": "2026-10-12T00:00:00Z"}),
         ),
     ]);
-    g.link(REWORK_HERO.into(), thor(2), "supersedes");
+    g.link(REWORK_HERO.into(), rig6(2), "supersedes");
     for n in [3, 4, 5] {
-        g.link(REWORK_HERO.into(), thor(n), "derived_from");
+        g.link(REWORK_HERO.into(), rig6(n), "derived_from");
     }
-    g.link(REWORK_HERO.into(), thor(6), "split_from");
-    g.link(thor(8), REWORK_HERO.into(), "derived_from");
-    g.link(thor(9), REWORK_HERO.into(), "depends_on");
+    g.link(REWORK_HERO.into(), rig6(6), "split_from");
+    g.link(rig6(8), REWORK_HERO.into(), "derived_from");
+    g.link(rig6(9), REWORK_HERO.into(), "depends_on");
     if graph {
         seed_graph(&mut g);
     }
 
     let scopes = DOMAINS.iter().map(|d| d.0).chain([
         "project:fleet",
-        "project:flkr",
+        "project:gallery",
         "scratch",
         "project:archive",
         "project:legacy",

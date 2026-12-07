@@ -75,7 +75,7 @@ pub enum Importance {
 }
 
 impl Importance {
-    // Named levels adapted from QueryMT's dotagents memory normalization.
+    // Named levels adapted from the upstream agent memory normalization.
     pub fn score(&self) -> Result<f64> {
         let score = match self {
             Self::Score(n) => Some(*n),

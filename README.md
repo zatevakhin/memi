@@ -69,7 +69,7 @@ The proposal that introduced them is archived in
 | File | Contents |
 |---|---|
 | [`proposal.md`](openspec/changes/archive/2026-12-05-add-memi-memory-server/proposal.md) | Why, what changes, non-goals, capabilities, impact |
-| [`design.md`](openspec/changes/archive/2026-12-05-add-memi-memory-server/design.md) | Process model; endpoints; control protocol; lifecycle and logging; what is taken from QueryMT; storage and vector extension choice; schema; retrieval, usage and decay; embedding; bulk operations; CLI and MCP; deployment; testing; milestones; risks; follow-ups |
+| [`design.md`](openspec/changes/archive/2026-12-05-add-memi-memory-server/design.md) | Process model; endpoints; control protocol; lifecycle and logging; what is taken from the upstream knowledge layer; storage and vector extension choice; schema; retrieval, usage and decay; embedding; bulk operations; CLI and MCP; deployment; testing; milestones; risks; follow-ups |
 | [`tasks.md`](openspec/changes/archive/2026-12-05-add-memi-memory-server/tasks.md) | Implementation plan in four milestones; each spec scenario maps to exactly one named test |
 
 Later changes, also archived:
@@ -83,11 +83,13 @@ Later changes, also archived:
 
 ## Lineage
 
-- **QueryMT's knowledge tools** (`knowledge_*`): the starting point for the record model,
-  consolidation, multilingual keyword processing and Markdown source reconciliation. memi has its own
-  tools and formats and is not tied to QueryMT.
-- **qmacp:** the CLI output contract: JSON results, exit codes 0 to 4, recovery data, bounded waits.
-- **qmcp:** the optional bearer token for MCP over HTTP.
+- **An upstream agent runtime's knowledge tools** (`knowledge_*`): the starting point for the record
+  model, consolidation, multilingual keyword processing and Markdown source reconciliation. memi has
+  its own tools and formats and is not tied to that runtime. Copied files name their origin in a
+  header.
+- **An agent client CLI:** the CLI output contract: JSON results, exit codes 0 to 4, recovery data,
+  bounded waits.
+- **An MCP server:** the optional bearer token for MCP over HTTP.
 
 ## License
 

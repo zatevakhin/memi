@@ -78,14 +78,14 @@ test.describe('rework data', () => {
     await screenshots(page, 'recall-empty');
 
     // Query, a scope group and Enter: the request sends the group pattern.
-    await recall.query.fill('thor gpu driver');
+    await recall.query.fill('rig6 gpu driver');
     await recall.scopes(['fleet:']);
     await expect(recall.picker).toHaveText(/fleet:\*/);
     // Enter in the picker search filters scopes; it does not run recall.
     let sent = 0;
     page.on('request', (req) => { if (req.url().endsWith('/api/recall')) sent += 1; });
     await recall.picker.click();
-    await recall.dialog.getByRole('searchbox', { name: 'Search scopes' }).fill('thor');
+    await recall.dialog.getByRole('searchbox', { name: 'Search scopes' }).fill('rig6');
     await recall.dialog.getByRole('searchbox', { name: 'Search scopes' }).press('Enter');
     await expect(recall.dialog).toBeVisible();
     // Enter on a checkbox does not run recall either, but Enter on a group toggle still expands it.
@@ -98,7 +98,7 @@ test.describe('rework data', () => {
     await expect(recall.picker).toBeFocused();
     expect(sent).toBe(0);
     const first = await enter(page);
-    expect(first.postDataJSON()).toEqual({ query: 'thor gpu driver', mode: 'hybrid', scopes: ['fleet:*'], limit: 10 });
+    expect(first.postDataJSON()).toEqual({ query: 'rig6 gpu driver', mode: 'hybrid', scopes: ['fleet:*'], limit: 10 });
     await expect(rows(page).first()).toBeVisible();
 
     // Each result shows its scope and kind under the summary, from the same recall.
@@ -138,7 +138,7 @@ test.describe('rework data', () => {
     await expect(recall.summary).toHaveText('Filters: kind fact, limit 20');
     await expect(recall.summary).toHaveAttribute('title', 'Filters: kind fact, limit 20');
     const second = await enter(page);
-    expect(second.postDataJSON()).toEqual({ query: 'thor gpu driver', mode: 'hybrid', scopes: ['fleet:*'], kind: 'fact', limit: 20 });
+    expect(second.postDataJSON()).toEqual({ query: 'rig6 gpu driver', mode: 'hybrid', scopes: ['fleet:*'], kind: 'fact', limit: 20 });
     const facts = await direct(page, fixtureUrl, second.postDataJSON());
     expect(facts.length).toBeGreaterThan(0);
     await expect(summaries(page)).toHaveText(facts.map((match) => match.summary));
@@ -163,7 +163,7 @@ test.describe('rework data', () => {
     const listed: { scope: string }[] = (await (await page.request.post(`${fixtureUrl}/api/scopes`, { data: {} })).json()).scopes;
     const fleet = listed.map((row) => row.scope).filter((name) => name.startsWith('fleet:')).sort();
     expect(fleet.length).toBeGreaterThan(2);
-    const dropped = fleet.includes('fleet:thor') ? 'fleet:thor' : fleet[0];
+    const dropped = fleet.includes('fleet:rig6') ? 'fleet:rig6' : fleet[0];
     const remaining = fleet.filter((name) => name !== dropped);
 
     await page.goto(`${fixtureUrl}/#recall`);

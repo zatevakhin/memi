@@ -81,19 +81,19 @@ fn event_watcher_documented_example() {
             &format!("watcher fixture {i}"),
         ]);
     }
-    let qmacp = server.home.path().join("qmacp");
+    let agentctl = server.home.path().join("agentctl");
     fs::write(
-        &qmacp,
-        "printf '%s\\n' \"$@\" > \"$MEMI_HOME/qmacp-args\"\nexit 1\n",
+        &agentctl,
+        "printf '%s\\n' \"$@\" > \"$MEMI_HOME/agentctl-args\"\nexit 1\n",
     )
     .unwrap();
-    fs::set_permissions(&qmacp, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&agentctl, fs::Permissions::from_mode(0o700)).unwrap();
     let doc = include_str!("../docs/events.md");
     let (_, block) = doc.split_once("```sh\n").unwrap();
     let (watcher, _) = block.split_once("```").unwrap();
-    // A background writer keeps adding memories until the fake qmacp has run, so the
+    // A background writer keeps adding memories until the fake agentctl has run, so the
     // watcher sees ten new memories however late its follow subscribes.
-    let writer = "for i in $(seq 1 100); do test -e \"$MEMI_HOME/qmacp-args\" && break; \
+    let writer = "for i in $(seq 1 100); do test -e \"$MEMI_HOME/agentctl-args\" && break; \
          memi --quiet remember --scope myapp \"watcher new $i\" >/dev/null; sleep 0.05; done";
     let script = format!(
         "set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\nexport PATH=\"$MEMI_HOME:$PATH\" SESSION_ID=test-session\nunset cursor\n( {writer} ) &\nwriter=$!\n{watcher}\nwait \"$writer\"\ntest \"$cursor\" -ge 13\n"
@@ -104,7 +104,7 @@ fn event_watcher_documented_example() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let args = fs::read_to_string(server.home.path().join("qmacp-args")).unwrap();
+    let args = fs::read_to_string(server.home.path().join("agentctl-args")).unwrap();
     assert_eq!(
         args.lines().take(3).collect::<Vec<_>>(),
         ["--quiet", "prompt", "test-session"]

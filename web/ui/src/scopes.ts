@@ -14,7 +14,7 @@ export type ScopeGroup<T extends ScopeRow> = { kind: 'group'; prefix: string; me
 export type ScopeEntry<T extends ScopeRow> = ScopeGroup<T> | { kind: 'scope'; row: T };
 export type Grouped<T extends ScopeRow> = { entries: ScopeEntry<T>[]; folded: T[] };
 
-/** The group of a scope (`fleet:` for `fleet:thor`), or undefined for an ungrouped scope. */
+/** The group of a scope (`fleet:` for `fleet:rig6`), or undefined for an ungrouped scope. */
 export function groupOf(scope: string) {
   const colon = scope.indexOf(':');
   return colon < 0 ? undefined : scope.slice(0, colon + 1);

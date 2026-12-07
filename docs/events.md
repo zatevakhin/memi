@@ -6,13 +6,13 @@
 
 ## Threshold watcher
 
-Set `SESSION_ID` for `qmacp`. Leave `cursor` unset to start at the current tail, or set it to the last sequence processed to resume. With `memi`, `jq`, and `qmacp` on `PATH`, this script wakes an agent after each ten new memories in `myapp`:
+Set `SESSION_ID` for `agentctl`, an agent client that sends a prompt to a session. Leave `cursor` unset to start at the current tail, or set it to the last sequence processed to resume. With `memi`, `jq`, and `agentctl` on `PATH`, this script wakes an agent after each ten new memories in `myapp`:
 
 ```sh
 while out=$(memi --quiet events --follow ${cursor:+--since "$cursor"} --scope myapp \
              --kind memory.created --until-count 10 --timeout 0); do
   cursor=$(printf '%s\n' "$out" | tail -n1 | jq -er '.next_since')
-  qmacp --quiet prompt "$SESSION_ID" \
+  agentctl --quiet prompt "$SESSION_ID" \
     'Run a memory consolidation cycle with the memi consolidate prompt for scope myapp.' || break
 done
 ```

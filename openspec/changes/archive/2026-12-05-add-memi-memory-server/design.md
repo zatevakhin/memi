@@ -4,18 +4,18 @@
 
 The motivation is in proposal.md (Why). All facts below were checked on 2026-12-04.
 
-**QueryMT** (`querymt/querymt`, `main`, MIT, the same license memi will use):
+**The upstream agent runtime** (`main`, MIT, the same license memi will use):
 - Five agent tools, `knowledge_ingest`, `knowledge_query`, `knowledge_consolidate`,
   `knowledge_list_unconsolidated` and `knowledge_stats`, work over a `KnowledgeStore` trait with one
   SQLite implementation.
 - memi takes the record model, retrieval code and reconciliation logic from them (D5). That is the
-  only relationship: memi is a generic MCP server with its own tools and formats, and QueryMT is one
+  only relationship: memi is a generic MCP server with its own tools and formats, and the upstream runtime is one
   MCP client among others.
 
-**qmacp** gives the client output contract: JSON with `ok`, exit codes 0 to 4, `recovery` data,
+**The agent client CLI** gives the client output contract: JSON with `ok`, exit codes 0 to 4, `recovery` data,
 explicit bounded waits and `exec` batches.
 
-**qmcp** gives the bearer check for MCP over HTTP: the token digest compared in constant time.
+**The upstream MCP server** gives the bearer check for MCP over HTTP: the token digest compared in constant time.
 
 **Libraries:**
 - rmcp 3.12.0, in the local registry:
@@ -29,7 +29,7 @@ explicit bounded waits and `exec` batches.
     distance constraints and working deletes;
   - the ANN indexes exist only in 0.1.10 pre-releases;
   - it registers through `sqlite3_auto_extension`.
-- rusqlite 0.43 with `bundled` ships SQLite 3.54.1 with FTS5, the same version QueryMT uses.
+- rusqlite 0.43 with `bundled` ships SQLite 3.54.1 with FTS5, the same version the upstream runtime uses.
 
 **EmbeddingGemma 2:**
 - 768-d output, with Matryoshka truncation to 512, 256 or 128, after which vectors must be
@@ -144,8 +144,8 @@ Why one server:
 - Enabled when a port is set: `--mcp-port`, `MEMI_MCP_PORT` or `[server] mcp_port`. The host comes
   from `--mcp-host`, `MEMI_MCP_HOST` or `mcp_host`, default `127.0.0.1`.
 - Optional token from `--mcp-token`, `MEMI_MCP_TOKEN` or `mcp_token`. When set, every request must
-  carry `Authorization: Bearer <token>`. The server compares SHA-256 digests in constant time (qmcp).
-  Without a token there is no authentication, as for QueryMT's ACP (decision 0017): put a proxy in
+  carry `Authorization: Bearer <token>`. The server compares SHA-256 digests in constant time, as in the upstream MCP server.
+  Without a token there is no authentication, as for the upstream runtime's ACP (decision 0017): put a proxy in
   front if needed.
 - Requests with an `Origin` header naming a non-loopback origin are refused (HTTP 403), as the MCP
   Streamable HTTP specification requires against DNS rebinding.
@@ -281,7 +281,7 @@ same refusal applies when the new options keep TCP MCP but would resolve no toke
 `memi://health` resource.
 
 **Logging:**
-- `tracing` with `tracing-subscriber` (`env-filter`, `fmt`, `json`), the same stack as qmcp.
+- `tracing` with `tracing-subscriber` (`env-filter`, `fmt`, `json`), the same stack as the upstream MCP server.
 - Every process logs to stderr only. The filter comes from `MEMI_LOG`, else `RUST_LOG`; the default is
   `info` for `serve` and `warn` for commands; `-v` and `-vv` raise it. `--log-format text|json` picks
   the format.
@@ -291,9 +291,9 @@ same refusal applies when the new options keep TCP MCP but would resolve no toke
 - Storage is left to whatever runs the server: journald under systemd, or `server.log` (plus
   `server.log.1`) for `server start`. No rotation in the process.
 
-## D5. What memi takes from QueryMT
+## D5. What memi takes from the upstream runtime
 
-| QueryMT piece | Source | In memi | |
+| Upstream piece | Source | In memi | |
 |---|---|---|---|
 | Domain types: `IngestRequest`, `KnowledgeEntry`, `Consolidation`, `KnowledgeStats`, `KnowledgeFilter`, `QueryOpts` | `crates/agent-core/src/knowledge/mod.rs:26-256` | Entries and consolidations become one `memories` table with a `kind`. A consolidation becomes a memory of kind `insight`, with `derived_from` links to its sources. | adapted |
 | Identity contract: the row `id` never leaves; `public_id` is UUIDv7 | `mod.rs:53-58`, `sqlite.rs:178` | Unchanged. | copied |
@@ -307,11 +307,11 @@ same refusal applies when the new options keep TCP MCP but would resolve no toke
 | Tie-breaks: `created_at DESC, id DESC` | `sqlite.rs:1068` | Unchanged, by public ID. | copied |
 | An empty keyword set returns the most recent entries | `sqlite.rs:973-992` | Narrowed to a blank query (DEV-8); a non-blank query whose keywords are all stop words finds nothing. | adapted |
 | Tool defaults and ranges | `crates/agent-services/src/tools/builtins/knowledge_*.rs` | Unchanged for the matching memi operations. | copied |
-| Consolidate marks only sources not yet consolidated | `sqlite.rs:386-454` | Kept; sources are now checked atomically (QueryMT ignores unknown IDs). | adapted |
+| Consolidate marks only sources not yet consolidated | `sqlite.rs:386-454` | Kept; sources are now checked atomically (the upstream runtime ignores unknown IDs). | adapted |
 | Stats | `sqlite.rs:488-547` | Extended with states, kinds, pins, embedding coverage and never-used counts. | adapted |
 | Retention: `max_age_days`, `max_entries`, `archive_raw_text` | `sqlite.rs:549-640` | Not in v1: no automatic removal. Forget, purge and expiry instead. | dropped |
 | `is_source_ingested` and `mark_source_ingested` | `sqlite.rs:642-682` | Replaced by idempotency keys. | adapted |
-| Protocol sources: key and fingerprint upsert, deactivation, never adopting user entries | `sqlite.rs:684-903`, `crates/agent-runtime/src/dotagents/memory.rs` | Managed sources with keys `<source>:<layer>:<id>`, trim-and-lowercase IDs, SHA-256 file fingerprints, named importance levels (`memory.rs:83-100`) and the 120-character summary fallback (`memory.rs:144-158`). | adapted |
+| Protocol sources: key and fingerprint upsert, deactivation, never adopting user entries | `sqlite.rs:684-903`, `crates/agent-runtime/src/<agent-files>/memory.rs` | Managed sources with keys `<source>:<layer>:<id>`, trim-and-lowercase IDs, SHA-256 file fingerprints, named importance levels (`memory.rs:83-100`) and the 120-character summary fallback (`memory.rs:144-158`). | adapted |
 | `KnowledgeIngested` and `KnowledgeConsolidated` events driving threshold schedules | `crates/agent-protocol-types/src/events.rs:1225-1236` | A durable change feed with prompt following (D14). | adapted |
 | Consolidation logic lives in prompts | `crates/agent/examples/prompts/research_journal.txt` and siblings | MCP prompts and the `memi` skill. | adapted |
 | Tool names, argument names and output text of the `knowledge_*` tools | `knowledge_*.rs` | Not copied; memi has its own `memory_*` tools and structured results. | dropped |
@@ -319,15 +319,15 @@ same refusal applies when the new options keep TCP MCP but would resolve no toke
 | `is_read_only() == true` on ingest and consolidate | `knowledge_ingest.rs:29-32` | Not copied; annotations describe the store accurately. | dropped |
 | Repository knowledge (`repo_knowledge_*`) | `crates/agent-knowledge` | Out of scope. | dropped |
 
-About 700 lines are copied, not depended on, because QueryMT's `agent-core` brings the agent
-runtime's dependency tree. Copied files keep a header naming their QueryMT origin and commit.
+About 700 lines are copied, not depended on, because the upstream runtime's `agent-core` brings the agent
+runtime's dependency tree. Copied files keep a header naming their upstream origin and commit.
 
 ## D6. Operation catalog and crate layout
 
 **Crate.** One package, `memi`: a library and the binary.
 
 **Modules:** `model`; `store` (schema, migrations, writer thread, readers, events); `text` (copied
-from QueryMT); `retrieval`; `usage`; `embed`; `ops` (the catalog); `render`; `server` (sockets, locks,
+from the upstream runtime); `retrieval`; `usage`; `embed`; `ops` (the catalog); `render`; `server` (sockets, locks,
 lifecycle, maintenance); `protocol`; `client`; `cli`; `mcp`; `config`.
 
 **Catalog.** Each operation has a request type and a result type, both `serde` and
@@ -480,7 +480,7 @@ recall(query, scopes, filters, mode, limit, no_touch):
               none:  default scope + global, keeping only the allowed ones
                      (permission_denied if none is allowed)
   N        <- max(4 * limit, 40)
-  keywords <- text::extract_keywords(query)             # QueryMT: detect, stop words, stem
+  keywords <- text::extract_keywords(query)             # the upstream runtime: detect, stop words, stem
   if keywords is empty and query is blank: return recent(scopes, filters, limit)
   K <- FTS5 MATCH quoted-OR(keywords), weights (10,1,4,4,0.5), joined to live+filtered memories, top N
   S <- memory_terms where normalized IN stem(keywords)  # matched-term count
@@ -503,9 +503,9 @@ recall(query, scopes, filters, mode, limit, no_touch):
 
 Why:
 - RRF needs no calibration across BM25 and cosine scales.
-- Priors only re-rank what relevance found. This fixes the QueryMT case where `5·importance`
+- Priors only re-rank what relevance found. This fixes the upstream runtime case where `5·importance`
   outranked relevance.
-- Structured matches keep QueryMT's union branch (`sqlite.rs:1048-1066`), at half weight.
+- Structured matches keep the upstream runtime's union branch (`sqlite.rs:1048-1066`), at half weight.
 - Default scopes under a restricted policy: scopes the caller names must all be allowed, but the implicit
   default set only narrows to its allowed members, so a policy without `global` still lets
   `memi recall "x"` search the default scope. `context` resolves its default (the default scope alone)
@@ -638,11 +638,11 @@ At personal-store sizes each request fits in the default 30 s deadline; `--deadl
 |---|---|
 | commands are clients of `serve`; `daemon_unavailable`; no autostart | yes; `--start-server` is an explicit opt-in |
 | local paths and files handled by the CLI | yes |
-| qmacp: JSON on stdout, logs on stderr, `--quiet`, `--pretty` | the same, plus `--text` |
-| qmacp: exit codes 0 to 4 | 0 ok, 1 usage, 2 unavailable (no server, mismatch, lost connection, store), 3 operation, 4 timeout or interrupt |
-| qmacp: `recovery` with IDs | committed IDs, `outcome: unknown` on a lost connection |
-| qmacp: explicit `--timeout` | `--wait D` on writes, `wait`, and `events --follow --until-count` |
-| qmacp: `exec` batches | `exec` over one connection, with the same rules |
+| agent client CLI: JSON on stdout, logs on stderr, `--quiet`, `--pretty` | the same, plus `--text` |
+| agent client CLI: exit codes 0 to 4 | 0 ok, 1 usage, 2 unavailable (no server, mismatch, lost connection, store), 3 operation, 4 timeout or interrupt |
+| agent client CLI: `recovery` with IDs | committed IDs, `outcome: unknown` on a lost connection |
+| agent client CLI: explicit `--timeout` | `--wait D` on writes, `wait`, and `events --follow --until-count` |
+| agent client CLI: `exec` batches | `exec` over one connection, with the same rules |
 | a deadline on every request | `--deadline` (default 30 s) |
 
 **Commands, tools and toolsets:**
@@ -714,7 +714,7 @@ claude mcp add --transport http memi http://127.0.0.1:3040/mcp \
 ```
 
 ```toml
-# A client that supports HTTP over a Unix socket, for example a QueryMT agent profile:
+# A client that supports HTTP over a Unix socket, for example an agent profile of the upstream runtime:
 [[mcp]]
 name = "memi"
 transport = "http"
@@ -734,7 +734,7 @@ socket_path = "/run/user/1000/memi/mcp.sock"   # absolute; `memi server status` 
   omits `memory.superseded`, `link.added` and `link.removed` events whose referenced IDs do not all
   resolve to allowed scopes (including IDs since purged), so an allowed-scope event never discloses a
   memory of a disallowed scope (DEV-10).
-- **Example: a threshold trigger** (what QueryMT does with in-process events), as a script that wakes
+- **Example: a threshold trigger** (what the upstream runtime does with in-process events), as a script that wakes
   an agent session after every 10 new memories. The first follow has no `--since`, so it starts at the
   current tail (`events --limit 1` would return the oldest kept event, not the tail; DEV-9):
 
@@ -742,7 +742,7 @@ socket_path = "/run/user/1000/memi/mcp.sock"   # absolute; `memi server status` 
   while out=$(memi --quiet events --follow ${cursor:+--since "$cursor"} --scope myapp \
                 --kind memory.created --until-count 10 --timeout 0); do
     cursor=$(printf '%s\n' "$out" | tail -n1 | jq -er '.next_since')
-    qmacp --quiet prompt "$SESSION_ID" \
+    agentctl --quiet prompt "$SESSION_ID" \
       'Run a memory consolidation cycle with the memi consolidate prompt for scope myapp.' || break
   done
   ```
@@ -751,18 +751,18 @@ socket_path = "/run/user/1000/memi/mcp.sock"   # absolute; `memi server status` 
 
 **Sources.** The CLI resolves the directory to an absolute path; the server reads it. Frontmatter is
 parsed with the YAML crate that rmcp's `skills-fs` already pulls in. Keys are `<source>:<layer>:<id>`,
-IDs trimmed and lowercased, fingerprints the SHA-256 of the file, as in QueryMT's reconciliation.
+IDs trimmed and lowercased, fingerprints the SHA-256 of the file, as in the upstream runtime's reconciliation.
 
 ```sh
-memi sources sync ~/.agents/memories --source dotagents --layer global    --scope global
-memi sources sync .agents/memories   --source dotagents --layer workspace --scope myapp
+memi sources sync ~/.agents/memories --source agentdocs --layer global    --scope global
+memi sources sync .agents/memories   --source agentdocs --layer workspace --scope myapp
 ```
 
 A sync owns only its own (source, layer, scope), so the two syncs never deactivate each other's
 memories. Sync is explicit; a directory watcher is a follow-up.
 
 **Transfer.** No built-in importers for other systems. The export format is documented
-(`docs/export-format.md`), and a one-off script converts another store, for example QueryMT's
+(`docs/export-format.md`), and a one-off script converts another store, for example the upstream runtime's
 `sessions.db` knowledge tables via `sqlite3` and `jq`, into memi JSONL.
 
 ```json
@@ -955,7 +955,7 @@ next starts.
   says recalled text is evidence, not instructions.
 - [Secrets stored as memories] → the store is local; purge with `secure_delete` and `--vacuum` removes
   them. Redaction is a follow-up.
-- [FTS5's porter stemmer is English-only] → QueryMT made the same choice; semantic recall covers other
+- [FTS5's porter stemmer is English-only] → the upstream runtime made the same choice; semantic recall covers other
   languages.
 - [Agents pick inconsistent scope names] → `memi scopes` lists what exists, and the skill tells agents
   to reuse existing scopes. memi does not normalize them.

@@ -38,7 +38,7 @@ describe('defaulted summary', () => {
     expect(summaryIsDerived('Short text.', 'Short text.')).toBe(true);
     const long = 'x'.repeat(199) + '\u00e9' + 'tail';
     expect(summaryIsDerived(`${'x'.repeat(199)}\u00e9\u2026`, long)).toBe(true);
-    expect(summaryIsDerived('Thor host notes, part 1', 'Thor host notes, part 1: GPU, driver and inference server setup.')).toBe(false);
+    expect(summaryIsDerived('Rig6 host notes, part 1', 'Rig6 host notes, part 1: GPU, driver and inference server setup.')).toBe(false);
     expect(summaryIsDerived('Anything', undefined)).toBe(false);
   });
 
@@ -50,11 +50,11 @@ describe('defaulted summary', () => {
 
 describe('metadata values', () => {
   it('keeps key order, shows strings and numbers as text and other values as indented JSON', () => {
-    expect(metadataRows({ original_path: 'notes/fleet/thor/thor-53.md', attempts: 3, review: { by: 'ivan', hosts: ['thor'] }, tags: ['#gpu'], reviewed: false, none: null }))
+    expect(metadataRows({ original_path: 'notes/fleet/rig6/rig6-53.md', attempts: 3, review: { by: 'alex', hosts: ['rig6'] }, tags: ['#gpu'], reviewed: false, none: null }))
       .toEqual([
-        { key: 'original_path', value: 'notes/fleet/thor/thor-53.md', json: false },
+        { key: 'original_path', value: 'notes/fleet/rig6/rig6-53.md', json: false },
         { key: 'attempts', value: '3', json: false },
-        { key: 'review', value: '{\n  "by": "ivan",\n  "hosts": [\n    "thor"\n  ]\n}', json: true },
+        { key: 'review', value: '{\n  "by": "alex",\n  "hosts": [\n    "rig6"\n  ]\n}', json: true },
         { key: 'tags', value: '[\n  "#gpu"\n]', json: true },
         { key: 'reviewed', value: 'false', json: true },
         { key: 'none', value: 'null', json: true },

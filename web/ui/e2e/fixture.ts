@@ -145,7 +145,7 @@ export function recallForm(page: Page) {
     query: form.getByLabel('Query'),
     mode: form.getByLabel('Mode'),
     run: form.getByRole('button', { name: 'Run', exact: true }),
-    /** A scope (`fleet:thor`) or group (`fleet:`) checkbox of the open picker, by its exact name. */
+    /** A scope (`fleet:rig6`) or group (`fleet:`) checkbox of the open picker, by its exact name. */
     choice: (name: string) => dialog.getByRole('checkbox', { name: new RegExp(`^${escapeRegExp(name)}(?: \\(\\d+\\))? \\S+$`) }),
     /** Checks (or unchecks) scopes or groups by name through the picker's search, then closes it with Escape. */
     async scopes(names: string[], on = true) {

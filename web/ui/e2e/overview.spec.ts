@@ -191,7 +191,7 @@ test.describe('rework data', () => {
     const stats: Stats = await api(page, fixtureUrl, 'stats');
     const names = Object.keys(stats.scopes);
     const live = (name: string) => stats.scopes[name].states.live;
-    for (const hidden of ['project:fleet', 'project:flkr', 'scratch', 'project:archive']) expect(names).not.toContain(hidden);
+    for (const hidden of ['project:fleet', 'project:gallery', 'scratch', 'project:archive']) expect(names).not.toContain(hidden);
     const table = page.getByRole('table', { name: 'Scopes' });
     await expect(table).toBeVisible();
     const fleet = names.filter((name) => name.startsWith('fleet:') && live(name) > 0);

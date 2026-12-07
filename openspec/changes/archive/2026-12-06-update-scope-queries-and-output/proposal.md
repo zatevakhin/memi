@@ -68,7 +68,7 @@ The first day of real use by agents showed three problems.
   follows the server.
 - Any change to the shape of `structuredContent`, JSON output or protocol results, or to the store
   schema.
-- Nothing is taken from QueryMT in this change.
+- Nothing is taken from the upstream runtime in this change.
 
 ## Capabilities
 

@@ -6,25 +6,25 @@ import {
 
 const rows: ScopeRow[] = [
   { scope: 'work', live: 10 },
-  { scope: 'fleet:klbr', live: 12 },
+  { scope: 'fleet:node2', live: 12 },
   { scope: 'project:old', live: 0 },
   { scope: 'fleet', live: 21 },
-  { scope: 'fleet:flkr', live: 18 },
+  { scope: 'fleet:node1', live: 18 },
   { scope: 'global', live: 13 },
   { scope: 'project:memi', live: 40 },
   { scope: 'inbox', live: 0 },
-  { scope: 'fleet:thor', live: 7 },
+  { scope: 'fleet:rig6', live: 7 },
 ];
 
 describe('scope grouping', () => {
   it('groups by the prefix before the first colon and sums live counts', () => {
-    expect(groupOf('fleet:thor:gpu')).toBe('fleet:');
+    expect(groupOf('fleet:rig6:gpu')).toBe('fleet:');
     expect(groupOf('fleet')).toBeUndefined();
     const { entries } = groupScopes(rows);
     expect(entries.map((entry) => entry.kind === 'group' ? entry.prefix : entry.row.scope))
       .toEqual(['fleet:', 'project:', 'fleet', 'global', 'work']);
     const fleet = entries[0];
-    expect(fleet.kind === 'group' && fleet.members.map((row) => row.scope)).toEqual(['fleet:flkr', 'fleet:klbr', 'fleet:thor']);
+    expect(fleet.kind === 'group' && fleet.members.map((row) => row.scope)).toEqual(['fleet:node1', 'fleet:node2', 'fleet:rig6']);
     expect(fleet.kind === 'group' && fleet.live).toBe(37);
     expect(totalLive(rows)).toBe(121);
   });
@@ -45,9 +45,9 @@ describe('scope grouping', () => {
 
   it('search keeps matching scopes with their group and matches folded scopes', () => {
     const grouped = groupScopes(rows);
-    const found = searchScopes(grouped, 'KL');
+    const found = searchScopes(grouped, 'DE2');
     // The group still stands for `fleet:*`: its size and live count are those of the whole group.
-    expect(found.entries).toEqual([{ kind: 'group', prefix: 'fleet:', members: [{ scope: 'fleet:klbr', live: 12 }], size: 3, live: 37 }]);
+    expect(found.entries).toEqual([{ kind: 'group', prefix: 'fleet:', members: [{ scope: 'fleet:node2', live: 12 }], size: 3, live: 37 }]);
     expect(found.folded).toEqual([]);
     expect(searchScopes(grouped, 'old').folded).toEqual([{ scope: 'project:old', live: 0 }]);
     expect(searchScopes(grouped, 'old').entries).toEqual([]);
@@ -63,25 +63,25 @@ describe('selection to patterns', () => {
     expect(selectionLabel(noSelection)).toBe('Default scopes');
     expect(selectionPatterns(selectAll(true))).toEqual(['*']);
     expect(selectionLabel(selectAll(true))).toBe('All scopes');
-    let selection = toggleScope(noSelection, 'fleet:thor', true, rows);
+    let selection = toggleScope(noSelection, 'fleet:rig6', true, rows);
     selection = toggleScope(selection, 'global', true, rows);
-    expect(selectionPatterns(selection)).toEqual(['fleet:thor', 'global']);
+    expect(selectionPatterns(selection)).toEqual(['fleet:rig6', 'global']);
     selection = toggleGroup(selection, 'fleet:', true, rows);
     // The group pattern replaces its members; they show as checked and are not sent separately.
     expect(selectionPatterns(selection)).toEqual(['fleet:*', 'global']);
     expect(selectionLabel(selection)).toBe('fleet:*, global');
-    expect(isChecked(selection, 'fleet:klbr')).toBe(true);
+    expect(isChecked(selection, 'fleet:node2')).toBe(true);
     expect(isChecked(selection, 'fleet')).toBe(false);
     expect(groupState(selection, 'fleet:', rows)).toBe('all');
     expect(selectionPatterns(toggleGroup(selection, 'fleet:', false, rows))).toEqual(['global']);
   });
 
   it('unchecking a member of a selected group sends the remaining names', () => {
-    const selection = toggleScope(toggleGroup(toggleScope(noSelection, 'global', true, rows), 'fleet:', true, rows), 'fleet:klbr', false, rows);
-    expect(selectionPatterns(selection)).toEqual(['fleet:flkr', 'fleet:thor', 'global']);
+    const selection = toggleScope(toggleGroup(toggleScope(noSelection, 'global', true, rows), 'fleet:', true, rows), 'fleet:node2', false, rows);
+    expect(selectionPatterns(selection)).toEqual(['fleet:node1', 'fleet:rig6', 'global']);
     expect(groupState(selection, 'fleet:', rows)).toBe('some');
     // Checking every remaining member again does not turn into the pattern by itself.
-    expect(selectionPatterns(toggleScope(selection, 'fleet:klbr', true, rows))).toEqual(['fleet:flkr', 'fleet:klbr', 'fleet:thor', 'global']);
+    expect(selectionPatterns(toggleScope(selection, 'fleet:node2', true, rows))).toEqual(['fleet:node1', 'fleet:node2', 'fleet:rig6', 'global']);
   });
 
   it('remaining names include group members without live memories, which the pattern also matched', () => {
@@ -90,8 +90,8 @@ describe('selection to patterns', () => {
   });
 
   it('narrowing all sends the other groups as patterns and the remaining names', () => {
-    expect(selectionPatterns(toggleScope(selectAll(true), 'fleet:thor', false, rows)))
-      .toEqual(['project:*', 'fleet', 'fleet:flkr', 'fleet:klbr', 'global', 'inbox', 'work']);
+    expect(selectionPatterns(toggleScope(selectAll(true), 'fleet:rig6', false, rows)))
+      .toEqual(['project:*', 'fleet', 'fleet:node1', 'fleet:node2', 'global', 'inbox', 'work']);
     expect(selectionPatterns(toggleGroup(selectAll(true), 'project:', false, rows)))
       .toEqual(['fleet:*', 'fleet', 'global', 'inbox', 'work']);
     expect(selectionPatterns(toggleScope(selectAll(true), 'fleet', false, rows)))
@@ -101,6 +101,6 @@ describe('selection to patterns', () => {
   it('labels a single value', () => {
     expect(singleLabel('*')).toBe('All scopes');
     expect(singleLabel('fleet:*')).toBe('fleet:*');
-    expect(singleLabel('fleet:thor')).toBe('fleet:thor');
+    expect(singleLabel('fleet:rig6')).toBe('fleet:rig6');
   });
 });

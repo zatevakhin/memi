@@ -44,8 +44,8 @@ test('views_follow_the_shell_and_hierarchy_rules', async ({ page, fixtureUrl }) 
 
   await page.getByRole('link', { name: 'Memories', exact: true }).click();
   await page.getByRole('button', { name: /^Scope / }).click();
-  await page.getByRole('searchbox', { name: 'Search scopes' }).fill('thor');
-  await page.getByRole('dialog', { name: 'Choose scope' }).getByRole('button', { name: /^fleet:thor/ }).click();
+  await page.getByRole('searchbox', { name: 'Search scopes' }).fill('rig6');
+  await page.getByRole('dialog', { name: 'Choose scope' }).getByRole('button', { name: /^fleet:rig6/ }).click();
   const table = page.getByRole('table', { name: 'Memories' });
   await expect(table.getByRole('rowheader').first()).toBeVisible();
   await shell(page, 'Memories');
@@ -60,8 +60,8 @@ test('views_follow_the_shell_and_hierarchy_rules', async ({ page, fixtureUrl }) 
 
   await page.getByRole('link', { name: 'Recall' }).click();
   const recall = recallForm(page);
-  await recall.scopes(['fleet:thor', 'project:memi']);
-  await recall.query.fill('thor gpu driver embedding');
+  await recall.scopes(['fleet:rig6', 'project:memi']);
+  await recall.query.fill('rig6 gpu driver embedding');
   await recall.run.click();
   await expect(page.getByRole('table', { name: 'Recall results' }).locator('tbody tr').first()).toBeVisible();
   await shell(page, 'Recall');
@@ -75,7 +75,7 @@ test('views_follow_the_shell_and_hierarchy_rules', async ({ page, fixtureUrl }) 
 
   await page.getByRole('link', { name: 'Activity' }).click();
   await expect(page.getByRole('status', { name: 'Connection' })).toContainText('Live');
-  await control(fixtureUrl, 'remember fleet:thor Driver 550 verified again after the kernel update');
+  await control(fixtureUrl, 'remember fleet:rig6 Driver 550 verified again after the kernel update');
   await control(fixtureUrl, 'remember project:memi Detail view shows lineage groups');
   await expect.poll(() => page.getByRole('table', { name: 'Changes' }).locator('tbody tr').count()).toBeGreaterThanOrEqual(4);
   await shell(page, 'Activity');

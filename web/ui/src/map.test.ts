@@ -66,7 +66,7 @@ describe('grouping', () => {
   });
 
   it('groups_scopes_by_the_prefix_before_the_first_colon', () => {
-    const scoped = [row('a', 'fleet:thor'), row('b', 'fleet:lstr:x'), row('c', 'fleet'), row('d', 'global'), row('e', 'project:memi')];
+    const scoped = [row('a', 'fleet:rig6'), row('b', 'fleet:node3:x'), row('c', 'fleet'), row('d', 'global'), row('e', 'project:memi')];
     expect(scoped.map((item) => groupKey(item, 'group'))).toEqual(['fleet:', 'fleet:', 'fleet', 'global', 'project:']);
     // A bare `fleet` is not in the `fleet:` group; ties rank by name.
     expect(groupRows(scoped, 'group').groups.map((group) => [group.label, group.count])).toEqual(
