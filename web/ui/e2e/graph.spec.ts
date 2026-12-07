@@ -350,7 +350,7 @@ test('graph_edges_follow_the_relation', async ({ page, fixtureUrl }) => {
 
 test('graph_shows_missing_targets_as_unavailable', async ({ page, fixtureUrl }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
-  const [big] = (await read(page, fixtureUrl, 'list', { scope: 'project:memi', text_contains: 'Recall tuning lessons', limit: 5 })).memories;
+  const [big] = (await read(page, fixtureUrl, 'list', { scopes: ['project:memi'], text_contains: 'Recall tuning lessons', limit: 5 })).memories;
   await page.goto(`${fixtureUrl}/#graph/${big.id}`);
   await ready(page, big.id);
   const purged = node(page, missing);

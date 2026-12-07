@@ -136,7 +136,7 @@ function Results({ response, mode, selected, open }: {
 
 export function Recall({ id }: { id?: string }) {
   const state = useRecall();
-  const scopes = useRead<ScopeList>('scopes');
+  const scopes = useRead<ScopeList>('scopes', { all: true });
   const opened = useRef<HTMLAnchorElement | null>(null);
   const lastId = useRef(id);
   useEffect(() => {

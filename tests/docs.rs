@@ -41,7 +41,10 @@ fn retrieval_documented_examples() {
 #[test]
 fn records_documented_examples() {
     let server = TestServer::new();
-    let doc = include_str!("../docs/records.md");
+    // The batch example runs on its own in `batch_remember_documented_example`.
+    let (doc, _) = include_str!("../docs/records.md")
+        .split_once("<!-- tested: batch -->")
+        .expect("batch example");
     let mut script =
         String::from("set -o pipefail\nmemi() { \"$MEMI_BIN\" --deadline 2s \"$@\"; }\n");
     let mut blocks = 0;
@@ -66,6 +69,51 @@ fn records_documented_examples() {
         );
     }
     assert_eq!(server.ok(&["stats", "--scope", "notes:work"])["total"], 3);
+}
+
+#[test]
+fn batch_remember_documented_example() {
+    let server = TestServer::new();
+    let (_, block) = include_str!("../docs/records.md")
+        .split_once("<!-- tested: batch -->\n```sh\n")
+        .expect("batch example");
+    let (commands, _) = block.split_once("\n```").expect("unterminated example");
+    let script =
+        format!("set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\n{commands}\n");
+    let output = server.home.run_script(&script);
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 3, "{results:?}");
+    for (result, line) in results[..2].iter().zip([2, 3]) {
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["line"], line);
+        assert_eq!(result["memory"]["scope"], "notes:batch");
+    }
+    assert_eq!(results[1]["memory"]["summary"], "Reviews need one approval");
+    assert_eq!(results[2]["type"], "done");
+    assert_eq!(results[2]["succeeded"], 2);
+    assert_eq!(results[2]["failed"], 0);
+    assert_eq!(
+        server.ok(&["stats", "--scope", "notes:batch"])["kinds"]["fact"],
+        2
+    );
+    // `memi exec --help` shows the same batch lines.
+    let help = String::from_utf8(server.run(&["exec", "--help"]).stdout).unwrap();
+    for line in commands
+        .lines()
+        .filter(|line| line.starts_with("remember "))
+    {
+        assert!(help.contains(line), "{line} in {help}");
+    }
 }
 
 #[test]

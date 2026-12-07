@@ -1327,7 +1327,7 @@ async fn patterns_work_over_mcp() {
     .await
     .structured_content
     .unwrap();
-    let list = call(&client, "memory_list", json!({"scope":"fleet:*"}))
+    let list = call(&client, "memory_list", json!({"scopes":["fleet:*"]}))
         .await
         .structured_content
         .unwrap();
@@ -1407,6 +1407,7 @@ async fn recall_rows_carry_scope_and_kind() {
         .lines()
         .map(str::to_owned)
         .collect::<Vec<_>>();
+    assert_eq!(lines.pop().as_deref(), Some("searched: a, b"));
     lines.sort_unstable();
     let mut expected = vec![
         format!("{fact}\ta\tfact\tTide fact"),
@@ -1414,8 +1415,11 @@ async fn recall_rows_carry_scope_and_kind() {
     ];
     expected.sort_unstable();
     assert_eq!(lines, expected);
-    let list = call(&client, "memory_list", json!({"scope":"a"})).await;
-    assert_eq!(text_block(&list), format!("{fact}\ta\tfact\tTide fact"));
+    let list = call(&client, "memory_list", json!({"scopes":["a"]})).await;
+    assert_eq!(
+        text_block(&list),
+        format!("{fact}\ta\tfact\tTide fact\nsearched: a")
+    );
     cancel(client).await;
 }
 

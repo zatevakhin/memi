@@ -288,11 +288,21 @@ pub(crate) async fn supersede(
             return Err(error);
         }
         let text = request.text.ok_or_else(|| Error::usage("replacement text is required"))?;
-        let kind = request.fields.kind.unwrap_or(Kind::Note);
-        if kind == Kind::Insight { return Err(Error::usage("kind insight is reserved for consolidation")); }
+        if request.fields.kind == Some(Kind::Insight) { return Err(Error::usage("kind insight is reserved for consolidation")); }
+        // V0.2: every field the call does not set is inherited, except the expiry; the
+        // summary follows the new text unless given.
+        let mut fields = request.fields;
+        fields.source.get_or_insert_with(|| previous.source.clone());
+        fields.entities.get_or_insert_with(|| previous.entities.clone());
+        fields.topics.get_or_insert_with(|| previous.topics.clone());
+        fields.connections.get_or_insert_with(|| previous.connections.clone());
+        fields.importance.get_or_insert(model::Importance::Score(previous.importance));
+        fields.pinned.get_or_insert(previous.pinned);
+        fields.metadata.get_or_insert_with(|| previous.metadata.clone());
+        let kind = *fields.kind.get_or_insert(previous.kind);
         let scope = request.scope.unwrap_or_else(|| previous.scope.clone());
-        let mut memory = super::records::prepare_memory(text, &request.fields, scope, kind, instant, max_text_bytes)?;
-        records::insert(tx, &mut memory, request.fields.summary.is_none(), None, embed.as_deref())?;
+        let mut memory = super::records::prepare_memory(text, &fields, scope, kind, instant, max_text_bytes)?;
+        records::insert(tx, &mut memory, fields.summary.is_none(), None, embed.as_deref())?;
         let scope_id = set_state(tx, &previous.id, &now, "superseded", None, None)?;
         tx.execute("INSERT INTO links (from_id,to_id,relation,created_at) VALUES (?1,?2,'supersedes',?3)", params![memory.id, previous.id, now])?;
         outbox.append(tx, &now, "memory.superseded", Some(scope_id), vec![previous.id.clone(), memory.id.clone()], json!({}))?;

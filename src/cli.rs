@@ -78,6 +78,21 @@ struct Cli {
     batch: Option<std::sync::Arc<tokio::sync::Mutex<client::Client>>>,
 }
 
+/// The long help of `memi exec`: the batch format and an example (design V0).
+const EXEC_HELP: &str = "Execute a batch of commands over one connection.
+
+The batch (--in FILE, or standard input) holds one CLI command per line, without the
+leading `memi`, shell-quoted as on a command line. Blank lines and lines starting with
+`#` are skipped. Global options given to `exec`, such as --scope, apply to lines
+without their own. The output is NDJSON: one result per command with its `line`
+number, then a {\"type\":\"done\",...} line with the `succeeded` and `failed` counts.
+
+Example batch file that remembers two memories:
+
+    # Remember two facts in one connection.
+    remember --scope notes:batch --kind fact 'Builds run on every push'
+    remember --scope notes:batch --kind fact --topic reviews \"Reviews need one approval\"";
+
 #[derive(Clone, Copy, ValueEnum)]
 enum LogFormat {
     Text,
@@ -121,10 +136,13 @@ enum Cmd {
         #[command(subcommand)]
         action: SourcesAction,
     },
-    /// List scopes and their live memory counts.
+    /// List scopes with live memories and their live memory counts.
     Scopes {
         #[arg(long)]
         prefix: Option<String>,
+        /// Also list scopes whose memories are all superseded, invalidated, expired or inactive.
+        #[arg(long)]
+        all: bool,
     },
     /// Store a memory. Requires a running memi server.
     Remember(Box<RememberArgs>),
@@ -145,6 +163,9 @@ enum Cmd {
     /// List matching memories. Requires a running memi server.
     List(Box<ListArgs>),
     /// Update a memory in place. Requires a running memi server.
+    ///
+    /// `--entity` and `--topic` replace the whole list: repeat the option for every value to
+    /// keep. Options that are not given leave their field unchanged.
     Update(Box<UpdateArgs>),
     /// Read previous memory versions. Requires a running memi server.
     History { id: String },
@@ -213,6 +234,7 @@ enum Cmd {
         wait: Option<Duration>,
     },
     /// Execute a batch of commands over one connection.
+    #[command(long_about = EXEC_HELP)]
     Exec {
         #[arg(long = "in")]
         input: Option<PathBuf>,
@@ -1046,12 +1068,13 @@ impl Cli {
                 )
                 .await?,
             ),
-            Cmd::Scopes { prefix } => (
+            Cmd::Scopes { prefix, all } => (
                 ScopesRequest::META.method,
                 self.operation(
                     &config,
                     ScopesRequest {
                         prefix: prefix.clone(),
+                        all: *all,
                     },
                 )
                 .await?,
@@ -1126,8 +1149,9 @@ impl Cli {
                 self.operation(
                     &config,
                     ListRequest {
-                        // --scope may be a pattern; the resolved default stays literal (D3).
-                        scope: self.scope.last().cloned(),
+                        // Each --scope may be a pattern; the resolved default stays literal (D3).
+                        scopes: self.scope.clone(),
+                        scope: None,
                         default_scope: self
                             .scope
                             .is_empty()

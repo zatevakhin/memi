@@ -15,9 +15,9 @@ memi get --no-touch "$preference" "$fact"
 memi list --scope "$scope" --topic reviews --order oldest
 ```
 
-Kinds are `note` (default), `fact`, `preference`, `procedure`, `event`, and `insight`. Only consolidation creates insights. Exact duplicate text in a scope is folded unless `--allow-duplicate` is used. A folded remember reports requested field changes in `differences` but does not apply them. A key is scoped and remains bound until its memory is purged.
+Kinds are `note` (default), `fact`, `preference`, `procedure`, `event`, and `insight`. Only consolidation creates insights: `remember` and `supersede` refuse `--kind insight`, and `update` cannot change a kind to or from `insight`. Superseding an insight without `--kind` keeps its kind, and the replacement reaches the original's `derived_from` sources through its `supersedes` link. Exact duplicate text in a scope is folded unless `--allow-duplicate` is used. A folded remember reports requested field changes in `differences` but does not apply them. A key is scoped and remains bound until its memory is purged.
 
-`update` changes a record in place and keeps the previous version; pass `--expected-version` for optimistic concurrency. Pin a memory to highlight it in context. A memory starts `live`. Use `supersede` to replace an incorrect memory with a corrected one and retain a link to the original. Use `invalidate` when there is no replacement and `restore` to make an invalidated memory live again. `inactive` is reserved for managed sources. The other retention states are `forgotten` (reversible) and `expired` (derived from the expiry time). Non-live memories do not appear in default listings.
+`update` changes a record in place and keeps the previous version; pass `--expected-version` for optimistic concurrency. `update --entity` and `update --topic` replace the whole list: repeat the option for every value to keep, as in `memi update <id> --topic reviews --topic process`. Pin a memory to highlight it in context. A memory starts `live`. Use `supersede` to replace an incorrect memory with a corrected one and retain a link to the original. The replacement copies every field the call does not set (kind, importance, topics, entities, source, connections, metadata and pinned) from the old memory, but not its expiry; its summary follows the new text unless `--summary` is given. Use `invalidate` when there is no replacement and `restore` to make an invalidated memory live again. `inactive` is reserved for managed sources. The other retention states are `forgotten` (reversible) and `expired` (derived from the expiry time). Non-live memories do not appear in default listings.
 
 ```sh
 memi update "$preference" --pin --expected-version 1
@@ -38,7 +38,9 @@ memi list --scope "$scope" --unconsolidated --order oldest
 memi stats --scope "$scope"
 ```
 
-`stats` counts forgotten memories only in `states.forgotten`; `total`, the kind counts, `unconsolidated`, `insights`, `pinned`, `never_used` and embedding coverage leave them out (also in `memi embeddings status`, `memi server status` and `memi doctor`), so `total` is the sum of the other states. `scopes` lists only scopes holding a memory that is not forgotten, and `stats` leaves such a forgotten-only scope out of its per-scope counts unless you name it, as in `memi stats --scope old`. Its memories stay reachable with `memi list --scope old --state forgotten` and `memi get --include-forgotten <id>`.
+`stats` counts forgotten memories only in `states.forgotten`; `total`, the kind counts, `unconsolidated`, `insights`, `pinned`, `never_used` and embedding coverage leave them out (also in `memi embeddings status`, `memi server status` and `memi doctor`), so `total` is the sum of the other states. `scopes` (`memory_scopes`) lists only scopes holding a live memory. `memi scopes --all` (`all: true`) also lists scopes whose memories are all superseded, invalidated, expired or inactive, with `live` 0, but never a scope holding only forgotten memories. `stats` leaves such a forgotten-only scope out of its per-scope counts unless you name it, as in `memi stats --scope old`. Memories of an unlisted scope stay reachable by naming the scope or the memory, as in `memi list --scope old --state forgotten` and `memi get --include-forgotten <id>`.
+
+`list` takes a union of scopes: repeat `--scope` (`scopes` in `memory_list` and the protocol; a `scope` field is refused). `list`, `recall` and `context` report `searched_scopes`, the sorted scopes they searched after defaults, patterns and the policy, and `warnings`. When no scope was named and none of the default scopes holds a live memory, the read succeeds with a `default_scopes_empty` warning naming them. With `--text`, the memory rows are followed by a `searched: <scopes>` line and one `warning: <code>: <message>` line per warning.
 
 Usage records accesses (`get`) and explicit uses (`used`). Recall appearances, when recorded, count toward activation only if enabled in the server configuration. Usage is buffered, including in read-only mode; it does not change `version`, `updated_at`, or the change feed. `--no-touch` makes a probe passive, and `list` and `stats` are always passive. Stale listings help choose records to revisit; they never remove anything.
 
@@ -47,4 +49,18 @@ memi get "$fact"
 memi used "$insight"
 memi list --scope "$scope" --order last_used
 memi list --scope "$scope" --stale 90d
+```
+
+## Batches
+
+`memi exec --in FILE` (or standard input) runs several commands over one connection. Each line is one CLI command without the leading `memi`, shell-quoted as on a command line; blank lines and lines starting with `#` are skipped. Global options such as `--scope` given to `exec` apply to lines without their own. The output is NDJSON: one result per command, with its `line` number, then a `{"type":"done",...}` line with the `succeeded` and `failed` counts. `--stop-on-error` stops at the first failure. Standard input (`-`), `--follow` and server commands are refused inside a batch. This batch remembers two memories:
+
+<!-- tested: batch -->
+```sh
+cat > batch.txt <<'EOF'
+# Remember two facts in one connection.
+remember --scope notes:batch --kind fact 'Builds run on every push'
+remember --scope notes:batch --kind fact --topic reviews "Reviews need one approval"
+EOF
+memi exec --in batch.txt
 ```

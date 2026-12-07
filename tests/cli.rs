@@ -792,7 +792,7 @@ fn text_rendering_of_a_list() {
     let id = saved["memory"]["id"].as_str().unwrap();
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        format!("{id}\ta\tfact\tTide fact\n")
+        format!("{id}\ta\tfact\tTide fact\nsearched: a\n")
     );
 }
 

@@ -38,7 +38,7 @@ test('memory_filters_compose_across_pages', async ({ page, fixtureUrl }) => {
     'Madrid', 'London', 'Lisbon', 'Helsinki', 'Frankfurt', 'Dublin', 'Dallas', 'Chicago', 'Boston', 'Atlanta', 'Ashburn', 'Amsterdam']
     .map((site) => `Replica switchover verified in ${site}`);
   await expect(summaries).toHaveText(newest.slice(0, 20));
-  expect(lists.at(-1)).toMatchObject({ scope, kind: 'fact', pinned: true, has_near_duplicates: true, stale: '1ms', text_contains: 'REPLICA switchover' });
+  expect(lists.at(-1)).toMatchObject({ scopes: [scope], kind: 'fact', pinned: true, has_near_duplicates: true, stale: '1ms', text_contains: 'REPLICA switchover' });
   await expect(table.getByRole('columnheader')).toHaveText(['Summary', 'Kind', 'State', 'Pin', 'Created']);
   await next.click();
   await expect(summaries).toHaveText(newest.slice(20));
@@ -51,14 +51,14 @@ test('memory_filters_compose_across_pages', async ({ page, fixtureUrl }) => {
   await choose('work', /^work: \(/);
   await expect(picker).toHaveText(/work:\*/);
   await expect(summaries).toHaveText(newest.slice(0, 20));
-  expect(lists.at(-1)).toMatchObject({ scope: 'work:*', kind: 'fact', has_near_duplicates: true });
+  expect(lists.at(-1)).toMatchObject({ scopes: ['work:*'], kind: 'fact', has_near_duplicates: true });
   expect(lists.at(-1)!.cursor).toBeUndefined();
   await expect(prior).toBeDisabled();
   await expect(table.getByRole('columnheader')).toHaveText(['Summary', 'Scope', 'Kind', 'State', 'Pin', 'Created']);
   await expect(table.locator('tbody td.mono')).toHaveText(Array(20).fill(scope));
   await next.click();
   await expect(summaries).toHaveText(newest.slice(20));
-  expect(lists.at(-1)).toMatchObject({ scope: 'work:*' });
+  expect(lists.at(-1)).toMatchObject({ scopes: ['work:*'] });
   expect(lists.at(-1)!.cursor).toEqual(expect.any(String));
   await toolbar.getByLabel('Order').selectOption('oldest');
   await expect(summaries).toHaveText(newest.toReversed().slice(0, 20));
@@ -82,7 +82,7 @@ test('memory_filters_compose_across_pages', async ({ page, fixtureUrl }) => {
   await filters.getByLabel('State').selectOption('live');
   const request = page.waitForRequest((req) => req.url().endsWith('/api/list') && req.postDataJSON().order === 'last_used');
   await toolbar.getByLabel('Order').selectOption('last_used');
-  expect((await request).postDataJSON()).toMatchObject({ scope, state: 'live', order: 'last_used' });
+  expect((await request).postDataJSON()).toMatchObject({ scopes: [scope], state: 'live', order: 'last_used' });
   await expect(summaries).toHaveCount(20);
   // Closing Filters keeps the criteria and names them.
   await filters.getByLabel('Kind').selectOption('note');

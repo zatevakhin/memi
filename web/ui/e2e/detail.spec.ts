@@ -101,7 +101,7 @@ test('detail_navigates_lineage_and_near_duplicates', async ({ page, fixtureUrl }
   await follow(near.getByRole('link'), rig6(7), 'and retest with the quantized gguf models');
 
   // Long groups show five items and `Show N more`; a purged source is its bare ID.
-  const [big] = (await read(page, fixtureUrl, 'list', { scope: 'project:memi', text_contains: 'Recall tuning lessons', limit: 5 })).memories;
+  const [big] = (await read(page, fixtureUrl, 'list', { scopes: ['project:memi'], text_contains: 'Recall tuning lessons', limit: 5 })).memories;
   await page.goto(`${fixtureUrl}/#memories/${big.id}`);
   await expect(panel(page).getByRole('heading', { name: 'Recall tuning lessons from the first month' })).toBeVisible();
   const sources = group(page, 'Derived from');

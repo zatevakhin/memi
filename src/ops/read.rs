@@ -282,9 +282,15 @@ pub enum Order {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ListRequest {
-    /// Scope or pattern (`*`, `prefix*`) to list; defaults to the session scope.
-    pub scope: Option<String>,
-    /// Override the session's default scope when scope is absent.
+    /// Scopes or patterns (`*`, `prefix*`) to list, as a union; empty uses the default scope.
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// Refused: `list` takes `scopes` (design V0.1). Kept only to name the right field.
+    /// Any value, `null` included, marks the field present.
+    #[serde(default, skip_serializing, deserialize_with = "present")]
+    #[schemars(skip)]
+    pub scope: Option<serde::de::IgnoredAny>,
+    /// Override the session's default scope when scopes is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_scope: Option<String>,
     #[serde(flatten)]
@@ -318,6 +324,66 @@ pub struct ListResult {
     pub memories: Vec<Memory>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    /// The scopes searched, sorted, after defaults, patterns and the policy.
+    pub searched_scopes: Vec<String>,
+    pub warnings: Vec<Warning>,
+}
+
+/// A field that is `Some` whenever its key is present, even with a `null` value.
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<serde::de::IgnoredAny>, D::Error> {
+    serde::de::IgnoredAny::deserialize(deserializer).map(Some)
+}
+
+/// A non-fatal note on a read (design V0.3).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Warning {
+    pub code: String,
+    pub message: String,
+}
+
+/// The `default_scopes_empty` warning when no scope was named and no searched scope holds a
+/// live memory; run it in the read transaction of the query.
+pub(crate) fn scope_warnings(
+    conn: &Connection,
+    selection: &ScopeSelection,
+    searched: &[String],
+    now: &str,
+) -> Result<Vec<Warning>> {
+    if !selection.defaulted() {
+        return Ok(Vec::new());
+    }
+    let live: bool = if searched.is_empty() {
+        false
+    } else {
+        conn.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM memories m JOIN scopes s ON s.id=m.scope_id
+                WHERE s.name IN ({}) AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?))",
+                placeholders(searched.len())
+            ),
+            params_from_iter(
+                searched
+                    .iter()
+                    .cloned()
+                    .map(Sql::Text)
+                    .chain([Sql::Text(now.to_owned())]),
+            ),
+            |r| r.get(0),
+        )?
+    };
+    Ok(if live {
+        Vec::new()
+    } else {
+        vec![Warning {
+            code: "default_scopes_empty".into(),
+            message: format!(
+                "no scope was named and the default scopes ({}) hold no live memory; name scopes, or run scopes to list them",
+                searched.join(", ")
+            ),
+        }]
+    })
 }
 
 impl Operation for ListRequest {
@@ -368,9 +434,15 @@ pub(crate) fn placeholders(count: usize) -> String {
 }
 
 pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListResult> {
+    if request.scope.is_some() {
+        return Err(
+            Error::usage("list takes `scopes`, a list of scopes or patterns, not `scope`")
+                .with_details(serde_json::json!({"field":"scopes"})),
+        );
+    }
     let selection = ScopeSelection::new(
         server,
-        request.scope.as_slice(),
+        &request.scopes,
         request.default_scope.as_deref(),
         false,
     )?;
@@ -468,7 +540,9 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
     server
         .store
         .read(move |conn| {
-            add_scopes(&mut conditions, &selection.resolve(conn)?);
+            let searched_scopes = selection.resolve(conn)?;
+            let warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
+            add_scopes(&mut conditions, &searched_scopes);
             let sql = format!(
                 "{SELECT_MEMORY} WHERE {} ORDER BY {order_by} {direction},m.public_id {direction} LIMIT ?",
                 conditions.where_sql()
@@ -506,6 +580,8 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
             Ok(ListResult {
                 memories,
                 next_cursor,
+                searched_scopes,
+                warnings,
             })
         })
         .await
@@ -667,6 +743,9 @@ pub(crate) async fn stats_in(
 pub struct ScopesRequest {
     /// Only list scope names starting with this prefix.
     pub prefix: Option<String>,
+    /// Also list scopes whose memories are all superseded, invalidated, expired or inactive.
+    #[serde(default)]
+    pub all: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -698,7 +777,8 @@ pub(crate) async fn scopes(server: &Server, request: ScopesRequest) -> Result<Sc
         let mut scopes = stmt.query_map(rusqlite::params![now, request.prefix], |r| Ok(ScopeInfo {
             scope:r.get(0)?, live:r.get(1)?, updated_at:r.get(2)?,
         }))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        scopes.retain(|row| policy.allows(&row.scope));
+        // V0.6: scopes without a live memory are listed only with `all`.
+        scopes.retain(|row| policy.allows(&row.scope) && (request.all || row.live > 0));
         Ok(ScopesResult { scopes })
     }).await
 }

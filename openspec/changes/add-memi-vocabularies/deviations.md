@@ -53,3 +53,30 @@
 - Contradicts a requirement or design decision: no
 - Status: accepted
 - Ruling: accepted. Items 7 to 9 were coverage to confirm, not V0 fixes; each has a scenario (`memory-graph / Query names an entity with or without its type`, `Query names an alias`, `Short ID filter matches through an alias`, `Work history is written and read back`) with a named test in tasks 7.1, 7.2 and 10.1, the earliest milestone where its machinery exists. Numbering V0 as `0`/`0b` keeps later task ids stable; design "V0" already says where they live.
+
+## DEV-7: Superseding an insight keeps kind `insight`
+- Ref: specs/memory-records "Supersede replaces a memory with a corrected one"; design V0.2; task 0.2; `src/ops/changes.rs` `supersede`
+- Planned: supersede copies the kind the call does not set; `kind insight is reserved for consolidation`.
+- Implemented: the inherited kind is copied as is, so superseding an insight without `--kind` creates an insight (without `derived_from` links); only an explicitly set `kind: insight` is refused. Before V0 the replacement fell back to `note`.
+- Why: V0.2 says every unset field, kind included, is inherited and unchecked; refusing an inherited value would make every insight unsupersedable without `--kind`. `docs/records.md` still says "Only consolidation creates insights", which is now true only of explicit kinds.
+- Contradicts a requirement or design decision: no (it follows V0.2; the reviewer may prefer a `note` fallback for insights)
+- Status: accepted
+- Ruling: accepted. The memory-records requirement copies kind "unchecked", and a `note` fallback would silently drop the kind that V0.2 keeps. Provenance is not lost: the replacement's `supersedes` link reaches the old insight, which keeps its `derived_from` links. Only an explicit `kind: insight` is refused, as in remember. `docs/records.md` now says so ("Only consolidation creates insights" is qualified), and design V0.2 notes it.
+
+## DEV-8: Prompts and context resources that name a scope carry no `default_scopes_empty` warning
+- Ref: specs/memory-records "Reads report the scopes they searched"; design V0.3; `src/mcp/workflows.rs`
+- Planned: the warning applies when no scope was named.
+- Implemented: the `consolidate`, `session_start` and `capture` prompts and the `memi://scopes/{scope}/context` resource read their scope through `default_scope` to keep it literal (design D3), which the server cannot tell from an unnamed default. When the prompt's `scope` argument or the resource URI names the scope, the workflow clears `warnings` before rendering; a prompt without a `scope` argument keeps the warning. `searched:` lines are always rendered.
+- Why: a scope named in a prompt argument or URI is named, so the warning's "no scope was named" would be wrong.
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted. memory-records "Reads report the scopes they searched" warns only "when no scope was named"; a prompt `scope` argument or a resource URI names one, so clearing the warning there follows the requirement. `searched_scopes` and the `searched:` line are kept. The prompt without a `scope` argument keeps the warning. No spec or design change is needed.
+
+## DEV-9: Kept UI scenarios change only in their request inputs
+- Ref: specs/memory-ui "The scope picker scales with many scopes"; tasks 0.1, 0.6; `web/ui/e2e/scopes.spec.ts`, `memories.spec.ts`, `overview.spec.ts`, `detail.spec.ts`, `graph.spec.ts`; `web/ui/src/memories.test.ts`
+- Planned: the kept e2e scenarios pass unchanged.
+- Implemented: as in DEV-5, their inputs follow fixes 1 and 6: `list` requests and assertions use `scopes: [...]` instead of `scope`, and `memory-ui / Picker filters and groups scopes` reads the fixture's scope rows with `{ all: true }` (zero-live rows are now hidden by default) and also asserts that the picker requests `scopes` with `{ all: true }`. Their WHEN/THEN intent is unchanged.
+- Why: the `scope` field is refused and `scopes` hides zero-live scopes by default.
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted. Same ground as DEV-5. memory-ui "The scope picker scales with many scopes" requires the folded row to be "read with the `scopes` option `all`", so the new assertion tests the requirement. The diff of `web/ui` changes only the request inputs (`scopes: [...]`, `{all:true}` in Memories and Recall); the picker's folding code is unchanged. tasks 0.1 and 0.6 already list these scenarios.

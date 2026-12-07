@@ -119,7 +119,7 @@ function Browse({ initial, rows, id, pick }: { initial: Criteria; rows: ScopeRow
 
 /** `query` is the part after `?` in `#memories?scope=*&near_duplicates=1`; it sets the criteria once and is dropped from the URL. */
 export function Memories({ id, query }: { id?: string; query?: string }) {
-  const scopes = useRead<ScopeList>('scopes');
+  const scopes = useRead<ScopeList>('scopes', { all: true });
   const status = useRead<ServerStatus>('server.status');
   const opened = useRef<HTMLAnchorElement | null>(null);
   const lastId = useRef(id);

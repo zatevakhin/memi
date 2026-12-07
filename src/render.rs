@@ -13,6 +13,37 @@ pub fn error(error: &Error) -> Value {
 
 /// The concise text rendering of a result, shared by `--text`, MCP tool text blocks and prompts.
 pub fn text(method: &str, result: &Value) -> String {
+    let body = body(method, result);
+    // Design V0.3: list, recall and context end with the searched scopes and any warnings.
+    let Some(searched) = result["searched_scopes"].as_array() else {
+        return body;
+    };
+    let mut lines = Vec::new();
+    let body = body.trim_end_matches('\n');
+    if !body.is_empty() {
+        lines.push(body.to_owned());
+    }
+    let names = searched
+        .iter()
+        .filter_map(Value::as_str)
+        .map(one_line)
+        .collect::<Vec<_>>();
+    lines.push(
+        format!("searched: {}", names.join(", "))
+            .trim_end()
+            .to_owned(),
+    );
+    for warning in result["warnings"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "warning: {}: {}",
+            one_line(warning["code"].as_str().unwrap_or_default()),
+            one_line(warning["message"].as_str().unwrap_or_default())
+        ));
+    }
+    lines.join("\n")
+}
+
+fn body(method: &str, result: &Value) -> String {
     if let Some(text) = result["text"].as_str() {
         return text.to_owned();
     }

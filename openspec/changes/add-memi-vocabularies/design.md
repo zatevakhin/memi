@@ -53,7 +53,9 @@ behaviour.
    are copied. `expires_at` is not copied: an expiry belongs to the old text, and a correction that
    should expire says so. The summary is derived from the new text unless given. Inherited values
    are not set by the call, so enforcement (D8, decision 4) does not check them, like any stored
-   value a write does not set.
+   value a write does not set. So superseding an insight without a kind yields an insight; only an
+   explicit `kind: insight` is refused, and the replacement reaches the old insight's
+   `derived_from` sources through its `supersedes` link (DEV-7).
 3. **A read without a scope returns nothing silently.** `list`, `recall` and `context` results gain
    `searched_scopes` (sorted names after defaults, patterns and the policy) and `warnings`. When no
    scope was named and none of the searched scopes holds a live memory, a `default_scopes_empty`

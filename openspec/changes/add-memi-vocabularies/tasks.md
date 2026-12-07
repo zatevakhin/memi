@@ -30,7 +30,7 @@ change (design "V0. Fixes from real use"). Fixtures use placeholder scopes only.
 
 ## 0. Fixes
 
-- [ ] 0.1 `list` takes `scopes` (`ListRequest` in `src/ops/read.rs`, CLI repeatable `--scope`,
+- [x] 0.1 `list` takes `scopes` (`ListRequest` in `src/ops/read.rs`, CLI repeatable `--scope`,
   `memory_list`), resolved through `ScopeSelection` like recall; a `scope` field is refused naming
   `scopes`, with no alias (design V0.1). Tests in `tests/records.rs`:
   - `memory-records / List takes the union of several scopes`
@@ -43,7 +43,12 @@ change (design "V0. Fixes from real use"). Fixtures use placeholder scopes only.
   `memory-records / Pattern in context and similar` and `memory-records / Pattern that matches nothing`
   pass; update `memory-mcp / Parity check` fixtures if they send `scope` to `memory_list`.
 
-- [ ] 0.2 Supersede inherits every field the call does not set except `expires_at`, and derives the
+  Run: `nix develop -c cargo test --features test-hooks --test records` 66 passed, 0 failed;
+  `--test mcp` (incl. `patterns_work_over_mcp`, `parity_check`) 52 passed, 0 failed. Tests:
+  `list_takes_the_union_of_several_scopes`, `single_scope_field_is_refused`. Parity fixtures send no
+  `scope` to `memory_list`; unchanged.
+
+- [x] 0.2 Supersede inherits every field the call does not set except `expires_at`, and derives the
   summary from the new text unless given (`src/ops/changes.rs`, design V0.2). Test in
   `tests/records.rs`:
   - `memory-records / Replacement inherits unset fields`
@@ -52,7 +57,10 @@ change (design "V0. Fixes from real use"). Fixtures use placeholder scopes only.
   `memory-records / Superseded memory cannot be superseded again` pass.
   `memory-records / Supersede keeps legacy entities` is tested in V2 (task 6.1).
 
-- [ ] 0.3 `searched_scopes` and `warnings` on `list`, `recall` and `context` results, the
+  Run: `--test records` 66 passed, 0 failed (`replacement_inherits_unset_fields`,
+  `fact_is_corrected`, `superseded_memory_cannot_be_superseded_again`). See DEV-7.
+
+- [x] 0.3 `searched_scopes` and `warnings` on `list`, `recall` and `context` results, the
   `default_scopes_empty` warning, and their lines in the text rendering (`src/render.rs`)
   (design V0.3). Tests in `tests/records.rs`:
   - `memory-records / Searched scopes are reported`
@@ -63,7 +71,10 @@ change (design "V0. Fixes from real use"). Fixtures use placeholder scopes only.
   `memory-cli / Text rendering of a recall` and `memory-mcp / Prompts show the same rows` pass;
   update the text paragraph of `docs/mcp.md`.
 
-- [ ] 0.4 Recall relevance divided by the most the signals that ran can reach, the semantic term
+  Run: `--test records` 66 passed (`searched_scopes_are_reported`, `empty_default_scopes_warn`);
+  `--test cli` 41 passed; `--test mcp` 52 passed; all 0 failed. See DEV-8.
+
+- [x] 0.4 Recall relevance divided by the most the signals that ran can reach, the semantic term
   scaled by similarity, and `parts` on every result (`src/retrieval.rs`, design V0.4). Tests in
   `tests/retrieval.rs`:
   - `memory-retrieval / Every result carries its score parts`
@@ -73,7 +84,10 @@ change (design "V0. Fixes from real use"). Fixtures use placeholder scopes only.
   `memory-retrieval / Irrelevant important memory is not recalled`, `memory-retrieval / Result shape`
   and `memory-retrieval / Limit out of range` pass; update `docs/retrieval.md`.
 
-- [ ] 0.5 Literal tokens in the keyword signal: a count of literal query tokens found in the
+  Run: `--test retrieval` 48 passed, 0 failed (`every_result_carries_its_score_parts`,
+  `unrelated_query_scores_clearly_lower`).
+
+- [x] 0.5 Literal tokens in the keyword signal: a count of literal query tokens found in the
   candidates' summary and text, ordering keyword candidates before bm25; no change to the FTS table
   or tokenizer (design V0.5). Test in `tests/retrieval.rs`:
   - `memory-retrieval / Literal tokens rank first`
@@ -81,7 +95,10 @@ change (design "V0. Fixes from real use"). Fixtures use placeholder scopes only.
   Verify: the existing `memory-retrieval / Inflections match` and
   `memory-retrieval / Operator words are plain text` pass.
 
-- [ ] 0.6 `scopes` lists only scopes with a live memory unless `all` (`--all`, `memory_scopes`
+  Run: `--test retrieval` 48 passed, 0 failed (`literal_tokens_rank_first`; it fails with the
+  literal count disabled).
+
+- [x] 0.6 `scopes` lists only scopes with a live memory unless `all` (`--all`, `memory_scopes`
   input `all`); the UI picker reads its folded row with `all` (`web/ui`) (design V0.6). Test in
   `tests/records.rs`:
   - `memory-records / Scope without live memories is hidden`
@@ -93,16 +110,31 @@ change (design "V0. Fixes from real use"). Fixtures use placeholder scopes only.
   prefix` pass; update the `memory_scopes` sentence of `skills/memi/SKILL.md` and the `scopes`
   paragraph of `docs/records.md`.
 
+  Run: `--test records` 66 passed (`scope_without_live_memories_is_hidden`,
+  `forgotten_only_scope_is_hidden`, `prefix_filter`); `--test mcp` 52 passed;
+  `--test ui_api`/`ui_listener` passed; `npm --prefix web/ui run test` 119 passed;
+  `npm --prefix web/ui run test:e2e` 35 passed, 0 failed. See DEV-9.
+
 ## 0b. Docs and checks (V0)
 
-- [ ] 0.7 Document the `memi exec --in` batch format (one CLI command per line, shell-quoted,
+- [x] 0.7 Document the `memi exec --in` batch format (one CLI command per line, shell-quoted,
   without `memi`; blank lines and `#` comments skipped; NDJSON results) in `memi exec --help` and
   `docs/records.md`, with one batch-remember example; add a docs test in `tests/docs.rs` that runs
   the example against a test server. State in `memi update --help` and `docs/records.md` that
   `--entity` and `--topic` replace the whole list.
-- [ ] 0.8 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+
+  Run: `nix develop -c cargo test --features test-hooks --test docs` 10 passed, 0 failed
+  (`batch_remember_documented_example` runs the example and checks `memi exec --help`).
+- [x] 0.8 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo test --features test-hooks`, the UI vitest and Playwright suites and
   `openspec validate add-memi-vocabularies --strict`. Review V0.
+
+  Run (all inside `nix develop -c`, bounded): `cargo fmt --check` ok; `cargo clippy --all-targets
+  -- -D warnings` ok, and with `--features test-hooks` ok; `cargo test --features test-hooks` 406
+  passed, 0 failed, 5 ignored; `cargo test --no-default-features --target-dir
+  target/no-default-features --test ui_build` 3 passed; `--test ui_build_support` 6 passed;
+  `npm --prefix web/ui run test` 119 passed; `npm --prefix web/ui run test:e2e` 35 passed;
+  `openspec validate add-memi-vocabularies --strict` valid. Review of V0 is the reviewer's.
 
 # Milestone V1: Schema 2, vocabularies, bindings and check
 

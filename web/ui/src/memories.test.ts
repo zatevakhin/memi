@@ -12,7 +12,7 @@ describe('memory queries', () => {
     };
     const next = paging(startPaging(filtered), { type: 'next', cursor: 'opaque|cursor' });
     expect(listParams(next)).toEqual({
-      scope, kind: 'fact', pinned: false, state: 'superseded', order: 'last_used',
+      scopes: [scope], kind: 'fact', pinned: false, state: 'superseded', order: 'last_used',
       stale: '7d', has_near_duplicates: true, text_contains: ' A_B% ', cursor: 'opaque|cursor',
     });
     expect(listParams(paging(next, { type: 'previous' })).cursor).toBeUndefined();
@@ -20,13 +20,13 @@ describe('memory queries', () => {
 
   it('omits predicates that are not enabled', () => {
     expect(JSON.parse(JSON.stringify(listParams(startPaging(criteria))))).toEqual({
-      scope, state: 'live', order: 'newest',
+      scopes: [scope], state: 'live', order: 'newest',
     });
   });
 
   it.each(['fleet:*', '*'])('sends the pattern %s unchanged as the list scope', (pattern) => {
     const next = paging(startPaging({ ...criteria, scope: pattern }), { type: 'next', cursor: 'c2' });
-    expect(listParams(next)).toMatchObject({ scope: pattern, cursor: 'c2' });
+    expect(listParams(next)).toMatchObject({ scopes: [pattern], cursor: 'c2' });
   });
 
   it('restarts paging when the scope changes from a name to a pattern and back', () => {
@@ -34,9 +34,9 @@ describe('memory queries', () => {
     pages = paging(pages, { type: 'apply', criteria: { ...criteria, scope: 'fleet:*' } });
     expect(pages.cursors).toEqual([undefined]);
     pages = paging(paging(pages, { type: 'next', cursor: 'p2' }), { type: 'next', cursor: 'p3' });
-    expect(listParams(pages)).toMatchObject({ scope: 'fleet:*', cursor: 'p3' });
+    expect(listParams(pages)).toMatchObject({ scopes: ['fleet:*'], cursor: 'p3' });
     pages = paging(pages, { type: 'apply', criteria: { ...criteria, scope: '*' } });
-    expect(listParams(pages)).toMatchObject({ scope: '*', cursor: undefined });
+    expect(listParams(pages)).toMatchObject({ scopes: ['*'], cursor: undefined });
   });
 
   it('summarises the active non-default filters', () => {

@@ -1045,7 +1045,7 @@ fn forgotten_only_scope_is_hidden() {
     forgotten(&server, "old", 2);
     let [kept] = seed(|args| server.ok(args), &["kept"]).try_into().unwrap();
     server.ok(&["supersede", &kept, "replacement", "--scope", "elsewhere"]);
-    let scopes = server.ok(&["scopes"]);
+    let scopes = server.ok(&["scopes", "--all"]);
     let rows = scopes["scopes"].as_array().unwrap();
     let names = rows
         .iter()
@@ -1059,4 +1059,250 @@ fn forgotten_only_scope_is_hidden() {
     assert_eq!(kept_row["live"], 0);
     let list = server.ok(&["list", "--scope", "old", "--state", "forgotten"]);
     assert_eq!(list["memories"].as_array().unwrap().len(), 2);
+}
+
+/// The result of one MCP `tools/call` through the `memi mcp` stdio bridge, with a bounded wait.
+fn mcp_call(server: &TestServer, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+    use std::io::{BufRead, BufReader};
+    let mut child = server
+        .home
+        .command(&["mcp"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let stdout = BufReader::new(child.stdout.take().unwrap());
+    let (lines, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stdout.lines() {
+            let Ok(line) = line else { break };
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut reply = |id: u64| loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let line = match received.recv_timeout(left) {
+            Ok(line) => line,
+            Err(error) => {
+                child.kill().ok();
+                child.wait().ok();
+                panic!("no reply {id} from the bridge: {error}");
+            }
+        };
+        let message: serde_json::Value = serde_json::from_str(&line).unwrap();
+        if message["id"] == id {
+            return message;
+        }
+    };
+    let initialize = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}});
+    writeln!(stdin, "{initialize}").unwrap();
+    reply(1);
+    let initialized = serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    writeln!(stdin, "{initialized}").unwrap();
+    let call = serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":tool,"arguments":arguments}});
+    writeln!(stdin, "{call}").unwrap();
+    let message = reply(2);
+    drop(stdin);
+    child.kill().ok();
+    child.wait().ok();
+    message["result"].clone()
+}
+
+fn listed_ids(value: &serde_json::Value) -> Vec<String> {
+    value
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+fn text_output(server: &TestServer, args: &[&str]) -> String {
+    let output = server.run(args);
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn list_takes_the_union_of_several_scopes() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let ids = seed(
+        |args| server.ok(args),
+        &["project:demo", "fleet:a", "global"],
+    );
+    let newest_first = vec![ids[1].clone(), ids[0].clone()];
+    let cli = server.ok(&["list", "--scope", "project:demo", "--scope", "fleet:a"]);
+    assert_eq!(listed_ids(&cli["memories"]), newest_first);
+    let tool = mcp_call(
+        &server,
+        "memory_list",
+        serde_json::json!({"scopes":["project:demo","fleet:a"]}),
+    );
+    assert_ne!(tool["isError"], true, "{tool}");
+    assert_eq!(
+        listed_ids(&tool["structuredContent"]["memories"]),
+        newest_first
+    );
+}
+
+#[test]
+fn single_scope_field_is_refused() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    seed(|args| server.ok(args), &["project:demo"]);
+    let tool = mcp_call(
+        &server,
+        "memory_list",
+        serde_json::json!({"scope":"project:demo"}),
+    );
+    assert_eq!(tool["isError"], true, "{tool}");
+    let error = &tool["structuredContent"]["error"];
+    assert_eq!(error["code"], "invalid_argument");
+    assert!(
+        error["message"].as_str().unwrap().contains("scopes"),
+        "{error}"
+    );
+    let null = mcp_call(&server, "memory_list", serde_json::json!({"scope":null}));
+    assert_eq!(null["isError"], true, "{null}");
+    assert_eq!(
+        null["structuredContent"]["error"]["code"],
+        "invalid_argument"
+    );
+}
+
+#[test]
+fn replacement_inherits_unset_fields() {
+    let server = TestServer::new();
+    let old = server.ok(&[
+        "remember",
+        "--kind",
+        "fact",
+        "--importance",
+        "0.8",
+        "--topic",
+        "housing",
+        "--entity",
+        "person:alex",
+        "--source",
+        "chat",
+        "--connection",
+        "moved for work",
+        "--metadata",
+        r#"{"k":"v"}"#,
+        "--pin",
+        "--ttl",
+        "30d",
+        "User lives in Berlin",
+    ]);
+    let old_id = old["memory"]["id"].as_str().unwrap();
+    assert!(old["memory"]["expires_at"].is_string());
+    let new = server.ok(&[
+        "supersede",
+        old_id,
+        "--importance",
+        "0.3",
+        "User lives in Paris",
+    ])["memory"]
+        .clone();
+    assert_eq!(new["kind"], "fact");
+    assert_eq!(new["importance"], 0.3);
+    assert_eq!(new["topics"], serde_json::json!(["housing"]));
+    assert_eq!(new["entities"], serde_json::json!(["person:alex"]));
+    assert_eq!(new["source"], "chat");
+    assert_eq!(new["connections"], serde_json::json!(["moved for work"]));
+    assert_eq!(new["metadata"], serde_json::json!({"k":"v"}));
+    assert_eq!(new["pinned"], true);
+    assert_eq!(new["expires_at"], serde_json::Value::Null);
+    assert_eq!(new["summary"], "User lives in Paris");
+}
+
+#[test]
+fn searched_scopes_are_reported() {
+    let server = TestServer::new();
+    seed(|args| server.ok(args), &["fleet:a", "fleet:b", "project:x"]);
+    for args in [
+        &["list", "--scope", "fleet:*"][..],
+        &["recall", "--scope", "fleet:*", "backup"],
+        &["context", "--scope", "fleet:*"],
+    ] {
+        let result = server.ok(args);
+        assert_eq!(
+            result["searched_scopes"],
+            serde_json::json!(["fleet:a", "fleet:b"]),
+            "{args:?}"
+        );
+        assert_eq!(result["warnings"], serde_json::json!([]), "{args:?}");
+        let text = text_output(&server, &[&["--text"][..], args].concat());
+        assert_eq!(
+            text.lines().last(),
+            Some("searched: fleet:a, fleet:b"),
+            "{args:?}: {text}"
+        );
+    }
+}
+
+#[test]
+fn empty_default_scopes_warn() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    seed(|args| server.ok(args), &["project:demo"]);
+    let cli = server.ok(&["list"]);
+    let tool = mcp_call(&server, "memory_list", serde_json::json!({}));
+    assert_ne!(tool["isError"], true, "{tool}");
+    for result in [&cli, &tool["structuredContent"]] {
+        assert_eq!(result["memories"], serde_json::json!([]));
+        assert_eq!(result["searched_scopes"], serde_json::json!(["global"]));
+        assert_eq!(result["warnings"][0]["code"], "default_scopes_empty");
+    }
+    let text = text_output(&server, &["--text", "list"]);
+    let lines = text.lines().collect::<Vec<_>>();
+    assert_eq!(lines[0], "searched: global", "{text}");
+    assert!(
+        lines[1].starts_with("warning: default_scopes_empty: "),
+        "{text}"
+    );
+    assert_eq!(lines.len(), 2, "{text}");
+}
+
+#[test]
+fn scope_without_live_memories_is_hidden() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let [kept, _] = seed(|args| server.ok(args), &["kept", "s"])
+        .try_into()
+        .unwrap();
+    server.ok(&["supersede", &kept, "replacement", "--scope", "elsewhere"]);
+    let names = |result: &serde_json::Value| {
+        result["scopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["scope"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let cli = server.ok(&["scopes"]);
+    let tool = mcp_call(&server, "memory_scopes", serde_json::json!({}));
+    let tool_all = mcp_call(&server, "memory_scopes", serde_json::json!({"all":true}));
+    for result in [&cli, &tool["structuredContent"]] {
+        assert!(names(result).contains(&"s".to_owned()), "{result}");
+        assert!(!names(result).contains(&"kept".to_owned()), "{result}");
+    }
+    let all = &tool_all["structuredContent"];
+    assert!(names(all).contains(&"s".to_owned()), "{all}");
+    let kept_row = all["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["scope"] == "kept")
+        .expect("kept listed with all");
+    assert_eq!(kept_row["live"], 0);
+    let mut cli_all = server.ok(&["scopes", "--all"]);
+    cli_all.as_object_mut().unwrap().remove("ok");
+    let mut all = all.clone();
+    all.as_object_mut().unwrap().remove("ok");
+    assert_eq!(all, cli_all);
 }

@@ -140,8 +140,8 @@ test.describe('rework data', () => {
     await page.goto(fixtureUrl);
     const stats: Stats = await api(page, fixtureUrl, 'stats');
     const embeddings = await api(page, fixtureUrl, 'embeddings.status');
-    const near = await api(page, fixtureUrl, 'list', { scope: '*', has_near_duplicates: true, limit: 100 });
-    const newest = await api(page, fixtureUrl, 'list', { scope: '*', order: 'newest', limit: 8 });
+    const near = await api(page, fixtureUrl, 'list', { scopes: ['*'], has_near_duplicates: true, limit: 100 });
+    const newest = await api(page, fixtureUrl, 'list', { scopes: ['*'], order: 'newest', limit: 8 });
     // Near-duplicate pairs in more than one scope, unconsolidated memories and one failed embedding.
     expect(new Set(near.memories.map((m: { scope: string }) => m.scope)).size).toBeGreaterThan(1);
     expect(near.memories.length).toBeLessThan(50);
@@ -155,7 +155,7 @@ test.describe('rework data', () => {
     await expect(value('Failed embeddings')).toContainText('1');
     await expect(value('Failed embeddings')).toContainText(embeddings.last_error.message);
     // One bounded list read for the near-duplicate count.
-    expect(lists).toContainEqual({ scope: '*', has_near_duplicates: true, limit: 50 });
+    expect(lists).toContainEqual({ scopes: ['*'], has_near_duplicates: true, limit: 50 });
 
     // The near-duplicate row opens Memories with that filter over all scopes.
     await value('With near-duplicates').getByRole('link', { name: 'Show in Memories' }).click();
@@ -166,7 +166,7 @@ test.describe('rework data', () => {
     const memories = page.getByRole('table', { name: 'Memories' });
     await expect(memories.getByRole('rowheader')).toHaveCount(Math.min(20, near.memories.length));
     await expect(memories.getByRole('columnheader', { name: 'Scope' })).toBeVisible();
-    expect(lists.at(-1)).toMatchObject({ scope: '*', has_near_duplicates: true, state: 'live' });
+    expect(lists.at(-1)).toMatchObject({ scopes: ['*'], has_near_duplicates: true, state: 'live' });
 
     // A newest memory row opens its detail in Overview.
     await page.goBack();

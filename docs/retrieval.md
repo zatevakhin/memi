@@ -34,13 +34,35 @@ memory important does not make an otherwise unrelated memory appear.
 ## Ranking and usage
 
 Hybrid ranking uses Reciprocal Rank Fusion (RRF): a result at rank `r` adds
-`1 / (60 + r)` for each of the keyword and semantic lists it appears in, and
-`0.5 / (60 + r)` for topic/entity matches. Ranks start at 1. The fused score is
-normalized relative to the strongest candidate. The same calculation applies
-in keyword mode with no semantic list. The default `[retrieval].weights` are
+`1 / (60 + r)` for the keyword list, `similarity / (60 + r)` for the semantic
+list (the cosine similarity of its best chunk, at least 0), and `0.5 / (60 + r)`
+for topic/entity matches. Ranks start at 1. The fused value is divided by the
+most the signals that ran can reach, `(1 + 1 + 0.5) / 61` in hybrid mode, not by
+the best candidate's, so an unrelated query scores clearly lower than a related
+one. The same calculation applies in keyword mode without the semantic term,
+and a signal that could not run (an unavailable endpoint, a query of stop words
+only) is left out of the maximum. The default `[retrieval].weights` are
 `relevance = 0.70`, `importance = 0.15`, `activation = 0.10`, `pinned = 0.05`.
 The final score is the weighted sum of those four values. Equal scores break
 by newest creation time, then descending public ID.
+
+Every result carries `parts`, also without `--explain`: the `keyword`,
+`semantic`, `structured`, `importance`, `activation` and `pinned`
+contributions, which sum to `score`; a signal that did not find the result
+contributes 0. In semantic mode `score` and `parts.semantic` are the
+similarity.
+
+The keyword list holds the memories the full-text index finds, ordered first by
+how many of the query's literal tokens they contain, then by BM25. A literal
+token is a whitespace-separated query word, stripped of surrounding `,;?()"'`
+and a trailing `.`, that holds a letter or digit and an inner `.`, `#`, `!`,
+`@`, `/` or `:`, or starts with `-`: `--version`, `0.1.0`, `a@b` or `x/y`. It is
+matched as a substring of the summary or text, ignoring ASCII case. The
+full-text tokenizer still splits such words, so this changes only the order of
+the keyword candidates.
+
+`list`, `recall` and `context` also report `searched_scopes` and `warnings`;
+see [Records](records.md).
 
 Activation rises with creation, updates, `get` accesses and explicit `used`
 marks, then fades with time since use. It only changes ranking; memi does not
@@ -50,7 +72,7 @@ is enabled. Use `memi used <id>` after a memory actually helped. `--no-touch`
 suppresses usage recording, and `recall --explain` records no usage either.
 
 The `explain` field on a result shows its keyword rank and score; semantic
-rank, similarity and best chunk; matched topics and entities; normalized fused
+rank, similarity and best chunk; matched topics and entities; fused relevance (divided by the most the signals can reach)
 score; ranking weights; and the contributions of importance, activation and
 pinning. Activation includes its unweighted value, use count and last-use time.
 A missing signal's rank is `null`. `matched_by` names the contributing signals

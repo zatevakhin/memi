@@ -885,3 +885,117 @@ fn pattern_scopes_skip_the_defaults() {
         [&b]
     );
 }
+
+fn assert_parts_sum(result: &Value) {
+    let parts = &result["parts"];
+    let sum = [
+        "keyword",
+        "semantic",
+        "structured",
+        "importance",
+        "activation",
+        "pinned",
+    ]
+    .iter()
+    .map(|name| {
+        parts[*name]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{name} in {parts}"))
+    })
+    .sum::<f64>();
+    let score = result["score"].as_f64().unwrap();
+    assert!((sum - score).abs() < 0.001, "{sum} vs {score}: {result}");
+}
+
+#[test]
+fn every_result_carries_its_score_parts() {
+    let (server, _fake) = semantic_fixture();
+    let ids = [
+        remember(&server, "postgres runs the staging database", &[]),
+        remember(&server, "nightly dumps", &["--topic", "postgres"]),
+        remember(&server, "postgresql tuning notes", &["--pin"]),
+    ];
+    for id in &ids {
+        server.wait_embedding(id, "embedded");
+    }
+    let hybrid = server.ok(&["recall", "postgres"])["results"].clone();
+    assert!(hybrid.as_array().unwrap().len() >= 2, "{hybrid}");
+    for result in hybrid.as_array().unwrap() {
+        assert!(result.get("explain").is_none());
+        assert_parts_sum(result);
+        let matched = result["matched_by"].as_array().unwrap();
+        let found = |signal: &str| matched.contains(&json!(signal));
+        for (signal, part) in [("keyword", "keyword"), ("semantic", "semantic")] {
+            if !found(signal) {
+                assert_eq!(result["parts"][part], 0.0, "{result}");
+            }
+        }
+        if !found("topic") && !found("entity") {
+            assert_eq!(result["parts"]["structured"], 0.0, "{result}");
+        }
+    }
+    let semantic = server.ok(&["recall", "--mode", "semantic", "postgres"])["results"].clone();
+    assert!(!semantic.as_array().unwrap().is_empty());
+    for result in semantic.as_array().unwrap() {
+        assert_parts_sum(result);
+        assert_eq!(result["parts"]["semantic"], result["score"], "{result}");
+    }
+}
+
+#[test]
+fn unrelated_query_scores_clearly_lower() {
+    let (server, _fake) = semantic_fixture();
+    let scope = ["--scope", "project:demo", "--importance", "0.5"];
+    let postgres = remember(&server, "The staging database is Postgres 16", &scope);
+    let deploys = remember(
+        &server,
+        "Deploys run on Fridays",
+        &[&scope[..], &["--topic", "deploy"]].concat(),
+    );
+    let backups = remember(
+        &server,
+        "Backups go to node1",
+        &[&scope[..], &["--entity", "host:node1"]].concat(),
+    );
+    for id in [&postgres, &deploys, &backups] {
+        server.wait_embedding(id, "embedded");
+    }
+    let related = server.ok(&[
+        "recall",
+        "--scope",
+        "project:demo",
+        "which postgres runs on staging",
+    ])["results"]
+        .clone();
+    assert_eq!(related[0]["id"], postgres.as_str(), "{related}");
+    let first = related[0]["score"].as_f64().unwrap();
+    let unrelated = server.ok(&[
+        "recall",
+        "--scope",
+        "project:demo",
+        "favourite pizza topping",
+    ])["results"]
+        .clone();
+    if let Some(top) = unrelated[0]["score"].as_f64() {
+        assert!(top < first / 2.0, "{top} vs {first}: {unrelated}");
+    }
+}
+
+#[test]
+fn literal_tokens_rank_first() {
+    let server = TestServer::new();
+    let scope = ["--scope", "project:demo"];
+    let literal = remember(&server, "demo --version prints 0.1.0", &scope);
+    remember(
+        &server,
+        "demo version notes: demo prints the demo version",
+        &scope,
+    );
+    remember(
+        &server,
+        "demo prints a banner, version 2 of the demo",
+        &scope,
+    );
+    let results = recall(&server, "demo --version prints 0.1.0", &scope);
+    assert_eq!(results[0]["id"], literal.as_str(), "{results}");
+}

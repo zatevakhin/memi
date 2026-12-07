@@ -40,7 +40,7 @@ function Totals({ stats, embeddings }: { stats: Stats; embeddings?: Embeddings }
 }
 
 function Attention({ stats, embeddings }: { stats: Stats; embeddings?: Embeddings }) {
-  const near = useRead<MemoryList>('list', { scope: '*', has_near_duplicates: true, limit: NEAR_DUPLICATE_LIMIT });
+  const near = useRead<MemoryList>('list', { scopes: ['*'], has_near_duplicates: true, limit: NEAR_DUPLICATE_LIMIT });
   const none = <span className="muted">None</span>;
   const count = (value: number) => (value ? <Count value={value} /> : none);
   return <section aria-labelledby="attention">
@@ -60,7 +60,7 @@ function Attention({ stats, embeddings }: { stats: Stats; embeddings?: Embedding
 }
 
 function Newest({ selected, open }: { selected?: string; open: (link: HTMLAnchorElement) => void }) {
-  const newest = useRead<MemoryList>('list', { scope: '*', order: 'newest', limit: 8 });
+  const newest = useRead<MemoryList>('list', { scopes: ['*'], order: 'newest', limit: 8 });
   return <section aria-labelledby="newest">
     <h2 id="newest" className="section-label">Newest memories</h2>
     {newest?.data ? newest.data.memories.length ? <div className="table-scroll" role="region" aria-label="Newest memory list" tabIndex={0}>

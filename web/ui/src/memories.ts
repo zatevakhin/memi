@@ -31,7 +31,7 @@ export function paging(state: Paging, action: Action): Paging {
 /** The `list` request. Kind and pinned are top-level arguments (the catalog flattens its filters). */
 export function listParams({ criteria: c, cursors }: Paging) {
   return {
-    scope: c.scope,
+    scopes: [c.scope],
     kind: c.kind || undefined, pinned: c.pinned ? c.pinned === 'yes' : undefined,
     state: c.state, order: c.order, stale: c.stale.trim() || undefined,
     has_near_duplicates: c.nearDuplicates || undefined,
