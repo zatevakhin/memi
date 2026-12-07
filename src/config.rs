@@ -422,6 +422,16 @@ fn env_port(key: &str, flag: Option<u16>) -> Result<Option<u16>> {
         .transpose()
 }
 
+/// The profile of `memi mcp`: `--profile`, then `MEMI_MCP_PROFILE`, then `default`.
+pub(crate) fn mcp_profile(flag: Option<&str>) -> Result<String> {
+    if let Some(profile) = flag {
+        return Ok(profile.to_owned());
+    }
+    Ok(env_string("MEMI_MCP_PROFILE")?
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "default".to_owned()))
+}
+
 fn env_string(key: &str) -> Result<Option<String>> {
     match env::var(key) {
         Ok(value) => Ok(Some(value)),

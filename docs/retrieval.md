@@ -50,7 +50,8 @@ Every result carries `parts`, also without `--explain`: the `keyword`,
 `semantic`, `structured`, `importance`, `activation` and `pinned`
 contributions, which sum to `score`; a signal that did not find the result
 contributes 0. In semantic mode `score` and `parts.semantic` are the
-similarity.
+similarity. Every result also carries `neighbours`, the summary of its
+relations described in [vocabularies](vocabularies.md#graph).
 
 The keyword list holds the memories the full-text index finds, ordered first by
 how many of the query's literal tokens they contain, then by BM25. A literal

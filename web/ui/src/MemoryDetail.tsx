@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useRead } from './api';
 import { changedFields, day, GROUP_LIMIT, metadataRows, relatedIds, relationGroups, summaryIsDerived, type RelationGroup } from './detail';
-import type { History, Memory, MemoryDetails, MemoryGet } from './memories';
+import { MENTIONS, thingHref } from './graph';
+import type { History, Memory, MemoryDetails, MemoryGet, ThingRelation } from './memories';
 import { Fields, healthTone, LoadState, Status, yesNo } from './ui';
 
 type MemoryHref = (id: string) => string;
@@ -53,6 +54,45 @@ function Lineage({ data, href }: { data: MemoryDetails; href: MemoryHref }) {
   </>;
 }
 
+type ThingItem = { key: string; name?: string | null; role?: string; since?: string; until?: string };
+
+/** One thing: its key as a link to its graph, its name, then role and validity when set. */
+function ThingLine({ item }: { item: ThingItem }) {
+  const validity = item.since || item.until ? `${item.since ? day(item.since) : ''}\u2013${item.until ? day(item.until) : ''}` : '';
+  return <li>
+    <a href={thingHref(item.key)} className="mono" title={item.key}>{item.key}</a>
+    {item.name && <span>{item.name}</span>}
+    {(item.role || validity) && <span className="item-meta">{[item.role, validity].filter(Boolean).join(' ')}</span>}
+  </li>;
+}
+
+/**
+ * The memory's things (design D20): the entities it mentions, then its relations to things grouped by
+ * relation and direction, outgoing as `relation` and incoming as `relation (incoming)`, as Links are.
+ */
+function Things({ data }: { data: MemoryDetails }) {
+  const groups = new Map<string, { label: string; items: ThingItem[] }>();
+  const add = (relation: ThingRelation, incoming: boolean) => {
+    const label = incoming ? `${relation.relation} (incoming)` : relation.relation;
+    const group = groups.get(label) ?? { label, items: [] };
+    group.items.push({ key: relation.entity.key, name: relation.entity.name, role: relation.role, since: relation.since, until: relation.until });
+    groups.set(label, group);
+  };
+  data.relations?.outgoing.forEach((relation) => add(relation, false));
+  data.relations?.incoming.forEach((relation) => add(relation, true));
+  const all = [
+    ...(data.entities.length ? [{ label: MENTIONS, items: data.entities.map((key) => ({ key })) }] : []),
+    ...[...groups.values()].sort((a, b) => a.label < b.label ? -1 : a.label > b.label ? 1 : 0),
+  ];
+  return <section className="detail-section" aria-labelledby="detail-things">
+    <h3 id="detail-things" className="section-label">Things</h3>
+    {all.length ? all.map((group) => <div key={group.label} className="relation" role="group" aria-label={group.label}>
+      <h4>{group.label} <span className="muted">({group.items.length})</span></h4>
+      <ul className="link-list thing-list">{group.items.map((item, i) => <ThingLine key={`${item.key}-${i}`} item={item} />)}</ul>
+    </div>) : <p className="muted">No things</p>}
+  </section>;
+}
+
 function SourceAndMetadata({ memory }: { memory: Memory }) {
   const rows = metadataRows(memory.metadata);
   return <section className="detail-section" aria-labelledby="detail-source">
@@ -70,10 +110,10 @@ function SourceAndMetadata({ memory }: { memory: Memory }) {
   </section>;
 }
 
-/** Topics, entities, connections, state reason and the lifecycle dates that are set. */
+/** Topics, connections, state reason and the lifecycle dates that are set; entities are under Things. */
 function Context({ memory }: { memory: Memory }) {
   const rows: [string, string | null][] = [
-    ['Topics', memory.topics.join(', ') || null], ['Entities', memory.entities.join(', ') || null],
+    ['Topics', memory.topics.join(', ') || null],
     ['Connections', memory.connections.join(', ') || null], ['State reason', memory.status_reason],
     ['Consolidated', memory.consolidated_at], ['Expires', memory.expires_at],
     ['Invalidated', memory.invalidated_at], ['Forgotten', memory.forgotten_at],
@@ -126,6 +166,7 @@ function Body({ data, history, href }: { data: MemoryDetails; history: ReturnTyp
     <p className="memory-text">{data.text || 'No text'}</p>
     <Context memory={data} />
     <SourceAndMetadata memory={data} />
+    <Things data={data} />
     <Lineage data={data} href={href} />
     <details className="disclosure">
       <summary>History{versions !== undefined && ` (${versions} ${versions === 1 ? 'version' : 'versions'})`}</summary>

@@ -556,6 +556,18 @@ fn result_shape() {
 }
 
 #[test]
+fn result_without_relations_has_empty_neighbours() {
+    let server = TestServer::new();
+    let id = remember(&server, "postgres tuning notes", &[]);
+    let results = recall(&server, "postgres", &[]);
+    assert_eq!(results[0]["id"], id);
+    assert_eq!(
+        results[0]["neighbours"],
+        json!({"total":0,"counts":{"out":{},"in":{}},"first":[]})
+    );
+}
+
+#[test]
 fn limit_out_of_range() {
     let server = TestServer::new();
     fault(

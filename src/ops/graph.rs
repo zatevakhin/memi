@@ -509,6 +509,220 @@ fn read(
     })
 }
 
+/// The most neighbours listed in `first` (design D14).
+pub const FIRST_NEIGHBOURS: usize = 5;
+
+/// A memory's visible relations in both directions, on every `recall` result and `list` item
+/// (design D14, D15). Mentions and near-duplicates are not counted, nor forgotten memory ends.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Neighbours {
+    pub total: usize,
+    pub counts: NeighbourCounts,
+    /// At most five: outgoing first, then by relation name, then newest.
+    pub first: Vec<Neighbour>,
+}
+
+/// Relation counts per direction.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct NeighbourCounts {
+    pub out: std::collections::BTreeMap<String, usize>,
+    #[serde(rename = "in")]
+    pub incoming: std::collections::BTreeMap<String, usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Neighbour {
+    pub relation: String,
+    /// `out` or `in`.
+    pub direction: String,
+    pub role: Option<String>,
+    pub node: GraphNode,
+}
+
+/// One relation at a page memory's end: the memory, direction, relation, role, time and the
+/// other end.
+struct NeighbourRow {
+    memory: String,
+    outgoing: bool,
+    relation: String,
+    role: String,
+    created_at: String,
+    kind: String,
+    id: String,
+}
+
+/// The neighbour summaries of a page of memories, with a fixed number of queries per page
+/// (design D22): the relations at either end, then the other ends' nodes in batches.
+pub(crate) fn neighbours(
+    conn: &Connection,
+    policy: &ScopePolicy,
+    now: &str,
+    ids: &[&str],
+) -> Result<HashMap<String, Neighbours>> {
+    let mut summaries: HashMap<String, Neighbours> = ids
+        .iter()
+        .map(|id| ((*id).to_owned(), Neighbours::default()))
+        .collect();
+    if ids.is_empty() {
+        return Ok(summaries);
+    }
+    let mut rows = Vec::new();
+    let marks = super::read::placeholders(ids.len());
+    for (outgoing, near, far) in [(true, "from", "to"), (false, "to", "from")] {
+        let sql = format!(
+            "SELECT r.{near}_id,r.relation,r.role,r.created_at,r.{far}_kind,r.{far}_id,s.name
+            FROM relations r JOIN scopes s ON s.id=r.scope_id
+            WHERE r.{near}_kind='memory' AND r.{near}_id IN ({marks})"
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let found = statement
+            .query_map(rusqlite::params_from_iter(ids), |r| {
+                Ok((
+                    NeighbourRow {
+                        memory: r.get(0)?,
+                        outgoing,
+                        relation: r.get(1)?,
+                        role: r.get(2)?,
+                        created_at: r.get(3)?,
+                        kind: r.get(4)?,
+                        id: r.get(5)?,
+                    },
+                    r.get::<_, String>(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        // D15: only relations in an allowed scope.
+        rows.extend(
+            found
+                .into_iter()
+                .filter(|(_, scope)| policy.allows(scope))
+                .map(|(row, _)| row),
+        );
+    }
+    let nodes = neighbour_nodes(conn, policy, now, &rows)?;
+    let mut entries: HashMap<&str, Vec<(Neighbour, &str)>> = HashMap::new();
+    for row in &rows {
+        let Some(node) = nodes.get(&(kind_of(&row.kind), row.id.clone())) else {
+            continue;
+        };
+        let summary = summaries.get_mut(&row.memory).expect("memory of the page");
+        summary.total += 1;
+        let counts = if row.outgoing {
+            &mut summary.counts.out
+        } else {
+            &mut summary.counts.incoming
+        };
+        *counts.entry(row.relation.clone()).or_default() += 1;
+        entries.entry(&row.memory).or_default().push((
+            Neighbour {
+                relation: row.relation.clone(),
+                direction: if row.outgoing { "out" } else { "in" }.into(),
+                role: (!row.role.is_empty()).then(|| row.role.clone()),
+                node: node.clone(),
+            },
+            &row.created_at,
+        ));
+    }
+    for (memory, mut list) in entries {
+        list.sort_by(|(a, a_time), (b, b_time)| {
+            (a.direction == "in")
+                .cmp(&(b.direction == "in"))
+                .then_with(|| a.relation.cmp(&b.relation))
+                .then_with(|| b_time.cmp(a_time))
+                .then_with(|| a.node.id.cmp(&b.node.id))
+                .then_with(|| a.role.cmp(&b.role))
+        });
+        list.truncate(FIRST_NEIGHBOURS);
+        summaries.get_mut(memory).expect("memory of the page").first =
+            list.into_iter().map(|(entry, _)| entry).collect();
+    }
+    Ok(summaries)
+}
+
+/// The visible other ends of neighbour relations: memories in an allowed scope that are not
+/// forgotten, and entities (visible as ends of a visible relation, design D13).
+fn neighbour_nodes(
+    conn: &Connection,
+    policy: &ScopePolicy,
+    now: &str,
+    rows: &[NeighbourRow],
+) -> Result<HashMap<Key, GraphNode>> {
+    let mut memories: Vec<&str> = Vec::new();
+    let mut things: Vec<&str> = Vec::new();
+    for row in rows {
+        if row.kind == "memory" {
+            memories.push(&row.id);
+        } else {
+            things.push(&row.id);
+        }
+    }
+    memories.sort_unstable();
+    memories.dedup();
+    things.sort_unstable();
+    things.dedup();
+    let mut nodes = HashMap::new();
+    for chunk in memories.chunks(500) {
+        let sql = format!(
+            "SELECT m.public_id,s.name,m.kind,m.status,m.summary,m.expires_at FROM memories m
+            JOIN scopes s ON s.id=m.scope_id WHERE m.public_id IN ({})",
+            super::read::placeholders(chunk.len())
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let found = statement
+            .query_map(rusqlite::params_from_iter(chunk), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, scope, kind, status, summary, expires_at) in found {
+            let state = model::effective_state(&status, expires_at.as_deref(), now);
+            if !policy.allows(&scope) || state == "forgotten" {
+                continue;
+            }
+            nodes.insert(
+                ("memory", id.clone()),
+                GraphNode {
+                    kind: "memory".into(),
+                    id,
+                    scope: Some(scope),
+                    memory_kind: Some(kind),
+                    state: Some(state),
+                    summary: Some(summary),
+                    ..GraphNode::default()
+                },
+            );
+        }
+    }
+    for chunk in things.chunks(500) {
+        let sql = format!(
+            "SELECT public_id,type||':'||key,name FROM entities WHERE public_id IN ({})",
+            super::read::placeholders(chunk.len())
+        );
+        let mut statement = conn.prepare(&sql)?;
+        let found = statement
+            .query_map(rusqlite::params_from_iter(chunk), |r| {
+                Ok(GraphNode {
+                    kind: "entity".into(),
+                    id: r.get(0)?,
+                    key: Some(r.get(1)?),
+                    name: r.get(2)?,
+                    ..GraphNode::default()
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for node in found {
+            nodes.insert(("entity", node.id.clone()), node);
+        }
+    }
+    Ok(nodes)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};

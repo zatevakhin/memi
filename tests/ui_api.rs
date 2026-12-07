@@ -175,6 +175,71 @@ async fn ui_honors_the_existing_scope_policy() {
 }
 
 #[tokio::test]
+async fn ui_serves_the_graph_read() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(
+        home,
+        &["--ui", "--ui-port", "0"],
+        &[("MEMI_TEST_SCALE", "0.01")],
+    );
+    let software = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/vocabularies/software.json"
+    );
+    server.ok(&["vocab", "apply", "--in", software]);
+    let record = server.ok(&["remember", "graph probe", "--entity", "host:node1"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    server.ok(&["link", "add", id, "person:alex", "--relation", "about"]);
+    let control = server.ok(&["remember", "control record"]);
+    let control = control["memory"]["id"].as_str().unwrap();
+    let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
+    let state = || {
+        [
+            server.ok(&["vocab", "list"]),
+            server.ok(&["entity", "list"]),
+            server.ok(&["get", "--no-touch", id]),
+        ]
+    };
+    let before = usage(id);
+    let url = server.ui_url();
+    let (status, graph) = post(&http, &url, "graph", json!({"node":id,"depth":2})).await;
+    assert_eq!(status, StatusCode::OK, "{graph}");
+    let mut cli = server.ok(&["graph", id, "--depth", "2"]);
+    cli.as_object_mut().unwrap().remove("ok");
+    assert_eq!(graph, cli);
+    assert_eq!(graph["nodes"].as_array().unwrap().len(), 3, "{graph}");
+    let changed = state();
+    for (operation, args) in [
+        (
+            "vocab.bind",
+            json!({"vocabulary":"software","pattern":"project:*"}),
+        ),
+        ("entity.set", json!({"entity":"person:alex","name":"Alex"})),
+        ("entity.list", json!({})),
+        (
+            "link.add",
+            json!({"from":id,"to":"org:acme","relation":"about"}),
+        ),
+    ] {
+        assert_eq!(
+            post(&http, &url, operation, args).await.0,
+            StatusCode::NOT_FOUND,
+            "{operation}"
+        );
+    }
+    assert_eq!(state(), changed);
+    server.ok(&["get", control]);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while usage(control)["access_count"] == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(usage(id), before);
+}
+
+#[tokio::test]
 async fn ui_probes_leave_usage_unchanged() {
     let (home, _endpoint, http) = fixture("");
     let server = TestServer::start(

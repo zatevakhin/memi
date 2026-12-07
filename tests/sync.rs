@@ -39,11 +39,16 @@ fn sync(server: &TestServer, extra: &[&str]) -> Value {
     server.ok(&args)
 }
 
+/// The listed memories, without their `neighbours` summary.
 fn listed(server: &TestServer) -> Vec<Value> {
-    server.ok(&["list", "--scope", "myapp"])["memories"]
+    let mut items = server.ok(&["list", "--scope", "myapp"])["memories"]
         .as_array()
         .unwrap()
-        .clone()
+        .clone();
+    for item in &mut items {
+        item.as_object_mut().unwrap().remove("neighbours");
+    }
+    items
 }
 
 #[test]

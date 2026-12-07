@@ -144,6 +144,7 @@ async fn read(
             | "get"
             | "history"
             | "recall"
+            | "graph"
             | "embeddings.status"
             | "server.status"
     ) {

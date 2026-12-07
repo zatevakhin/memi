@@ -1,22 +1,23 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { read } from './api';
+import { read, useRead } from './api';
 import {
-  EDGE_LABEL_STEPS, EDGE_STYLES, edgePoint, graphLayout, graphModel, hop1Ids, hop2Ids, notFoundAsMissing, placeBoxes,
-  type Box, type EdgeType, type GraphEdge, type GraphLayout, type GraphModel, type GraphNode, type GraphRead, type MoreEntry,
-  type NodePlace,
+  EDGE_LABEL_STEPS, EDGE_STYLES, edgePoint, graphLayout, graphModel, hop1Ids, hop2Ids, notFoundAsMissing, placeBoxes, thingHref, thingModel,
+  type Box, type EdgeType, type GraphEdge, type GraphLayout, type GraphModel, type GraphNode, type GraphRead, type GraphResult,
+  type MoreEntry, type NodeMemory, type NodePlace, type Thing,
 } from './graph';
 import { useFillHeight } from './Map';
 import { KIND_COLORS, paletteColors } from './map';
 import { useResolvedTheme } from './mapTheme';
-import { kinds, type Memory, type MemoryDetails, type MemoryGet } from './memories';
+import { kinds, type MemoryDetails, type MemoryGet } from './memories';
 import { MemoryDetail } from './MemoryDetail';
-import { focusView, formatCount, Toolbar } from './ui';
+import { Count, focusView, formatCount, Toolbar } from './ui';
 
 const enc = encodeURIComponent;
 const centreHref = (centre: string) => `#graph/${enc(centre)}`;
 const detailHref = (centre: string, id: string) => `${centreHref(centre)}/${enc(id)}`;
 /** Recentring keeps the detail open or closed (design G6). */
 const recentreHref = (id: string, open: boolean) => open ? detailHref(id, id) : centreHref(id);
+const MEMORY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Characters of a summary shown beside a node (design G4). */
 const LABEL_CHARS = 32;
@@ -41,8 +42,9 @@ function fit(text: string, room: number, font: string) {
   while (chars.length > 1 && measure(`${chars.join('')}\u2026`, font) > room) chars.pop();
   return `${chars.join('').trimEnd()}\u2026`;
 }
-const accessibleName = (memory: Memory) => `${memory.summary}, ${memory.scope}, ${memory.kind}, ${memory.state}`;
-const secondary = (memory: Memory) => memory.state === 'forgotten' || memory.state === 'superseded';
+const accessibleName = (memory: NodeMemory) => `${memory.summary}, ${memory.scope}, ${memory.kind}, ${memory.state}`;
+const secondary = (memory: NodeMemory) => memory.state === 'forgotten' || memory.state === 'superseded';
+const thingName = (thing: Thing) => thing.name ? `${thing.name}, ${thing.key}, thing` : `${thing.key}, thing`;
 
 type Reads = {
   centre: string;
@@ -148,7 +150,13 @@ function labelText(node: GraphNode, place: NodePlace, width: number): LabelText 
   // Under the centre, the knockout (13px above the baseline) starts below the 8px arrowheads of incoming links.
   const base = isCentre ? place.y + place.size / 2 + 26 : place.y - 4;
   let first: string, second: ReactNode, wrapped: string | undefined, widths: number[];
-  if (memory) {
+  if (node.thing) {
+    // A thing: its name, or its key, then the key under a name.
+    const { key, name } = node.thing;
+    first = fit(name || key, room, isCentre ? SANS_BOLD : SANS);
+    second = name ? <tspan className="mono">{fit(key, room, MONO)}</tspan> : '';
+    widths = name ? [measure(first, isCentre ? SANS_BOLD : SANS), measure(key, MONO)] : [measure(first, isCentre ? SANS_BOLD : SANS)];
+  } else if (memory) {
     first = fit(cut(memory.summary), room, isCentre ? SANS_BOLD : SANS);
     const rest = ` ${memory.kind} ${memory.state}`;
     // Near the plot's edge the scope keeps its own line rather than being cut to a few characters.
@@ -178,7 +186,7 @@ function labelText(node: GraphNode, place: NodePlace, width: number): LabelText 
   const textWidth = Math.max(...widths);
   const left = anchor === 'start' ? x : anchor === 'end' ? x - textWidth : x - textWidth / 2;
   // Under the centre's label the edges are knocked out with the plot's surface, so lines never run through it.
-  const knockout = isCentre && memory ? textWidth + 8 : 0;
+  const knockout = isCentre && (memory || node.thing) ? textWidth + 8 : 0;
   return { x, anchor, y, first, second, wrapped, knockout, box: { x: left - 2, y: y - 13, width: textWidth + 4, height: 16 * widths.length + 2 } };
 }
 
@@ -189,7 +197,7 @@ function Label({ node, text, className, shift = 0 }: { node: GraphNode; text: La
   const isCentre = node.hop === 0;
   return <>
     <text className={className} x={x} y={y} textAnchor={anchor}>
-      <tspan x={x} className={`${node.memory ? '' : 'mono '}graph-label-summary${isCentre ? ' centre' : ''}`}>{first}</tspan>
+      <tspan x={x} className={`${node.memory || node.thing ? '' : 'mono '}graph-label-summary${isCentre ? ' centre' : ''}`}>{first}</tspan>
       <tspan x={x} dy={16} className="graph-label-meta">{second}</tspan>
       {wrapped && <tspan x={x} dy={16} className="graph-label-meta">{wrapped}</tspan>}
     </text>
@@ -249,6 +257,21 @@ function Node({ node, place, text, shift, centre, open, fill, setActive }: {
   const hover = node.hop === 2 ? {
     onMouseEnter: () => setActive(node.id), onMouseLeave: () => setActive(undefined),
   } : {};
+  const focus = node.hop === 2 ? {
+    onFocus: (event: React.FocusEvent<Element>) => { if (event.currentTarget.matches(':focus-visible')) setActive(node.id); },
+    onBlur: () => setActive(undefined),
+  } : {};
+  if (node.thing) {
+    // A thing: a circle labelled with its name or key; it opens the graph centred on it (design D20).
+    return <a className="graph-thing" href={thingHref(node.thing.key)} aria-label={thingName(node.thing)} data-id={node.id} data-hop={node.hop}
+      {...hover} {...focus}>
+      <title>{node.thing.key}</title>
+      <circle className="graph-ring" cx={x} cy={y} r={half + 3} />
+      <circle className="graph-circle" cx={x} cy={y} r={half - 1} />
+      {node.hop === 0 && <circle className="graph-outline" cx={x} cy={y} r={half - 1} />}
+      <Label node={node} text={text} shift={shift} className="graph-label" />
+    </a>;
+  }
   if (!memory) {
     return <g className="graph-node unavailable" data-id={node.id} data-hop={node.hop} {...hover}>
       <rect className="graph-square" x={x - half + 0.5} y={y - half + 0.5} width={size - 1} height={size - 1} />
@@ -257,10 +280,6 @@ function Node({ node, place, text, shift, centre, open, fill, setActive }: {
   }
   const hollow = secondary(memory);
   const isCentre = node.hop === 0;
-  const focus = node.hop === 2 ? {
-    onFocus: (event: React.FocusEvent<Element>) => { if (event.currentTarget.matches(':focus-visible')) setActive(node.id); },
-    onBlur: () => setActive(undefined),
-  } : {};
   return <a className="graph-node" href={isCentre ? detailHref(centre, centre) : recentreHref(node.id, open)}
     aria-label={accessibleName(memory)} data-id={node.id} data-hop={node.hop} data-kind={memory.kind} data-state={memory.state}
     {...hover} {...focus}>
@@ -321,14 +340,16 @@ const edgeNames: [EdgeType, string][] = [
   ['near_duplicate', 'near-duplicate (similarity)'], ['other', 'other relation (name)'],
 ];
 
-/** Only what the current graph shows (design G5). */
-function Legend({ model, colors }: { model: GraphModel; colors: (kind: string) => string }) {
+/** Only what the current graph shows (design G5); `info` describes a thing centre. */
+function Legend({ model, colors, info }: { model: GraphModel; colors: (kind: string) => string; info?: ReactNode }) {
   const types = new Set(model.edges.map((edge) => edge.type));
   const shownKinds = new Set(model.nodes.flatMap((node) => node.memory ? [node.memory.kind] : []));
   const kindList = [...kinds.filter((kind) => shownKinds.has(kind)), ...[...shownKinds].filter((kind) => !(kinds as readonly string[]).includes(kind))];
   const anySecondary = model.nodes.some((node) => node.memory && secondary(node.memory));
-  const anyUnavailable = model.nodes.some((node) => !node.memory);
+  const anyUnavailable = model.nodes.some((node) => !node.memory && !node.thing);
+  const anyThing = model.nodes.some((node) => node.thing);
   return <aside className="graph-legend" aria-label="Legend">
+    {info}
     {types.size > 0 && <div className="legend-section">
       <h2 className="section-label">Edges</h2>
       <ul>{edgeNames.filter(([type]) => types.has(type)).map(([type, name]) => {
@@ -342,18 +363,19 @@ function Legend({ model, colors }: { model: GraphModel; colors: (kind: string) =
         </li>;
       })}</ul>
     </div>}
-    <div className="legend-section">
+    {kindList.length > 0 && <div className="legend-section">
       <h2 className="section-label">Kinds</h2>
       <ul>{kindList.map((kind) => <li key={kind}>
         <span className="swatch" style={{ background: colors(kind) }} aria-hidden="true" /><span className="label">{kind}</span>
       </li>)}</ul>
-    </div>
+    </div>}
     <div className="legend-section">
       <h2 className="section-label">Nodes</h2>
       <ul>
         <li><span className="swatch node-centre" aria-hidden="true" /><span className="label">centre</span></li>
         {anySecondary && <li><span className="swatch node-secondary" aria-hidden="true" /><span className="label">forgotten or superseded</span></li>}
         {anyUnavailable && <li><span className="swatch node-unavailable" aria-hidden="true" /><span className="label">unavailable</span></li>}
+        {anyThing && <li><span className="swatch node-thing" aria-hidden="true" /><span className="label">thing</span></li>}
       </ul>
     </div>
   </aside>;
@@ -361,6 +383,12 @@ function Legend({ model, colors }: { model: GraphModel; colors: (kind: string) =
 
 function MoreItem({ entry, open }: { entry: MoreEntry; open: boolean }) {
   const memory = entry.memory;
+  if (entry.thing) {
+    return <li>
+      <a href={thingHref(entry.thing.key)} className={entry.thing.name ? 'more-summary' : 'mono'} title={entry.thing.key}>{entry.thing.name || entry.thing.key}</a>
+      <span className="item-meta">hop {entry.hop} thing</span>
+    </li>;
+  }
   return <li>
     {memory ? <a href={recentreHref(entry.id, open)} title={entry.id} className="more-summary">{memory.summary}</a>
       : entry.status === 'unread' ? <a href={recentreHref(entry.id, open)} className="mono">{entry.id}</a>
@@ -444,7 +472,83 @@ function CentreGraph({ centre, id }: { centre: string; id?: string }) {
   </div>;
 }
 
-/** `#graph`: the empty line; `#graph/<centre>` and `#graph/<centre>/<id>`: the graph, with the detail of `<id>` (design G1). */
+/** The rows describing a thing centre, from the start node of its `graph` read. */
+function ThingInfo({ node }: { node: GraphResult['nodes'][number] }) {
+  const rows: [string, ReactNode][] = [
+    ['Key', <span className="mono">{node.key}</span>],
+    ['Name', node.name || null],
+    ['Aliases', node.aliases?.length ? <span className="mono">{node.aliases.join(', ')}</span> : null],
+    ['Description', node.description || null],
+    ['Memories', <Count value={node.memories ?? 0} />],
+    ['Relations', <Count value={node.relations ?? 0} />],
+  ];
+  return <div className="legend-section graph-thing-info">
+    <h2 className="section-label">Thing</h2>
+    <dl className="plain-rows">{rows.filter(([, value]) => value !== null).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+  </div>;
+}
+
+/** `#graph/<type:key>`: the graph centred on a thing, from one no-touch `graph` read of depth 2 (design D20). */
+function ThingGraph({ centre }: { centre: string }) {
+  const result = useRead<GraphResult>('graph', { node: centre, depth: 2 });
+  const theme = useResolvedTheme();
+  const palette = useMemo(() => paletteColors(theme), [theme]);
+  const colors = (kind: string) => palette[KIND_COLORS[kind as keyof typeof KIND_COLORS] ?? 0];
+  const plotRef = useRef<HTMLDivElement | null>(null);
+  const [plotNode, setPlotNode] = useState<HTMLDivElement | null>(null);
+  const height = useFillHeight(plotRef);
+  const width = useWidth(plotNode);
+  const attachPlot = useCallback((node: HTMLDivElement | null) => { plotRef.current = node; setPlotNode(node); }, []);
+  const model = useMemo(() => result?.data ? thingModel(result.data) : undefined, [result]);
+  const layout = useMemo(() => model && width > 0 ? graphLayout(model, width, height - 2) : undefined, [model, width, height]);
+  // Focus the centre once drawn, as after a recentre on a memory (design G6).
+  const focused = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (focused.current === centre) return;
+    if (result?.error !== undefined) { focused.current = centre; focusView(); return; }
+    const node = plotRef.current?.querySelector<SVGAElement>('a.graph-thing[data-hop="0"]');
+    if (node) { focused.current = centre; node.focus({ preventScroll: true }); }
+  });
+  if (result?.error !== undefined) {
+    return <div className="memory-layout">
+      <section aria-label="Memory graph view">
+        <Toolbar />
+        <p className="notice" role="alert">Could not load thing {centre}: {result.error}</p>
+      </section>
+    </div>;
+  }
+  const start = result?.data?.nodes[0];
+  const nodes = model ? model.nodes.length : 0, total = model ? nodes + model.more.length : 0;
+  const summary = model && <span className="graph-counts" role="status">
+    {total > nodes ? <><span className="mono">{formatCount(nodes)}</span> of <span className="mono">{formatCount(total)}</span> nodes</>
+      : <><span className="mono">{formatCount(nodes)}</span> {nodes === 1 ? 'node' : 'nodes'}</>}
+    , <span className="mono">{formatCount(model.edges.length)}</span> {model.edges.length === 1 ? 'edge' : 'edges'}
+  </span>;
+  return <div className="memory-layout">
+    <section aria-label="Memory graph view" className="graph-view">
+      <Toolbar summary={summary}>
+        {start && <p className="graph-centre">
+          <span className="graph-centre-label">Centre</span>
+          <span className="graph-centre-summary" title={start.name ?? start.key}>{start.name || <span className="mono">{start.key}</span>}</span>
+          {start.name && <span className="muted graph-centre-meta mono">{start.key}</span>}
+        </p>}
+      </Toolbar>
+      <div className="graph-body">
+        <div ref={attachPlot} className="graph-plot" style={{ height }} data-state={model ? 'ready' : 'loading'} data-theme-resolved={theme}>
+          {model && layout ? <Plot model={model} layout={layout} centre={centre} open={false} colors={colors} />
+            : !model && <p className="notice" role="status">Loading graph</p>}
+        </div>
+        {model && start && <Legend model={model} colors={colors} info={<ThingInfo node={start} />} />}
+        {model && <More model={model} open={false} />}
+      </div>
+    </section>
+  </div>;
+}
+
+/**
+ * `#graph`: the empty line; `#graph/<centre>` and `#graph/<centre>/<id>`: the graph, with the detail of `<id>`
+ * (design G1); a centre that is not a memory ID is a thing's key (design D20).
+ */
 export function Graph({ centre, id }: { centre?: string; id?: string }) {
   if (!centre) {
     return <>
@@ -452,5 +556,6 @@ export function Graph({ centre, id }: { centre?: string; id?: string }) {
       <p className="notice">Open a memory and choose Show graph to centre the graph on it.</p>
     </>;
   }
+  if (!MEMORY_ID.test(centre)) return <ThingGraph key={centre} centre={centre} />;
   return <CentreGraph centre={centre} id={id} />;
 }

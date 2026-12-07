@@ -456,3 +456,82 @@ test('detail_opens_the_graph_from_every_view', async ({ page, fixtureUrl }) => {
   await ready(page, rig6(3));
   await follow(panel(page).getByRole('link', { name: 'Show graph', exact: true }));
 });
+
+// Things (design D20): the probes of the graph data set in `fleet:node5`.
+const thing = (page: Page, key: string) => plot(page).locator(`.graph-thing[data-id="${key}"]`);
+async function probe(page: Page, url: string, text: string): Promise<string> {
+  const [memory] = (await read(page, url, 'list', { scopes: ['fleet:node5'], text_contains: text, limit: 5 })).memories;
+  return memory.id;
+}
+
+test('memory_graph_shows_things', async ({ page, fixtureUrl }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const id = await probe(page, fixtureUrl, 'Things probe');
+  const requests = gets(page);
+  await page.goto(`${fixtureUrl}/#graph/${id}`);
+  await ready(page, id);
+  // Hop 1: the memory neighbours first, then the things.
+  const order = await plot(page).locator('a[data-hop="1"], g[data-hop="1"]').evaluateAll((items) => items.map((item) => item.classList.contains('graph-thing')));
+  expect(order[0]).toBe(false);
+  expect(order).toEqual([...order].sort());
+  expect(order.filter(Boolean)).toHaveLength(2);
+  // Circles labelled with the name, or the key without one.
+  await expect(thing(page, 'person:alex').locator('circle.graph-circle')).toHaveCount(1);
+  await expect(thing(page, 'person:alex').locator('.graph-label')).toContainText('Alex');
+  await expect(thing(page, 'host:node1').locator('circle.graph-circle')).toHaveCount(1);
+  await expect(thing(page, 'host:node1').locator('.graph-label')).toHaveText('host:node1');
+  await expect(thing(page, 'host:node1')).toHaveAttribute('href', '#graph/host:node1');
+  const relations = (to: string) => plot(page).locator(`.graph-edge[data-from="${id}"][data-to="${to}"]`)
+    .evaluateAll((items) => items.map((item) => item.getAttribute('data-relation')).sort());
+  expect(await relations('person:alex')).toEqual(['about', 'mentions']);
+  expect(await relations('host:node1')).toEqual(['mentions']);
+  for (const label of ['about', 'mentions']) {
+    await expect(plot(page).locator(`.graph-edge-label[data-from="${id}"][data-to="person:alex"]`, { hasText: label })).toHaveCount(1);
+  }
+  await expect(plot(page).locator(`.graph-edge[data-to="person:alex"][data-relation="about"]`)).toHaveAttribute('stroke-dasharray', '8 3 2 3');
+  await expect(legend(page)).toContainText('other relation (name)');
+  await expect(legend(page)).toContainText('thing');
+  expect(requests.length, JSON.stringify(requests.map((body) => body.ids))).toBeLessThanOrEqual(3);
+  await screenshots(page, 'graph-things');
+});
+
+test('thing_centred_graph_recentres', async ({ page, fixtureUrl }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const id = await probe(page, fixtureUrl, 'Things probe');
+  const graphs: object[] = [];
+  page.on('request', (request) => { if (request.url().endsWith('/api/graph')) graphs.push(request.postDataJSON()); });
+  await page.goto(`${fixtureUrl}/#graph/${id}`);
+  await ready(page, id);
+  await thing(page, 'host:node1').locator('circle.graph-circle').click();
+  await expect(page).toHaveURL(/#graph\/host:node1$/);
+  const thingCentre = plot(page).locator('a.graph-thing[data-hop="0"]');
+  await expect(thingCentre).toHaveAttribute('data-id', 'host:node1');
+  await expect(plot(page)).toHaveAttribute('data-state', 'ready');
+  await expect(thingCentre).toBeFocused();
+  // The memories that mention it, and its key and counts beside the graph.
+  const memories = plot(page).locator('a.graph-node[data-hop="1"]');
+  expect(await memories.count()).toBeGreaterThan(0);
+  const info = legend(page).locator('.graph-thing-info');
+  await expect(info).toContainText('host:node1');
+  await expect(info).toContainText(/Memories\s*\d+/);
+  await expect(info).toContainText(/Relations\s*\d+/);
+  expect(graphs).toEqual([{ node: 'host:node1', depth: 2 }]);
+  await screenshots(page, 'graph-thing');
+  // A memory node recentres on that memory; Back restores the thing centre with one more read.
+  const memory = (await memories.first().getAttribute('data-id'))!;
+  await memories.first().locator('.graph-square').click();
+  await expect(page).toHaveURL(new RegExp(`#graph/${memory}$`));
+  await ready(page, memory);
+  await page.goBack();
+  await expect(page).toHaveURL(/#graph\/host:node1$/);
+  await expect(thingCentre).toHaveAttribute('data-id', 'host:node1');
+  await expect(plot(page)).toHaveAttribute('data-state', 'ready');
+  expect(graphs).toHaveLength(2);
+});
+
+test('unknown_thing', async ({ page, fixtureUrl }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${fixtureUrl}/#graph/person:nobody`);
+  await expect(page.getByRole('alert')).toHaveText('Could not load thing person:nobody: entity `person:nobody` not found');
+  await expect(plot(page)).toHaveCount(0);
+});

@@ -724,7 +724,7 @@ memory-ui delta MODIFIES the main requirements whose rules change and ADDS only 
 - ADDED "Detail lists a memory's things": the detail view lists a memory's things (entities and
   relations to things) as links that open the thing-centred Graph. It is ADDED because "Memory
   detail presents record context" is not contradicted and has no room under the 500-character
-  limit.
+  limit. The detail's `Entities` context row moves into this list (DEV-25).
 
 Every MODIFIED block quotes the current main text, changes only what is named above, and keeps
 all its scenarios. V6 is not blocked.

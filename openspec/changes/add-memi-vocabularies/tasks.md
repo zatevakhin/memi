@@ -603,7 +603,7 @@ vocabularies, and the toolsets are final.
 
 ## 14. Neighbour summary
 
-- [ ] 14.1 `neighbours` on recall results and list items (`ListItem` wrapper), batched per page
+- [x] 14.1 `neighbours` on recall results and list items (`ListItem` wrapper), batched per page
   (design D14, D22). Tests in `tests/graph.rs`:
   - `memory-graph / Neighbour summary on recall and list`
   - `memory-graph / Neighbours honour the policy`
@@ -615,20 +615,43 @@ vocabularies, and the toolsets are final.
   `memory-mcp / Recall rows carry scope and kind` and the `tests/perf.rs` recall and list budgets
   pass; add a 10 000-memory neighbour and check case to `tests/perf.rs`.
 
+  Code: `Neighbours` and `neighbours()` in `src/ops/graph.rs` (two relation queries per page,
+  one per direction, then batched node lookups), `ListItem` in `src/ops/read.rs`, `neighbours` on
+  `RecallMatch` in `src/retrieval.rs`; `role` is always present (`null` when unset), as in D14's
+  example. `tests/sync.rs` `listed` drops `neighbours` before comparing with a `remember` result.
+  Docs: `docs/vocabularies.md` "Graph", `docs/retrieval.md`.
+  Run: `--test graph` 30 passed (`neighbour_summary_on_recall_and_list`,
+  `neighbours_honour_the_policy`); `--test retrieval` 50 passed
+  (`result_without_relations_has_empty_neighbours`, `result_shape`, `limit_out_of_range`); `--test
+  mcp` passed (`recall_rows_carry_scope_and_kind`); `--test perf` new
+  `neighbours_and_check_on_10k_memories` passed (10 000 memories, a hub with 9 999
+  incoming relations: list of 100 about 0.14 s, recall of 100 about 0.08 s, `vocab check` about
+  0.5 s in a debug build, each bounded at 5 s); `perf_smoke` stays ignored. 0 failed.
+  Review: the new case is `#[ignore]`d with a reason, like every seeding test in `tests/perf.rs`
+  (about 23 s, mostly the import); run it with `cargo test --features test-hooks --test perf --
+  --ignored neighbours_and_check_on_10k_memories`: passed (list 0.11 s, recall 0.06 s, check
+  0.44 s).
+
 ## 15. Text, skill and toolsets
 
-- [ ] 15.1 `get` text lines for relations (`src/render.rs`). Test in `tests/mcp.rs`:
+- [x] 15.1 `get` text lines for relations (`src/render.rs`). Test in `tests/mcp.rs`:
   - `memory-mcp / Get text shows relations to things`
 
   Verify: the existing `memory-mcp / Get text shows the whole memory` and
   `memory-mcp / Get text lists missing IDs` pass.
 
-- [ ] 15.2 Skill text in `skills/memi/SKILL.md` (design D14). Test in `tests/mcp.rs`:
+  The `relation:` lines were already rendered since V3 (task 12.1); this task adds the test.
+  Run: `--test mcp -- get_text` 3 passed, 0 failed (`get_text_shows_relations_to_things`, with
+  `docs/vocabularies/software.json` bound to the scope).
+
+- [x] 15.2 Skill text in `skills/memi/SKILL.md` (design D14). Test in `tests/mcp.rs`:
   - `memory-mcp / Skill explains vocabularies`
 
   Verify: the existing `memory-mcp / Skill listing` passes.
 
-- [ ] 15.3 Final toolsets and annotations (design D19). Tests in `tests/mcp.rs`:
+  Run: `--test mcp` 58 passed, 0 failed (`skill_explains_vocabularies`, `skill_listing`).
+
+- [x] 15.3 Final toolsets and annotations (design D19). Tests in `tests/mcp.rs`:
   - `memory-mcp / Vocabulary and entity changes are admin tools`
   - `memory-mcp / Admin tool annotations`
 
@@ -636,6 +659,26 @@ vocabularies, and the toolsets are final.
   `memory-mcp / Read-only tools for plan modes` tests and the existing `memory-mcp / All tools`,
   `memory-mcp / Parity check` and `memory-mcp / Same result as the CLI` pass. Run the full checks
   as in 4.2. Review V5.
+
+  The toolsets and annotations were already final from V1 to V3 (19 default tools); this task
+  adds the two tests. Run (inside `nix develop -c`, bounded): `--test mcp` 59 passed
+  (`vocabulary_and_entity_changes_are_admin_tools`, `admin_tool_annotations`, `default_toolset`,
+  `read_only_tools_for_plan_modes`, `all_tools`, `parity_check`, `same_result_as_the_cli`);
+  `cargo fmt --check` ok; `cargo clippy --all-targets -- -D warnings` (`--target-dir
+  target/default`) ok, and with `--features test-hooks` ok; `cargo test --features test-hooks
+  --no-fail-fast` 509 passed, 0 failed, 5 ignored; `cargo test --no-default-features --target-dir
+  target/no-default-features --test ui_build` 3 passed; `--test ui_build_support` 6 passed; `npm
+  --prefix web/ui run test` 119 passed; `npm --prefix web/ui run test:e2e` 35 passed; `openspec
+  validate add-memi-vocabularies --strict` valid. Review of V5 is the reviewer's.
+
+- [x] 15.4 `memi mcp` reads its profile from `--profile`, then `MEMI_MCP_PROFILE`, then `default`
+  (owner addition, DEV-24; `src/config.rs` `mcp_profile`, `docs/mcp.md`). Test in `tests/mcp.rs`:
+  - `memory-mcp / Bridge profile from the environment`
+
+  Verify: the existing `memory-mcp / Bridge profile` passes.
+
+  Run: `--test mcp -- bridge` 3 passed, 0 failed (`bridge_profile_from_the_environment`,
+  `bridge_profile`, `bridge_with_opt_in_start`).
 
 # Milestone V6: Web UI
 
@@ -646,15 +689,21 @@ Playwright in Chromium, and its screenshot gate (light and dark, 1440 and 1024 p
 
 ## 16. UI reads
 
-- [ ] 16.1 Add `graph` to the UI allowlist (`src/ui.rs`). Test in `tests/ui_api.rs`:
+- [x] 16.1 Add `graph` to the UI allowlist (`src/ui.rs`). Test in `tests/ui_api.rs`:
   - `memory-ui / UI serves the graph read`
 
   Verify: the existing `memory-ui / Embedded page and catalog reads`,
   `memory-ui / UI refuses mutations` and `memory-ui / UI honors the existing scope policy` pass.
 
+  Run: `cargo test --features test-hooks --test ui_api` 7 passed, 0 failed
+  (`ui_serves_the_graph_read`: equals `memi graph <id> --depth 2`, usage unchanged after a flush,
+  `vocab.bind`, `entity.set`, `entity.list` and `link.add` return 404 with `vocab list`, `entity
+  list` and `get` unchanged; `embedded_page_and_catalog_reads`, `ui_refuses_mutations`,
+  `ui_honors_the_existing_scope_policy`).
+
 ## 17. Graph and detail
 
-- [ ] 17.1 Thing nodes (circles) and `mentions` edges in the memory-centred Graph
+- [x] 17.1 Thing nodes (circles) and `mentions` edges in the memory-centred Graph
   (`web/ui/src/graph.ts`, `Graph.tsx`), the thing-centred Graph and the detail's things (design
   D20). Extend the browser fixture with entity and relation data. Tests in
   `web/ui/e2e/graph.spec.ts`:
@@ -672,6 +721,26 @@ Playwright in Chromium, and its screenshot gate (light and dark, 1440 and 1024 p
   `memory-ui / Graph kind colours match the Map`, every other existing `web/ui/e2e/graph.spec.ts`
   and `detail.spec.ts` test and the vitest suite pass; screenshots reviewed. Update `docs/ui.md`.
   Review V6.
+
+  Code: `thingsOf`, `thingHref`, `thingModel` and circle ends in `web/ui/src/graph.ts`; thing nodes,
+  `ThingGraph` and `ThingInfo` in `Graph.tsx`; `Things` section in `MemoryDetail.tsx`; CSS in
+  `web/ui/index.css`. Fixture (`seed_graph`): the `fleet:node5` "Things probe" (entities
+  `person:alex`, `host:node1`, `about` Alex, `related` to a memory; Alex named `Alex`) and "Release
+  probe" (`pr:demo#1`, incoming `worked_on` operator from a session); `pr`, `session` and
+  `worked_on` in the fixture vocabulary. See DEV-25.
+  Run (inside `nix develop -c`, bounded): `npm --prefix web/ui run test:e2e` 39 passed
+  (`memory_graph_shows_things`, `thing_centred_graph_recentres`, `unknown_thing`,
+  `detail_opens_a_things_graph`, and every existing `graph.spec.ts` and `detail.spec.ts` test);
+  `npm --prefix web/ui run test` 119 passed; `cargo test --features test-hooks --no-fail-fast` 510
+  passed, 0 failed, 5 ignored (`--test docs` 13); `ui_build` 3, `ui_build_support` 6; `cargo fmt
+  --check` ok; clippy with and without `test-hooks` ok; `openspec validate add-memi-vocabularies
+  --strict` valid. Screenshots (light and dark, 1440 and 1024, `web/ui/artifacts/`):
+  `graph-things-*`, `graph-thing-*`, `detail-things-*`, reviewed against D6 (flat surfaces, 1px
+  rules, no shadows, gradients, badges or decorative icons; thing circles on `--surface` with a
+  `--text` rim; plain-text error). Review of V6 is the reviewer's.
+  Review: the thing centre's `Thing` rows now use the shared `Count` (zero counts muted, D6) and
+  label/value definition rows with muted labels, like the detail's rows; e2e 39 passed and the
+  `graph-thing-*` captures were retaken and reviewed.
 
 # Milestone V7: Rollout verification
 

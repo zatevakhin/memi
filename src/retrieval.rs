@@ -138,6 +138,8 @@ pub struct RecallMatch {
     pub score: f64,
     pub matched_by: Vec<String>,
     pub parts: Parts,
+    /// Visible relations in both directions (design D14).
+    pub neighbours: crate::ops::graph::Neighbours,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub derived_from: Option<Vec<Source>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -578,6 +580,8 @@ pub(crate) async fn recall_in_scopes(
             ranked.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| recency(&a.0, &b.0)));
         }
         ranked.truncate(limit);
+        let page = ranked.iter().map(|item| item.0.id.as_str()).collect::<Vec<_>>();
+        let mut neighbours = crate::ops::graph::neighbours(&tx, &policy, &now, &page)?;
         ranked.into_iter().map(|(mut memory, signals, score, relevance, mut activation, parts)| {
             let mut matched_by = Vec::new();
             if signals.keyword.is_some() { matched_by.push("keyword".into()); }
@@ -608,7 +612,8 @@ pub(crate) async fn recall_in_scopes(
                 topics, entities, fused: relevance, importance: weights.importance * memory.importance,
                 activation, pinned: weights.pinned * f64::from(memory.pinned), weights,
             });
-            Ok(RecallMatch { memory, snippet, score, matched_by, parts, derived_from, explain })
+            let neighbours = neighbours.remove(&memory.id).unwrap_or_default();
+            Ok(RecallMatch { memory, snippet, score, matched_by, parts, neighbours, derived_from, explain })
         }).collect::<Result<Vec<_>>>().map(|results| (results, reembedding, scope_names, warnings))
     }).await?;
     if touch {

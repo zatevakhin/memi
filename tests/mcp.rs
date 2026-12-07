@@ -446,6 +446,41 @@ async fn bridge_profile() {
 }
 
 #[tokio::test]
+async fn bridge_profile_from_the_environment() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    // The variable selects the profile; `--profile` takes precedence over it.
+    for (args, admin) in [
+        (&["mcp"][..], true),
+        (&["mcp", "--profile", "default"][..], false),
+    ] {
+        let mut command = server.home.command(args);
+        command.env("MEMI_MCP_PROFILE", "admin");
+        let mut child = Command::from(command)
+            .kill_on_drop(true)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let client = stdio(&mut child).await;
+        let listed = tools(&client).await;
+        let has_doctor = listed.iter().any(|tool| tool.name == "memory_doctor");
+        assert_eq!(has_doctor, admin, "{args:?}");
+        if !admin {
+            assert_eq!(listed.len(), 19, "{args:?}");
+        }
+        cancel(client).await;
+        assert!(
+            timeout(BOUND, child.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[tokio::test]
 async fn no_touch_get_works_across_surfaces() {
     let home = TestHome::new();
     let endpoint = fake_embedder::FakeEmbedder::start();
@@ -733,6 +768,35 @@ async fn all_tools() {
     let tools = tools(&client).await;
     for name in ["memory_purge", "memory_embeddings", "memory_doctor"] {
         assert!(tools.iter().any(|tool| tool.name == name));
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn vocabulary_and_entity_changes_are_admin_tools() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    for (path, admin) in [("/mcp/default", false), ("/mcp/admin", true)] {
+        let client = unix(&server.home, path).await;
+        let listed = tools(&client).await;
+        let has = |name: &str| listed.iter().any(|tool| tool.name == name);
+        assert!(has("memory_vocab") && has("memory_graph"), "{path}");
+        assert_eq!(has("memory_vocab_admin"), admin, "{path}");
+        assert_eq!(has("memory_entity"), admin, "{path}");
+        cancel(client).await;
+    }
+}
+
+#[tokio::test]
+async fn admin_tool_annotations() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let listed = tools(&client).await;
+    for (name, destructive) in [("memory_vocab_admin", false), ("memory_entity", true)] {
+        let tool = listed.iter().find(|tool| tool.name == name).unwrap();
+        let annotation = tool.annotations.as_ref().unwrap();
+        assert_eq!(annotation.read_only_hint, Some(false), "{name}");
+        assert_eq!(annotation.idempotent_hint, Some(true), "{name}");
+        assert_eq!(annotation.destructive_hint, Some(destructive), "{name}");
     }
     cancel(client).await;
 }
@@ -1212,6 +1276,23 @@ async fn skill_listing() {
 }
 
 #[tokio::test]
+async fn skill_explains_vocabularies() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp").await;
+    let skills = timeout(BOUND, client.list_all_skills())
+        .await
+        .unwrap()
+        .unwrap();
+    let (text, _) = read_resource(&client, &skills[0].uri).await;
+    for name in ["`memory_vocab`", "`memory_graph`", "`memory_link`"] {
+        assert!(text.contains(name), "{name} in {text}");
+    }
+    assert!(text.contains("`type:key`"), "{text}");
+    assert!(text.contains("`person:alex`"), "{text}");
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn documented_connections() {
     let docs = include_str!("../docs/mcp.md");
     let profile = docs
@@ -1508,6 +1589,46 @@ async fn get_text_shows_the_whole_memory() {
     assert!(text.ends_with("text:\nfirst line\nsecond line"), "{text}");
     let cli = server.ok(&["get", "--no-touch", &id]);
     assert_eq!(result.structured_content.unwrap(), cli);
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn get_text_shows_relations_to_things() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let software = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/vocabularies/software.json"
+    );
+    server.ok(&["vocab", "apply", "--in", software]);
+    server.ok(&["vocab", "bind", "software", "s"]);
+    let id = remember_in(&server, "s", "release planning", &[]);
+    let session = "session:01abcdef-0000-4000-8000-000000000001";
+    server.ok(&["link", "add", &id, "person:alex", "--relation", "about"]);
+    server.ok(&[
+        "link",
+        "add",
+        session,
+        &id,
+        "--relation",
+        "worked_on",
+        "--role",
+        "operator",
+        "--since",
+        "2026-12-01",
+    ]);
+    let client = unix(&server.home, "/mcp").await;
+    let text = text_block(&call(&client, "memory_get", json!({"ids":[id]})).await);
+    for line in [
+        "relation: about -> person:alex".to_owned(),
+        format!("relation: worked_on <- {session} role=operator since=2026-12-01"),
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line:?} in {text}");
+    }
+    assert_eq!(
+        text.lines().filter(|l| l.starts_with("relation: ")).count(),
+        2,
+        "{text}"
+    );
     cancel(client).await;
 }
 

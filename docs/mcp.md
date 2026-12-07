@@ -8,7 +8,7 @@ MCP runs inside the same server as the CLI. Start it with `memi server start --m
 claude mcp add memi -- memi mcp --start-server
 ```
 
-`memi mcp` talks to the server over its private control socket. Omit `--start-server` to require an already running server. The flag starts a server only if none is running; it will not restart a server that has MCP disabled. Pass `--profile NAME` after `memi mcp` to select a profile. No bearer token is needed on the Unix socket or stdio bridge.
+`memi mcp` talks to the server over its private control socket. Omit `--start-server` to require an already running server. The flag starts a server only if none is running; it will not restart a server that has MCP disabled. Pass `--profile NAME` after `memi mcp` to select a profile, or set `MEMI_MCP_PROFILE=NAME` in its environment; the flag wins over the variable, and without either the profile is `default`. No bearer token is needed on the Unix socket or stdio bridge.
 
 ## Streamable HTTP over a Unix socket
 

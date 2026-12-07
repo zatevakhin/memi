@@ -782,7 +782,40 @@ fn seed_graph(g: &mut Rework) {
     g.link_index(homelab[1], homelab[4], "monitors");
     g.link_index(homelab[2], homelab[5], "monitors");
     g.link_index(homelab[3], node1[0], "runs_on");
+    // The two counted centres name no things, so their node and edge counts stay memory-only.
+    g.set(hub, serde_json::json!({"entities": []}));
+    g.set(homelab[0], serde_json::json!({"entities": []}));
+
+    // Things (design D20): a memory mentioning `person:alex` and `host:node1`, `about` Alex and
+    // `related` to another memory; and a memory mentioning `pr:demo#1` that a session `worked_on` as
+    // operator.
+    let node5 = g.plain("fleet:node5");
+    let [things, other, worked] = [
+        node5[node5.len() - 3],
+        node5[node5.len() - 2],
+        node5[node5.len() - 1],
+    ];
+    g.set(
+        things,
+        serde_json::json!({"text": "Things probe: Alex checked node1 before the upgrade.",
+        "summary": "Things probe: Alex checked node1", "entities": ["person:alex", "host:node1"]}),
+    );
+    g.link_index(things, other, "related");
+    let from = g.id(things);
+    g.links.push(serde_json::json!({"type": "relation", "from": {"memory": from}, "to": {"entity": "person:alex"},
+        "relation": "about", "created_at": "2026-11-20T10:00:00Z"}));
+    g.set(
+        worked,
+        serde_json::json!({"text": "Release probe: the demo pull request was merged after review.",
+        "summary": "Release probe: demo pull request merged", "entities": ["pr:demo#1"]}),
+    );
+    let to = g.id(worked);
+    g.links.push(serde_json::json!({"type": "relation", "from": {"entity": GRAPH_SESSION}, "to": {"memory": to},
+        "relation": "worked_on", "role": "operator", "since": "2026-11-01", "created_at": "2026-11-20T10:00:00Z"}));
 }
+
+/// The session that worked on the release probe of the Graph data set.
+const GRAPH_SESSION: &str = "session:01abcdef-0000-4000-8000-000000000001";
 
 /// Rework data set (`MEMI_UI_FIXTURE_REWORK`): 304 imported memories in 20 scopes with
 /// `fleet:` and `project:` groups and bare scopes, an empty scope, two forgotten-only scopes
@@ -1039,7 +1072,13 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
         "name": "fixture", "description": "Relations of the browser fixture.", "relations": [
             {"name": "monitors", "from": ["memory"], "to": ["memory"], "description": "One memory's subject monitors another's."},
             {"name": "runs_on", "from": ["memory"], "to": ["memory"], "description": "A service runs on a host."},
-            {"name": "split_from", "from": ["memory"], "to": ["memory"], "description": "A memory split from a larger one."}
+            {"name": "split_from", "from": ["memory"], "to": ["memory"], "description": "A memory split from a larger one."},
+            {"name": "worked_on", "from": ["session", "person"], "to": ["entity", "memory"], "description": "The source worked on the thing, in a role.",
+             "roles": ["operator", "worker", "reviewer"]}
+        ], "types": [
+            {"name": "pr", "pattern": "^[a-z0-9][a-z0-9._-]*#[0-9]+$", "case": "lower", "description": "Pull request", "examples": ["demo#1"]},
+            {"name": "session", "pattern": "^01[0-9a-f]{6}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "case": "lower",
+             "description": "An agent session ID", "examples": []}
         ]}}),
         serde_json::json!({"type": "binding", "vocabulary": "fixture", "pattern": "*", "created_at": "2026-08-01T00:00:00Z"}),
     ];
@@ -1067,6 +1106,10 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
     // Two saved versions of the hero record (importance only, so its vector and near-duplicate stay).
     server.ok(&["update", REWORK_HERO, "--importance", "0.85"]);
     server.ok(&["update", REWORK_HERO, "--importance", "0.9"]);
+    if graph {
+        // A curated name, so one thing is labelled by name and the other by key.
+        server.ok(&["entity", "set", "person:alex", "--name", "Alex"]);
+    }
     // A few far outliers for the Map fit.
     for (n, text) in [
         "Outlier probe one far from every topic",

@@ -76,18 +76,43 @@ export const hop1Ids = (centre: Source): string[] => neighbours(centre).slice(0,
  */
 export const hop2Ids = (centre: Source, hop1: MemoryGet): string[] => hop2All(centre, hop1).slice(0, GET_LIMIT);
 
+/** The fields of a memory a node shows. */
+export type NodeMemory = Pick<Memory, 'id' | 'scope' | 'kind' | 'summary' | 'state'>;
+/** A thing (entity): its canonical key and curated name. */
+export type Thing = { key: string; name?: string | null };
+
 export type GraphNode = {
+  /** A memory ID, or a thing's key. */
   id: string; hop: 0 | 1 | 2;
   /** Position within the hop, in model order. */
   index: number;
   /** Hop 2 only: the drawn hop-1 node it was first reached from (design G2, hop-2 order). */
   parent?: string;
-  /** The record, or `undefined` for an unavailable node (missing, or its read failed). */
-  memory?: Memory;
+  /** The record, or `undefined` for an unavailable node (missing, or its read failed) or a thing. */
+  memory?: NodeMemory;
+  /** Set on a thing node, drawn as a circle (design D20). */
+  thing?: Thing;
 };
 
 /** `read`: the record is known; `missing`: `get` did not find it; `unread`: past the read limit or its read failed. */
-export type MoreEntry = { id: string; hop: 1 | 2; status: 'read' | 'missing' | 'unread'; memory?: Memory };
+export type MoreEntry = { id: string; hop: 1 | 2; status: 'read' | 'missing' | 'unread'; memory?: NodeMemory; thing?: Thing };
+
+/** A thing's graph, `#graph/<type:key>`: only the characters the route cannot hold are escaped. */
+export const thingHref = (key: string) => `#graph/${key.replace(/[%/?#\s]/g, (c) => encodeURIComponent(c))}`;
+
+/**
+ * A memory's things in order: its entities as stored, then the other ends of its relations to things
+ * (outgoing, then incoming), each once, with the curated name where a relation gives it.
+ */
+export function thingsOf(record: Pick<MemoryDetails, 'entities' | 'relations'>): Thing[] {
+  const things = new Map<string, Thing>();
+  for (const key of record.entities) things.set(key, { key });
+  for (const relation of [...(record.relations?.outgoing ?? []), ...(record.relations?.incoming ?? [])]) {
+    const { key, name } = relation.entity;
+    things.set(key, { key, name: name ?? things.get(key)?.name });
+  }
+  return [...things.values()];
+}
 
 export type EdgeType = 'supersedes' | 'derived_from' | 'near_duplicate' | 'other';
 export type GraphEdge = {
@@ -139,6 +164,7 @@ export function graphModel(centre: MemoryDetails, hop1: GraphRead = 'pending', h
   const nodes: GraphNode[] = [{ id: centre.id, hop: 0, index: 0, memory: centre }];
   const more: MoreEntry[] = [];
   const read: MemoryDetails[] = [centre];
+  let thingsDrawn = 0;
   const place = (all: string[], hop: 1 | 2, result: GraphRead, room: number, parents?: Map<string, string>) => {
     if (result === 'pending') return;
     const { records, missing } = lookup(result);
@@ -155,17 +181,26 @@ export function graphModel(centre: MemoryDetails, hop1: GraphRead = 'pending', h
   };
   const first = neighbours(centre);
   place(first, 1, hop1, hop1Drawn(first));
+  // The centre's things at hop 1, after its memories and within the cap; they are never expanded (design D20).
+  if (hop1 !== 'pending') {
+    const room = GRAPH_NODE_LIMIT - 1 - hop1Drawn(first);
+    thingsOf(centre).forEach((thing, i) => {
+      if (i < room) nodes.push({ id: thing.key, hop: 1, index: hop1Drawn(first) + i, thing });
+      else more.push({ id: thing.key, hop: 1, status: 'read', thing });
+    });
+    thingsDrawn = Math.min(room, thingsOf(centre).length);
+  }
   if (hop1 !== 'pending' && hop1 !== 'failed') {
     const parents = hop2Parents(centre, hop1);
-    place([...parents.keys()], 2, hop2, GRAPH_NODE_LIMIT - 1 - hop1Drawn(first), parents);
+    place([...parents.keys()], 2, hop2, GRAPH_NODE_LIMIT - 1 - hop1Drawn(first) - thingsDrawn, parents);
   }
 
   const drawn = new Set(nodes.map((node) => node.id));
   const seen = new Set<string>(), edges: GraphEdge[] = [], pairs = new Map<string, number>();
-  const add = (from: string, to: string, relation: string | null, similarity?: number) => {
+  const add = (from: string, to: string, relation: string | null, similarity?: number, role = '') => {
     if (from === to || !drawn.has(from) || !drawn.has(to)) return;
     const pair = from < to ? `${from}\u0000${to}` : `${to}\u0000${from}`;
-    const key = relation === null ? `near\u0000${pair}` : `link\u0000${from}\u0000${to}\u0000${relation}`;
+    const key = relation === null ? `near\u0000${pair}` : `link\u0000${from}\u0000${to}\u0000${relation}\u0000${role}`;
     if (seen.has(key)) return;
     seen.add(key);
     const parallel = pairs.get(pair) ?? 0;
@@ -179,12 +214,82 @@ export function graphModel(centre: MemoryDetails, hop1: GraphRead = 'pending', h
       const [a, b] = record.id < item.id ? [record.id, item.id] : [item.id, record.id];
       add(a, b, null, item.similarity);
     }
+    for (const relation of record.relations?.outgoing ?? []) add(record.id, relation.entity.key, relation.relation, undefined, relation.role ?? '');
+    for (const relation of record.relations?.incoming ?? []) add(relation.entity.key, record.id, relation.relation, undefined, relation.role ?? '');
+    for (const key of record.entities) add(record.id, key, MENTIONS);
   }
   return { nodes, edges, more };
 }
 
+/** The derived edge from a memory to each thing it names (memory-graph). */
+export const MENTIONS = 'mentions';
+
+/** A node of the `graph` read (src/ops/graph.rs). */
+export type ApiNode = {
+  kind: 'memory' | 'entity'; id: string; key?: string; name?: string | null; aliases?: string[];
+  description?: string | null; metadata?: unknown; memories?: number; relations?: number;
+  scope?: string; memory_kind?: Memory['kind']; state?: Memory['state']; summary?: string;
+};
+export type ApiEdge = {
+  from: string; to: string; relation: string; role?: string; since?: string; until?: string;
+  evidence?: string; similarity?: number; scope?: string;
+};
+export type GraphResult = { nodes: ApiNode[]; edges: ApiEdge[]; truncated: boolean };
+
+/**
+ * The graph centred on a thing, from one `graph` read of depth 2 (design D20): the start node, then hop 1,
+ * then hop 2 by their distance over the returned edges, in the read's order, up to `GRAPH_NODE_LIMIT`
+ * nodes; the others under `more`; the edges whose ends are both drawn. A thing node's ID is its key.
+ */
+export function thingModel(result: GraphResult): GraphModel {
+  const idOf = new Map(result.nodes.map((node) => [node.id, node.kind === 'entity' ? node.key! : node.id]));
+  const ends = result.edges.map((edge) => [idOf.get(edge.from) ?? edge.from, idOf.get(edge.to) ?? edge.to] as const);
+  const start = idOf.get(result.nodes[0].id)!;
+  const hops = new Map<string, number>([[start, 0]]);
+  for (let hop = 1; hop <= 2; hop++) {
+    for (const [a, b] of ends) {
+      if (hops.get(a) === hop - 1 && !hops.has(b)) hops.set(b, hop);
+      if (hops.get(b) === hop - 1 && !hops.has(a)) hops.set(a, hop);
+    }
+  }
+  const view = (node: ApiNode): Pick<GraphNode, 'memory' | 'thing'> => node.kind === 'entity'
+    ? { thing: { key: node.key!, name: node.name } }
+    : { memory: { id: node.id, scope: node.scope!, kind: node.memory_kind!, summary: node.summary!, state: node.state! } };
+  const byHop = (hop: number) => result.nodes.filter((node) => hops.get(idOf.get(node.id)!) === hop);
+  const nodes: GraphNode[] = [{ id: start, hop: 0, index: 0, ...view(result.nodes[0]) }];
+  const more: MoreEntry[] = [];
+  const first = byHop(1), drawnFirst = new Set<string>();
+  first.forEach((node, index) => {
+    const id = idOf.get(node.id)!;
+    if (nodes.length < GRAPH_NODE_LIMIT) { nodes.push({ id, hop: 1, index, ...view(node) }); drawnFirst.add(id); }
+    else more.push({ id, hop: 1, status: 'read', ...view(node) });
+  });
+  byHop(2).forEach((node, index) => {
+    const id = idOf.get(node.id)!;
+    if (nodes.length < GRAPH_NODE_LIMIT) {
+      const parent = ends.find(([a, b]) => (a === id && drawnFirst.has(b)) || (b === id && drawnFirst.has(a)));
+      nodes.push({ id, hop: 2, index, parent: parent ? (parent[0] === id ? parent[1] : parent[0]) : undefined, ...view(node) });
+    } else more.push({ id, hop: 2, status: 'read', ...view(node) });
+  });
+  const drawn = new Set(nodes.map((node) => node.id));
+  const seen = new Set<string>(), edges: GraphEdge[] = [], pairs = new Map<string, number>();
+  result.edges.forEach((edge, i) => {
+    const [from, to] = ends[i];
+    if (from === to || !drawn.has(from) || !drawn.has(to)) return;
+    const relation = edge.relation === 'near_duplicate' ? null : edge.relation;
+    const pair = from < to ? `${from}\u0000${to}` : `${to}\u0000${from}`;
+    const key = relation === null ? `near\u0000${pair}` : `link\u0000${from}\u0000${to}\u0000${relation}\u0000${edge.role ?? ''}\u0000${edge.scope ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const parallel = pairs.get(pair) ?? 0;
+    pairs.set(pair, parallel + 1);
+    edges.push({ key, from, to, relation, similarity: edge.similarity, parallel, ...edgeStyle(relation, edge.similarity) });
+  });
+  return { nodes, edges, more };
+}
+
 export type Point = { x: number; y: number };
-export type NodePlace = Point & { size: number; side: 'left' | 'right' };
+export type NodePlace = Point & { size: number; side: 'left' | 'right'; circle?: boolean };
 /**
  * An edge from the edge of one square to the edge of the other: a straight line, or with `control` a
  * quadratic curve. `label` is the midpoint, or the curve's apex.
@@ -237,9 +342,10 @@ export function placeBoxes(candidates: Box[][], obstacles: Box[], bounds: Box): 
   });
 }
 
-/** Where a ray from the middle of a square of side `size` towards `toward` leaves the square. */
-function squareEdge(at: Point, size: number, toward: Point): Point {
-  const dx = toward.x - at.x, dy = toward.y - at.y, reach = Math.max(Math.abs(dx), Math.abs(dy));
+/** Where a ray from the middle of a square of side `size` (or a circle of that diameter) towards `toward` leaves it. */
+function squareEdge(at: Point, size: number, toward: Point, circle = false): Point {
+  const dx = toward.x - at.x, dy = toward.y - at.y;
+  const reach = circle ? Math.hypot(dx, dy) : Math.max(Math.abs(dx), Math.abs(dy));
   if (reach === 0) return { ...at };
   const t = Math.min(1, size / 2 / reach);
   return { x: at.x + dx * t, y: at.y + dy * t };
@@ -296,17 +402,18 @@ export function graphLayout(model: GraphModel, width: number, height: number): G
   const n2 = model.nodes.filter((node) => node.hop === 2).length;
   const r1 = n2 > 0 ? r2 / 2 : 0.75 * r2;
   const nodes = model.nodes.map((node, i): NodePlace => {
-    if (node.hop === 0) return { ...centre, size: CENTRE_SIZE, side: 'left' };
+    const circle = node.thing ? { circle: true } : {};
+    if (node.hop === 0) return { ...centre, size: CENTRE_SIZE, side: 'left', ...circle };
     const radius = node.hop === 1 ? r1 : r2;
     const x = centre.x + radius * Math.cos(angles[i]), y = centre.y + radius * Math.sin(angles[i]);
-    return { x, y, size: NODE_SIZE, side: x > centre.x + 0.5 ? 'right' : 'left' };
+    return { x, y, size: NODE_SIZE, side: x > centre.x + 0.5 ? 'right' : 'left', ...circle };
   });
   const at = new Map(model.nodes.map((node, i) => [node.id, nodes[i]]));
   const edges = model.edges.map((edge): EdgePlace => {
     const from = at.get(edge.from)!, to = at.get(edge.to)!;
     const middle = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
     if (edge.parallel === 0) {
-      return { start: squareEdge(from, from.size, to), end: squareEdge(to, to.size, from), label: middle };
+      return { start: squareEdge(from, from.size, to, from.circle), end: squareEdge(to, to.size, from, to.circle), label: middle };
     }
     // Bow on a side fixed by the ordered pair, so the same pair bows the same way whichever end is `from`.
     const [a, b] = edge.from < edge.to ? [from, to] : [to, from];
@@ -316,7 +423,7 @@ export function graphLayout(model: GraphModel, width: number, height: number): G
     // A quadratic curve's apex lies halfway between the chord's midpoint and the control point.
     const control = { x: middle.x + 2 * bow * normal.x, y: middle.y + 2 * bow * normal.y };
     return {
-      start: squareEdge(from, from.size, control), end: squareEdge(to, to.size, control), control,
+      start: squareEdge(from, from.size, control, from.circle), end: squareEdge(to, to.size, control, to.circle), control,
       label: { x: middle.x + bow * normal.x, y: middle.y + bow * normal.y },
     };
   });

@@ -1023,3 +1023,123 @@ fn graph_of_an_invisible_node() {
     assert_eq!(graph, got);
     assert!(graph.get("nodes").is_none());
 }
+
+// ─── Neighbour summary (task 14.1) ───────────────────────────────────────────
+
+fn find<'a>(items: &'a Value, id: &str) -> &'a Value {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == id)
+        .unwrap_or_else(|| panic!("{id} not in {items}"))
+}
+
+#[test]
+fn neighbour_summary_on_recall_and_list() {
+    let server = TestServer::new();
+    let old = remember(&server, &["harbour crane schedule draft"]);
+    let m = server.ok(&[
+        "supersede",
+        old["id"].as_str().unwrap(),
+        "harbour crane schedule final",
+    ])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server.ok(&["link", "add", &m, "person:alex", "--relation", "about"]);
+    for insight in ["first insight", "second insight"] {
+        server.ok(&[
+            "consolidate",
+            "--summary",
+            insight,
+            "--insight",
+            insight,
+            "--source",
+            &m,
+        ]);
+    }
+    let recall = server.ok(&["recall", "--mode", "keyword", "harbour crane final"]);
+    let list = server.ok(&["list"]);
+    for neighbours in [
+        &find(&recall["results"], &m)["neighbours"],
+        &find(&list["memories"], &m)["neighbours"],
+    ] {
+        assert_eq!(neighbours["total"], 4, "{neighbours}");
+        assert_eq!(
+            neighbours["counts"],
+            json!({"out":{"about":1,"supersedes":1},"in":{"derived_from":2}})
+        );
+        let first = neighbours["first"].as_array().unwrap();
+        assert_eq!(first.len(), 4, "{neighbours}");
+        let order = first
+            .iter()
+            .map(|n| {
+                (
+                    n["direction"].as_str().unwrap(),
+                    n["relation"].as_str().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            order,
+            [
+                ("out", "about"),
+                ("out", "supersedes"),
+                ("in", "derived_from"),
+                ("in", "derived_from")
+            ]
+        );
+        assert_eq!(first[0]["node"]["kind"], "entity");
+        assert_eq!(first[0]["node"]["key"], "person:alex");
+        assert_eq!(first[1]["node"]["id"], old["id"]);
+        assert_eq!(first[1]["node"]["state"], "superseded");
+        assert_eq!(first[2]["node"]["memory_kind"], "insight");
+    }
+    assert_eq!(
+        find(&recall["results"], &m)["neighbours"],
+        find(&list["memories"], &m)["neighbours"]
+    );
+}
+
+#[test]
+fn neighbours_honour_the_policy() {
+    let run = |with_link: bool| {
+        let home = TestHome::new();
+        let w;
+        {
+            let server = TestServer::start(home.clone(), &[], &[]);
+            w = remember(&server, &["--scope", "work:a", "work memory"])["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let h = remember(&server, &["--scope", "home:a", "home memory"]);
+            if with_link {
+                server.ok(&[
+                    "link",
+                    "add",
+                    &w,
+                    h["id"].as_str().unwrap(),
+                    "--relation",
+                    "related",
+                ]);
+            }
+        }
+        restricted(&home);
+        let server = TestServer::start(home, &[], &[]);
+        let mut list = server.ok(&["list", "--scope", "work:a"]);
+        list.as_object_mut().unwrap().remove("ok");
+        assert_eq!(
+            find(&list["memories"], &w)["neighbours"]["total"],
+            0,
+            "{list}"
+        );
+        // Memory IDs differ between the two stores; compare everything else.
+        let mut item = list["memories"][0].clone();
+        for field in ["id", "created_at", "updated_at"] {
+            item.as_object_mut().unwrap().remove(field);
+        }
+        (item, list["memories"].as_array().unwrap().len())
+    };
+    assert_eq!(run(true), run(false));
+}

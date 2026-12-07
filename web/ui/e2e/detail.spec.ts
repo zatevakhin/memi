@@ -75,7 +75,7 @@ test('detail_navigates_lineage_and_near_duplicates', async ({ page, fixtureUrl }
   const usage = (await read(page, fixtureUrl, 'get', { ids: [hero, rig6(2)], include_forgotten: true })).memories
     .map((memory: { usage: object }) => memory.usage);
   await expect(text(page)).toContainText('Rig6 GPU driver pinned to 550');
-  const labels = panel(page).locator('.relation h4');
+  const labels = panel(page).locator('section[aria-labelledby="detail-links"] .relation h4');
   await expect(labels).toHaveText(['Supersedes (1)', 'Derived from (3)', 'Derived into (1)', 'depends_on (incoming) (1)', 'split_from (1)']);
   // One line per item: the linked summary, then scope, kind and state.
   await expect(group(page, 'Supersedes').locator('li .item-meta')).toHaveText('fleet:rig6 fact superseded');
@@ -212,5 +212,27 @@ test.describe('detail screenshots', () => {
     await expect(page.locator('.map-plot')).toHaveAttribute('data-ready', 'true', { timeout: 30_000 });
     await expect(text(page)).toContainText('Rig6 GPU driver pinned to 550');
     await screenshots(page, 'detail-map');
+  });
+});
+
+test.describe('things', () => {
+  test.use({ graphData: true });
+
+  test('detail_opens_a_things_graph', async ({ page, fixtureUrl }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const [memory] = (await read(page, fixtureUrl, 'list', { scopes: ['fleet:node5'], text_contains: 'Release probe', limit: 5 })).memories;
+    await page.goto(`${fixtureUrl}/#memories/${memory.id}`);
+    await expect(text(page)).toContainText('Release probe');
+    const things = panel(page).locator('section[aria-labelledby="detail-things"]');
+    await expect(group(page, 'mentions').getByRole('link')).toHaveText('pr:demo#1');
+    const worked = group(page, 'worked_on (incoming)');
+    await expect(worked.getByRole('link')).toHaveText('session:01abcdef-0000-4000-8000-000000000001');
+    await expect(worked.locator('.item-meta')).toHaveText('operator 2026-11-01\u2013');
+    await expect(things.getByRole('heading', { name: 'Things' })).toBeVisible();
+    await screenshots(page, 'detail-things');
+    await group(page, 'mentions').getByRole('link', { name: 'pr:demo#1' }).click();
+    await expect(page).toHaveURL(/#graph\/pr:demo%231$/);
+    await expect(page.locator('.graph-plot a.graph-thing[data-hop="0"]')).toHaveAttribute('data-id', 'pr:demo#1');
+    await expect(page.locator('.graph-plot a.graph-node[data-id="' + memory.id + '"]')).toHaveCount(1);
   });
 });

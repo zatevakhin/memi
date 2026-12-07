@@ -359,12 +359,20 @@ pub struct ListRequest {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ListResult {
-    pub memories: Vec<Memory>,
+    pub memories: Vec<ListItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     /// The scopes searched, sorted, after defaults, patterns and the policy.
     pub searched_scopes: Vec<String>,
     pub warnings: Vec<Warning>,
+}
+
+/// A listed memory with its neighbour summary (design D14).
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ListItem {
+    #[serde(flatten)]
+    pub memory: Memory,
+    pub neighbours: super::graph::Neighbours,
 }
 
 /// A field that is `Some` whenever its key is present, even with a `null` value.
@@ -638,6 +646,7 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
     }
     let order_by = order_by.to_owned();
     let server_recall = server.recall_counts_as_use;
+    let policy = server.policy.clone();
     server
         .store
         .read(move |conn| {
@@ -678,6 +687,15 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
             } else {
                 None
             };
+            let ids = memories.iter().map(|m| m.id.as_str()).collect::<Vec<_>>();
+            let mut neighbours = super::graph::neighbours(conn, &policy, &now, &ids)?;
+            let memories = memories
+                .into_iter()
+                .map(|memory| ListItem {
+                    neighbours: neighbours.remove(&memory.id).unwrap_or_default(),
+                    memory,
+                })
+                .collect();
             Ok(ListResult {
                 memories,
                 next_cursor,

@@ -106,8 +106,9 @@ enum Cmd {
     Serve(ServeOptions),
     /// Bridge one MCP session to a running memi server.
     Mcp {
-        #[arg(long, default_value = "default")]
-        profile: String,
+        /// MCP profile to use; defaults to `MEMI_MCP_PROFILE`, then `default`.
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// Inspect or manage a memi server.
     Server {
@@ -987,6 +988,7 @@ impl Cli {
         let paths = &config.paths;
         let (method, result) = match &self.command {
             Cmd::Mcp { profile } => {
+                let profile = &crate::config::mcp_profile(profile.as_deref())?;
                 let connect = || async {
                     let at = tokio::time::Instant::now()
                         .checked_add(deadline)

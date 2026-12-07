@@ -66,7 +66,7 @@ Each view starts with one toolbar row: controls on the left, a one-line summary 
 - **Recall**: Query, the scope picker, Mode and `Run` on one row; the other filters in `Filters` below it, whose closed label names the active ones, for example `Filters: kind fact, limit 20`. Enter in Query runs recall. Results show the server's ranks and score contributions. Absent signals, zero contributions and degraded semantic search are shown as different things.
 - **Activity**: a live log of the change feed, newest first, the last 200 events since you opened the page. Affected memories link to their detail. It reconnects after a dropped connection and says when events were lost.
 - **Map**: the embeddings in two dimensions (below).
-- **Graph**: one memory and its links, two hops deep (below).
+- **Graph**: one memory or thing and its neighbours, two hops deep (below).
 
 ## Scope picker
 
@@ -91,7 +91,7 @@ Recall and Memories choose scopes with one picker. It lists only the scopes the 
 
 Memories, Recall, Map, Graph, Activity and Overview open the same detail view. From 1200 px wide it is a column on the right that stays in view; narrower, it is a drawer over the right side. `Close`, Escape and the browser's Back close it; the URL is `#<view>/<id>`. `Show graph`, next to `Close`, opens the Graph centred on the record with its detail still open.
 
-From the top: scope, kind, state, `Pinned`, importance and version; created and updated dates; the ID. Then the summary (only when it is not the start of the text), the full text, topics and entities, and the status reason and lifecycle dates that are set. **Source and metadata** lists `source`, the managed source and every metadata key as stored. **Links** groups links by relation (Supersedes, Superseded by, Derived from, Derived into, then other relations by name) with up to 5 items each and `Show N more`. **Near-duplicates** lists similar memories with their similarity. `History`, `Usage` and `Embedding` are closed sections. Following a link replaces the record; Back returns to the previous one.
+From the top: scope, kind, state, `Pinned`, importance and version; created and updated dates; the ID. Then the summary (only when it is not the start of the text), the full text, topics, and the status reason and lifecycle dates that are set. **Source and metadata** lists `source`, the managed source and every metadata key as stored. **Things** lists the entities the memory mentions (`mentions`) and its relations to things, grouped by relation and direction, each with its role and validity; every thing links to the Graph centred on it. **Links** groups links by relation (Supersedes, Superseded by, Derived from, Derived into, then other relations by name) with up to 5 items each and `Show N more`. **Near-duplicates** lists similar memories with their similarity. `History`, `Usage` and `Embedding` are closed sections. Following a link replaces the record; Back returns to the previous one.
 
 ## Map
 
@@ -113,14 +113,15 @@ A 2-D layout distorts distances. In PCA the axes are only the first two componen
 
 The Graph shows one memory, the centre, with the memories it links to, is linked from or is a near-duplicate of (hop 1), and the same neighbours of those (hop 2). Open it with `Show graph` in any detail view; the URL is `#graph/<id>`, and `#graph/<id>/<id>` with the detail open. The `Graph` tab alone only says how to open one.
 
-- **Size**: at most 40 nodes, the centre included: hop 1 first, then hop 2, each in a fixed order (supersedes, derived_from, other relations by name, then near-duplicates by similarity). The rest are listed under `N more` below the legend, as links. The toolbar names the centre and counts the nodes and edges, for example `40 of 49 nodes, 39 edges`.
+- **Size**: at most 40 nodes, the centre included: hop 1 first, then hop 2, each in a fixed order (supersedes, derived_from, other relations by name, then near-duplicates by similarity). After the hop-1 memories come the centre's things: the entities it mentions and the other ends of its relations to things. Things are not expanded to hop 2. The rest are listed under `N more` below the legend, as links. The toolbar names the centre and counts the nodes and edges, for example `40 of 49 nodes, 39 edges`.
 - **Layout**: the centre in the middle, hop 1 on a ring around it, clockwise from the top, and hop 2 on an outer ring, each hop-2 node beside the hop-1 node it was reached from. Labels move a little up or down, and edge labels along their edge, so they do not cover each other. The same graph and window size always give the same picture. There is no pan or zoom.
 - **Navigation**: click a node, or Tab to it and press Enter, to centre the graph on it; an open detail follows the new centre, a closed one stays closed. Activating the centre opens its detail. Back returns to the previous centre.
 - **Nodes**: squares filled with the kind's colour, the same fixed colours as the Map's Kind colouring. The centre is larger, with an accent outline. Forgotten and superseded memories are hollow squares with a muted label. Each label gives the summary and the scope, kind and state; hop-2 labels, and the labels of their edges, appear on hover and keyboard focus. A link end that no longer exists is a dashed square labelled with its bare ID and `unavailable`; it is not a link.
-- **Edges**: `supersedes` solid, `derived_from` dashed, any other relation dash-dot and labelled with its name, each with an arrowhead at the link's target. A near-duplicate is dotted, without arrowhead, and labelled with its similarity. The legend lists the edge styles, kinds and node styles shown.
+- **Things**: circles labelled with the thing's name, or its key without one. Click a thing to centre the graph on it: the URL is `#graph/<type:key>`, read with one `graph` request of depth 2 that records no usage. A thing centre shows the memories that mention it and its relations, with the same rings, cap, `N more`, edge styles and legend, and its key, name, aliases, description and memory and relation counts beside the graph. Clicking a memory there centres the graph on that memory. An unknown thing says that it was not found.
+- **Edges**: `supersedes` solid, `derived_from` dashed, any other relation, `mentions` included, dash-dot and labelled with its name, each with an arrowhead at the link's target. A near-duplicate is dotted, without arrowhead, and labelled with its similarity. The legend lists the edge styles, kinds and node styles shown.
 - **Detail**: from 1200 px wide the detail is a column on the right, the legend a row above the graph and `N more` below it; narrower, it is a drawer over the right side of the graph. `Close`, Escape and Back close it and return to the centre node.
 
-The Graph reads with at most three requests per centre and never records access, use or recall appearances.
+The Graph reads with at most three requests per memory centre, one per thing centre, and never records access, use or recall appearances.
 
 ## Build
 

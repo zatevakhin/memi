@@ -1,5 +1,5 @@
-// Copied verbatim from QueryMT (1251212fcfb4d16e6f54a1a3385481404f8edb9a):
-// crates/agent-core/src/knowledge/text_processing.rs
+// Adapted from an upstream agent runtime (commit 1251212fcfb4d16e6f54a1a3385481404f8edb9a,
+// crates/agent-core/src/knowledge/text_processing.rs).
 
 //! Multilingual text processing for the knowledge layer.
 //!

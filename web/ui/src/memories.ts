@@ -81,8 +81,15 @@ export type Memory = {
 
 export type MemoryList = { memories: Memory[]; next_cursor?: string };
 export type Link = { from: string; to: string; relation: string; created_at: string };
+/** A relation between a memory and a thing (`get`'s `relations`, src/ops/relation.rs). */
+export type ThingRelation = {
+  from: string; to: string; relation: string; role?: string; since?: string; until?: string; evidence?: string;
+  created_at: string; entity: { id: string; key: string; name?: string | null };
+};
 export type MemoryDetails = Memory & {
   links: { incoming: Link[]; outgoing: Link[] };
+  /** Omitted when the memory has no relation to a thing. */
+  relations?: { incoming: ThingRelation[]; outgoing: ThingRelation[] };
   near_duplicates?: { id: string; similarity: number }[];
   derived_from?: { id: string; state: string }[] | null;
 };

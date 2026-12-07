@@ -1,5 +1,33 @@
 ## MODIFIED Requirements
 
+### Requirement: Sessions use profiles
+
+Each MCP session SHALL use one profile, chosen by the URL path or, for `memi mcp`, by `--profile`, then the `MEMI_MCP_PROFILE` environment variable, then `default`. A profile sets the toolset or tool list, read-only mode, allowed scopes and default scope. The built-in profiles are:
+- `default`: the `agent` toolset;
+- `admin`: all tools.
+
+A profile SHALL never widen the server's own policy or read-only mode.
+
+#### Scenario: Configured profile
+- **WHEN** the configuration defines profile `notes` with `read_only = true` and `scopes = ["notes:*"]`, and a client uses `/mcp/notes`
+- **THEN** `tools/list` lists only read-only tools, and `memory_recall` on scope `global` fails with `permission_denied`
+
+#### Scenario: Profile cannot widen the policy
+- **WHEN** the server allows only `work:*`, a configured profile allows `*`, and a session with that profile recalls from `global`
+- **THEN** the call fails with `permission_denied`
+
+#### Scenario: Profile hides a tool
+- **WHEN** a configured profile lists the `agent` toolset without `memory_used`
+- **THEN** `tools/list` has no `memory_used`, and a call to it fails as an unknown tool
+
+#### Scenario: Bridge profile
+- **WHEN** a client starts `memi mcp --profile admin`
+- **THEN** `tools/list` includes the `admin` tools
+
+#### Scenario: Bridge profile from the environment
+- **WHEN** a client starts `memi mcp` with `MEMI_MCP_PROFILE=admin`, then `memi mcp --profile default` with the same variable
+- **THEN** the first session's `tools/list` includes the `admin` tools, and the second lists only the `agent` tools
+
 ### Requirement: Every CLI operation is an MCP tool
 
 Every memi operation SHALL be an MCP tool named `memory_` plus the CLI command name, with dashes as underscores. A command group (`link`, `sources`, `embeddings`, `entity`) SHALL be one tool with an `action`; `vocab` SHALL be two, reads in `memory_vocab`, changes in `memory_vocab_admin`. Arguments SHALL be the request fields, named like the CLI's long options, dashes as underscores. Only `serve`, `server`, `mcp`, `exec`, `config`, `completions`, `version` and `help` SHALL be CLI-only.

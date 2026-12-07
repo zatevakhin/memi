@@ -116,3 +116,69 @@ async fn perf_smoke() {
         );
     }
 }
+
+/// Design D22: neighbour summaries and `vocab check` stay bounded on 10 000 memories, one of
+/// them a hub that every other memory links to.
+#[test]
+#[ignore = "seeds 10,000 memories with 19,998 relations and times neighbour summaries and check"]
+fn neighbours_and_check_on_10k_memories() {
+    const COUNT: usize = 10_000;
+    let server = TestServer::new();
+    let path = server.home.path().join("neighbours.jsonl");
+    let mut file = BufWriter::new(File::create(&path).unwrap());
+    let timestamp = "2025-01-01T00:00:00Z";
+    let id = |i: usize| format!("01940000-0000-7000-8000-{i:012x}");
+    writeln!(file, "{}", json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":timestamp})).unwrap();
+    for i in 0..COUNT {
+        writeln!(file, "{}", json!({"type":"memory","id":id(i),"scope":"perf","text":format!("neighbour concept{i}"),"entities":["person:alex","project:demo"],"created_at":timestamp})).unwrap();
+    }
+    for i in 1..COUNT {
+        writeln!(file, "{}", json!({"type":"relation","from":{"memory":id(i)},"to":{"memory":id(0)},"relation":"related","created_at":timestamp})).unwrap();
+        writeln!(file, "{}", json!({"type":"relation","from":{"memory":id(i)},"to":{"entity":"person:alex"},"relation":"about","created_at":timestamp})).unwrap();
+    }
+    file.flush().unwrap();
+    drop(file);
+    let output = server
+        .home
+        .run_bounded(
+            &["--deadline", "120s", "import", "--in", "neighbours.jsonl"],
+            Duration::from_secs(240),
+        )
+        .expect("neighbour fixture import timed out");
+    assert_eq!(ok(&output)["imported"], COUNT);
+
+    let started = Instant::now();
+    let list = server.ok(&[
+        "list", "--scope", "perf", "--order", "oldest", "--limit", "100",
+    ]);
+    let listed = started.elapsed();
+    let items = list["memories"].as_array().unwrap();
+    assert_eq!(items.len(), 100);
+    let hub = items.iter().find(|item| item["id"] == id(0)).unwrap();
+    assert_eq!(hub["neighbours"]["total"], COUNT - 1);
+    assert_eq!(hub["neighbours"]["first"].as_array().unwrap().len(), 5);
+    assert_eq!(items[1]["neighbours"]["total"], 2);
+
+    let started = Instant::now();
+    let recall = server.ok(&[
+        "recall",
+        "--mode",
+        "keyword",
+        "--scope",
+        "perf",
+        "--limit",
+        "100",
+        "neighbour",
+    ]);
+    let recalled = started.elapsed();
+    assert_eq!(recall["results"].as_array().unwrap().len(), 100);
+
+    let started = Instant::now();
+    let check = server.ok(&["vocab", "check", "--scope", "perf"]);
+    let checked = started.elapsed();
+    assert_eq!(check["total"], 0, "{check}");
+    eprintln!("list {listed:?}, recall {recalled:?}, check {checked:?}");
+    for (name, elapsed) in [("list", listed), ("recall", recalled), ("check", checked)] {
+        assert!(elapsed < Duration::from_secs(5), "{name} took {elapsed:?}");
+    }
+}
