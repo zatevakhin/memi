@@ -175,6 +175,11 @@ fn handwritten_export_format_example() {
     let result = server.ok(&["list", "--scope", "notes"]);
     assert_eq!(result["memories"][0]["text"], "Use short, focused commits.");
     assert_eq!(result["memories"][0]["kind"], "preference");
+    let id = result["memories"][0]["id"].as_str().unwrap().to_owned();
+    let got = &server.ok(&["get", &id])["memories"][0];
+    let about = &got["relations"]["outgoing"][0];
+    assert_eq!(about["relation"], "about", "{got}");
+    assert_eq!(about["entity"]["key"], "person:alex");
     let output = server.home.run_script("\"$MEMI_BIN\" import < notes.jsonl");
     assert_eq!(support::server::ok(&output)["skipped"], 1);
 }

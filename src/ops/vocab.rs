@@ -685,7 +685,7 @@ fn unrestricted(server: &Server) -> Result<()> {
     Ok(())
 }
 
-fn record(
+pub(crate) fn record(
     tx: &Transaction<'_>,
     outbox: &mut Outbox,
     now: &str,
@@ -710,7 +710,12 @@ fn record(
     )
 }
 
-fn insert_type(tx: &Transaction<'_>, vocabulary: &str, ty: &TypeDef, added_in: i64) -> Result<()> {
+pub(crate) fn insert_type(
+    tx: &Transaction<'_>,
+    vocabulary: &str,
+    ty: &TypeDef,
+    added_in: i64,
+) -> Result<()> {
     tx.execute(
         "INSERT INTO vocab_types (name,vocabulary,pattern,case_rule,description,examples_json,added_in)
         VALUES (?1,?2,?3,?4,?5,?6,?7)",
@@ -719,7 +724,7 @@ fn insert_type(tx: &Transaction<'_>, vocabulary: &str, ty: &TypeDef, added_in: i
     Ok(())
 }
 
-fn insert_relation(
+pub(crate) fn insert_relation(
     tx: &Transaction<'_>,
     vocabulary: &str,
     relation: &RelationDef,

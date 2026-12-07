@@ -654,10 +654,12 @@ back through them. `--vacuum` already rewrites the file.
 
 Export format 2, header `{"format":"memi-export","version":2,"schema":2}`, records in order:
 `vocabulary` (definition plus version, all stored vocabularies, never core), `binding`, `scope`,
-`entity` (curated entities referenced by the exported data; every curated entity when no scope is
-given), `memory`, `version`, `relation`, `vectors`. `relation` records name ends as
+`entity` (every entity referenced by the exported data, curated or not, with its ID; every curated
+entity when no scope is given; DEV-20), then each `memory` followed by its `version` and `vectors`
+records, and `relation` records last, after every memory (DEV-21). `relation` records name ends as
 `{"memory": "<id>"}` or `{"entity": "<type:key>"}` so files move between stores, and carry `role`,
-`since`, `until`, `evidence`, `created_at` and the scope. There are no `link` records.
+`since`, `until`, `evidence` (only when the evidence memory is exported too), `created_at` and the
+scope. There are no `link` records.
 
 Import accepts only the current format: version 2 with schema 2. Anything else, including a
 version 1 export of an older memi, is refused with `invalid_argument` before writing, as today's
@@ -671,7 +673,14 @@ skipped; a different one is left unchanged and listed in `vocabularies_differ`. 
 An entity record creates a missing curated entity with its aliases (aliases that would conflict are
 listed in `rejected`); an existing entity is left unchanged. Memories and relations are then
 validated against the store's vocabularies (D8). The result gains `rejected: [{record, id, rule,
-value, suggestion}]`; the CLI exits 3 when it is not empty.
+value, suggestion}]`; the CLI exits 3 when it is not empty. Rules the write paths have no name for
+are named for import (DEV-22). A request carries `rejected_memories`, the memories refused by
+earlier batches, so their relations are refused with `end_rejected`, and `last` on the final
+batch: entity records keep unreferenced uncurated entities across batches, since their memories may
+come later, and the last batch removes those still unreferenced (D13). A restricted session gets
+`permission_denied` for a vocabulary that does not exist, and for a binding or curated entity record
+(one with a name, description, metadata or aliases) unless that binding or entity exists and is
+visible to it, so hidden ones answer as absent ones do (D15).
 
 ## D19. MCP surface
 

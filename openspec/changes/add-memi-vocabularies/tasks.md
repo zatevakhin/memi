@@ -548,7 +548,7 @@ export format imports; older exports are refused (decision 5).
 
 ## 13. Transfer
 
-- [ ] 13.1 Export format 2 records and header (design D18); since V1 the header already carries
+- [x] 13.1 Export format 2 records and header (design D18); since V1 the header already carries
   `schema` 2 with format `version` 1 (DEV-11), so this task bumps `version` to 2. Test in
   `tests/sync.rs`:
   - `memory-sync / Export holds vocabularies, entities and relations`
@@ -557,7 +557,13 @@ export format imports; older exports are refused (decision 5).
   `memory-sync / Export to standard output or a file` pass; update `docs/export-format.md` and its
   docs test.
 
-- [ ] 13.2 Import of format 2 only (version 1 refused before writing, no format 1 code path),
+  Run: `cargo test --features test-hooks --test sync` 28 passed (new
+  `export_holds_vocabularies_entities_and_relations`, existing `export_round_trips_through_import`
+  and `export_to_standard_output_or_a_file`); `--test docs` 13 passed
+  (`handwritten_export_format_example` imports a format 2 relation); `--test protocol` 9 passed
+  (`export_stream` sees a `relation` record). See DEV-20, DEV-21.
+
+- [x] 13.2 Import of format 2 only (version 1 refused before writing, no format 1 code path),
   vocabulary, binding and entity records, per-record refusal with `rejected` and exit 3 (design D8,
   D18). Tests in `tests/sync.rs`:
   - `memory-sync / Older export format is refused`
@@ -569,6 +575,26 @@ export format imports; older exports are refused (decision 5).
   Follow-up from the V3 review: import must refuse a vocabulary defining `supersedes`,
   `derived_from`, `mentions` or `near_duplicate`, and relation records named `mentions` or
   `near_duplicate`; relation records keep their scope, which is part of the identity (DEV-19).
+
+  Run (inside `nix develop -c`, bounded): `cargo fmt --check` ok; `cargo clippy --all-targets --
+  -D warnings` ok, and with `--features test-hooks` ok; `cargo test --features test-hooks
+  --no-fail-fast` 498 passed, 0 failed, 5 ignored (`tests/sync.rs`: `older_export_format_is_refused`,
+  `violating_records_are_refused`, `re_import_skips_existing_memories`, plus
+  `reserved_relations_are_refused_on_import` and
+  `stores_round_trip_with_vocabularies_entities_and_relations`, which compares `get`, `graph`,
+  `vocab show`, `vocab list` and `entity show|list` across two stores); `cargo test
+  --no-default-features --target-dir target/no-default-features --test ui_build` 3 passed; `npm
+  --prefix web/ui run test` 119 passed; `npm --prefix web/ui run test:e2e` 35 passed (browser
+  fixture now format 2, DEV-23); `openspec validate add-memi-vocabularies --strict` valid. See
+  DEV-22. Review of V4 is the reviewer's.
+
+  Review V4: the last import batch carries `last` and removes unreferenced uncurated entities
+  (D13); restricted sessions get `permission_denied` for hidden bindings and entities as for
+  absent ones, and for entity records with curated attributes (D15). New tests
+  `import_leaves_no_unreferenced_entities` and `restricted_import_discloses_nothing_hidden`.
+  `cargo test --features test-hooks --no-fail-fast` 500 passed, 0 failed, 5 ignored; `--test docs`
+  13; `ui_build` 3; vitest 119; Playwright 35; fmt, clippy (with and without `test-hooks`) and
+  `openspec validate --strict` ok. DEV-20 to DEV-23 accepted.
 
 # Milestone V5: Reads for agents
 

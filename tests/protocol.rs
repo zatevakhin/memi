@@ -118,7 +118,7 @@ fn catalog_protocol_and_cli_parity() {
     let memory_id = remembered["memory"]["id"].as_str().unwrap();
     let source = server.home.path().join("parity-notes");
     std::fs::create_dir(&source).unwrap();
-    let header = serde_json::json!({"type":"header","format":"memi-export","version":1,"schema":2,"exported_at":"2025-01-01T00:00:00Z"});
+    let header = serde_json::json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2025-01-01T00:00:00Z"});
     std::fs::write(
         server.home.path().join("parity-import.jsonl"),
         format!("{header}\n"),
@@ -447,7 +447,7 @@ fn export_stream() {
         r#"{{"jsonrpc":"2.0","id":2,"method":"export","params":{{"scope":"s"}}}}"#
     )
     .unwrap();
-    for kind in ["header", "scope", "memory", "memory", "memory", "link"] {
+    for kind in ["header", "scope", "memory", "memory", "memory", "relation"] {
         let notice = read(&mut stream);
         assert_eq!(notice["method"], "stream");
         assert_eq!(notice["params"]["id"], 2);
@@ -457,7 +457,7 @@ fn export_stream() {
     assert_eq!(reply["id"], 2);
     assert_eq!(
         reply["result"],
-        serde_json::json!({"scopes":1,"memories":3,"versions":0,"links":1,"vectors":0})
+        serde_json::json!({"vocabularies":0,"bindings":0,"scopes":1,"entities":0,"memories":3,"versions":0,"relations":1,"vectors":0})
     );
     writeln!(
         stream.get_mut(),

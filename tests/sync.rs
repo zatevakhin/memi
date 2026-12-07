@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::server::{TestHome, TestServer, value};
 
 #[path = "support/fake_embedder.rs"]
@@ -511,7 +511,8 @@ fn export_round_trips_through_import() {
     let a = export_records(&from, &["--include-forgotten"]);
     let b = export_records(&to, &["--include-forgotten"]);
     assert_eq!(a[1..], b[1..]);
-    assert!(b.iter().any(|r| r["type"] == "link"));
+    assert!(b.iter().any(|r| r["type"] == "relation"));
+    assert!(!b.iter().any(|r| r["type"] == "link"));
     assert!(b.iter().any(|r| r["type"] == "version"));
     let events = to.ok(&["events", "--kind", "import.completed"]);
     assert_eq!(events["events"][0]["ids"].as_array().unwrap().len(), 2);
@@ -737,4 +738,471 @@ fn document_with_an_invalid_entity() {
     assert_eq!(after["state"], "live");
     assert_eq!(after["text"], before["text"]);
     assert_eq!(listed(&server).len(), 2);
+}
+
+// ─── Export format 2 and import (tasks 13.1, 13.2) ───────────────────────────
+
+const SOFTWARE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/docs/vocabularies/software.json"
+);
+const SESSION: &str = "session:01abcdef-0000-4000-8000-000000000001";
+
+fn lines(text: &str) -> Vec<Value> {
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn export_all(server: &TestServer, extra: &[&str]) -> Vec<Value> {
+    let mut args = vec!["export"];
+    args.extend_from_slice(extra);
+    let out = server.run(&args);
+    assert!(out.status.success(), "{out:?}");
+    lines(&String::from_utf8(out.stdout).unwrap())
+}
+
+fn write_jsonl(server: &TestServer, name: &str, records: &[Value]) -> PathBuf {
+    let path = server.home.path().join(name);
+    let text = records
+        .iter()
+        .map(|record| format!("{record}\n"))
+        .collect::<String>();
+    fs::write(&path, text).unwrap();
+    path
+}
+
+fn header() -> Value {
+    json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2026-01-01T00:00:00Z"})
+}
+
+/// The spec's store: `software` bound to `project:*`, a curated `host:node1` with an alias, and
+/// a memory in `project:a` that mentions it and is `about` it.
+fn software_store(server: &TestServer) -> String {
+    server.ok(&["vocab", "apply", "--in", SOFTWARE]);
+    server.ok(&["vocab", "bind", "software", "project:*"]);
+    server.ok(&["entity", "add", "host:node1", "--name", "First node"]);
+    server.ok(&["entity", "alias", "host:node1", "host:n1"]);
+    let memory = server.ok(&[
+        "remember",
+        "--scope",
+        "project:a",
+        "--entity",
+        "host:node1",
+        "The first node runs the build",
+    ]);
+    let id = memory["memory"]["id"].as_str().unwrap().to_owned();
+    server.ok(&["link", "add", &id, "host:node1", "--relation", "about"]);
+    id
+}
+
+#[test]
+fn export_holds_vocabularies_entities_and_relations() {
+    let server = TestServer::new();
+    let id = software_store(&server);
+    let records = export_all(&server, &["--scope", "project:a"]);
+    assert_eq!(records[0]["type"], "header");
+    assert_eq!(records[0]["version"], 2);
+    assert_eq!(records[0]["schema"], 2);
+    let of = |kind: &str| {
+        records
+            .iter()
+            .filter(|r| r["type"] == kind)
+            .collect::<Vec<_>>()
+    };
+    let vocabularies = of("vocabulary");
+    assert_eq!(vocabularies.len(), 1, "{records:?}");
+    assert_eq!(vocabularies[0]["definition"]["name"], "software");
+    assert_eq!(vocabularies[0]["version"], 1);
+    let bindings = of("binding");
+    assert_eq!(bindings.len(), 1);
+    assert_eq!(bindings[0]["vocabulary"], "software");
+    assert_eq!(bindings[0]["pattern"], "project:*");
+    let entities = of("entity");
+    let node = entities
+        .iter()
+        .find(|e| e["key"] == "host:node1")
+        .unwrap_or_else(|| panic!("{records:?}"));
+    assert_eq!(node["aliases"], json!(["host:n1"]));
+    assert_eq!(node["name"], "First node");
+    assert_eq!(node["curated"], true);
+    let relations = of("relation");
+    assert_eq!(relations.len(), 1);
+    assert_eq!(relations[0]["from"], json!({"memory": id}));
+    assert_eq!(relations[0]["to"], json!({"entity": "host:node1"}));
+    assert_eq!(relations[0]["relation"], "about");
+    assert_eq!(relations[0]["scope"], "project:a");
+    assert!(of("link").is_empty());
+    // Record order (design D18): vocabularies, bindings, scopes, entities, memories, relations.
+    let order = records
+        .iter()
+        .map(|r| r["type"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    let position = |kind: &str| order.iter().position(|k| *k == kind).unwrap();
+    assert!(position("vocabulary") < position("binding"));
+    assert!(position("binding") < position("scope"));
+    assert!(position("scope") < position("entity"));
+    assert!(position("entity") < position("memory"));
+    assert!(position("memory") < position("relation"));
+}
+
+#[test]
+fn older_export_format_is_refused() {
+    let server = TestServer::new();
+    let a = "01940000-0000-7000-8000-000000000001";
+    let b = "01940000-0000-7000-8000-000000000002";
+    let file = write_jsonl(
+        &server,
+        "old.jsonl",
+        &[
+            json!({"type":"header","format":"memi-export","version":1,"schema":1,"exported_at":"2025-01-01T00:00:00Z"}),
+            json!({"type":"memory","id":a,"scope":"notes","text":"old memory","created_at":"2025-01-01T00:00:00Z"}),
+            json!({"type":"memory","id":b,"scope":"notes","text":"other memory","created_at":"2025-01-01T00:00:00Z"}),
+            json!({"type":"link","from":a,"to":b,"relation":"related","created_at":"2025-01-01T00:00:00Z"}),
+        ],
+    );
+    let output = server.run(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error = value(&output);
+    assert_eq!(error["error"]["code"], "invalid_argument", "{error}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("version 1"),
+        "{error}"
+    );
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+}
+
+#[test]
+fn violating_records_are_refused() {
+    let server = TestServer::new();
+    let bad = "01940000-0000-7000-8000-000000000001";
+    let good = "01940000-0000-7000-8000-000000000002";
+    let file = write_jsonl(
+        &server,
+        "violating.jsonl",
+        &[
+            header(),
+            json!({"type":"memory","id":bad,"scope":"notes","text":"untyped entity","entities":["Node1"],"created_at":"2026-01-01T00:00:00Z"}),
+            json!({"type":"version","id":bad,"version":1,"replaced_at":"2026-01-01T00:00:00Z",
+                "snapshot":{"id":bad,"scope":"notes","kind":"note","summary":"s","text":"older","source":"import",
+                "entities":["Node1"],"topics":[],"connections":[],"pinned":false,"importance":0.5,"metadata":{},
+                "state":"superseded","version":1,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z",
+                "usage":{"access_count":0,"use_count":0,"recall_count":0},"embedding":{"state":"disabled"}}}),
+            json!({"type":"memory","id":good,"scope":"notes","text":"valid memory","entities":["host:node1"],"created_at":"2026-01-01T00:00:00Z"}),
+            json!({"type":"relation","from":{"memory":bad},"to":{"memory":good},"relation":"related","created_at":"2026-01-01T00:00:00Z"}),
+        ],
+    );
+    let output = server.run(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let result = value(&output);
+    assert_eq!(result["ok"], false);
+    assert_eq!(result["imported"], 1, "{result}");
+    let rejected = result["rejected"].as_array().unwrap();
+    assert_eq!(rejected.len(), 2, "{result}");
+    assert_eq!(rejected[0]["record"], "memory");
+    assert_eq!(rejected[0]["id"], bad);
+    assert_eq!(rejected[0]["rule"], "entity_untyped");
+    assert_eq!(rejected[0]["value"], "Node1");
+    assert_eq!(rejected[1]["record"], "relation");
+    assert_eq!(rejected[1]["rule"], "end_rejected");
+    assert_eq!(rejected[1]["value"], bad);
+    assert_eq!(
+        server.ok(&["get", good])["memories"][0]["text"],
+        "valid memory"
+    );
+    assert_eq!(server.ok(&["stats"])["total"], 1);
+    // A refused record can be fixed in the file and imported again (design D8).
+    let text = fs::read_to_string(&file)
+        .unwrap()
+        .replace("\"Node1\"", "\"host:node1\"");
+    fs::write(&file, text).unwrap();
+    let again = server.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(again["imported"], 1, "{again}");
+    assert_eq!(again["rejected"], json!([]));
+    let got = &server.ok(&["get", bad])["memories"][0];
+    assert_eq!(got["links"]["outgoing"][0]["to"], good, "{got}");
+}
+
+#[test]
+fn reserved_relations_are_refused_on_import() {
+    let server = TestServer::new();
+    let a = "01940000-0000-7000-8000-000000000001";
+    let b = "01940000-0000-7000-8000-000000000002";
+    let mut records = vec![header()];
+    for name in ["supersedes", "derived_from", "mentions", "near_duplicate"] {
+        records.push(
+            json!({"type":"vocabulary","version":1,"definition":{"name":format!("v_{name}"),
+            "description":"Defines a reserved name","relations":[{"name":name,"from":["memory"],
+            "to":["memory"],"description":"reserved"}]}}),
+        );
+    }
+    records.push(json!({"type":"memory","id":a,"scope":"notes","text":"first","created_at":"2026-01-01T00:00:00Z"}));
+    records.push(json!({"type":"memory","id":b,"scope":"notes","text":"second","created_at":"2026-01-01T00:00:00Z"}));
+    for name in ["mentions", "near_duplicate", "supersedes", "derived_from"] {
+        records.push(json!({"type":"relation","from":{"memory":b},"to":{"memory":a},"relation":name,"created_at":"2026-01-01T00:00:00Z"}));
+    }
+    let file = write_jsonl(&server, "reserved.jsonl", &records);
+    let output = server.run(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let result = value(&output);
+    let rejected = result["rejected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["record"].as_str().unwrap(),
+                r["rule"].as_str().unwrap(),
+                r["value"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rejected,
+        [
+            ("vocabulary", "relation_reserved", "supersedes"),
+            ("vocabulary", "relation_reserved", "derived_from"),
+            ("vocabulary", "relation_reserved", "mentions"),
+            ("vocabulary", "relation_reserved", "near_duplicate"),
+            ("relation", "relation_reserved", "mentions"),
+            ("relation", "relation_reserved", "near_duplicate"),
+        ],
+        "{result}"
+    );
+    assert_eq!(
+        server.ok(&["vocab", "list"])["vocabularies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // memi's own `supersedes` and `derived_from` records are imported.
+    let outgoing = server.ok(&["get", b])["memories"][0]["links"]["outgoing"].clone();
+    let mut names = outgoing
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["relation"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    assert_eq!(names, ["derived_from", "supersedes"]);
+}
+
+#[test]
+fn stores_round_trip_with_vocabularies_entities_and_relations() {
+    let from = TestServer::new();
+    let id = software_store(&from);
+    from.ok(&[
+        "entity",
+        "add",
+        "pr:webapp#1286",
+        "--description",
+        "Release PR",
+    ]);
+    let event = from.ok(&[
+        "remember",
+        "--scope",
+        "project:a",
+        "--kind",
+        "event",
+        "Reviewed the checklist",
+    ]);
+    let event = event["memory"]["id"].as_str().unwrap().to_owned();
+    for args in [
+        vec![
+            SESSION,
+            "pr:webapp#1286",
+            "--relation",
+            "worked_on",
+            "--role",
+            "worker",
+            "--since",
+            "2026-12-01",
+            "--until",
+            "2026-12-03",
+            "--scope",
+            "project:a",
+            "--evidence",
+            &event,
+        ],
+        vec![
+            SESSION,
+            &event,
+            "--relation",
+            "worked_on",
+            "--role",
+            "reviewer",
+        ],
+        vec![&id, &event, "--relation", "related"],
+    ] {
+        let mut all = vec!["link", "add"];
+        all.extend(args);
+        from.ok(&all);
+    }
+    let newer = from.ok(&["supersede", &id, "The first node runs every build"]);
+    let newer = newer["memory"]["id"].as_str().unwrap().to_owned();
+    let insight = from.ok(&[
+        "consolidate",
+        "--summary",
+        "summary",
+        "--insight",
+        "Builds run on the first node",
+        "--source",
+        &newer,
+        "--source",
+        &event,
+        "--scope",
+        "project:a",
+    ]);
+    let insight = insight["memory"]["id"].as_str().unwrap().to_owned();
+    let to = TestServer::new();
+    let records = export_all(&from, &["--include-forgotten"]);
+    let file = write_jsonl(&to, "store.jsonl", &records);
+    let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(result["rejected"], json!([]), "{result}");
+    assert_eq!(result["vocabularies_differ"], json!([]));
+    let reads: Vec<Vec<&str>> = vec![
+        vec!["get", &id, &newer, &event, &insight],
+        vec!["graph", &id, "--depth", "2"],
+        vec!["graph", SESSION, "--depth", "2"],
+        vec!["graph", "host:node1"],
+        vec!["vocab", "show", "--scope", "project:a"],
+        vec!["vocab", "show", "--name", "software"],
+        vec!["vocab", "list"],
+        vec!["entity", "show", "host:node1"],
+        vec!["entity", "list"],
+    ];
+    for read in reads {
+        let mut a = from.ok(&read);
+        let mut b = to.ok(&read);
+        // Usage counters are bumped by the reads themselves.
+        for memory in a["memories"]
+            .as_array_mut()
+            .into_iter()
+            .chain(b["memories"].as_array_mut())
+            .flatten()
+        {
+            memory.as_object_mut().unwrap().remove("usage");
+        }
+        assert_eq!(a, b, "{read:?}");
+    }
+    let again = export_all(&to, &["--include-forgotten"]);
+    let strip = |records: &[Value]| {
+        records[1..]
+            .iter()
+            .map(|r| {
+                let mut r = r.clone();
+                if let Some(object) = r.as_object_mut() {
+                    object.remove("usage");
+                }
+                r
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(strip(&records), strip(&again));
+}
+
+/// Review of V4: entity records keep their IDs across batches, and after the last batch no
+/// uncurated entity is left that nothing references (design D13), such as the entities of a
+/// refused memory or of entity records whose memories never came.
+#[test]
+fn import_leaves_no_unreferenced_entities() {
+    let mut server = TestServer::new();
+    let kept = "01940000-0000-7000-8000-0000000000e1";
+    let refused = "01940000-0000-7000-8000-0000000000e2";
+    let mut records = vec![
+        header(),
+        json!({"type":"entity","id":kept,"key":"host:node2","curated":false,"aliases":[]}),
+        json!({"type":"entity","id":refused,"key":"host:node3","curated":false,"aliases":[]}),
+    ];
+    // Push the memories into a second batch of 1000 records.
+    for i in 0..1000 {
+        records.push(json!({"type":"entity","key":format!("project:filler{i}"),"curated":false}));
+    }
+    records.push(
+        json!({"type":"memory","id":"01940000-0000-7000-8000-000000000001","scope":"notes",
+        "text":"kept","entities":["host:node2"],"created_at":"2026-01-01T00:00:00Z"}),
+    );
+    records.push(
+        json!({"type":"memory","id":"01940000-0000-7000-8000-000000000002","scope":"notes",
+        "text":"refused","entities":["host:node3","Node1"],"created_at":"2026-01-01T00:00:00Z"}),
+    );
+    let file = write_jsonl(&server, "orphans.jsonl", &records);
+    let output = server.run(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let result = value(&output);
+    assert_eq!(result["imported"], 1, "{result}");
+    assert_eq!(result["rejected"][0]["rule"], "entity_untyped", "{result}");
+    let shown = server.ok(&["entity", "show", "host:node2"]);
+    assert_eq!(shown["id"], kept, "{shown}");
+    assert!(server.stop().success());
+    let conn = rusqlite::Connection::open_with_flags(
+        server.home.path().join("memi.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let keys = conn
+        .prepare("SELECT type||':'||key FROM entities ORDER BY 1")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(keys, ["host:node2"]);
+}
+
+/// Review of V4: a restricted session gets `permission_denied` for curated entity and binding
+/// records whether or not an equal one exists out of its sight (design D15), and cannot curate
+/// an entity through aliases on a record marked uncurated.
+#[test]
+fn restricted_import_discloses_nothing_hidden() {
+    let home = TestHome::new();
+    support::server::ok(&home.run(&["server", "start"]));
+    support::server::ok(&home.run(&["vocab", "apply", "--in", SOFTWARE]));
+    support::server::ok(&home.run(&["vocab", "bind", "software", "secret:*"]));
+    support::server::ok(&home.run(&[
+        "remember",
+        "--scope",
+        "secret:x",
+        "--entity",
+        "host:hidden",
+        "A hidden host",
+    ]));
+    support::server::ok(&home.run(&["server", "stop"]));
+    let server = TestServer::start(home, &["--allow-scope", "work:*"], &[]);
+    let file = write_jsonl(
+        &server,
+        "restricted.jsonl",
+        &[
+            header(),
+            json!({"type":"binding","vocabulary":"software","pattern":"secret:*"}),
+            json!({"type":"binding","vocabulary":"software","pattern":"other:*"}),
+            json!({"type":"entity","key":"host:hidden","curated":true}),
+            json!({"type":"entity","key":"host:absent","curated":true}),
+            json!({"type":"entity","key":"host:sneaky","curated":false,"aliases":["host:s"]}),
+        ],
+    );
+    let output = server.run(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let result = value(&output);
+    let rules = result["rejected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["record"].as_str().unwrap(), r["rule"].as_str().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rules,
+        [
+            ("binding", "permission_denied"),
+            ("binding", "permission_denied"),
+            ("entity", "permission_denied"),
+            ("entity", "permission_denied"),
+            ("entity", "permission_denied"),
+        ],
+        "{result}"
+    );
 }

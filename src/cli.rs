@@ -1935,6 +1935,10 @@ impl Cli {
             .transpose()?;
         let mut total = ImportResult::default();
         let mut carry = None;
+        // The last batch tells the server the import is complete (design D13); when the input
+        // ends right after a full batch, an empty last batch follows.
+        let mut ended = false;
+        let mut sent = false;
         let mut embedding = [0u64; 3];
         let recovery = |mut error: Error, committed: usize| {
             let mut data = error
@@ -1961,6 +1965,7 @@ impl Cli {
                     line = input.recv() => line.transpose().map_err(|e| recovery(e, total.committed))?,
                 };
                 let Some(line) = line else {
+                    ended = true;
                     break;
                 };
                 if line.trim().is_empty() {
@@ -1984,14 +1989,17 @@ impl Cli {
                 records.push(record);
                 bytes += size;
             }
-            if records.is_empty() {
+            if records.is_empty() && !sent {
                 break;
             }
+            sent = true;
             total.exclude_skipped(&mut records);
             let mut params = ops::request(ImportRequest {
                 header: header.clone(),
                 records,
                 on_conflict: conflict,
+                rejected_memories: total.rejected_memories(),
+                last: ended,
             })?;
             let mut bound = config.deadline.value;
             if let Some(until) = until {
@@ -2056,13 +2064,22 @@ impl Cli {
                     _ = tokio::time::sleep(Duration::from_secs(8)) => {},
                 }
             }
+            if ended {
+                break;
+            }
         }
         total.ids.clear();
         total.skipped_ids.clear();
+        let refused = !total.rejected.is_empty();
         let mut result = ops::encode(total)?;
         if wait.is_some() {
             result["embeddings"] =
                 json!({"embedded":embedding[0],"failed":embedding[1],"pending":embedding[2]});
+        }
+        if refused {
+            // D8: records refused by the vocabularies; the rest is imported. Exit 3.
+            result["ok"] = json!(false);
+            return Ok(Outcome::DiagnosticFailure("import", result));
         }
         Ok(Outcome::Result("import", result))
     }

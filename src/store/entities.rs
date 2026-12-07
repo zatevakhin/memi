@@ -254,6 +254,12 @@ pub(crate) struct Reindexed {
 /// vocabularies, bindings and aliases: after apply, bind, unbind and alias changes, and as the
 /// backfill (design D13, D21). Stored strings are never rewritten.
 pub(crate) fn reindex(tx: &Transaction<'_>) -> Result<Reindexed> {
+    reindex_with(tx, true)
+}
+
+/// As `reindex`; without `prune`, unreferenced uncurated entities stay, as import needs for
+/// entity records whose memories follow in a later batch (design D18).
+pub(crate) fn reindex_with(tx: &Transaction<'_>, prune: bool) -> Result<Reindexed> {
     clear_cache();
     let mut resolver = Resolver::load(tx)?;
     let before: i64 = tx.query_row("SELECT count(*) FROM entities", [], |r| r.get(0))?;
@@ -279,7 +285,9 @@ pub(crate) fn reindex(tx: &Transaction<'_>) -> Result<Reindexed> {
             .map_err(|_| Error::new("store_unavailable", "invalid stored entities"))?;
         report.strings_unresolved += index_with(tx, &mut resolver, rowid, &scope, &entities)?;
     }
-    prune_all(tx)?;
+    if prune {
+        prune_all(tx)?;
+    }
     let after: i64 = tx.query_row("SELECT count(*) FROM entities", [], |r| r.get(0))?;
     report.entities_created = (after - before).max(0) as usize;
     Ok(report)

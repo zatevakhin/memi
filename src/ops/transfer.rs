@@ -1,5 +1,7 @@
 pub mod import;
 
+use std::collections::HashSet;
+
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,6 +18,7 @@ use crate::{
         SCHEMA,
         records::{SELECT_MEMORY, Stored},
     },
+    vocab::{CORE, Catalog},
 };
 
 pub(crate) const INLINE_LIMIT: usize = 5 * 1024 * 1024;
@@ -34,12 +37,18 @@ pub struct ExportRequest {
 
 #[derive(Default, Serialize, Deserialize, JsonSchema)]
 pub struct ExportResult {
+    vocabularies: usize,
+    bindings: usize,
     scopes: usize,
+    entities: usize,
     memories: usize,
     versions: usize,
-    links: usize,
+    relations: usize,
     vectors: usize,
 }
+
+/// The export format version this memi writes and the only one it imports (design D18).
+pub(crate) const FORMAT_VERSION: u32 = 2;
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct InlineExport {
@@ -135,6 +144,150 @@ pub(crate) fn inline_limit() -> Error {
     Error::usage("inline JSONL is limited to 5 MiB; use the CLI for larger transfers")
 }
 
+/// One relation chosen for export, with its ends named portably (design D18).
+struct ExportedRelation {
+    record: Value,
+    entities: Vec<String>,
+}
+
+fn exported_relations(
+    tx: &Connection,
+    request: &ExportRequest,
+    policy: &ScopePolicy,
+    visible: &dyn Fn(&str) -> bool,
+) -> Result<Vec<ExportedRelation>> {
+    let mut statement = tx.prepare(
+        "SELECT r.from_kind,r.from_id,r.to_kind,r.to_id,r.relation,r.role,s.name,r.since,r.until,
+            r.evidence_id,r.created_at,fm.status,fs.name,tm.status,ts.name,
+            fe.type||':'||fe.key,te.type||':'||te.key,ev.status,es.name
+        FROM relations r JOIN scopes s ON s.id=r.scope_id
+        LEFT JOIN memories fm ON r.from_kind='memory' AND fm.public_id=r.from_id
+        LEFT JOIN scopes fs ON fs.id=fm.scope_id
+        LEFT JOIN memories tm ON r.to_kind='memory' AND tm.public_id=r.to_id
+        LEFT JOIN scopes ts ON ts.id=tm.scope_id
+        LEFT JOIN entities fe ON r.from_kind='entity' AND fe.public_id=r.from_id
+        LEFT JOIN entities te ON r.to_kind='entity' AND te.public_id=r.to_id
+        LEFT JOIN memories ev ON ev.public_id=r.evidence_id
+        LEFT JOIN scopes es ON es.id=ev.scope_id
+        ORDER BY r.from_kind,r.from_id,r.to_kind,r.to_id,r.relation,r.role,s.name",
+    )?;
+    let shown = |status: Option<String>, scope: Option<String>| {
+        scope.is_some_and(|scope| visible(&scope))
+            && (request.include_forgotten || status.as_deref() != Some("forgotten"))
+    };
+    let mut kept = Vec::new();
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let relation: String = row.get(4)?;
+        let scope: String = row.get(6)?;
+        if !visible(&scope) {
+            continue;
+        }
+        let mut entities = Vec::new();
+        let mut ends = Vec::with_capacity(2);
+        for (kind, id, status, memory_scope, entity, to) in
+            [(0, 1, 11, 12, 15, false), (2, 3, 13, 14, 16, true)]
+        {
+            let end = if row.get::<_, String>(kind)? == "memory" {
+                let id: String = row.get(id)?;
+                let scope: Option<String> = row.get(memory_scope)?;
+                if scope.is_none() {
+                    // A purged source of `derived_from` stays readable (design D17).
+                    if !to || relation != "derived_from" || policy.restricted() {
+                        break;
+                    }
+                } else if !shown(row.get(status)?, scope) {
+                    break;
+                }
+                json!({"memory": id})
+            } else {
+                let Some(key) = row.get::<_, Option<String>>(entity)? else {
+                    break;
+                };
+                entities.push(row.get::<_, String>(id)?);
+                json!({"entity": key})
+            };
+            ends.push(end);
+        }
+        if ends.len() != 2 {
+            continue;
+        }
+        let mut record = json!({"type":"relation","from":ends[0],"to":ends[1],"relation":relation,
+            "scope":scope,"created_at":row.get::<_, String>(10)?});
+        let role: String = row.get(5)?;
+        if !role.is_empty() {
+            record["role"] = json!(role);
+        }
+        for (field, index) in [("since", 7), ("until", 8)] {
+            if let Some(value) = row.get::<_, Option<String>>(index)? {
+                record[field] = json!(value);
+            }
+        }
+        // Evidence is kept when its memory is exported too, so the file stays self-contained.
+        if let Some(evidence) = row.get::<_, Option<String>>(9)?
+            && shown(row.get(17)?, row.get(18)?)
+        {
+            record["evidence"] = json!(evidence);
+        }
+        kept.push(ExportedRelation { record, entities });
+    }
+    Ok(kept)
+}
+
+/// Entity records: every entity the exported memories and relations reference, and every
+/// curated entity when no scope is selected (design D18, DEV-20).
+fn entity_records(
+    tx: &Connection,
+    request: &ExportRequest,
+    visible: &dyn Fn(&str) -> bool,
+    relations: &[ExportedRelation],
+) -> Result<Vec<Value>> {
+    let mut wanted = relations
+        .iter()
+        .flat_map(|r| r.entities.iter().cloned())
+        .collect::<HashSet<_>>();
+    let mut mentioned = tx.prepare(
+        "SELECT e.public_id,s.name,m.status FROM memory_entities me JOIN entities e ON e.id=me.entity_id
+        JOIN memories m ON m.id=me.memory_id JOIN scopes s ON s.id=m.scope_id",
+    )?;
+    let mut rows = mentioned.query([])?;
+    while let Some(row) = rows.next()? {
+        if visible(&row.get::<_, String>(1)?)
+            && (request.include_forgotten || row.get::<_, String>(2)? != "forgotten")
+        {
+            wanted.insert(row.get(0)?);
+        }
+    }
+    let mut aliases = tx.prepare_cached(
+        "SELECT type||':'||alias FROM entity_aliases WHERE entity_id=?1 ORDER BY alias",
+    )?;
+    let mut statement = tx.prepare(
+        "SELECT id,public_id,type||':'||key,curated,name,description,metadata_json,created_at,updated_at
+        FROM entities ORDER BY type,key",
+    )?;
+    let mut records = Vec::new();
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let public_id: String = row.get(1)?;
+        let curated: bool = row.get(3)?;
+        if !(wanted.contains(&public_id) || (curated && request.scope.is_none())) {
+            continue;
+        }
+        let alias_list = aliases
+            .query_map([row.get::<_, i64>(0)?], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let metadata: Value =
+            serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_else(|_| json!({}));
+        records.push(
+            json!({"type":"entity","id":public_id,"key":row.get::<_, String>(2)?,
+            "curated":curated,"name":row.get::<_, Option<String>>(4)?,"aliases":alias_list,
+            "description":row.get::<_, Option<String>>(5)?,"metadata":metadata,
+            "created_at":row.get::<_, String>(7)?,"updated_at":row.get::<_, String>(8)?}),
+        );
+    }
+    Ok(records)
+}
+
 fn write_export(
     conn: &Connection,
     request: &ExportRequest,
@@ -145,7 +298,7 @@ fn write_export(
     let now = model::timestamp(model::now());
     let mut result = ExportResult::default();
     emit(
-        json!({"type":"header","format":"memi-export","version":1,"schema":SCHEMA,"exported_at":now}),
+        json!({"type":"header","format":"memi-export","version":FORMAT_VERSION,"schema":SCHEMA,"exported_at":now}),
     )?;
     let visible = |scope: &str| {
         request
@@ -154,6 +307,38 @@ fn write_export(
             .is_none_or(|selected| selected == scope)
             && policy.allows(scope)
     };
+    // D18: every stored vocabulary, never core; then the bindings that can match an exported
+    // scope (a binding to a disallowed scope would name it, D15).
+    let catalog = Catalog::load(&tx)?;
+    for stored in catalog
+        .vocabularies
+        .iter()
+        .filter(|v| v.definition.name != CORE)
+    {
+        emit(
+            json!({"type":"vocabulary","definition":stored.definition,"version":stored.version,
+            "created_at":stored.created_at,"updated_at":stored.updated_at}),
+        )?;
+        result.vocabularies += 1;
+    }
+    let mut bindings = tx.prepare(
+        "SELECT vocabulary,pattern,created_at FROM vocab_bindings ORDER BY vocabulary,pattern",
+    )?;
+    let mut rows = bindings.query([])?;
+    while let Some(row) = rows.next()? {
+        let pattern: String = row.get(1)?;
+        let selected = request
+            .scope
+            .as_deref()
+            .is_none_or(|scope| model::scope_matches(&pattern, scope));
+        if selected && policy.may_match(&pattern) {
+            emit(
+                json!({"type":"binding","vocabulary":row.get::<_, String>(0)?,"pattern":pattern,
+                "created_at":row.get::<_, String>(2)?}),
+            )?;
+            result.bindings += 1;
+        }
+    }
     let mut scopes = tx.prepare("SELECT name,created_at,updated_at FROM scopes ORDER BY name")?;
     let mut rows = scopes.query([])?;
     while let Some(row) = rows.next()? {
@@ -166,6 +351,11 @@ fn write_export(
             )?;
             result.scopes += 1;
         }
+    }
+    let relations = exported_relations(&tx, request, policy, &visible)?;
+    for record in entity_records(&tx, request, &visible, &relations)? {
+        emit(record)?;
+        result.entities += 1;
     }
     let config = if request.include_vectors && queue::table_exists(&tx)? {
         identity(&tx)?
@@ -231,36 +421,10 @@ fn write_export(
             }
         }
     }
-    let mut links = tx.prepare(
-        "SELECT l.from_id,l.to_id,l.relation,l.created_at,sa.name,a.status,sb.name,b.status
-        FROM relations l JOIN memories a ON a.public_id=l.from_id JOIN scopes sa ON sa.id=a.scope_id
-        LEFT JOIN memories b ON b.public_id=l.to_id LEFT JOIN scopes sb ON sb.id=b.scope_id
-        WHERE l.from_kind='memory' AND l.to_kind='memory'
-        ORDER BY l.from_id,l.to_id,l.relation",
-    )?;
-    let mut rows = links.query([])?;
-    while let Some(row) = rows.next()? {
-        let relation: String = row.get(2)?;
-        let target: Option<String> = row.get(6)?;
-        if !visible(&row.get::<_, String>(4)?)
-            || (!request.include_forgotten && row.get::<_, String>(5)? == "forgotten")
-        {
-            continue;
-        }
-        if let Some(target) = target {
-            if !visible(&target)
-                || (!request.include_forgotten && row.get::<_, String>(7)? == "forgotten")
-            {
-                continue;
-            }
-        } else if relation != "derived_from" || policy.restricted() {
-            continue;
-        }
-        emit(
-            json!({"type":"link","from":row.get::<_, String>(0)?,"to":row.get::<_, String>(1)?,
-            "relation":relation,"created_at":row.get::<_, String>(3)?}),
-        )?;
-        result.links += 1;
+    // Relations come after every memory, so their memory ends and evidence exist on import.
+    for relation in relations {
+        emit(relation.record)?;
+        result.relations += 1;
     }
     Ok(result)
 }

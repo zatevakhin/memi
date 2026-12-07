@@ -5,14 +5,15 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{EmbeddingIdentity, INLINE_LIMIT, identity, inline_limit};
+use super::{EmbeddingIdentity, FORMAT_VERSION, INLINE_LIMIT, identity, inline_limit};
 use crate::{
     embed::{EmbedClient, queue, worker::vector_blob},
     error::{Error, Result},
     model::{self, Memory},
     ops::{Metadata, Operation, Toolset, changes::write_meta},
     server::{ScopePolicy, Server},
-    store::{SCHEMA, records},
+    store::{SCHEMA, entities, events::Outbox, records},
+    vocab::{CORE, Catalog, Definition, MEMORY, RESERVED_RELATIONS, Violation},
 };
 
 pub(crate) const BATCH_SIZE: usize = 1000;
@@ -44,14 +45,17 @@ impl Header {
     }
 
     fn check(&self) -> Result<()> {
-        if self.kind != "header"
-            || self.format != "memi-export"
-            || self.version != 1
-            || self.schema != SCHEMA
-        {
-            return Err(Error::usage(
-                "unsupported memi-export format, version or schema",
-            ));
+        if self.kind != "header" || self.format != "memi-export" {
+            return Err(Error::usage("expected a memi-export header"));
+        }
+        // D18, decision 5: only the current format imports; there is no older-format path.
+        if self.version != FORMAT_VERSION || self.schema != SCHEMA {
+            return Err(Error::usage(format!(
+                "memi-export version {} with schema {} is not supported; this memi imports only version {FORMAT_VERSION} with schema {SCHEMA}",
+                self.version, self.schema
+            ))
+            .with_details(json!({"version": self.version, "schema": self.schema,
+                "supported": {"version": FORMAT_VERSION, "schema": SCHEMA}})));
         }
         model::parse_timestamp(&self.exported_at)?;
         Ok(())
@@ -64,6 +68,31 @@ pub struct ImportRequest {
     pub records: Vec<Value>,
     #[serde(default)]
     pub on_conflict: Conflict,
+    /// Memory IDs refused by earlier batches of the same import, so that the relations to
+    /// them are refused with `end_rejected` (design D8).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected_memories: Vec<String>,
+    /// Set on the last batch of an import: uncurated entities that nothing references are
+    /// removed then (design D13), such as those of entity records whose memories were refused.
+    /// Earlier batches keep them, since their memories may follow in a later batch.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last: bool,
+}
+
+/// A record refused by the vocabularies (design D8, D18).
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct Rejected {
+    /// Record type: `vocabulary`, `binding`, `entity`, `memory` or `relation`.
+    pub record: String,
+    /// The record's ID: the memory ID, the entity ID or key, the vocabulary name, or a
+    /// relation's `from` end.
+    pub id: String,
+    /// The rule the record breaks, as `vocab check` names it.
+    pub rule: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -85,6 +114,12 @@ pub struct ImportResult {
     pub ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_ids: Vec<String>,
+    /// Records refused by the vocabularies; the CLI exits 3 when this is not empty.
+    #[serde(default)]
+    pub rejected: Vec<Rejected>,
+    /// Vocabularies that exist with another definition; they are left unchanged.
+    #[serde(default)]
+    pub vocabularies_differ: Vec<String>,
 }
 
 impl ImportResult {
@@ -95,15 +130,33 @@ impl ImportResult {
         self.committed += other.committed;
         self.ids.extend(other.ids);
         self.skipped_ids.extend(other.skipped_ids);
+        self.rejected.extend(other.rejected);
+        for name in other.vocabularies_differ {
+            if !self.vocabularies_differ.contains(&name) {
+                self.vocabularies_differ.push(name);
+            }
+        }
     }
 
+    /// IDs of the memories refused so far, for the next batch's request.
+    pub(crate) fn rejected_memories(&self) -> Vec<String> {
+        self.rejected
+            .iter()
+            .filter(|r| r.record == "memory")
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
+    /// Drops the version and vector records of memories skipped or refused by earlier batches.
     pub(crate) fn exclude_skipped(&self, records: &mut Vec<Value>) {
-        if self.skipped_ids.is_empty() {
+        let rejected = self.rejected_memories();
+        if self.skipped_ids.is_empty() && rejected.is_empty() {
             return;
         }
         let skipped = self
             .skipped_ids
             .iter()
+            .chain(&rejected)
             .map(String::as_str)
             .collect::<HashSet<_>>();
         records.retain(|record| {
@@ -130,18 +183,25 @@ enum Record {
         updated_at: Option<String>,
     },
     Memory(Box<PortableMemory>),
+    Vocabulary {
+        definition: Box<Definition>,
+        version: i64,
+        created_at: Option<String>,
+        updated_at: Option<String>,
+    },
+    Binding {
+        vocabulary: String,
+        pattern: String,
+        created_at: Option<String>,
+    },
+    Entity(Box<PortableEntity>),
     Version {
         id: String,
         version: i64,
         snapshot: Box<Memory>,
         replaced_at: String,
     },
-    Link {
-        from: String,
-        to: String,
-        relation: String,
-        created_at: String,
-    },
+    Relation(Box<PortableRelation>),
     Vectors {
         id: String,
         embedding: EmbeddingIdentity,
@@ -161,6 +221,54 @@ struct PortableMemory {
     status_before_forget: Option<String>,
     managed_fingerprint: Option<String>,
     idempotency_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PortableEntity {
+    id: Option<String>,
+    key: String,
+    #[serde(default = "curated_default")]
+    curated: bool,
+    name: Option<String>,
+    #[serde(default)]
+    aliases: Vec<String>,
+    description: Option<String>,
+    metadata: Option<Value>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+}
+
+fn curated_default() -> bool {
+    true
+}
+
+/// A relation end: `{"memory": "<id>"}` or `{"entity": "<type:key>"}` (design D18).
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "snake_case")]
+enum EndRef {
+    Memory(String),
+    Entity(String),
+}
+
+impl EndRef {
+    fn label(&self) -> &str {
+        match self {
+            Self::Memory(value) | Self::Entity(value) => value,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PortableRelation {
+    from: EndRef,
+    to: EndRef,
+    relation: String,
+    role: Option<String>,
+    since: Option<String>,
+    until: Option<String>,
+    evidence: Option<String>,
+    scope: Option<String>,
+    created_at: String,
 }
 
 fn decode_record(mut value: Value) -> Result<Record> {
@@ -211,7 +319,8 @@ pub(crate) async fn inline(server: &Server, input: InlineImport) -> Result<Impor
         .map(parse_record)
         .collect::<Result<Vec<_>>>()?;
     let mut total = ImportResult::default();
-    for batch in records.chunks(BATCH_SIZE) {
+    let batches = records.len().div_ceil(BATCH_SIZE);
+    for (index, batch) in records.chunks(BATCH_SIZE).enumerate() {
         let mut records = batch.to_vec();
         total.exclude_skipped(&mut records);
         let result = import(
@@ -220,6 +329,8 @@ pub(crate) async fn inline(server: &Server, input: InlineImport) -> Result<Impor
                 header: header.clone(),
                 records,
                 on_conflict: input.on_conflict,
+                rejected_memories: total.rejected_memories(),
+                last: index + 1 == batches,
             },
         )
         .await
@@ -253,6 +364,8 @@ pub(crate) async fn import(server: &Server, request: ImportRequest) -> Result<Im
         .write(move |tx, outbox| {
             let mut batch = Batch {
                 tx,
+                outbox,
+                now: &now,
                 policy: &policy,
                 embed: embed.as_deref(),
                 conflict: request.on_conflict,
@@ -260,14 +373,27 @@ pub(crate) async fn import(server: &Server, request: ImportRequest) -> Result<Im
                 result: ImportResult::default(),
                 changed: BTreeMap::new(),
                 skipped: HashSet::new(),
+                rejected: request.rejected_memories.into_iter().collect(),
+                reindex: false,
             };
             for record in records {
                 batch.apply(record)?;
             }
-            for (scope, ids) in batch.changed {
+            batch.reindex()?;
+            if request.last {
+                // D13: an uncurated entity exists only while something references it.
+                entities::prune_all(tx)?;
+            }
+            let Batch {
+                changed,
+                result,
+                outbox,
+                ..
+            } = batch;
+            for (scope, ids) in changed {
                 outbox.append(tx, &now, "import.completed", Some(scope), ids, json!({}))?;
             }
-            Ok(batch.result)
+            Ok(result)
         })
         .await?;
     if server.embed.is_some() && !result.ids.is_empty() {
@@ -278,6 +404,8 @@ pub(crate) async fn import(server: &Server, request: ImportRequest) -> Result<Im
 
 struct Batch<'a, 'tx> {
     tx: &'a Transaction<'tx>,
+    outbox: &'a mut Outbox,
+    now: &'a str,
     policy: &'a ScopePolicy,
     embed: Option<&'a EmbedClient>,
     conflict: Conflict,
@@ -285,12 +413,32 @@ struct Batch<'a, 'tx> {
     result: ImportResult,
     changed: BTreeMap<i64, Vec<String>>,
     skipped: HashSet<String>,
+    /// Memories refused by the vocabularies in this import (design D8).
+    rejected: HashSet<String>,
+    /// Vocabularies, bindings or aliases changed: stored memories need re-resolving.
+    reindex: bool,
 }
 
 impl Batch<'_, '_> {
     fn apply(&mut self, record: Record) -> Result<()> {
         let tx = self.tx;
+        if matches!(record, Record::Memory(_) | Record::Relation(_)) {
+            self.reindex()?;
+        }
         match record {
+            Record::Vocabulary {
+                definition,
+                version,
+                created_at,
+                updated_at,
+            } => return self.vocabulary(*definition, version, created_at, updated_at),
+            Record::Binding {
+                vocabulary,
+                pattern,
+                created_at,
+            } => return self.binding(vocabulary, pattern, created_at),
+            Record::Entity(entity) => return self.entity(*entity),
+            Record::Relation(relation) => return self.relation(*relation),
             Record::Scope {
                 name,
                 created_at,
@@ -313,7 +461,7 @@ impl Batch<'_, '_> {
                 snapshot,
                 replaced_at,
             } => {
-                if self.skipped.contains(&id) {
+                if self.skipped.contains(&id) || self.rejected.contains(&id) {
                     return Ok(());
                 }
                 let (rowid, _) = self.require_id(&id)?;
@@ -327,22 +475,6 @@ impl Batch<'_, '_> {
                 tx.execute("INSERT INTO memory_versions(memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)
                     ON CONFLICT(memory_id,version) DO NOTHING", params![rowid, version, json!(snapshot).to_string(), replaced_at])?;
             }
-            Record::Link {
-                from,
-                to,
-                relation,
-                created_at,
-            } => {
-                let (_, scope_id) = self.require_id(&from)?;
-                if self.lookup_id(&to)?.is_none()
-                    && (relation != "derived_from" || self.policy.restricted())
-                {
-                    return Err(Error::usage("link target is not in the store"));
-                }
-                model::parse_timestamp(&created_at)?;
-                super::super::changes::validate_relation(&relation)?;
-                crate::store::records::add_link(tx, &from, &to, &relation, scope_id, &created_at)?;
-            }
             Record::Vectors {
                 id,
                 embedding,
@@ -350,7 +482,7 @@ impl Batch<'_, '_> {
                 chunk_chars,
                 truncated,
             } => {
-                if self.skipped.contains(&id) {
+                if self.skipped.contains(&id) || self.rejected.contains(&id) {
                     return Ok(());
                 }
                 let (rowid, scope_id) = self.require_id(&id)?;
@@ -443,6 +575,32 @@ impl Batch<'_, '_> {
         let memory = &mut portable.memory;
         model::validate_scope(&memory.scope)?;
         self.policy.check(&memory.scope)?;
+        // D8: each memory's entities follow the vocabularies in effect for its scope, as on
+        // remember; a violating memory is refused whole, with its versions and vectors.
+        let scope = memory.scope.clone();
+        let resolved = entities::with_resolver(tx, |resolver| {
+            let mut canonical = Vec::with_capacity(memory.entities.len());
+            for value in &memory.entities {
+                match resolver.resolve(&scope, value)? {
+                    Ok(form) => {
+                        if !canonical.contains(&form) {
+                            canonical.push(form);
+                        }
+                    }
+                    Err(violation) => return Ok(Err((value.clone(), violation))),
+                }
+            }
+            Ok(Ok(canonical))
+        })?;
+        match resolved {
+            Ok(canonical) => memory.entities = canonical,
+            Err((value, violation)) => {
+                let id = memory.id.clone();
+                self.rejected.insert(id.clone());
+                self.reject("memory", id, &violation, Some(value));
+                return Ok(());
+            }
+        }
         let existing = self.lookup_id(&memory.id)?;
         if let Some((rowid, _)) = existing
             && self.conflict == Conflict::Skip
@@ -562,6 +720,495 @@ impl Batch<'_, '_> {
         } else {
             self.result.imported += 1;
         }
+        Ok(())
+    }
+}
+
+// ─── Vocabulary, binding, entity and relation records (design D8, D18) ─────────
+
+fn timestamps(times: &[Option<&str>]) -> Result<()> {
+    for time in times.iter().flatten() {
+        model::parse_timestamp(time)?;
+    }
+    Ok(())
+}
+
+impl Batch<'_, '_> {
+    /// Re-resolves stored memories after a vocabulary, binding or alias change, before the
+    /// next memory or relation record and at the end of the batch. Entities nothing references
+    /// yet are kept: their memories may follow in a later batch.
+    fn reindex(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.reindex) {
+            entities::reindex_with(self.tx, false)?;
+        }
+        Ok(())
+    }
+
+    fn reject(&mut self, record: &str, id: String, violation: &Violation, value: Option<String>) {
+        self.result.rejected.push(Rejected {
+            record: record.to_owned(),
+            id,
+            rule: violation.rule.to_owned(),
+            value,
+            suggestion: violation.suggestion.clone(),
+        });
+    }
+
+    fn refuse(&mut self, record: &str, id: String, rule: &str, value: Option<String>) {
+        self.result.rejected.push(Rejected {
+            record: record.to_owned(),
+            id,
+            rule: rule.to_owned(),
+            value,
+            suggestion: None,
+        });
+    }
+
+    fn vocabulary(
+        &mut self,
+        definition: Definition,
+        version: i64,
+        created_at: Option<String>,
+        updated_at: Option<String>,
+    ) -> Result<()> {
+        let tx = self.tx;
+        let definition = definition.normalized();
+        let name = definition.name.clone();
+        if version < 1 {
+            return Err(Error::usage(
+                "vocabulary version must be a positive integer",
+            ));
+        }
+        timestamps(&[created_at.as_deref(), updated_at.as_deref()])?;
+        if name == CORE {
+            self.refuse("vocabulary", name.clone(), "vocabulary_core", Some(name));
+            return Ok(());
+        }
+        // Reserved relations are written by memi itself or derived (design D12).
+        if let Some(relation) = definition
+            .relations
+            .iter()
+            .find(|r| RESERVED_RELATIONS.contains(&r.name.as_str()))
+        {
+            let value = relation.name.clone();
+            self.refuse("vocabulary", name, "relation_reserved", Some(value));
+            return Ok(());
+        }
+        let catalog = Catalog::load(tx)?;
+        match catalog.get(&name) {
+            Some(stored) if stored.definition == definition => {}
+            Some(_) => {
+                if !self.result.vocabularies_differ.contains(&name) {
+                    self.result.vocabularies_differ.push(name);
+                }
+            }
+            None if self.policy.restricted() => {
+                self.refuse("vocabulary", name, "permission_denied", None);
+                return Ok(());
+            }
+            None => {
+                if let Err(error) = catalog.validate(&definition) {
+                    self.refuse(
+                        "vocabulary",
+                        name,
+                        "vocabulary_invalid",
+                        Some(error.message),
+                    );
+                    return Ok(());
+                }
+                let created_at = created_at.unwrap_or_else(|| self.now.to_owned());
+                let updated_at = updated_at.unwrap_or_else(|| created_at.clone());
+                tx.execute(
+                    "INSERT INTO vocabularies (name,description,version,created_at,updated_at) VALUES (?1,?2,?3,?4,?5)",
+                    params![name, definition.description, version, created_at, updated_at],
+                )?;
+                for ty in &definition.types {
+                    crate::ops::vocab::insert_type(tx, &name, ty, 1)?;
+                }
+                for relation in &definition.relations {
+                    crate::ops::vocab::insert_relation(tx, &name, relation, 1)?;
+                }
+                crate::ops::vocab::record(
+                    tx,
+                    self.outbox,
+                    self.now,
+                    &name,
+                    version,
+                    "import",
+                    json!(definition),
+                )?;
+                entities::clear_cache();
+                self.reindex = true;
+            }
+        }
+        self.result.committed += 1;
+        Ok(())
+    }
+
+    fn binding(
+        &mut self,
+        vocabulary: String,
+        pattern: String,
+        created_at: Option<String>,
+    ) -> Result<()> {
+        let tx = self.tx;
+        model::validate_scope_pattern(&pattern)?;
+        timestamps(&[created_at.as_deref()])?;
+        let catalog = Catalog::load(tx)?;
+        let Some(stored) = catalog.get(&vocabulary).filter(|_| vocabulary != CORE) else {
+            self.refuse("binding", vocabulary, "vocabulary_not_found", Some(pattern));
+            return Ok(());
+        };
+        let exists = stored.bindings.contains(&pattern);
+        // D15: a restricted session gets the same answer for a binding it cannot see as for one
+        // that does not exist.
+        if self.policy.restricted() && !(exists && self.policy.may_match(&pattern)) {
+            self.refuse("binding", vocabulary, "permission_denied", Some(pattern));
+            return Ok(());
+        }
+        if !exists {
+            let version = stored.version;
+            tx.execute(
+                "INSERT INTO vocab_bindings (vocabulary,pattern,created_at) VALUES (?1,?2,?3)",
+                params![
+                    vocabulary,
+                    pattern,
+                    created_at.as_deref().unwrap_or(self.now)
+                ],
+            )?;
+            crate::ops::vocab::record(
+                tx,
+                self.outbox,
+                self.now,
+                &vocabulary,
+                version,
+                "bind",
+                json!({"pattern": pattern}),
+            )?;
+            entities::clear_cache();
+            self.reindex = true;
+        }
+        self.result.committed += 1;
+        Ok(())
+    }
+
+    fn entity(&mut self, entity: PortableEntity) -> Result<()> {
+        let tx = self.tx;
+        crate::ops::entity::validate_attributes(
+            entity.name.as_deref(),
+            entity.description.as_deref(),
+            entity.metadata.as_ref(),
+        )?;
+        timestamps(&[entity.created_at.as_deref(), entity.updated_at.as_deref()])?;
+        if let Some(id) = &entity.id
+            && uuid::Uuid::parse_str(id).is_err()
+        {
+            return Err(Error::usage("invalid public entity ID"));
+        }
+        let label = entity.id.clone().unwrap_or_else(|| entity.key.clone());
+        // D13: an entity key follows its type in any vocabulary of the store.
+        let canonical = match entities::with_resolver(tx, |r| r.resolve_any(&entity.key))? {
+            Ok(canonical) => canonical,
+            Err(violation) => {
+                self.reject("entity", label, &violation, Some(entity.key));
+                return Ok(());
+            }
+        };
+        let (ty, key) = canonical.split_once(':').unwrap_or(("", &canonical));
+        // Names, descriptions, metadata and aliases are curated attributes (design D13).
+        let curates = entity.curated
+            || !entity.aliases.is_empty()
+            || [&entity.name, &entity.description]
+                .iter()
+                .any(|text| text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+            || entity
+                .metadata
+                .as_ref()
+                .is_some_and(|m| m.as_object().is_none_or(|o| !o.is_empty()));
+        if let Some(row) = entities::find(tx, ty, key)? {
+            // D15: a restricted session gets the same answer for an entity it cannot see as
+            // for one that does not exist.
+            if curates && self.policy.restricted() {
+                let (public_id, curated): (String, bool) = tx.query_row(
+                    "SELECT public_id,curated FROM entities WHERE id=?1",
+                    [row],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                if !entities::visible(tx, row, &public_id, curated, self.policy)? {
+                    self.refuse("entity", label, "permission_denied", Some(canonical));
+                    return Ok(());
+                }
+            }
+            // An existing entity is left unchanged (design D18).
+            self.result.committed += 1;
+            return Ok(());
+        }
+        if curates && self.policy.restricted() {
+            self.refuse("entity", label, "permission_denied", Some(canonical));
+            return Ok(());
+        }
+        let public_id = match entity.id {
+            Some(id) => {
+                let taken = tx
+                    .query_row("SELECT 1 FROM entities WHERE public_id=?1", [&id], |_| {
+                        Ok(())
+                    })
+                    .optional()?
+                    .is_some();
+                if taken {
+                    self.refuse("entity", label, "entity_id_conflict", Some(canonical));
+                    return Ok(());
+                }
+                id
+            }
+            None => uuid::Uuid::now_v7().to_string(),
+        };
+        let empty = |text: Option<String>| text.filter(|t| !t.trim().is_empty());
+        let created_at = entity.created_at.unwrap_or_else(|| self.now.to_owned());
+        let updated_at = entity.updated_at.unwrap_or_else(|| created_at.clone());
+        let metadata = entity.metadata.unwrap_or_else(|| json!({}));
+        tx.execute(
+            "INSERT INTO entities (public_id,type,key,name,description,metadata_json,curated,created_at,updated_at)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![public_id, ty, key, empty(entity.name), empty(entity.description), metadata.to_string(),
+                curates, created_at, updated_at],
+        )?;
+        let row = tx.last_insert_rowid();
+        let case = entities::with_resolver(tx, |r| {
+            Ok(r.store_types()?.types.get(ty).map(|rule| rule.def.case))
+        })?;
+        let mut aliased = false;
+        for alias in entity.aliases {
+            let Some((alias_type, alias_key)) = alias.split_once(':') else {
+                self.refuse("entity", public_id.clone(), "alias_invalid", Some(alias));
+                continue;
+            };
+            let alias_key = case.map_or(alias_key.to_owned(), |case| case.apply(alias_key));
+            if alias_type.trim().to_lowercase() != ty
+                || alias_key.is_empty()
+                || alias_key.trim() != alias_key
+                || alias_key.chars().any(char::is_control)
+                || ty.chars().count() + 1 + alias_key.chars().count() > 128
+            {
+                self.refuse("entity", public_id.clone(), "alias_invalid", Some(alias));
+                continue;
+            }
+            let owned = tx
+                .query_row(
+                    "SELECT 1 FROM entity_aliases WHERE type=?1 AND alias=?2",
+                    params![ty, alias_key],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            if owned || entities::find(tx, ty, &alias_key)?.is_some() {
+                self.refuse("entity", public_id.clone(), "alias_conflict", Some(alias));
+                continue;
+            }
+            tx.execute(
+                "INSERT INTO entity_aliases (entity_id,type,alias) VALUES (?1,?2,?3)",
+                params![row, ty, alias_key],
+            )?;
+            aliased = true;
+        }
+        if aliased {
+            tx.execute("UPDATE entities SET curated=1 WHERE id=?1", [row])?;
+            entities::aliases_changed(tx)?;
+            self.reindex = true;
+        }
+        if curates {
+            // D16: the event names the entity's ID only.
+            crate::ops::entity::changed_event(tx, self.outbox, self.now, &public_id, "import")?;
+        }
+        self.result.committed += 1;
+        Ok(())
+    }
+
+    /// The scope of a stored memory, checked against the policy.
+    fn memory_scope(&self, id: &str) -> Result<Option<String>> {
+        if uuid::Uuid::parse_str(id).is_err() {
+            return Err(Error::usage("invalid public memory ID"));
+        }
+        let scope: Option<String> = self
+            .tx
+            .query_row(
+                "SELECT s.name FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.public_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(scope) = &scope {
+            self.policy.check(scope)?;
+        }
+        Ok(scope)
+    }
+
+    fn relation(&mut self, relation: PortableRelation) -> Result<()> {
+        let tx = self.tx;
+        let PortableRelation {
+            from,
+            to,
+            relation: name,
+            role,
+            since,
+            until,
+            evidence,
+            scope,
+            created_at,
+        } = relation;
+        model::parse_timestamp(&created_at)?;
+        crate::ops::changes::validate_relation(&name)?;
+        let role = role.unwrap_or_default();
+        if !role.is_empty() {
+            crate::ops::changes::validate_relation(&role)
+                .map_err(|_| Error::usage("role must be a lowercase snake_case token"))?;
+        }
+        let valid_since = since
+            .as_deref()
+            .map(|v| crate::ops::relation::validity(v, "since"))
+            .transpose()?;
+        let valid_until = until
+            .as_deref()
+            .map(|v| crate::ops::relation::validity(v, "until"))
+            .transpose()?;
+        if let (Some(since), Some(until)) = (valid_since, valid_until)
+            && since > until
+        {
+            return Err(Error::usage("since must not be after until"));
+        }
+        let label = from.label().to_owned();
+        // D12, DEV-19: `mentions` and `near_duplicate` are derived, never stored as records.
+        if matches!(name.as_str(), "mentions" | "near_duplicate") {
+            self.refuse("relation", label, "relation_reserved", Some(name));
+            return Ok(());
+        }
+        // Memory ends: refused with their memory, or missing (a purged `derived_from` source
+        // stays readable in an unrestricted store, design D17).
+        let mut scopes = [None, None];
+        for (index, end) in [&from, &to].into_iter().enumerate() {
+            let EndRef::Memory(id) = end else { continue };
+            if self.rejected.contains(id) {
+                self.refuse("relation", label, "end_rejected", Some(id.clone()));
+                return Ok(());
+            }
+            scopes[index] = self.memory_scope(id)?;
+            if scopes[index].is_none()
+                && !(index == 1 && name == "derived_from" && !self.policy.restricted())
+            {
+                self.refuse("relation", label, "end_not_found", Some(id.clone()));
+                return Ok(());
+            }
+        }
+        // D3: the scope of the from memory, else of the to memory, else the record's.
+        let [from_scope, to_scope] = scopes;
+        let Some(relation_scope) = from_scope.or(to_scope).or(scope.clone()) else {
+            return Err(Error::usage(
+                "a relation between two entities needs a scope",
+            ));
+        };
+        model::validate_scope(&relation_scope)?;
+        self.policy.check(&relation_scope)?;
+        if scope.as_ref().is_some_and(|s| *s != relation_scope) {
+            self.refuse("relation", label, "scope_mismatch", scope);
+            return Ok(());
+        }
+        let reserved = matches!(name.as_str(), "supersedes" | "derived_from");
+        let mut canonical = [None, None];
+        for (index, end) in [&from, &to].into_iter().enumerate() {
+            let EndRef::Entity(value) = end else { continue };
+            if reserved {
+                let violation = Violation {
+                    rule: "relation_end_not_allowed",
+                    type_name: None,
+                    vocabulary: None,
+                    pattern: None,
+                    suggestion: None,
+                };
+                self.reject("relation", label, &violation, Some(value.clone()));
+                return Ok(());
+            }
+            match entities::with_resolver(tx, |r| r.resolve(&relation_scope, value))? {
+                Ok(form) => canonical[index] = Some(form),
+                Err(violation) => {
+                    self.reject("relation", label, &violation, Some(value.clone()));
+                    return Ok(());
+                }
+            }
+        }
+        if !reserved {
+            let end_type = |index: usize| -> String {
+                canonical[index].as_deref().map_or(MEMORY.to_owned(), |c| {
+                    c.split_once(':').map_or("", |(ty, _)| ty).to_owned()
+                })
+            };
+            let rules = entities::with_resolver(tx, |r| r.rules(&relation_scope).cloned())?;
+            if let Err(violation) = rules.check_relation(&name, &end_type(0), &end_type(1), &role) {
+                let value = if violation.rule == "relation_role_not_allowed" {
+                    role
+                } else {
+                    name
+                };
+                self.reject("relation", label, &violation, Some(value));
+                return Ok(());
+            }
+        }
+        if let Some(evidence) = &evidence {
+            if self.rejected.contains(evidence) {
+                self.refuse(
+                    "relation",
+                    label,
+                    "evidence_rejected",
+                    Some(evidence.clone()),
+                );
+                return Ok(());
+            }
+            if self.memory_scope(evidence)?.is_none() {
+                self.refuse(
+                    "relation",
+                    label,
+                    "evidence_not_found",
+                    Some(evidence.clone()),
+                );
+                return Ok(());
+            }
+        }
+        let mut ends = Vec::with_capacity(2);
+        for (index, end) in [&from, &to].into_iter().enumerate() {
+            ends.push(match (end, &canonical[index]) {
+                (EndRef::Entity(_), Some(form)) => {
+                    let row = entities::ensure(tx, form, &created_at)?;
+                    let id: String =
+                        tx.query_row("SELECT public_id FROM entities WHERE id=?1", [row], |r| {
+                            r.get(0)
+                        })?;
+                    ("entity", id)
+                }
+                _ => ("memory", end.label().to_owned()),
+            });
+        }
+        tx.execute(
+            "INSERT INTO scopes(name,created_at,updated_at) VALUES (?1,?2,?2) ON CONFLICT(name) DO NOTHING",
+            params![relation_scope, created_at],
+        )?;
+        let scope_id: i64 = tx.query_row(
+            "SELECT id FROM scopes WHERE name=?1",
+            [&relation_scope],
+            |r| r.get(0),
+        )?;
+        let verb = if self.conflict == Conflict::Replace {
+            "INSERT OR REPLACE"
+        } else {
+            "INSERT OR IGNORE"
+        };
+        tx.execute(
+            &format!(
+                "{verb} INTO relations (from_kind,from_id,to_kind,to_id,relation,role,scope_id,since,until,
+                evidence_id,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+            ),
+            params![ends[0].0, ends[0].1, ends[1].0, ends[1].1, name, role, scope_id, since, until,
+                evidence, created_at],
+        )?;
+        self.result.committed += 1;
         Ok(())
     }
 }

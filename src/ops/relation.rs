@@ -116,7 +116,7 @@ fn classify(conn: &Connection, value: &str, now: &str, policy: &ScopePolicy) -> 
 }
 
 /// Parses an RFC 3339 time or a `YYYY-MM-DD` date (design D12), as an instant for comparison.
-fn validity(value: &str, field: &str) -> Result<DateTime<Utc>> {
+pub(crate) fn validity(value: &str, field: &str) -> Result<DateTime<Utc>> {
     if let Ok(time) = DateTime::parse_from_rfc3339(value) {
         return Ok(time.with_timezone(&Utc));
     }

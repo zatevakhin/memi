@@ -438,7 +438,7 @@ fn unrestricted(server: &Server) -> Result<()> {
     Ok(())
 }
 
-fn validate_attributes(
+pub(crate) fn validate_attributes(
     name: Option<&str>,
     description: Option<&str>,
     metadata: Option<&Value>,
@@ -463,7 +463,7 @@ fn validate_attributes(
     Ok(())
 }
 
-fn changed_event(
+pub(crate) fn changed_event(
     tx: &Transaction<'_>,
     outbox: &mut Outbox,
     now: &str,

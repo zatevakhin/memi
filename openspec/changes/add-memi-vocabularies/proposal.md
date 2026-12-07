@@ -215,7 +215,11 @@ fixed first, in milestone V0, because the later milestones extend the same opera
 - **Control protocol:** new methods `vocab.show`, `vocab.list`, `vocab.check`, `vocab.apply`,
   `vocab.add_type`, `vocab.add_relation`, `vocab.bind`, `vocab.unbind`, `entity.list`,
   `entity.show`, `entity.add`, `entity.set`, `entity.alias`, `entity.unalias`, `entity.remove` and
-  `graph`; new fields on `link.add`/`link.remove`, `recall`, `list`, `get` and `import`. The protocol
+  `graph`; new fields on `link.add`/`link.remove`, `recall`, `list`, `get` and `import` (`import`
+  requests gain `rejected_memories`, the memory IDs refused by earlier batches, and `last`, set
+  on the final batch so unreferenced uncurated entities are removed; results gain `rejected` and
+  `vocabularies_differ`; `export` results count `vocabularies`, `bindings`, `entities` and
+  `relations` instead of `links`). The protocol
   version is unchanged; old clients keep working except where they write entities or relations
   that break the vocabularies.
 - **Export format:** version 2 with `vocabulary`, `binding`, `entity` and `relation` records and no

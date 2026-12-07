@@ -300,7 +300,7 @@ fn semantic_filters_apply_after_the_knn() {
         .find(|record| record["type"] == "vectors")
         .unwrap()["embedding"]
         .clone();
-    let mut jsonl = json!({"type":"header","format":"memi-export","version":1,"schema":2,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
+    let mut jsonl = json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
     let mut record = |id: String, kind: &str, text: &str, created_at: &str| {
         // The server truncates the endpoint's 768-d vectors to 256 and normalizes them (D10).
         let mut vector = fake_embedder::vector(text, 768);

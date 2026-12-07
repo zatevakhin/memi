@@ -586,6 +586,16 @@ const KINDS: [&str; 7] = [
     "event",
 ];
 
+/// The fixture's entity words as core-typed entities, as import requires (design D8).
+fn typed(entity: &str) -> String {
+    let ty = match entity {
+        "alex" => "person",
+        "node1" | "node2" | "node3" | "node4" | "node5" | "rig6" | "runner" => "host",
+        _ => "project",
+    };
+    format!("{ty}:{entity}")
+}
+
 fn domain(scope: &str) -> Domain {
     *DOMAINS.iter().find(|d| d.0 == scope).unwrap_or(&DOMAINS[2])
 }
@@ -655,7 +665,7 @@ impl Rework {
             "kind": self.rng.pick(&KINDS), "text": text, "created_at": created,
             "importance": (self.rng.next() * 100.0).round() / 100.0,
             "topics": [topics[self.rng.below(topics.len())]],
-            "entities": entities[..self.rng.below(entities.len() + 1)].to_vec(),
+            "entities": entities[..self.rng.below(entities.len() + 1)].iter().map(|e| typed(e)).collect::<Vec<_>>(),
         });
         if self.rng.next() < 0.25 {
             m["metadata"] = serde_json::json!({
@@ -700,7 +710,7 @@ impl Rework {
     }
 
     fn link(&mut self, from: String, to: String, relation: &str) {
-        self.links.push(serde_json::json!({"type": "link", "from": from, "to": to, "relation": relation, "created_at": "2026-11-20T10:00:00Z"}));
+        self.links.push(serde_json::json!({"type": "relation", "from": {"memory": from}, "to": {"memory": to}, "relation": relation, "created_at": "2026-11-20T10:00:00Z"}));
     }
 
     fn link_index(&mut self, from: usize, to: usize, relation: &str) {
@@ -947,7 +957,7 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
         fixed(&rig6(5), "fleet:rig6", "note", "Quantized gguf models run fine on rig6 with the 550 driver and 8k context.", serde_json::json!({"consolidated_at": "2026-11-02T10:00:00Z"})),
         fixed(&rig6(6), "fleet:rig6", "note", "Rig6 host notes, part 1: GPU, driver and inference server setup.", serde_json::json!({"summary": "Rig6 host notes, part 1"})),
         fixed(REWORK_HERO, "fleet:rig6", "insight", hero_text, serde_json::json!({
-            "pinned": true, "importance": 0.8, "source": "import", "topics": ["gpu", "inference"], "entities": ["rig6", "llama.cpp"],
+            "pinned": true, "importance": 0.8, "source": "import", "topics": ["gpu", "inference"], "entities": [typed("rig6"), typed("llama.cpp")],
             "created_at": "2026-10-20T09:30:00Z",
             "metadata": {"original_path": "notes/fleet/rig6/rig6-53.md", "imported_from": "obsidian", "tags": ["#gpu", "#cuda"],
                 "review": {"by": "alex", "checked": "2026-11-20", "hosts": ["rig6"]}, "attempts": 3},
@@ -1023,7 +1033,15 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
         "inbox",
     ]);
     let mut lines = vec![
-        serde_json::json!({"type": "header", "format": "memi-export", "version": 1, "schema": 2, "exported_at": "2026-11-30T00:00:00Z"}),
+        serde_json::json!({"type": "header", "format": "memi-export", "version": 2, "schema": 2, "exported_at": "2026-11-30T00:00:00Z"}),
+        // The fixture's custom relations, as in an export of a store that defined them.
+        serde_json::json!({"type": "vocabulary", "version": 1, "created_at": "2026-08-01T00:00:00Z", "definition": {
+        "name": "fixture", "description": "Relations of the browser fixture.", "relations": [
+            {"name": "monitors", "from": ["memory"], "to": ["memory"], "description": "One memory's subject monitors another's."},
+            {"name": "runs_on", "from": ["memory"], "to": ["memory"], "description": "A service runs on a host."},
+            {"name": "split_from", "from": ["memory"], "to": ["memory"], "description": "A memory split from a larger one."}
+        ]}}),
+        serde_json::json!({"type": "binding", "vocabulary": "fixture", "pattern": "*", "created_at": "2026-08-01T00:00:00Z"}),
     ];
     lines.extend(scopes.map(|name| serde_json::json!({"type": "scope", "name": name, "created_at": "2026-08-01T00:00:00Z"})));
     lines.extend(g.memories);

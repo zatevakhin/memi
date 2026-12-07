@@ -55,7 +55,7 @@ async fn perf_smoke() {
         let path = server.home.path().join("perf.jsonl");
         let mut file = BufWriter::new(File::create(&path).unwrap());
         let timestamp = "2025-01-01T00:00:00Z";
-        writeln!(file, "{}", json!({"type":"header","format":"memi-export","version":1,"schema":2,"exported_at":timestamp})).unwrap();
+        writeln!(file, "{}", json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":timestamp})).unwrap();
         for i in 0..count {
             let id = format!("01940000-0000-7000-8000-{i:012x}");
             let text = format!("benchmark concept{i}");
