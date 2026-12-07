@@ -727,6 +727,8 @@ fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> 
             outputs.push(output);
         }
     }
+    // Output schemas are only advertised locally (`[mcp] output_schema = true`); providers never
+    // see them, so a multi-action tool's output can stay a top-level `anyOf` of its branches.
     let schema = |mut branches: Vec<Value>| {
         if branches.len() == 1 {
             return branches.pop().unwrap().as_object().unwrap().clone();
@@ -745,31 +747,9 @@ fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> 
         }
         merged.as_object().unwrap().clone()
     };
-    // Actions that take the same arguments share one schema with an `action` enum.
-    let without_action = |branch: &Value| {
-        let mut branch = branch.clone();
-        branch["properties"]
-            .as_object_mut()
-            .unwrap()
-            .remove("action");
-        branch
-    };
-    let input = if inputs.len() > 1
-        && inputs
-            .windows(2)
-            .all(|pair| without_action(&pair[0]) == without_action(&pair[1]))
-    {
-        let actions: Vec<Value> = inputs
-            .iter()
-            .map(|branch| branch["properties"]["action"]["const"].clone())
-            .collect();
-        let mut merged = inputs.swap_remove(0);
-        merged["properties"]["action"] =
-            json!({"type":"string","enum":actions,"description":"Operation to perform"});
-        merged.as_object().unwrap().clone()
-    } else {
-        schema(inputs)
-    };
+    // Providers reject a top-level `anyOf`/`oneOf`/`allOf` in a tool's input schema, so a
+    // multi-action tool must stay one flat object (see `flatten_input`).
+    let input = flatten_input(inputs);
     let mut tool = Tool::new(name, tool_description(name), Arc::new(input));
     tool.output_schema = output_schema.then(|| Arc::new(schema(outputs)));
     tool.annotations = Some(ToolAnnotations::from_raw(
@@ -780,6 +760,160 @@ fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> 
         Some(false),
     ));
     tool
+}
+
+/// Flattens the per-action input schemas of a multi-action tool into one flat top-level object:
+/// `properties` is the union of the branches' properties (merged in place when a property's
+/// schema differs across branches, see `merge_property`), and `required` keeps only what every
+/// branch requires (always at least `action`, see `describe`). The arguments each action
+/// requires beyond that are named in the `action` description instead.
+fn flatten_input(mut branches: Vec<Value>) -> JsonObject {
+    if branches.len() == 1 {
+        return branches.pop().unwrap().as_object().unwrap().clone();
+    }
+    let mut properties = JsonObject::new();
+    let mut required: Option<std::collections::BTreeSet<String>> = None;
+    let mut per_action = Vec::new();
+    let mut definitions = JsonObject::new();
+    for branch in &mut branches {
+        let branch = branch.as_object_mut().unwrap();
+        branch.remove("$schema");
+        if let Some(Value::Object(defs)) = branch.remove("$defs") {
+            definitions.extend(defs);
+        }
+        let branch_required: std::collections::BTreeSet<String> = branch
+            .remove("required")
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect();
+        let action = branch["properties"]["action"]["const"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        per_action.push((action, branch_required.clone()));
+        required = Some(match required.take() {
+            None => branch_required,
+            Some(existing) => existing.intersection(&branch_required).cloned().collect(),
+        });
+        if let Some(Value::Object(props)) = branch.remove("properties") {
+            for (name, prop_schema) in props {
+                match properties.remove(&name) {
+                    None => {
+                        properties.insert(name, prop_schema);
+                    }
+                    Some(existing) => {
+                        properties.insert(name, merge_property(existing, prop_schema));
+                    }
+                }
+            }
+        }
+    }
+    let required = required.unwrap_or_default();
+    // e.g. "Operation to perform. Also requires: add: entity; alias: alias, entity".
+    let needs: Vec<String> = per_action
+        .into_iter()
+        .filter_map(|(action, own)| {
+            let own: Vec<&str> = own.difference(&required).map(String::as_str).collect();
+            (!own.is_empty()).then(|| format!("{action}: {}", own.join(", ")))
+        })
+        .collect();
+    if !needs.is_empty()
+        && let Some(Value::Object(action)) = properties.get_mut("action")
+    {
+        action.insert(
+            "description".into(),
+            json!(format!(
+                "Operation to perform. Also requires: {}",
+                needs.join("; ")
+            )),
+        );
+    }
+    let mut merged = json!({"type":"object","properties":Value::Object(properties)});
+    if !required.is_empty() {
+        merged["required"] = json!(required.into_iter().collect::<Vec<_>>());
+    }
+    if !definitions.is_empty() {
+        merged["$defs"] = Value::Object(definitions);
+    }
+    merged.as_object().unwrap().clone()
+}
+
+/// Merges two schemas seen for the same property name in different action branches of
+/// `flatten_input`. Equal schemas collapse to one; schemas that differ only in their description
+/// and `const`/`enum` values keep that shape and combine both (this is how the `action`
+/// property becomes a string enum of every branch's action); anything else becomes a property-
+/// level `anyOf` of the full variant schemas (providers only reject `anyOf` at the top level),
+/// extended in place when `a` is already such a wrapper.
+fn merge_property(a: Value, b: Value) -> Value {
+    if a == b {
+        return a;
+    }
+    let (Some(ao), Some(bo)) = (a.as_object(), b.as_object()) else {
+        return json!({"anyOf": [a, b]});
+    };
+    let mut description = ao
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    if let Some(other) = bo.get("description").and_then(Value::as_str)
+        && !description.contains(other)
+    {
+        if !description.is_empty() {
+            description.push_str(" / ");
+        }
+        description.push_str(other);
+    }
+    // Only the description and the allowed values may differ for the shapes to merge in place.
+    let shape = |object: &JsonObject| {
+        let mut shape = object.clone();
+        for key in ["description", "const", "enum"] {
+            shape.remove(key);
+        }
+        shape
+    };
+    if shape(ao) != shape(bo) {
+        // The wrapper carries the combined description; the variants keep their own. A wrapper
+        // with nothing but `anyOf` and a description is extended instead of nested.
+        let variants = match ao.get("anyOf") {
+            Some(Value::Array(existing))
+                if ao.keys().all(|key| key == "anyOf" || key == "description") =>
+            {
+                let mut variants = existing.clone();
+                variants.push(b);
+                variants
+            }
+            _ => vec![a, b],
+        };
+        let mut merged = json!({"anyOf": variants});
+        if !description.is_empty() {
+            merged["description"] = json!(description);
+        }
+        return merged;
+    }
+    let mut merged = shape(ao);
+    if !description.is_empty() {
+        merged.insert("description".into(), json!(description));
+    }
+    let values = |object: &JsonObject| -> Option<Vec<Value>> {
+        if let Some(value) = object.get("const") {
+            Some(vec![value.clone()])
+        } else {
+            object.get("enum").and_then(Value::as_array).cloned()
+        }
+    };
+    // A side without a value restriction allows everything, so the union has none either.
+    if let (Some(mut combined), Some(other)) = (values(ao), values(bo)) {
+        for value in other {
+            if !combined.contains(&value) {
+                combined.push(value);
+            }
+        }
+        merged.insert("enum".into(), json!(combined));
+    }
+    Value::Object(merged)
 }
 
 async fn execute(

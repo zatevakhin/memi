@@ -1714,3 +1714,60 @@ async fn split_groups_map_to_two_tools() {
     assert_eq!(wrong.is_error, Some(true));
     cancel(client).await;
 }
+
+#[tokio::test]
+async fn tool_schemas_have_no_top_level_combinator() {
+    // Providers (Anthropic among them) reject a top-level `oneOf`/`anyOf`/`allOf` in a tool's
+    // input schema, so every tool of every built-in toolset must advertise one flat object.
+    let server = with_config(
+        "[mcp.profiles.agent_set]\ntoolset = 'agent'\n[mcp.profiles.admin_set]\ntoolset = 'admin'\n",
+    );
+    let mut offenders = Vec::new();
+    for profile in ["default", "admin", "agent_set", "admin_set"] {
+        let client = unix(&server.home, &format!("/mcp/{profile}")).await;
+        let listed = tools(&client).await;
+        assert!(!listed.is_empty());
+        for tool in listed {
+            let schema = Value::Object((*tool.input_schema).clone());
+            let combinator = ["oneOf", "anyOf", "allOf"]
+                .into_iter()
+                .any(|keyword| schema.get(keyword).is_some());
+            if schema["type"] != json!("object") || combinator {
+                offenders.push(format!("{profile}/{}", tool.name));
+            }
+        }
+        cancel(client).await;
+    }
+    assert!(offenders.is_empty(), "offending tools: {offenders:?}");
+}
+
+#[tokio::test]
+async fn grouped_tool_rejects_a_call_missing_an_action_argument() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    // `memory_entity`'s flat schema has no required properties of its own (`list` needs none),
+    // so a missing action-specific argument (`entity`, here) must still fail clearly.
+    let entity = tools(&client)
+        .await
+        .into_iter()
+        .find(|tool| tool.name == "memory_entity")
+        .unwrap();
+    let action = &entity.input_schema["properties"]["action"]["description"];
+    assert!(
+        action
+            .as_str()
+            .is_some_and(|d| d.contains("add: entity") && !d.contains("list:")),
+        "{action}"
+    );
+    let reply = call(&client, "memory_entity", json!({"action":"add"})).await;
+    assert_eq!(reply.is_error, Some(true));
+    let error = reply.structured_content.unwrap();
+    assert_eq!(error["error"]["code"], "invalid_argument");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("entity.add")),
+        "{error}"
+    );
+    cancel(client).await;
+}
