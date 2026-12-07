@@ -30,12 +30,8 @@ pub(crate) fn create(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(include_str!("schema.sql"))?;
     tx.execute(
-        "INSERT INTO meta (key,value) VALUES ('store_id',?1), ('creator_version',?2), (?3,'1')",
-        (
-            uuid::Uuid::now_v7().to_string(),
-            crate::VERSION,
-            super::entities::INDEXED,
-        ),
+        "INSERT INTO meta (key,value) VALUES ('store_id',?1), ('creator_version',?2)",
+        (uuid::Uuid::now_v7().to_string(), crate::VERSION),
     )?;
     tx.pragma_update(None, "user_version", SCHEMA)?;
     tx.commit()?;
@@ -70,22 +66,6 @@ pub(crate) fn upgrade(conn: &mut Connection, path: &Path, from: u32) -> Result<(
         "store migrated"
     );
     Ok((backup, report))
-}
-
-/// Design D21: a store at the current schema whose entity strings were never resolved (made
-/// by a build without entities) is backfilled once, in one transaction, under the
-/// vocabularies it holds. Stores migrated or created by this build carry the marker already.
-pub(crate) fn backfill_entities(conn: &mut Connection) -> Result<()> {
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(report) = super::entities::backfill(&tx)? {
-        tx.commit()?;
-        tracing::info!(
-            entities_created = report.entities_created,
-            strings_unresolved = report.strings_unresolved,
-            "entities backfilled"
-        );
-    }
-    Ok(())
 }
 
 fn run_steps(conn: &mut Connection, from: u32) -> Result<Report> {
@@ -185,12 +165,11 @@ fn to_2(tx: &Transaction<'_>, report: &mut Report) -> Result<()> {
         update.execute(params![rowid, crate::text::normalize_entity(&value)])?;
         report.entity_terms += 1;
     }
-    // D21: resolve the stored strings under core (no vocabulary exists yet) and mark the
-    // store indexed, in the same transaction.
-    if let Some(entities) = super::entities::backfill(tx)? {
-        report.entities_created += entities.entities_created;
-        report.strings_unresolved += entities.strings_unresolved;
-    }
+    // D21: resolve the stored strings under core (no vocabulary exists yet), in the same
+    // transaction.
+    let entities = super::entities::reindex(tx)?;
+    report.entities_created += entities.entities_created;
+    report.strings_unresolved += entities.strings_unresolved;
     Ok(())
 }
 

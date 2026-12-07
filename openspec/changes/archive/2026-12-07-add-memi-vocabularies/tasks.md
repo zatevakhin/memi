@@ -300,7 +300,8 @@ aliases, filters match keys and aliases.
   passed (`one_entity_across_scopes`, `first_write_creates_the_entity`,
   `alias_resolves_to_the_canonical_key`, `unreferenced_entity_is_removed`,
   `binding_re_resolves_stored_strings`), server 23 passed (`schema_1_store_is_migrated_with_a_backup`
-  with the entity part, `schema_2_store_without_entities_is_backfilled_once`); 0 failed. Full
+  with the entity part, `schema_2_store_without_entities_is_backfilled_once`, removed later with
+  the open-time backfill, owner decision, DEV-14); 0 failed. Full
   `cargo test --features test-hooks --no-fail-fast` 442 passed, 0 failed, 5 ignored. See DEV-14,
   DEV-15, DEV-16. Review added unit `whole_store_reindex_of_10k_memories_is_bounded` (DEV-15) and
   `removing_an_aliased_unreferenced_entity_deletes_it` in `tests/graph.rs` (fix in `entity remove`).

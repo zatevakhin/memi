@@ -1,5 +1,5 @@
 //! Entities as nodes (design D13): resolution with aliases, the `memory_entities` index,
-//! removal of unreferenced uncurated entities, re-resolution and the backfill (D21), and the
+//! removal of unreferenced uncurated entities, re-resolution (also in the 1 -> 2 migration, D21), and the
 //! write-time check of entity strings with the closest valid form (D5, D8).
 
 use std::{
@@ -16,11 +16,6 @@ use crate::{
     server::ScopePolicy,
     vocab::{Catalog, Rules, Violation},
 };
-
-/// `meta` key set once every stored entity string has been resolved into `memory_entities`.
-/// Stores created or migrated before entities existed (V1-era schema 2) lack it, so the
-/// server backfills them on open (design D21).
-pub(crate) const INDEXED: &str = "entities.indexed";
 
 /// The vocabularies and aliases of a store, with the rules per scope compiled on demand.
 pub(crate) struct Resolver {
@@ -251,8 +246,8 @@ pub(crate) struct Reindexed {
 }
 
 /// Re-resolves every stored entity string (memories in any state) under the store's current
-/// vocabularies, bindings and aliases: after apply, bind, unbind and alias changes, and as the
-/// backfill (design D13, D21). Stored strings are never rewritten.
+/// vocabularies, bindings and aliases: after apply, bind, unbind and alias changes, and in the
+/// schema 1 -> 2 migration (design D13, D21). Stored strings are never rewritten.
 pub(crate) fn reindex(tx: &Transaction<'_>) -> Result<Reindexed> {
     reindex_with(tx, true)
 }
@@ -291,24 +286,6 @@ pub(crate) fn reindex_with(tx: &Transaction<'_>, prune: bool) -> Result<Reindexe
     let after: i64 = tx.query_row("SELECT count(*) FROM entities", [], |r| r.get(0))?;
     report.entities_created = (after - before).max(0) as usize;
     Ok(report)
-}
-
-/// The backfill (design D21): resolves every stored string once and sets the marker. Returns
-/// `None` when the store is already indexed. Idempotent.
-pub(crate) fn backfill(tx: &Transaction<'_>) -> Result<Option<Reindexed>> {
-    let done = tx
-        .query_row("SELECT 1 FROM meta WHERE key=?1", [INDEXED], |_| Ok(()))
-        .optional()?
-        .is_some();
-    if done {
-        return Ok(None);
-    }
-    let report = reindex(tx)?;
-    tx.execute(
-        "INSERT INTO meta (key,value) VALUES (?1,'1') ON CONFLICT(key) DO UPDATE SET value='1'",
-        [INDEXED],
-    )?;
-    Ok(Some(report))
 }
 
 // ─── Visibility (design D13, D15) ────────────────────────────────────────────

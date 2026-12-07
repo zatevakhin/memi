@@ -58,9 +58,10 @@ The UI is off by default. Start it with `memi serve --ui` or `memi server start 
 
 ## Specification
 
-The behaviour contracts for 10 capabilities are in [`openspec/specs/`](openspec/specs/):
+The behaviour contracts for 12 capabilities are in [`openspec/specs/`](openspec/specs/):
 `memory-server`, `memory-records`, `memory-retrieval`, `embedding-pipeline`, `memory-retention`,
-`memory-sync`, `memory-events`, `memory-cli`, `memory-mcp`, `memory-ui`. To check them:
+`memory-sync`, `memory-events`, `memory-cli`, `memory-mcp`, `memory-ui`, `memory-vocabularies`,
+`memory-graph`. To check them:
 `openspec validate --specs --strict`.
 
 The proposal that introduced them is archived in
@@ -80,6 +81,9 @@ Later changes, also archived:
   scope patterns in reads, forgotten memories out of counts, and full text output.
 - [`2026-12-06-add-memi-graph-view/`](openspec/changes/archive/2026-12-06-add-memi-graph-view/):
   the Graph view of a memory's links in the web UI, and fixed kind colours in the Map.
+- [`2026-12-07-add-memi-vocabularies/`](openspec/changes/archive/2026-12-07-add-memi-vocabularies/):
+  vocabularies (`memory-vocabularies`), entities and typed relations (`memory-graph`), schema 2
+  and export format 2.
 
 ## Lineage
 

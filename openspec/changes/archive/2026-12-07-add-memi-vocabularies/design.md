@@ -758,9 +758,8 @@ sequenceDiagram
   applied and bound: applying, binding and aliasing re-resolve the stored strings, D22); set
   `user_version` 2. The log reports counts: relations moved, dropped, entities created, strings
   left unresolved.
-- The entity step is one idempotent backfill keyed on the `meta` row `entities.indexed`: it runs
-  in the `1 -> 2` transaction, and once on open for a schema 2 store without the marker (one made
-  by a build without entities), in its own transaction. Fresh stores carry the marker (DEV-14).
+- The entity step runs only in the `1 -> 2` transaction. A schema 2 store is not backfilled on
+  open (owner decision, DEV-14).
 - Backfill rules: stored strings are never rewritten; case variants of one key resolve to one
   entity; stem collisions disappear because the index no longer stems; strings that do not resolve
   stay as they are and are listed by `check`.

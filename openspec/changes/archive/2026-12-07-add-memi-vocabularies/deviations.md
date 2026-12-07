@@ -117,14 +117,15 @@
 - Status: resolved
 - Ruling: two parts. (1) Accepted: rule 1 (untyped suggestions) needs entity rows, which come with V2, where tasks 5.1 and 6.1 (`The closest valid form is suggested`, `An untyped key finds its entity`) cover it. (2) Resolved in code: "no policy check" contradicted memory-records "An access policy restricts scopes" (an operation that reads a scope outside the policy SHALL fail with `permission_denied` and disclose nothing; listings omit disallowed scopes), and an exact or prefix binding names a disallowed scope. Simplest rule that keeps the invariant: `vocab show --scope S` checks S against the policy, and `show`, `show --name` and `list` return only bindings that can match an allowed scope (`ScopePolicy::may_match`, `Catalog::visible`). The rules in effect for an allowed scope are unchanged, because every binding that matches it is kept; unrestricted sessions see everything. Test `restricted_reads_hide_disallowed_bindings`; design D15 and `docs/vocabularies.md` say so.
 
-## DEV-14: Entity backfill runs from a `meta` marker, in the migration and on open
+## DEV-14: Entity backfill runs from a `meta` marker, in the migration and on open (dropped)
 - Ref: design D21 ("core entities" in the 1 -> 2 transaction); task 5.1; `src/store/migrate.rs` `to_2`, `backfill_entities`; `src/store/entities.rs` `backfill`
 - Planned: the 1 -> 2 migration step resolves the stored entity strings under core and creates the entities.
 - Implemented: one idempotent function, `entities::backfill`, re-resolves every stored entity string (memories in any state) under the store's current vocabularies, bindings and aliases, and sets the `meta` row `entities.indexed`. `to_2` calls it inside the migration transaction (at schema 1 no vocabulary exists, so it is core only), and logs `entities_created` and `strings_unresolved` with the other counts. `Store::open` calls it once more, in its own immediate transaction, for a store at schema 2 without the marker: a store migrated or created by a V1 build. Fresh stores are created with the marker. Tests: `schema_1_store_is_migrated_with_a_backup` (entity part), `schema_2_store_without_entities_is_backfilled_once` (V1-era store with a bound vocabulary, backfilled once, nothing on the next start), unit `large_store_migrates_and_stays_searchable` (10 000 entities).
 - Why: stores migrated by the V1 binary are already at schema 2, so a backfill only in `to_2` would never run on them (V1 handoff). A marker is the simplest idempotent test; no schema bump is needed. No real store is at schema 2 yet, so the open-time path only serves V1-era test and rehearsal stores.
 - Contradicts a requirement or design decision: no
-- Status: accepted
-- Ruling: accepted. D21 asks for core entities in the `1 -> 2` transaction, which `to_2` does (test `schema_1_store_is_migrated_with_a_backup`; the counts are logged with the migration). The open-time run only adds a case D21 did not foresee (stores made by the V1 build) and is a no-op otherwise (`schema_2_store_without_entities_is_backfilled_once`). No requirement or decision is contradicted. design D21 now describes the marker.
+- Changed: the open-time backfill is dropped. `Store::open` no longer calls `migrate::backfill_entities` (removed), and the `meta` marker `entities.indexed` (`entities::INDEXED`, `entities::backfill`) is gone: fresh stores no longer get it, and `to_2` calls `entities::reindex` directly inside the migration transaction, with the same counts logged. A schema 2 store without entities (only from in-between V1-V4 builds) is no longer backfilled; a leftover `entities.indexed` row in such a store is ignored. Test `schema_2_store_without_entities_is_backfilled_once` is removed; `schema_1_store_is_migrated_with_a_backup`, `store_copy_rehearsal_documented_example` and unit `large_store_migrates_and_stays_searchable` keep the migration's entity creation covered. design D21 updated.
+- Status: resolved
+- Ruling: owner decision: dropped. (Earlier ruling, superseded: accepted; D21 asks for core entities in the `1 -> 2` transaction, which `to_2` does, and the open-time run only added a case D21 did not foresee.)
 
 ## DEV-15: Re-resolution re-indexes the whole store, and the writer cache is a stamped thread-local resolver
 - Ref: design D13 (re-resolution on apply, bind and alias changes), D22 (rules cached in the writer, "scan the affected scopes"); task 5.1; `src/store/entities.rs` `reindex`, `with_resolver`
@@ -279,3 +280,12 @@
 - Contradicts a requirement or design decision: yes (D22's cost sentence; no requirement in the specs names the graph read's query count)
 - Status: accepted
 - Ruling: accepted (whole-change reviewer). As in DEV-28, only the design's cost statement was wrong; memory-graph and memory-retrieval name no query count, the read stays capped at 100 nodes and 3 hops, and it records no usage. D22 now states the per-node queries.
+
+## DEV-32: Archive also writes the new specs' Purpose and the README entry
+- Ref: archive step (orchestrator instruction); `openspec/specs/memory-graph/spec.md`, `openspec/specs/memory-vocabularies/spec.md` `## Purpose`; `README.md` "Specification"
+- Planned: archive the change with `openspec archive add-memi-vocabularies`, then `openspec validate --all --strict` passes.
+- Implemented: `openspec archive` left the placeholder Purpose (`TBD - created by archiving change ...`) in the two new capabilities, which fails `--strict`; each now has a Purpose taken from the proposal's Capabilities list. `README.md` now names 12 capabilities (adds `memory-vocabularies`, `memory-graph`) and lists `2026-12-07-add-memi-vocabularies/` with the earlier archives, as the add-memi-graph-view archive did.
+- Why: strict validation requires a written Purpose; the README's capability count and archive list would otherwise be wrong after the archive.
+- Contradicts a requirement or design decision: no
+- Status: accepted
+- Ruling: accepted (reviewer). Both Purposes restate the proposal's Capabilities entries and add no behaviour; `openspec validate --all --strict` passes 12 of 12. The README change follows the add-memi-graph-view archive. No requirement or decision is contradicted, and tasks.md has no archive task to update.
