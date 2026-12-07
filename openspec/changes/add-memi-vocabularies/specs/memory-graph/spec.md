@@ -74,7 +74,7 @@ The entity filters of `list` and `recall` SHALL match memories whose stored enti
 
 ### Requirement: Relations connect memories and things
 
-`memi link add|remove <from> <to> --relation R` and `memory_link` SHALL take a memory ID or an entity at each end, and optional `role`, `since`, `until` (RFC 3339 time or date, `since` not after `until`), `evidence` (a memory ID) and `scope` (for two entity ends). A relation is one per ends, relation and role; adding it again with other values SHALL fail with `conflict`.
+`memi link add|remove <from> <to> --relation R` and `memory_link` SHALL take a memory ID or an entity at each end, and optional `role`, `since`, `until` (RFC 3339 time or date, `since` not after `until`), `evidence` (a memory ID) and `scope` (for two entity ends). A relation is one per ends, relation, role and scope; adding it again with other values SHALL fail with `conflict`.
 
 #### Scenario: Thing-to-thing relation with validity and evidence
 - **WHEN** `memi link add mr:demo!2 mr:demo!1 --relation stacked_on --since 2026-12-01 --evidence <m> --scope project:a` runs, then `memi graph mr:demo!2`

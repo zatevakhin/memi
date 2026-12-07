@@ -34,6 +34,6 @@
     {"name": "reverts", "from": ["commit", "pr", "mr"], "to": ["commit", "pr", "mr"], "description": "The source reverts the target", "roles": []},
     {"name": "runs_on", "from": ["service", "agent", "model", "env"], "to": ["host", "device"], "description": "The source runs on the host or device", "roles": []},
     {"name": "stacked_on", "from": ["pr", "mr", "branch"], "to": ["pr", "mr", "branch"], "description": "The source is stacked on the target", "inverse": "stacked_under", "roles": []},
-    {"name": "worked_on", "from": ["session", "agent", "person"], "to": ["entity"], "description": "The source worked on the thing, in a role", "roles": ["operator", "worker", "reviewer"]}
+    {"name": "worked_on", "from": ["session", "agent", "person"], "to": ["entity", "memory"], "description": "The source worked on the thing, in a role", "roles": ["operator", "worker", "reviewer"]}
   ]
 }

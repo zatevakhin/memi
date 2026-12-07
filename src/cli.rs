@@ -27,6 +27,7 @@ use crate::{
         doctor::{Check, DoctorRequest, DoctorResult},
         embeddings::{ReindexRequest, RetryRequest, StatusRequest},
         feed::{EventsRequest, FollowRequest},
+        graph::GraphRequest,
         read::{Filters, GetRequest, ListRequest, Order, ScopesRequest, UsedRequest},
         records::{ConsolidateRequest, RememberRequest},
         retention::{ForgetRequest, PurgeRequest},
@@ -208,7 +209,21 @@ enum Cmd {
         #[arg(long)]
         vacuum: bool,
     },
-    /// Change links between memories. Requires a running memi server.
+    /// Read the neighbourhood of a memory or entity: relations, mentions and near-duplicates.
+    /// `--scope` patterns restrict memory nodes and relation scopes (default: every allowed scope).
+    Graph {
+        /// Memory ID, entity ID, `type:key` or alias.
+        node: String,
+        /// Hops from the node, 1 to 3.
+        #[arg(long)]
+        depth: Option<u8>,
+        /// Keep only this relation (repeatable; `mentions` and `near_duplicate` included).
+        #[arg(long)]
+        relation: Vec<String>,
+        #[arg(long)]
+        include_forgotten: bool,
+    },
+    /// Change relations between memories and entities. Requires a running memi server.
     Link {
         #[command(subcommand)]
         action: LinkAction,
@@ -498,18 +513,39 @@ enum LinkAction {
 
 #[derive(Args, Clone)]
 struct LinkArgs {
+    /// Memory ID, or entity as `type:key`, alias or ID.
     from: String,
+    /// Memory ID, or entity as `type:key`, alias or ID.
     to: String,
     #[arg(long)]
     relation: String,
+    /// One of the relation's roles.
+    #[arg(long)]
+    role: Option<String>,
+    /// Start of validity: RFC 3339 time or YYYY-MM-DD (add only).
+    #[arg(long)]
+    since: Option<String>,
+    /// End of validity: RFC 3339 time or YYYY-MM-DD (add only).
+    #[arg(long)]
+    until: Option<String>,
+    /// ID of a memory that is evidence for the relation (add only).
+    #[arg(long)]
+    evidence: Option<String>,
 }
 
-impl From<LinkArgs> for LinkRequest {
-    fn from(args: LinkArgs) -> Self {
-        Self {
+impl LinkArgs {
+    /// `scope` is the relation's scope when both ends are entities (design D3).
+    fn request(&self, scope: Option<String>) -> LinkRequest {
+        let args = self.clone();
+        LinkRequest {
             from: args.from,
             to: args.to,
             relation: args.relation,
+            role: args.role,
+            since: args.since,
+            until: args.until,
+            evidence: args.evidence,
+            scope,
         }
     }
 }
@@ -1407,30 +1443,54 @@ impl Cli {
                 )
                 .await?,
             ),
-            Cmd::Link { action } => match action {
-                LinkAction::Add(args) => (
-                    LinkAddRequest::META.method,
-                    self.operation(
-                        &config,
-                        LinkAddRequest {
-                            link: args.clone().into(),
-                        },
-                    )
-                    .await?,
-                ),
-                LinkAction::Remove(args) => (
-                    LinkRemoveRequest::META.method,
-                    self.operation(
-                        &config,
-                        LinkRemoveRequest {
-                            link: args.clone().into(),
-                        },
-                    )
-                    .await?,
-                ),
-            },
+            Cmd::Link { action } => {
+                // Like remember: `--scope` or MEMI_SCOPE; without them the server's default.
+                let scope = (!self.scope.is_empty() || config.default_scope.source == "env")
+                    .then(|| config.default_scope.value.clone());
+                match action {
+                    LinkAction::Add(args) => (
+                        LinkAddRequest::META.method,
+                        self.operation(
+                            &config,
+                            LinkAddRequest {
+                                link: args.request(scope),
+                            },
+                        )
+                        .await?,
+                    ),
+                    LinkAction::Remove(args) => (
+                        LinkRemoveRequest::META.method,
+                        self.operation(
+                            &config,
+                            LinkRemoveRequest {
+                                link: args.request(scope),
+                            },
+                        )
+                        .await?,
+                    ),
+                }
+            }
             Cmd::Vocab { action } => self.vocab(&config, action).await?,
             Cmd::Entity { action } => self.entity(&config, action).await?,
+            Cmd::Graph {
+                node,
+                depth,
+                relation,
+                include_forgotten,
+            } => (
+                GraphRequest::META.method,
+                self.operation(
+                    &config,
+                    GraphRequest {
+                        node: node.clone(),
+                        depth: *depth,
+                        relations: relation.clone(),
+                        scopes: self.scope.clone(),
+                        include_forgotten: *include_forgotten,
+                    },
+                )
+                .await?,
+            ),
             Cmd::Similar {
                 id,
                 query_text,

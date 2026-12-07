@@ -64,6 +64,38 @@ memi entity show host:node1
 
 The `--entity` filter of `list` and `recall` matches memories whose stored strings equal the entity's canonical key or one of its aliases; a value that resolves to no entity matches stored strings equal to it ignoring case. Keys are never stemmed: `--entity service:cache` does not match `service:caches`. `--entity-type T` (repeatable, any of) matches memories mentioning an entity of type T. Recall also reads each query token as an entity, a `type:key`, an alias, or a key without its type (`webapp#1286` finds `pr:webapp#1286`), and finds the memories mentioning it, with `entity` in `matched_by`, whatever the full-text tokenizer splits.
 
+## Relations
+
+A relation is a typed, directed edge between two memories, a memory and a thing (an entity), or two things. `memi link add <from> <to> --relation R` (the MCP tool `memory_link`, action `add`) takes at each end a memory ID or an entity: a `type:key`, an alias, or an entity ID. Options:
+
+- `--role ROLE`: one of R's declared roles. Roles are a closed list per relation; the documented software vocabulary gives `worked_on` the roles `operator`, `worker` and `reviewer`, so "reviewed" is `worked_on` with role `reviewer`, not a separate relation.
+- `--since` and `--until`: validity, each an RFC 3339 time or a `YYYY-MM-DD` date, stored as given; `since` may not be after `until`. Reads return them and do not filter by them.
+- `--evidence ID`: a memory that is not forgotten, in a scope the session may read, that supports the relation.
+- `--scope S` (or `MEMI_SCOPE`): the relation's scope when both ends are entities.
+
+A relation lives in the scope of its `from` memory, else of its `to` memory, else in the request's scope, like any write. Its name must be a relation in effect for that scope, each end's kind (`memory`) or type must be listed in the relation's `from` and `to` (`entity` allows any type), and its role must be declared. A violation fails with `invalid_argument` and writes nothing; `details.violations[0].rule` is `relation_unknown`, `relation_end_not_allowed` or `relation_role_not_allowed`, with the relation's vocabulary and the ends' kinds, and `recovery.vocabulary` names `memi vocab show --scope`. An entity end is resolved in the relation's scope like an entity of a memory (its type must be in effect there) and is created by the write that first names it. `supersedes` and `derived_from` are written only by supersede, consolidate and import, and `mentions` and `near_duplicate` are derived edges that no vocabulary may define.
+
+A relation is identified by its ends, relation, role and scope. A relation with a memory end always has that memory's scope, so only a relation between two things can exist once per scope; `link add` and `link remove` act on the relation in the request's scope only, and their result never depends on relations in other scopes. Adding it again with the same `since`, `until` and `evidence` returns `changed` false; with other values it fails with `conflict` and `details` holding the stored `scope`, `since`, `until` and (when visible) `evidence`, and nothing changes. To change a relation, remove it and add it again. `memi link remove <from> <to> --relation R [--role ROLE]` needs no vocabulary, so a relation that no vocabulary defines any more (such as a migrated `split_from` link) can always be removed.
+
+Work history, with the [software vocabulary](vocabularies/software.json) bound to `project:*`:
+
+```sh
+memi link add session:01abcdef-0000-4000-8000-000000000001 pr:webapp#1286 --relation worked_on --role worker --since 2026-12-01 --until 2026-12-03 --scope project:webapp
+memi link add session:01abcdef-0000-4000-8000-000000000001 "$event" --relation worked_on --role reviewer --since 2026-12-04
+memi get "$event"
+memi graph session:01abcdef-0000-4000-8000-000000000001
+```
+
+`memi get` returns memory-to-memory relations as `links.outgoing` and `links.incoming`, as before, with `role`, `since`, `until` and `evidence` when set, and relations with a thing at the other end in `relations.outgoing` and `relations.incoming`, each with the entity's `id`, `key` and `name`. Its text rendering has one `link:` or `relation:` line per relation with the relation, the direction, the other end's ID or key, and `role=`, `since=`, `until=` and `evidence=` when set.
+
+A relation is visible when its scope and the scope of every memory end that still exists are allowed; evidence is returned only when the evidence memory's scope is allowed. Writing one needs every scope involved to be allowed. `link.added` and `link.removed` events carry the ends' IDs (memory or entity), the relation's scope and `data` `{relation, role}`, never an entity key. Purging a memory deletes its relations, except the `derived_from` links of insights, deletes the entities left unreferenced, and clears it as the evidence of other relations.
+
+## Graph
+
+`memi graph <node> [--depth 1..3] [--relation R]... [--scope PATTERN]... [--include-forgotten]` (the Agent tool `memory_graph`, protocol method `graph`) returns the neighbourhood of a memory or entity, given as a memory ID, an entity ID, a `type:key` or an alias: `{nodes, edges, truncated}`. It walks breadth-first from the node, `depth` hops (default 1), and returns at most 100 nodes; `truncated` is true when more were reachable. Within a hop, typed relations come before `mentions` (a memory to each entity it names) and `near_duplicate` edges, then newest first. `--relation` keeps only the named relations, `mentions` and `near_duplicate` included. `--scope` patterns restrict memory nodes and relation scopes (default: every allowed scope), and forgotten memories appear only with `--include-forgotten`.
+
+The start node comes first. A memory node has `kind` `memory`, `id`, `scope`, `memory_kind`, `state` and `summary`; an entity node has `kind` `entity`, `id`, `key` and `name`, and the start entity also has `aliases`, `description`, `metadata` and the `memories` and `relations` counts of `entity show`. An edge has `from`, `to` and `relation`, a typed relation's `scope`, and `role`, `since`, `until`, `evidence` and `similarity` when set. Only visible nodes and edges are returned; an entity the session may not see is `not_found` like an unknown key, and a memory ID fails like `memi get` with that ID. The graph records no usage. Its text rendering has one `node` line per node and one `edge` line per edge.
+
 ## Check
 
 `memi vocab check [--scope PATTERN]... [--name V] [--limit N]` (`memory_vocab`, action `check`) lists every stored entity string of a memory that is not forgotten, and every relation, that breaks the rules in effect for its scope, with its scope, value, rule and, where one exists, the closest valid form in `suggestion`. Rules are `entity_untyped`, `entity_type_unknown`, `entity_key_invalid`, `entity_not_canonical` (it resolves, but is stored in another form, such as `mr:WebApp!61` for `mr:webapp!61`), `relation_unknown`, `relation_end_not_allowed` and `relation_role_not_allowed`. The result has `total`, `counts` per rule and at most `limit` items (default 100, at most 1000). Only scopes the session may read are checked. With `--name V`, check evaluates as if V were also bound to the selected scopes, which tries a binding before making it:

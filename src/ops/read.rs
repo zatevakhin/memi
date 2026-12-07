@@ -33,6 +33,12 @@ pub struct MemoryWithLinks {
     #[serde(flatten)]
     pub memory: Memory,
     pub links: Links,
+    /// Relations with a thing (an entity) at the other end (design D14).
+    #[serde(
+        default,
+        skip_serializing_if = "super::relation::ThingRelations::is_empty"
+    )]
+    pub relations: super::relation::ThingRelations,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub near_duplicates: Vec<NearDuplicate>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,11 +51,20 @@ pub struct Links {
     pub incoming: Vec<Link>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Link {
     pub from: String,
     pub to: String,
     pub relation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// Shown only when the evidence memory's scope is allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
     pub created_at: String,
 }
 
@@ -84,35 +99,47 @@ pub(crate) fn validate_ids(ids: &[String]) -> Result<()> {
 
 pub(crate) fn links(conn: &Connection, id: &str, policy: &ScopePolicy) -> Result<Links> {
     let mut statement = conn.prepare_cached(
-        "SELECT l.from_id,l.to_id,l.relation,l.created_at,s.name FROM relations l
+        "SELECT l.from_id,l.to_id,l.relation,l.created_at,s.name,l.role,l.since,l.until,
+            l.evidence_id,rs.name FROM relations l
+        JOIN scopes rs ON rs.id=l.scope_id
         LEFT JOIN memories m ON m.public_id=CASE WHEN l.from_id=?1 THEN l.to_id ELSE l.from_id END
         LEFT JOIN scopes s ON s.id=m.scope_id
         WHERE l.from_kind='memory' AND l.to_kind='memory' AND (l.from_id=?1 OR l.to_id=?1)
-        ORDER BY l.from_id,l.to_id,l.relation",
+        ORDER BY l.from_id,l.to_id,l.relation,l.role",
     )?;
     let mut links = Links::default();
-    for row in statement.query_map([id], |r| {
-        Ok((
-            Link {
-                from: r.get(0)?,
-                to: r.get(1)?,
-                relation: r.get(2)?,
-                created_at: r.get(3)?,
-            },
-            r.get::<_, Option<String>>(4)?,
-        ))
-    })? {
-        let (link, scope) = row?;
-        if scope.as_ref().is_some_and(|scope| !policy.allows(scope)) {
+    let rows = statement
+        .query_map([id], |r| {
+            let role: String = r.get(5)?;
+            Ok((
+                Link {
+                    from: r.get(0)?,
+                    to: r.get(1)?,
+                    relation: r.get(2)?,
+                    role: (!role.is_empty()).then_some(role),
+                    since: r.get(6)?,
+                    until: r.get(7)?,
+                    evidence: r.get(8)?,
+                    created_at: r.get(3)?,
+                },
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(9)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (mut link, scope, relation_scope) in rows {
+        if scope.as_ref().is_some_and(|scope| !policy.allows(scope))
+            || !policy.allows(&relation_scope)
+        {
             continue;
         }
+        if let Some(evidence) = &link.evidence
+            && !super::relation::evidence_visible(conn, evidence, policy)?
+        {
+            link.evidence = None;
+        }
         if link.from == id && link.to == id {
-            links.outgoing.push(Link {
-                from: link.from.clone(),
-                to: link.to.clone(),
-                relation: link.relation.clone(),
-                created_at: link.created_at.clone(),
-            });
+            links.outgoing.push(link.clone());
             links.incoming.push(link);
         } else if link.from == id {
             links.outgoing.push(link);
@@ -167,6 +194,12 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
                 {
                     result.memories.push(MemoryWithLinks {
                         links: links(conn, &id, &policy)?,
+                        relations: super::relation::thing_relations(
+                            conn,
+                            &id,
+                            &record.memory.scope,
+                            &policy,
+                        )?,
                         near_duplicates: near_duplicates(conn, &id, &now)?,
                         derived_from: if record.memory.kind == Kind::Insight {
                             Some(crate::retrieval::sources(conn, &id, &now)?)

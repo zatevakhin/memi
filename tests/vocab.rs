@@ -844,3 +844,121 @@ fn suggestions_disclose_no_disallowed_scope() {
     assert_eq!(with["recovery"]["suggestions"], json!({}));
     assert_eq!(with["details"]["violations"][0]["suggestion"], Value::Null);
 }
+
+// ─── Relations (task 10.1) ───────────────────────────────────────────────────
+
+const SESSION: &str = "session:01abcdef-0000-4000-8000-000000000001";
+
+/// A vocabulary with the D11 `worked_on` relation and its roles.
+fn work() -> Value {
+    json!({
+        "name": "work",
+        "description": "Work history",
+        "types": [
+            {"name": "pr", "pattern": "^[a-z0-9][a-z0-9._-]*#[0-9]+$", "case": "lower",
+             "description": "Pull request", "examples": ["demo#1"]},
+            {"name": "session", "case": "lower", "description": "Agent session", "examples": []}
+        ],
+        "relations": [
+            {"name": "worked_on", "from": ["session"], "to": ["entity", "memory"],
+             "description": "Worked on, in a role", "roles": ["operator", "worker", "reviewer"]}
+        ]
+    })
+}
+
+#[test]
+fn ends_must_be_allowed() {
+    let server = bound_server("project:*");
+    let link = |from: &str| {
+        server.run(&[
+            "--scope",
+            "project:a",
+            "link",
+            "add",
+            from,
+            "mr:demo!1",
+            "--relation",
+            "stacked_on",
+        ])
+    };
+    assert_eq!(ok(&link("mr:demo!2"))["changed"], true);
+    let error = fault(&link("host:node1"), 1, "invalid_argument");
+    assert_eq!(rule(&error), "relation_end_not_allowed", "{error}");
+    // Nothing was written: the refused end created no entity.
+    fault(
+        &server.run(&["entity", "show", "host:node1"]),
+        3,
+        "not_found",
+    );
+}
+
+#[test]
+fn unknown_relations_and_roles_are_refused() {
+    let server = bound_server("project:*");
+    apply(&server, &work());
+    server.ok(&["vocab", "bind", "work", "project:*"]);
+    let a = server.ok(&["remember", "--scope", "project:a", "a"])["memory"]["id"].clone();
+    let b = server.ok(&["remember", "--scope", "project:a", "b"])["memory"]["id"].clone();
+    let (a, b) = (a.as_str().unwrap(), b.as_str().unwrap());
+    let error = fault(
+        &server.run(&["link", "add", a, b, "--relation", "split_from"]),
+        1,
+        "invalid_argument",
+    );
+    assert_eq!(rule(&error), "relation_unknown", "{error}");
+    let error = fault(
+        &server.run(&[
+            "--scope",
+            "project:a",
+            "link",
+            "add",
+            SESSION,
+            "pr:demo#1",
+            "--relation",
+            "worked_on",
+            "--role",
+            "boss",
+        ]),
+        1,
+        "invalid_argument",
+    );
+    assert_eq!(rule(&error), "relation_role_not_allowed", "{error}");
+    assert_eq!(error["details"]["violations"][0]["vocabulary"], "work");
+}
+
+#[test]
+fn a_legacy_relation_can_be_removed() {
+    const A: &str = "01900000-0000-7000-8000-0000000000a1";
+    const B: &str = "01900000-0000-7000-8000-0000000000b1";
+    let home = TestHome::new();
+    schema_v1::build(
+        &home.path().join("memi.db"),
+        &[
+            V1Memory {
+                id: A,
+                scope: "s",
+                text: "a",
+                entities: &[],
+            },
+            V1Memory {
+                id: B,
+                scope: "s",
+                text: "b",
+                entities: &[],
+            },
+        ],
+        &[schema_v1::V1Link {
+            from: A,
+            to: B,
+            relation: "split_from",
+            created_at: schema_v1::CREATED,
+        }],
+    );
+    let server = TestServer::start(home, &[], &[]);
+    let before = &server.ok(&["get", A])["memories"][0]["links"]["outgoing"];
+    assert_eq!(before[0]["relation"], "split_from", "{before}");
+    let removed = server.ok(&["link", "remove", A, B, "--relation", "split_from"]);
+    assert_eq!(removed["changed"], true);
+    let after = &server.ok(&["get", A])["memories"][0]["links"]["outgoing"];
+    assert_eq!(after, &json!([]));
+}

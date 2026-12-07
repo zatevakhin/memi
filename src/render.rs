@@ -52,6 +52,9 @@ fn body(method: &str, result: &Value) -> String {
     {
         return get(memories, result["missing"].as_array());
     }
+    if method == "graph" {
+        return graph(result);
+    }
     let records = result["results"]
         .as_array()
         .or_else(|| result["memories"].as_array());
@@ -87,6 +90,56 @@ pub(crate) fn one_line(value: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
+}
+
+/// One line per node (`node`, ID, then key and name, or scope, kind and summary) and per edge
+/// (`edge`, relation, from, to, then role, validity, evidence, similarity and scope when set).
+fn graph(result: &Value) -> String {
+    let mut lines = Vec::new();
+    let text = |value: &Value| value.as_str().map(one_line);
+    for node in result["nodes"].as_array().into_iter().flatten() {
+        let fields = if node["kind"] == "entity" {
+            [&node["key"], &node["name"]]
+                .into_iter()
+                .filter_map(text)
+                .collect::<Vec<_>>()
+        } else {
+            [
+                &node["scope"],
+                &node["memory_kind"],
+                &node["state"],
+                &node["summary"],
+            ]
+            .into_iter()
+            .filter_map(text)
+            .collect()
+        };
+        lines.push(format!(
+            "node\t{}\t{}",
+            node["id"].as_str().unwrap_or_default(),
+            fields.join("\t")
+        ));
+    }
+    for edge in result["edges"].as_array().into_iter().flatten() {
+        let mut line = format!(
+            "edge\t{}\t{} -> {}",
+            edge["relation"].as_str().unwrap_or_default(),
+            edge["from"].as_str().unwrap_or_default(),
+            edge["to"].as_str().unwrap_or_default()
+        );
+        for name in ["role", "since", "until", "evidence", "similarity", "scope"] {
+            match &edge[name] {
+                Value::Null => {}
+                Value::String(value) => line.push_str(&format!(" {name}={}", one_line(value))),
+                value => line.push_str(&format!(" {name}={value}")),
+            }
+        }
+        lines.push(line);
+    }
+    if result["truncated"] == true {
+        lines.push("truncated: more nodes were reachable".into());
+    }
+    lines.join("\n")
 }
 
 /// Full labelled records, separated by a blank line, then the missing IDs (design D6).
@@ -137,14 +190,38 @@ fn record(memory: &Value) -> String {
     {
         line("metadata", memory["metadata"].to_string());
     }
+    // One line per link or relation: relation, role, direction, the other end (memory ID or
+    // entity key), validity and evidence (design D14).
+    let qualifiers = |link: &Value| {
+        ["role", "since", "until", "evidence"]
+            .into_iter()
+            .filter_map(|name| link[name].as_str().map(|value| format!(" {name}={value}")))
+            .collect::<String>()
+    };
     for (direction, arrow, other) in [("outgoing", "->", "to"), ("incoming", "<-", "from")] {
         for link in memory["links"][direction].as_array().into_iter().flatten() {
             line(
                 "link",
                 format!(
-                    "{} {arrow} {}",
+                    "{} {arrow} {}{}",
                     link["relation"].as_str().unwrap_or_default(),
-                    link[other].as_str().unwrap_or_default()
+                    link[other].as_str().unwrap_or_default(),
+                    qualifiers(link)
+                ),
+            );
+        }
+        for relation in memory["relations"][direction]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            line(
+                "relation",
+                format!(
+                    "{} {arrow} {}{}",
+                    relation["relation"].as_str().unwrap_or_default(),
+                    relation["entity"]["key"].as_str().unwrap_or_default(),
+                    qualifiers(relation)
                 ),
             );
         }

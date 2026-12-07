@@ -1,5 +1,8 @@
 mod support;
 
+#[path = "support/mcp_client.rs"]
+mod mcp_client;
+
 use serde_json::{Value, json};
 use support::server::{TestHome, TestServer, fault};
 
@@ -137,4 +140,37 @@ fn stale_memories() {
         ])["memories"][0]["id"],
         a
     );
+}
+
+#[tokio::test]
+async fn graph_records_no_usage() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[("MEMI_TEST_SCALE", "0.01")]);
+    let a = server.ok(&["remember", "--entity", "person:alex", "graph start"])["memory"].clone();
+    let b =
+        server.ok(&["remember", "--entity", "person:alex", "graph neighbour"])["memory"].clone();
+    let c = remember(&server, "graph far end");
+    let ids = [&a, &b, &c].map(|m| m["id"].as_str().unwrap().to_owned());
+    // Depth 2: the start, `c` (a link) and `person:alex` at one hop, `b` at two.
+    server.ok(&["link", "add", &ids[0], &ids[2], "--relation", "related"]);
+    let before = ids.clone().map(|id| get(&server, &id)["usage"].clone());
+    let client = mcp_client::connect(&server.home, "/mcp/default").await;
+    let result =
+        mcp_client::call(&client, "memory_graph", json!({"node": ids[0], "depth": 2})).await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let graph = result.structured_content.unwrap();
+    let returned = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|node| node["kind"] == "memory")
+        .count();
+    assert_eq!(returned, 3, "{graph}");
+    mcp_client::cancel(client).await;
+    // A recorded access to another memory shows that a flush has happened since.
+    let sentinel = remember(&server, "sentinel");
+    let sentinel = sentinel["id"].as_str().unwrap();
+    server.ok(&["get", sentinel]);
+    wait_count(&server, sentinel, "access_count", 1);
+    let after = ids.map(|id| get(&server, &id)["usage"].clone());
+    assert_eq!(after, before);
 }

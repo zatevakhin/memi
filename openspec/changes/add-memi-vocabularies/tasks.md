@@ -448,7 +448,7 @@ that shows a thing-to-thing relation.
 
 ## 10. Relations
 
-- [ ] 10.1 `link.add`/`link.remove` with entity ends, `role`, `since`, `until`, `evidence` and
+- [x] 10.1 `link.add`/`link.remove` with entity ends, `role`, `since`, `until`, `evidence` and
   `scope`; relation scope (design D3); checks of relation, ends and role; identity and `conflict`;
   `link.added`/`link.removed` with entity IDs (design D12, D16). Tests in `tests/vocab.rs`:
   - `memory-vocabularies / Ends must be allowed`
@@ -470,15 +470,33 @@ that shows a thing-to-thing relation.
   `memory-records / No-touch get works across surfaces`, `memory-events / No content in events`,
   `memory-events / Consolidation event` and `memory-events / Embedding completion` pass.
 
-- [ ] 10.2 Purge deletes relations and clears evidence (design D17). Test in `tests/retention.rs`:
+  Code: `src/ops/relation.rs` (write path, `get` relations), `LinkRequest` in `src/ops/changes.rs`,
+  `memi link add|remove --role --since --until --evidence` (`--scope` for two entity ends).
+  `docs/vocabularies/software.json` `worked_on` also ends at `memory` (DEV-17).
+  Run: `--test vocab` 29 passed (`ends_must_be_allowed`, `unknown_relations_and_roles_are_refused`,
+  `a_legacy_relation_can_be_removed`); `--test graph` 26 passed (`role_qualifies_a_relation`,
+  `changed_values_conflict`, `memory_gets_its_relations_to_things`,
+  `work_history_is_written_and_read_back`); `--test events` 16 passed (`no_entity_keys_in_events`,
+  `no_content_in_events`, `consolidation_event`); `--test records` 70 passed; `--test mcp` 54 passed;
+  `--test embedding` 33 passed; 0 failed each.
+
+  Review (DEV-19): a relation's identity includes its scope (`UNIQUE` with `scope_id`), and
+  `link add|remove` match only the relation in the request's allowed scope, so no result depends
+  on a relation in a hidden scope. Tests `hidden_relation_does_not_change_a_write`,
+  `equal_relations_in_two_scopes_are_two_edges` in `tests/graph.rs`.
+
+- [x] 10.2 Purge deletes relations and clears evidence (design D17). Test in `tests/retention.rs`:
   - `memory-retention / Purge removes relations and evidence`
 
   Verify: the existing `memory-retention / Purge needs confirmation`,
   `memory-retention / Live memory cannot be purged` and `memory-retention / Purge by age` pass.
 
+  Run: `--test retention` 12 passed, 0 failed (`purge_removes_relations_and_evidence`,
+  `purge_needs_confirmation`, `live_memory_cannot_be_purged`, `purge_by_age`).
+
 ## 11. Graph read
 
-- [ ] 11.1 `graph` (Agent tool `memory_graph`, CLI `memi graph`): breadth-first, depth 1 to 3,
+- [x] 11.1 `graph` (Agent tool `memory_graph`, CLI `memi graph`): breadth-first, depth 1 to 3,
   relation and scope filters, `mentions` and `near_duplicate` edges, 100-node cap, `truncated`,
   no-touch, the policy (design D14, D15). Tests in `tests/graph.rs`:
   - `memory-graph / Thing-to-thing relation with validity and evidence`
@@ -491,10 +509,37 @@ that shows a thing-to-thing relation.
   Test in `tests/usage.rs`:
   - `memory-graph / Graph records no usage`
 
+  Code: `src/ops/graph.rs`; default tool count 19 (`tests/mcp.rs`, `tests/lifecycle.rs`
+  `restart_keeps_options`), `profile_hides_a_tool` 18, `graph` parity fixture in `tests/protocol.rs`.
+  Run: `--test graph` 26 passed (`thing_to_thing_relation_with_validity_and_evidence`,
+  `hidden_relation_and_evidence`, `depth_and_relation_filter`, `graph_start_node_carries_the_entity`,
+  `graph_is_capped`, `graph_of_an_invisible_node`); `--test usage` 6 passed
+  (`graph_records_no_usage`); `--test protocol` 9 passed; `--test lifecycle` 16 passed; 0 failed each.
+
+  Review: ties within a hop are broken by the edge, so the cap is deterministic; typed edges carry
+  `scope`. Unit `graph_of_a_10k_hub_is_bounded_and_deterministic` (10 000 memories mentioning one
+  entity, depth 3, about 1 s in a debug build).
+
 ## 12. Docs and checks (V3)
 
-- [ ] 12.1 Document relations, roles, validity, evidence and `memi graph` in
+- [x] 12.1 Document relations, roles, validity, evidence and `memi graph` in
   `docs/vocabularies.md` and `docs/mcp.md`. Run the full checks as in 4.2. Review V3.
+
+  Docs: `docs/vocabularies.md` sections "Relations" and "Graph", `docs/mcp.md` (19 agent tools,
+  `relation:` lines of `get` text), `docs/records.md` links paragraph. New docs test
+  `work_history_documented_example` runs the "Relations" block.
+
+  Run (inside `nix develop -c`, bounded): `cargo fmt --check` ok; `cargo clippy --all-targets --
+  -D warnings` ok, and with `--features test-hooks` ok; `cargo test --features test-hooks
+  --no-fail-fast` 490 passed, 0 failed, 5 ignored; `--test docs` 13 passed; `cargo test
+  --no-default-features --target-dir target/no-default-features --test ui_build` 3 passed; `npm
+  --prefix web/ui run test` 119 passed; `npm --prefix web/ui run test:e2e` 35 passed;
+  `openspec validate add-memi-vocabularies --strict` valid. Review of V3 is the reviewer's.
+
+  Review re-run (inside `nix develop -c`, bounded): `cargo fmt --check` ok; clippy with and
+  without `--features test-hooks` ok; `cargo test --features test-hooks --no-fail-fast` 493
+  passed, 0 failed, 5 ignored; `--test docs` 13 passed; `ui_build` 3 passed; vitest 119 passed;
+  Playwright 35 passed; `openspec validate add-memi-vocabularies --strict` valid.
 
 # Milestone V4: Export format 2 and import
 
@@ -520,6 +565,10 @@ export format imports; older exports are refused (decision 5).
 
   Verify: the existing `memory-sync / Re-import skips existing memories` passes. Run the full
   checks as in 4.2. Review V4.
+
+  Follow-up from the V3 review: import must refuse a vocabulary defining `supersedes`,
+  `derived_from`, `mentions` or `near_duplicate`, and relation records named `mentions` or
+  `near_duplicate`; relation records keep their scope, which is part of the identity (DEV-19).
 
 # Milestone V5: Reads for agents
 

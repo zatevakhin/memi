@@ -201,15 +201,15 @@ impl Operation for EntityRemoveRequest {
 
 // ─── Lookup ──────────────────────────────────────────────────────────────────
 
-struct Row {
-    id: i64,
-    public_id: String,
-    type_name: String,
-    key: String,
-    name: Option<String>,
-    description: Option<String>,
-    metadata: String,
-    curated: bool,
+pub(crate) struct Row {
+    pub(crate) id: i64,
+    pub(crate) public_id: String,
+    pub(crate) type_name: String,
+    pub(crate) key: String,
+    pub(crate) name: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) metadata: String,
+    pub(crate) curated: bool,
 }
 
 const SELECT: &str =
@@ -233,7 +233,7 @@ fn not_found(value: &str) -> Error {
 }
 
 /// Finds an entity by ID, canonical key or alias (resolved with every type of the store).
-fn lookup(conn: &Connection, value: &str) -> Result<Option<Row>> {
+pub(crate) fn lookup(conn: &Connection, value: &str) -> Result<Option<Row>> {
     let value = value.trim();
     if uuid::Uuid::parse_str(value).is_ok() {
         return Ok(conn
@@ -295,7 +295,7 @@ fn aliases_of(conn: &Connection, id: i64) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn view(
+pub(crate) fn view(
     conn: &Connection,
     row: &Row,
     policy: &ScopePolicy,

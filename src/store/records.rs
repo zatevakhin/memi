@@ -181,20 +181,6 @@ pub(crate) fn add_link(
     )? != 0)
 }
 
-/// Removes a memory-to-memory relation without a role; returns whether one existed.
-pub(crate) fn remove_link(
-    tx: &Transaction<'_>,
-    from: &str,
-    to: &str,
-    relation: &str,
-) -> Result<bool> {
-    Ok(tx.execute(
-        "DELETE FROM relations WHERE from_kind='memory' AND from_id=?1 AND to_kind='memory'
-        AND to_id=?2 AND relation=?3 AND role=''",
-        params![from, to, relation],
-    )? != 0)
-}
-
 fn fts_column(text: &str) -> std::borrow::Cow<'_, str> {
     let (words, language) = extract_keywords(text);
     if language.stopword_code == "en" || language.stemmer_algorithm.is_none() {

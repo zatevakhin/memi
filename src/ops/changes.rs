@@ -507,12 +507,28 @@ fn set_state(
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct LinkRequest {
-    /// ID at the start of the directed link.
+    /// Start of the directed relation: a memory ID, or an entity as `type:key`, alias or ID.
     pub from: String,
-    /// ID at the end of the directed link.
+    /// End of the directed relation: a memory ID, or an entity as `type:key`, alias or ID.
     pub to: String,
-    /// Lowercase snake_case relation, at most 64 characters.
+    /// Lowercase snake_case relation in effect for the relation's scope (`memi vocab show`).
     pub relation: String,
+    /// Role, one of the relation's declared roles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Start of validity: an RFC 3339 time or a `YYYY-MM-DD` date (add only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// End of validity: an RFC 3339 time or a `YYYY-MM-DD` date (add only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    /// ID of a memory that is evidence for the relation (add only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    /// Scope of a relation between two entities; defaults like any write. Ignored when an end
+    /// is a memory: the relation then lives in that memory's scope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -567,49 +583,5 @@ pub(crate) async fn change_link(
     request: LinkRequest,
     add: bool,
 ) -> Result<LinkResult> {
-    if matches!(request.relation.as_str(), "derived_from" | "supersedes") {
-        return Err(Error::usage("relation is reserved"));
-    }
-    validate_relation(&request.relation)?;
-    let now = model::timestamp(model::now());
-    let policy = server.policy.clone();
-    server
-        .store
-        .write(move |tx, outbox| {
-            let from = get_required(tx, &request.from, &now, &policy)?;
-            let to = get_required(tx, &request.to, &now, &policy)?;
-            let scope = tx.query_row(
-                "SELECT id FROM scopes WHERE name=?1",
-                [&from.scope],
-                |row| row.get::<_, i64>(0),
-            )?;
-            let changed = if add {
-                records::add_link(
-                    tx,
-                    &request.from,
-                    &request.to,
-                    &request.relation,
-                    scope,
-                    &now,
-                )?
-            } else {
-                records::remove_link(tx, &request.from, &request.to, &request.relation)?
-            };
-            if changed {
-                tx.execute(
-                    "UPDATE scopes SET updated_at=?1 WHERE name IN (?2,?3)",
-                    params![now, from.scope, to.scope],
-                )?;
-                outbox.append(
-                    tx,
-                    &now,
-                    if add { "link.added" } else { "link.removed" },
-                    Some(scope),
-                    vec![request.from, request.to],
-                    json!({"relation":request.relation}),
-                )?;
-            }
-            Ok(LinkResult { changed })
-        })
-        .await
+    super::relation::change(server, request, add).await
 }

@@ -30,7 +30,13 @@ fn software() -> Value {
              "pattern": "^01[0-9a-f]{6}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
              "case": "lower", "description": "An agent session ID", "examples": []}
         ],
-        "relations": []
+        "relations": [
+            {"name": "stacked_on", "from": ["mr"], "to": ["mr"],
+             "description": "Source is stacked on target"},
+            {"name": "worked_on", "from": ["session", "person"], "to": ["entity", "memory"],
+             "description": "The source worked on the thing, in a role",
+             "roles": ["operator", "worker", "reviewer"]}
+        ]
     })
 }
 
@@ -396,6 +402,7 @@ fn entity_type_filter() {
         .as_array_mut()
         .unwrap()
         .retain(|t| t["name"] != "mr");
+    definition["relations"] = json!([]);
     apply_and_bind(&server, &definition, "*");
     server.ok(&[
         "vocab",
@@ -486,4 +493,533 @@ fn query_names_an_alias() {
     server.ok(&["entity", "alias", &full, "session:01abcdef"]);
     let results = recall(&server, &["what did 01abcdef do"]);
     assert!(has_entity_match(&results, &memory["id"], 10), "{results}");
+}
+
+// ─── Relations (task 10.1) ───────────────────────────────────────────────────
+
+fn session() -> String {
+    format!("session:{FULL}")
+}
+
+fn edges<'a>(graph: &'a Value, relation: &str) -> Vec<&'a Value> {
+    graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| edge["relation"] == relation)
+        .collect()
+}
+
+fn node_id(graph: &Value, key: &str) -> String {
+    graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["key"] == key)
+        .unwrap_or_else(|| panic!("no node {key} in {graph}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn role_qualifies_a_relation() {
+    let server = TestServer::new();
+    apply_and_bind(&server, &software(), "project:*");
+    let session = session();
+    for role in ["operator", "reviewer"] {
+        let added = server.ok(&[
+            "link",
+            "add",
+            &session,
+            "pr:demo#1",
+            "--relation",
+            "worked_on",
+            "--role",
+            role,
+            "--scope",
+            "project:a",
+        ]);
+        assert_eq!(added["changed"], true, "{added}");
+    }
+    let graph = server.ok(&["graph", &session]);
+    let worked = edges(&graph, "worked_on");
+    let mut roles = worked
+        .iter()
+        .map(|edge| edge["role"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    roles.sort();
+    assert_eq!(roles, ["operator", "reviewer"], "{graph}");
+    assert!(
+        worked
+            .iter()
+            .all(|edge| edge["to"] == node_id(&graph, "pr:demo#1").as_str())
+    );
+}
+
+#[test]
+fn changed_values_conflict() {
+    let server = TestServer::new();
+    apply_and_bind(&server, &software(), "project:*");
+    let add = |since: &str| {
+        server.run(&[
+            "link",
+            "add",
+            "mr:demo!2",
+            "mr:demo!1",
+            "--relation",
+            "stacked_on",
+            "--since",
+            since,
+            "--scope",
+            "project:a",
+        ])
+    };
+    assert!(add("2026-12-01").status.success());
+    let again = support::server::ok(&add("2026-12-01"));
+    assert_eq!(again["changed"], false, "{again}");
+    let error = fault(&add("2026-12-02"), 3, "conflict");
+    assert_eq!(error["details"]["since"], "2026-12-01", "{error}");
+    let graph = server.ok(&["graph", "mr:demo!2"]);
+    let stacked = edges(&graph, "stacked_on");
+    assert_eq!(stacked.len(), 1, "{graph}");
+    assert_eq!(stacked[0]["since"], "2026-12-01");
+}
+
+#[test]
+fn memory_gets_its_relations_to_things() {
+    let server = TestServer::new();
+    let m = remember(&server, &["the memory"]);
+    let n = remember(&server, &["the other memory"]);
+    let (m, n) = (m["id"].as_str().unwrap(), n["id"].as_str().unwrap());
+    server.ok(&["link", "add", m, "person:alex", "--relation", "about"]);
+    server.ok(&["link", "add", m, n, "--relation", "related"]);
+    let got = &server.ok(&["get", m])["memories"][0];
+    let links = got["links"]["outgoing"].as_array().unwrap();
+    assert_eq!(links.len(), 1, "{got}");
+    assert_eq!(links[0]["to"], n);
+    assert_eq!(links[0]["relation"], "related");
+    let entity = server.ok(&["entity", "show", "person:alex"]);
+    let relations = got["relations"]["outgoing"].as_array().unwrap();
+    assert_eq!(relations.len(), 1, "{got}");
+    assert_eq!(relations[0]["relation"], "about");
+    assert_eq!(relations[0]["entity"]["id"], entity["id"]);
+    assert_eq!(relations[0]["entity"]["key"], "person:alex");
+}
+
+#[test]
+fn work_history_is_written_and_read_back() {
+    // Owner item 9: the documented software vocabulary, as shipped.
+    let server = TestServer::new();
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/vocabularies/software.json"
+    );
+    server.ok(&["vocab", "apply", "--in", file]);
+    server.ok(&["vocab", "bind", "software", "project:*"]);
+    let session = session();
+    let event = remember(
+        &server,
+        &[
+            "--scope",
+            "project:webapp",
+            "--kind",
+            "event",
+            "Reviewed the release checklist",
+        ],
+    );
+    let m = event["id"].as_str().unwrap();
+    let link = |args: &[&str]| {
+        let mut all = vec!["link", "add"];
+        all.extend_from_slice(args);
+        let added = server.ok(&all);
+        assert_eq!(added["changed"], true, "{added}");
+    };
+    let pr = [
+        session.as_str(),
+        "pr:webapp#1286",
+        "--relation",
+        "worked_on",
+        "--since",
+        "2026-12-01",
+        "--until",
+        "2026-12-03",
+        "--scope",
+        "project:webapp",
+        "--role",
+    ];
+    link(&[&pr[..], &["worker"]].concat());
+    link(&[
+        &session,
+        m,
+        "--relation",
+        "worked_on",
+        "--role",
+        "reviewer",
+        "--since",
+        "2026-12-04",
+    ]);
+    link(&[&pr[..], &["operator"]].concat());
+    let got = &server.ok(&["get", m])["memories"][0];
+    let incoming = got["relations"]["incoming"].as_array().unwrap();
+    assert_eq!(incoming.len(), 1, "{got}");
+    assert_eq!(incoming[0]["relation"], "worked_on");
+    assert_eq!(incoming[0]["role"], "reviewer");
+    assert_eq!(incoming[0]["since"], "2026-12-04");
+    assert_eq!(incoming[0]["entity"]["key"], session);
+    let graph = server.ok(&["graph", &session]);
+    let mut worked = edges(&graph, "worked_on")
+        .into_iter()
+        .map(|edge| {
+            (
+                edge["role"].as_str().unwrap().to_owned(),
+                edge["since"].as_str().unwrap().to_owned(),
+                edge["until"].as_str().map(str::to_owned),
+            )
+        })
+        .collect::<Vec<_>>();
+    worked.sort();
+    assert_eq!(
+        worked,
+        [
+            (
+                "operator".into(),
+                "2026-12-01".into(),
+                Some("2026-12-03".into())
+            ),
+            ("reviewer".into(), "2026-12-04".into(), None),
+            (
+                "worker".into(),
+                "2026-12-01".into(),
+                Some("2026-12-03".into())
+            ),
+        ],
+        "{graph}"
+    );
+}
+
+// ─── Graph read (task 11.1) ──────────────────────────────────────────────────
+
+#[test]
+fn thing_to_thing_relation_with_validity_and_evidence() {
+    let server = TestServer::new();
+    apply_and_bind(&server, &software(), "project:*");
+    let evidence = remember(&server, &["--scope", "project:a", "the stack was set up"]);
+    let m = evidence["id"].as_str().unwrap();
+    server.ok(&[
+        "link",
+        "add",
+        "mr:demo!2",
+        "mr:demo!1",
+        "--relation",
+        "stacked_on",
+        "--since",
+        "2026-12-01",
+        "--evidence",
+        m,
+        "--scope",
+        "project:a",
+    ]);
+    let graph = server.ok(&["graph", "mr:demo!2"]);
+    let stacked = edges(&graph, "stacked_on");
+    assert_eq!(stacked.len(), 1, "{graph}");
+    assert_eq!(stacked[0]["from"], node_id(&graph, "mr:demo!2").as_str());
+    assert_eq!(stacked[0]["to"], node_id(&graph, "mr:demo!1").as_str());
+    assert_eq!(stacked[0]["since"], "2026-12-01");
+    assert_eq!(stacked[0]["evidence"], m);
+}
+
+#[test]
+fn hidden_relation_and_evidence() {
+    let run = |with_hidden: bool| {
+        let home = TestHome::new();
+        {
+            let server = TestServer::start(home.clone(), &[], &[]);
+            let mut link = vec![
+                "link",
+                "add",
+                "person:alex",
+                "org:acme",
+                "--relation",
+                "member_of",
+                "--scope",
+                "work:a",
+            ];
+            let evidence;
+            if with_hidden {
+                evidence = remember(&server, &["--scope", "home:a", "evidence at home"]);
+                link.extend(["--evidence", evidence["id"].as_str().unwrap()]);
+                server.ok(&[
+                    "link",
+                    "add",
+                    "person:alex",
+                    "org:acme",
+                    "--relation",
+                    "related",
+                    "--scope",
+                    "home:a",
+                ]);
+            }
+            server.ok(&link);
+        }
+        restricted(&home);
+        let server = TestServer::start(home, &[], &[]);
+        let mut graph = server.ok(&["graph", "person:alex"]);
+        graph.as_object_mut().unwrap().remove("ok");
+        // Entity IDs differ between the two stores; compare keys and relations.
+        let keys = graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| {
+                (
+                    node["key"].clone(),
+                    node["memories"].clone(),
+                    node["relations"].clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let edges = graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|edge| {
+                let mut edge = edge.clone();
+                let object = edge.as_object_mut().unwrap();
+                object.remove("from");
+                object.remove("to");
+                edge
+            })
+            .collect::<Vec<_>>();
+        (keys, edges)
+    };
+    let with = run(true);
+    assert_eq!(with, run(false));
+    assert_eq!(
+        with.1,
+        [json!({"relation":"member_of","scope":"work:a"})],
+        "{with:?}"
+    );
+}
+
+/// DEV-19: a relation's identity includes its scope, so writes in an allowed scope give the
+/// same results whether or not an equal relation exists in a disallowed scope.
+#[test]
+fn hidden_relation_does_not_change_a_write() {
+    let run = |with_hidden: bool| {
+        let home = TestHome::new();
+        if with_hidden {
+            let server = TestServer::start(home.clone(), &[], &[]);
+            server.ok(&[
+                "link",
+                "add",
+                "person:alex",
+                "org:acme",
+                "--relation",
+                "related",
+                "--since",
+                "2026-01-01",
+                "--scope",
+                "home:a",
+            ]);
+        }
+        restricted(&home);
+        let server = TestServer::start(home.clone(), &[], &[]);
+        let link = |verb: &str, since: Option<&str>| -> std::process::Output {
+            let mut args = vec![
+                "link",
+                verb,
+                "person:alex",
+                "org:acme",
+                "--relation",
+                "related",
+                "--scope",
+                "work:a",
+            ];
+            if let Some(since) = since {
+                args.extend(["--since", since]);
+            }
+            server.run(&args)
+        };
+        let ok = |output: std::process::Output| support::server::ok(&output);
+        let mut results = vec![
+            ok(link("add", Some("2026-02-01"))),
+            ok(link("add", Some("2026-02-01"))),
+            fault(&link("add", Some("2026-02-02")), 3, "conflict"),
+        ];
+        let graph = server.ok(&["graph", "person:alex"]);
+        let related = edges(&graph, "related")
+            .into_iter()
+            .map(|edge| (edge["since"].clone(), edge["scope"].clone()))
+            .collect::<Vec<_>>();
+        results.push(ok(link("remove", None)));
+        results.push(ok(link("remove", None)));
+        drop(server);
+        (results, related, home)
+    };
+    let (with, with_graph, home) = run(true);
+    let (without, without_graph, _) = run(false);
+    assert_eq!(with, without);
+    assert_eq!(with_graph, without_graph);
+    assert_eq!(with[0]["changed"], true, "{with:?}");
+    assert_eq!(with[1]["changed"], false, "{with:?}");
+    assert_eq!(with[2]["details"]["since"], "2026-02-01", "{with:?}");
+    assert_eq!(with[2]["details"]["scope"], "work:a");
+    assert_eq!(with_graph, [(json!("2026-02-01"), json!("work:a"))]);
+    assert_eq!(with[3]["changed"], true, "{with:?}");
+    assert_eq!(with[4]["changed"], false, "{with:?}");
+    // The relation in the disallowed scope is untouched.
+    fs::remove_file(home.path().join("config.toml")).unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let graph = server.ok(&["graph", "person:alex"]);
+    let related = edges(&graph, "related");
+    assert_eq!(related.len(), 1, "{graph}");
+    assert_eq!(related[0]["since"], "2026-01-01");
+    assert_eq!(related[0]["scope"], "home:a");
+}
+
+/// Two equal relations between things in different scopes are two edges for a session that
+/// may read both, each with its scope.
+#[test]
+fn equal_relations_in_two_scopes_are_two_edges() {
+    let server = TestServer::new();
+    for scope in ["home:a", "work:a"] {
+        let added = server.ok(&[
+            "link",
+            "add",
+            "person:alex",
+            "org:acme",
+            "--relation",
+            "related",
+            "--scope",
+            scope,
+        ]);
+        assert_eq!(added["changed"], true, "{added}");
+    }
+    let graph = server.ok(&["graph", "person:alex"]);
+    let mut scopes = edges(&graph, "related")
+        .iter()
+        .map(|edge| edge["scope"].as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    scopes.sort();
+    assert_eq!(scopes, ["home:a", "work:a"], "{graph}");
+    let graph = server.ok(&["graph", "person:alex", "--scope", "work:a"]);
+    assert_eq!(edges(&graph, "related").len(), 1, "{graph}");
+}
+
+#[test]
+fn depth_and_relation_filter() {
+    let server = TestServer::new();
+    apply_and_bind(&server, &software(), "project:*");
+    for (from, to) in [("mr:demo!3", "mr:demo!2"), ("mr:demo!2", "mr:demo!1")] {
+        server.ok(&[
+            "link",
+            "add",
+            from,
+            to,
+            "--relation",
+            "stacked_on",
+            "--scope",
+            "project:a",
+        ]);
+    }
+    remember(
+        &server,
+        &["--scope", "project:a", "--entity", "mr:demo!1", "x"],
+    );
+    let graph = server.ok(&[
+        "graph",
+        "mr:demo!3",
+        "--depth",
+        "2",
+        "--relation",
+        "stacked_on",
+    ]);
+    let mut keys = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["key"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    keys.sort();
+    assert_eq!(keys, ["mr:demo!1", "mr:demo!2", "mr:demo!3"], "{graph}");
+    assert_eq!(edges(&graph, "stacked_on").len(), 2, "{graph}");
+    assert_eq!(graph["edges"].as_array().unwrap().len(), 2, "{graph}");
+    assert!(edges(&graph, "mentions").is_empty());
+    // Without the filter the mention one hop further out is there.
+    let all = server.ok(&["graph", "mr:demo!3", "--depth", "3"]);
+    assert_eq!(edges(&all, "mentions").len(), 1, "{all}");
+}
+
+#[tokio::test]
+async fn graph_start_node_carries_the_entity() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    remember(&server, &["--entity", "host:node1", "x"]);
+    server.ok(&["entity", "set", "host:node1", "--name", "Node1 laptop"]);
+    server.ok(&["entity", "alias", "host:node1", "host:node1.local"]);
+    let client = mcp_client::connect(&server.home, "/mcp/default").await;
+    let result =
+        mcp_client::call(&client, "memory_graph", json!({"node":"host:node1.local"})).await;
+    assert_ne!(result.is_error, Some(true), "{result:?}");
+    let mut tool = result.structured_content.unwrap();
+    tool.as_object_mut().unwrap().remove("ok");
+    let mut cli = server.ok(&["graph", "host:node1.local"]);
+    cli.as_object_mut().unwrap().remove("ok");
+    assert_eq!(tool, cli);
+    let start = &cli["nodes"][0];
+    assert_eq!(start["key"], "host:node1", "{cli}");
+    assert_eq!(start["name"], "Node1 laptop");
+    assert_eq!(start["aliases"], json!(["host:node1.local"]));
+    assert_eq!(start["memories"], 1);
+    mcp_client::cancel(client).await;
+}
+
+#[test]
+fn graph_is_capped() {
+    let server = TestServer::new();
+    let mut script = String::new();
+    for index in 0..150 {
+        script.push_str(&format!(
+            "remember --entity person:alex \"memory {index}\"\n"
+        ));
+    }
+    let file = server.home.path().join("many.txt");
+    fs::write(&file, script).unwrap();
+    let output = server.run(&["exec", "--in", file.to_str().unwrap()]);
+    assert!(output.status.success(), "{output:?}");
+    let graph = server.ok(&["graph", "person:alex"]);
+    assert_eq!(graph["nodes"].as_array().unwrap().len(), 100, "{graph}");
+    assert_eq!(graph["truncated"], true);
+    assert_eq!(edges(&graph, "mentions").len(), 99);
+}
+
+#[test]
+fn graph_of_an_invisible_node() {
+    let home = TestHome::new();
+    let hidden;
+    {
+        let server = TestServer::start(home.clone(), &[], &[]);
+        remember(&server, &["--scope", "work:a", "visible"]);
+        hidden = remember(
+            &server,
+            &["--scope", "home:a", "--entity", "person:ana", "y"],
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    }
+    restricted(&home);
+    let server = TestServer::start(home, &[], &[]);
+    let unknown = fault(&server.run(&["graph", "person:nobody"]), 3, "not_found");
+    let ana = fault(&server.run(&["graph", "person:ana"]), 3, "not_found");
+    assert_eq!(
+        ana["message"].as_str().unwrap().replace("ana", "nobody"),
+        unknown["message"].as_str().unwrap()
+    );
+    let got = server.run(&["get", &hidden]);
+    let code = got.status.code().unwrap();
+    let got = fault(&got, code, "permission_denied");
+    let graph = fault(&server.run(&["graph", &hidden]), code, "permission_denied");
+    assert_eq!(graph, got);
+    assert!(graph.get("nodes").is_none());
 }

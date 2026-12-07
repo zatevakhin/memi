@@ -102,7 +102,7 @@ CREATE TABLE relations (id INTEGER PRIMARY KEY,
   relation TEXT NOT NULL, role TEXT NOT NULL DEFAULT '',
   scope_id INTEGER NOT NULL REFERENCES scopes(id), since TEXT, until TEXT, evidence_id TEXT,
   created_at TEXT NOT NULL,
-  UNIQUE (from_kind, from_id, to_kind, to_id, relation, role));
+  UNIQUE (from_kind, from_id, to_kind, to_id, relation, role, scope_id));
 CREATE INDEX relations_to ON relations(to_kind, to_id, relation);
 CREATE INDEX relations_evidence ON relations(evidence_id) WHERE evidence_id IS NOT NULL;
 CREATE INDEX relations_scope ON relations(scope_id);

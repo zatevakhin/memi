@@ -324,6 +324,10 @@ fn catalog_protocol_and_cli_parity() {
                 vec!["entity", "remove", "host:parity-missing"],
                 serde_json::json!({"entity":"host:parity-missing"}),
             ),
+            "graph" => (
+                vec!["graph", memory_id, "--depth", "2"],
+                serde_json::json!({"node":memory_id,"depth":2}),
+            ),
             _ => panic!("missing parity fixture for {}", operation.method),
         };
         assert!(args.starts_with(operation.cli_path));

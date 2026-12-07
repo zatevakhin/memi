@@ -7,9 +7,11 @@ pub mod doctor;
 pub mod embeddings;
 pub mod entity;
 pub mod feed;
+pub mod graph;
 use feed::{EventsRequest, FollowRequest};
 pub mod read;
 pub mod records;
+pub mod relation;
 pub mod retention;
 pub mod sources;
 pub mod transfer;
@@ -147,6 +149,7 @@ catalog!(
     entity::EntityAliasRequest,
     entity::EntityUnaliasRequest,
     entity::EntityRemoveRequest,
+    graph::GraphRequest,
 );
 
 pub(crate) fn decode<T: Operation>(params: Value) -> Result<T> {
@@ -335,6 +338,9 @@ pub async fn dispatch(
         }
         method if method == entity::EntityRemoveRequest::META.method => {
             encode(entity::remove(server, decode(params)?).await?)
+        }
+        method if method == graph::GraphRequest::META.method => {
+            encode(graph::graph(server, decode(params)?).await?)
         }
         _ => unreachable!("catalog entry without a handler"),
     }

@@ -412,6 +412,46 @@ fn software_vocabulary_documented_example() {
 }
 
 #[test]
+fn work_history_documented_example() {
+    let server = TestServer::new();
+    let vocabulary = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/vocabularies/software.json"
+    );
+    server.ok(&["vocab", "apply", "--in", vocabulary]);
+    server.ok(&["vocab", "bind", "software", "project:*"]);
+    let event = server.ok(&[
+        "remember",
+        "--scope",
+        "project:webapp",
+        "--kind",
+        "event",
+        "Release review",
+    ])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The "Relations" block of docs/vocabularies.md, run as written.
+    let doc = include_str!("../docs/vocabularies.md");
+    let (_, section) = doc.split_once("## Relations\n").unwrap();
+    let (_, block) = section.split_once("```sh\n").unwrap();
+    let (commands, _) = block.split_once("```").unwrap();
+    let script = format!(
+        "set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\nevent={event}\n{commands}"
+    );
+    let output = server.home.run_script(&script);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let got = &server.ok(&["get", &event])["memories"][0];
+    assert_eq!(got["relations"]["incoming"][0]["role"], "reviewer", "{got}");
+    let graph = server.ok(&["graph", "session:01abcdef-0000-4000-8000-000000000001"]);
+    assert_eq!(graph["edges"].as_array().unwrap().len(), 2, "{graph}");
+}
+
+#[test]
 fn entity_alias_documented_example() {
     let server = TestServer::new();
     // The "Entities" block of docs/vocabularies.md, run as written.

@@ -60,6 +60,47 @@ fn purge_needs_confirmation() {
 }
 
 #[test]
+fn purge_removes_relations_and_evidence() {
+    let server = TestServer::new();
+    let definition = json!({"name":"software","description":"Software work",
+        "types":[{"name":"mr","pattern":"^[a-z0-9][a-z0-9._-]*![0-9]+$","case":"lower",
+            "description":"Merge request","examples":["demo!1"]}],
+        "relations":[{"name":"stacked_on","from":["mr"],"to":["mr"],
+            "description":"Source is stacked on target"}]});
+    let file = server.home.path().join("software.json");
+    std::fs::write(&file, definition.to_string()).unwrap();
+    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["vocab", "bind", "software", "project:*"]);
+    // `person:alex` is also mentioned elsewhere, so it stays a node after the purge.
+    remember(&server, "other", &["--entity", "person:alex"]);
+    let m = remember(&server, "evidence and subject", &[]);
+    server.ok(&["link", "add", &m, "person:alex", "--relation", "about"]);
+    server.ok(&[
+        "link",
+        "add",
+        "mr:demo!2",
+        "mr:demo!1",
+        "--relation",
+        "stacked_on",
+        "--evidence",
+        &m,
+        "--scope",
+        "project:a",
+    ]);
+    let before = server.ok(&["graph", "person:alex"]);
+    assert!(before.to_string().contains(&m), "{before}");
+    server.ok(&["forget", &m]);
+    server.ok(&["purge", "--yes", &m]);
+    let alex = server.ok(&["graph", "person:alex"]);
+    assert!(!alex.to_string().contains(&m), "{alex}");
+    let stacked = server.ok(&["graph", "mr:demo!2"]);
+    let edges = stacked["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 1, "{stacked}");
+    assert_eq!(edges[0]["relation"], "stacked_on");
+    assert!(edges[0].get("evidence").is_none(), "{stacked}");
+}
+
+#[test]
 fn live_memory_cannot_be_purged() {
     let server = TestServer::new();
     let id = remember(&server, "retain me", &[]);

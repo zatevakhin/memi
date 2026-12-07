@@ -26,7 +26,7 @@ memi invalidate "$fact" --reason 'Check the review policy'
 memi restore "$fact"
 ```
 
-Links are directed, and `get` shows incoming and outgoing links. `derived_from` and `supersedes` are reserved. Consolidation checks all source IDs atomically: each must be live and in the insight's scope, which defaults to the sources' common scope. It creates one insight with `derived_from` links and marks sources as consolidated without deleting them. Insights can themselves be sources of later consolidations.
+Links are directed, and `get` shows incoming and outgoing links. A link may also join a memory and a thing, or two things (entities, written as `type:key`), with a role, validity and an evidence memory; `get` lists those in `relations`, and `memi graph` reads the neighbourhood of a memory or thing (see [relations and the graph](vocabularies.md#relations)). `derived_from` and `supersedes` are reserved. Consolidation checks all source IDs atomically: each must be live and in the insight's scope, which defaults to the sources' common scope. It creates one insight with `derived_from` links and marks sources as consolidated without deleting them. Insights can themselves be sources of later consolidations.
 
 ```sh
 memi link add "$preference" "$fact" --relation related

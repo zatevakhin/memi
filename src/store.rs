@@ -5,7 +5,7 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 pub(crate) mod entities;
 pub mod events;
-mod migrate;
+pub(crate) mod migrate;
 pub(crate) mod records;
 use events::{Event, Outbox};
 
@@ -189,7 +189,7 @@ fn setup(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn register_vec() -> Result<()> {
+pub(crate) fn register_vec() -> Result<()> {
     static REGISTERED: OnceLock<Result<()>> = OnceLock::new();
     REGISTERED
         .get_or_init(|| {

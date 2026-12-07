@@ -134,7 +134,7 @@ New tables (schema 2):
 | `entities` | `id` PK, `public_id` UNIQUE (UUIDv7), `type`, `key`, `name`, `description`, `metadata_json`, `curated`, `created_at`, `updated_at`; UNIQUE(`type`,`key`) | global identity (D13) |
 | `entity_aliases` | `entity_id`, `type`, `alias`; UNIQUE(`type`,`alias`) | an alias never equals a canonical key of its type |
 | `memory_entities` | `memory_id`, `entity_id`; PK both; index on `entity_id` | derived index of resolved entity strings |
-| `relations` | `id` PK, `from_kind`, `from_id`, `to_kind`, `to_id`, `relation`, `role` (default `''`), `scope_id`, `since`, `until`, `evidence_id`, `created_at`; UNIQUE(`from_kind`,`from_id`,`to_kind`,`to_id`,`relation`,`role`) | replaces `links` (D2) |
+| `relations` | `id` PK, `from_kind`, `from_id`, `to_kind`, `to_id`, `relation`, `role` (default `''`), `scope_id`, `since`, `until`, `evidence_id`, `created_at`; UNIQUE(`from_kind`,`from_id`,`to_kind`,`to_id`,`relation`,`role`,`scope_id`) | replaces `links` (D2) |
 
 Ends are public IDs (memory UUIDs, entity UUIDs) without foreign keys, as `links` has today, so that
 an insight's `derived_from` stays readable after a source is purged.
@@ -418,7 +418,7 @@ Software seed (data):
 
 | Relation | From | To | Roles |
 |---|---|---|---|
-| worked_on | session, agent, person | entity | operator, worker, reviewer |
+| worked_on | session, agent, person | entity, memory | operator, worker, reviewer |
 | dispatched | session, agent, person | session, agent | |
 | delegated_to | session, agent, person | session, agent, person | |
 | stacked_on | pr, mr, branch | pr, mr, branch | |
@@ -453,8 +453,9 @@ adopted by the owner (decision 7):
 
 ## D12. Relations
 
-- **Ends.** `link add <from> <to> --relation R`: an end is a memory ID (UUID) or an entity string,
-  resolved by D4 in the relation's scope (an entity end may be created by the write, like a memory
+- **Ends.** `link add <from> <to> --relation R`: an end is a memory ID (UUID), a visible entity's
+  ID (DEV-19; an unknown or invisible UUID is `not_found`) or an entity string, resolved by D4 in
+  the relation's scope (an entity end may be created by the write, like a memory
   entity). The ends' kinds and types must be listed in R's `from` and `to`.
 - **Validity.** Optional `since` and `until`, each an RFC 3339 timestamp or a `YYYY-MM-DD` date,
   stored as given; `since` must not be after `until`. Reads return them; no read filters by them
@@ -466,7 +467,9 @@ adopted by the owner (decision 7):
   sprawl the owner fears, and make "everything a session worked on" a union of names. A closed role
   list per relation keeps one relation, is checked like a name, and is cheap: one column in the
   identity.
-- **Identity.** `(from, to, relation, role)`. Adding an existing relation with the same validity
+- **Identity.** `(from, to, relation, role, scope)`. A relation with a memory end always has that
+  memory's scope (D3), so the scope only distinguishes relations between two things; it keeps a
+  write's result independent of relations in scopes the session may not read (D15, DEV-19). Adding an existing relation with the same validity
   and evidence is a no-op (`changed` false); with different values it fails with `conflict`,
   `details` holding the stored values. To change one, remove and add. Several periods of one
   relation are a non-goal.
@@ -474,8 +477,9 @@ adopted by the owner (decision 7):
   and import write. `mentions` (a memory's entities) and `near_duplicate` are derived edges shown by
   reads; no vocabulary may define those four names. Near-duplicates stay in their own table: they
   are computed, symmetric and carry a similarity.
-- **Removal** (`link remove`) takes the same ends, relation and role, and needs no vocabulary, so
-  a legacy relation can always be removed.
+- **Removal** (`link remove`) takes the same ends, relation, role and scope, and needs no
+  vocabulary, so a legacy relation can always be removed; `since`, `until` and `evidence` are
+  refused there (DEV-19).
 
 ## D13. Entities: global identity, curated attributes
 
@@ -562,7 +566,9 @@ text rows of recall and list are unchanged (the `memory-mcp` row format stays pi
 clients use `memory_graph` or `get`.
 
 **Graph read (Agent).** `memi graph <node> [--depth 1..3] [--relation R]... [--scope PATTERN]...
-[--include-forgotten]`, protocol method `graph`, tool `memory_graph`:
+[--include-forgotten]`, protocol method `graph`, tool `memory_graph` (request fields `node`,
+`depth`, `relations`, `scopes`, `include_forgotten`: repeatable options are plural, as `list`'s
+`scopes`, DEV-18):
 - `node`: a memory ID, an entity ID, a canonical key or an alias; an entity start node also carries
   `aliases`, `description`, `metadata` and the `memories` and `relations` counts of `entity show`;
 - breadth-first from the node, at most 100 nodes (a constant, like the UI's 40), `truncated` true
@@ -573,11 +579,14 @@ clients use `memory_graph` or `get`.
 - `--scope` patterns restrict memory nodes and relation scopes; the default is every allowed scope.
   Forgotten memories only with `--include-forgotten`;
 - result `{nodes, edges, truncated}`, nodes shaped as in `first` above, edges `{from, to, relation,
-  role, since, until, evidence, similarity}` with unset fields omitted;
+  role, since, until, evidence, similarity, scope}` with unset fields omitted (`scope` on typed
+  relations, part of their identity, D12); ties within a hop are broken by the edge, so the cap is
+  deterministic;
 - records no usage.
 
 **`get`.** `MemoryWithLinks` gains `relations: {outgoing, incoming}` for relations with a thing at
-the other end, each with the entity's `id`, `key` and `name`. The text rendering adds one line per
+the other end, each with the entity's `id`, `key` and `name`; like `near_duplicates`, it is
+omitted when empty (DEV-18). The text rendering adds one line per
 relation (relation, role, direction, other end as ID or key, `since`, `until`, `evidence`).
 
 **Entity filters.** `--entity v` (recall and list): if `v` resolves (D4, using every type in the

@@ -95,6 +95,38 @@ fn no_content_in_events() {
 }
 
 #[test]
+fn no_entity_keys_in_events() {
+    let server = TestServer::new();
+    let memory = server.ok(&["remember", "--entity", "person:zebracanary", "x"]);
+    let id = memory["memory"]["id"].as_str().unwrap();
+    server.ok(&["entity", "alias", "person:zebracanary", "person:zc"]);
+    server.ok(&["entity", "set", "person:zebracanary", "--name", "Zebra"]);
+    let added = server.ok(&[
+        "link",
+        "add",
+        id,
+        "person:zebracanary",
+        "--relation",
+        "about",
+    ]);
+    assert_eq!(added["changed"], true);
+    let entity = server.ok(&["entity", "show", "person:zebracanary"])["id"].clone();
+    let events = server.ok(&["events"]);
+    let text = events.to_string();
+    for word in ["zebracanary", "\"zc\"", "person:zc", "Zebra"] {
+        assert!(!text.contains(word), "{word} in {text}");
+    }
+    let link = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["kind"] == "link.added")
+        .unwrap_or_else(|| panic!("no link.added in {events}"));
+    assert_eq!(link["ids"], json!([id, entity]), "{link}");
+    assert_eq!(link["data"]["relation"], "about");
+}
+
+#[test]
 fn paging_through_the_feed() {
     let server = TestServer::new();
     for i in 1..=150 {

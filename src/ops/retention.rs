@@ -171,14 +171,33 @@ pub(crate) async fn purge(server: &Server, request: PurgeRequest) -> Result<Purg
                 tx.execute("DELETE FROM memories_fts WHERE rowid=?1", [rowid])?;
                 crate::embed::queue::delete_vectors(tx, rowid)?;
                 tx.execute("DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1", [id])?;
+                // D17: relations with the memory at either end go, except incoming
+                // `derived_from` (an insight's sources stay readable); entities at their other
+                // end are pruned below when nothing else references them.
+                let ends = {
+                    let mut statement = tx.prepare_cached(
+                        "SELECT e.id FROM relations r JOIN entities e ON e.public_id=r.from_id
+                        WHERE r.from_kind='entity' AND r.to_kind='memory' AND r.to_id=?1
+                        UNION SELECT e.id FROM relations r JOIN entities e ON e.public_id=r.to_id
+                        WHERE r.to_kind='entity' AND r.from_kind='memory' AND r.from_id=?1",
+                    )?;
+                    statement
+                        .query_map([id], |r| r.get::<_, i64>(0))?
+                        .collect::<rusqlite::Result<Vec<_>>>()?
+                };
                 tx.execute(
                     "DELETE FROM relations WHERE (from_kind='memory' AND from_id=?1)
                     OR (to_kind='memory' AND to_id=?1 AND relation<>'derived_from')",
                     [id],
                 )?;
+                // D17: evidence citing the purged memory is cleared, not left dangling.
+                tx.execute(
+                    "UPDATE relations SET evidence_id=NULL WHERE evidence_id=?1",
+                    [id],
+                )?;
                 // D17: the memory's entity rows go, and with them every uncurated entity that
                 // nothing references any more, so a key seen only in purged text is gone.
-                let mentioned = {
+                let mut mentioned = {
                     let mut statement = tx.prepare_cached(
                         "SELECT entity_id FROM memory_entities WHERE memory_id=?1",
                     )?;
@@ -186,6 +205,7 @@ pub(crate) async fn purge(server: &Server, request: PurgeRequest) -> Result<Purg
                         .query_map([rowid], |r| r.get::<_, i64>(0))?
                         .collect::<rusqlite::Result<Vec<_>>>()?
                 };
+                mentioned.extend(ends);
                 tx.execute("DELETE FROM memory_entities WHERE memory_id=?1", [rowid])?;
                 tx.execute("DELETE FROM memories WHERE id=?1", [rowid])?;
                 crate::store::entities::prune(tx, &mentioned)?;

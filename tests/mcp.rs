@@ -142,7 +142,7 @@ async fn client_over_the_socket() {
         0o600
     );
     let client = unix(&server.home, "/mcp").await;
-    assert_eq!(tools(&client).await.len(), 18);
+    assert_eq!(tools(&client).await.len(), 19);
     cancel(client).await;
 }
 
@@ -184,7 +184,7 @@ async fn clean_stdout() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(tools(&client).await.len(), 18);
+    assert_eq!(tools(&client).await.len(), 19);
     let result = call(
         &client,
         "memory_remember",
@@ -211,7 +211,7 @@ async fn server_goes_away() {
     let mut server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let mut child = bridge(&server.home, &["mcp"]);
     let client = stdio(&mut child).await;
-    assert_eq!(tools(&client).await.len(), 18);
+    assert_eq!(tools(&client).await.len(), 19);
     assert!(server.stop().success());
     assert_eq!(
         timeout(BOUND, child.wait()).await.unwrap().unwrap().code(),
@@ -235,7 +235,7 @@ async fn bridge_with_opt_in_start() {
     let home = TestHome::new();
     let mut child = bridge(&home, &["mcp", "--start-server"]);
     let client = stdio(&mut child).await;
-    assert_eq!(tools(&client).await.len(), 18);
+    assert_eq!(tools(&client).await.len(), 19);
     assert_eq!(ok(&home.run(&["server", "status"]))["mcp"]["enabled"], true);
     cancel(client).await;
     assert!(
@@ -253,7 +253,7 @@ async fn loopback_listener_without_a_token() {
     let address = address(&server);
     assert!(address.starts_with("127.0.0.1:"));
     let client = tcp(&address, "/mcp", None).await;
-    assert_eq!(tools(&client).await.len(), 18);
+    assert_eq!(tools(&client).await.len(), 19);
     cancel(client).await;
 }
 
@@ -267,7 +267,7 @@ async fn host_from_the_environment() {
     let address = address(&server);
     assert!(address.starts_with("0.0.0.0:"));
     let client = tcp(&address.replacen("0.0.0.0", "127.0.0.1", 1), "/mcp", None).await;
-    assert_eq!(tools(&client).await.len(), 18);
+    assert_eq!(tools(&client).await.len(), 19);
     cancel(client).await;
 }
 
@@ -412,7 +412,7 @@ async fn profile_hides_a_tool() {
         chosen.into_iter().collect::<Vec<_>>()
     ));
     let client = unix(&server.home, "/mcp/custom").await;
-    assert_eq!(tools(&client).await.len(), 17);
+    assert_eq!(tools(&client).await.len(), 18);
     let error = timeout(
         BOUND,
         client.call_tool(CallToolRequestParams::new("memory_used")),
@@ -717,7 +717,7 @@ async fn default_toolset() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp/default").await;
     let catalog = tools(&client).await;
-    assert_eq!(catalog.len(), 18);
+    assert_eq!(catalog.len(), 19);
     assert!(catalog.iter().all(|tool| {
         memi::ops::CATALOG
             .iter()
@@ -781,7 +781,7 @@ async fn read_only_tools_for_plan_modes() {
         let annotation = tool.annotations.unwrap();
         let readonly = [
             "recall", "context", "get", "list", "history", "used", "similar", "stats", "scopes",
-            "vocab",
+            "vocab", "graph",
         ]
         .contains(&name);
         assert_eq!(annotation.read_only_hint, Some(readonly), "{name}");
@@ -1231,10 +1231,10 @@ async fn documented_connections() {
         .unwrap();
         let server = TestServer::start(home, &[], &[]);
         let client = unix(&server.home, "/mcp").await;
-        assert_eq!(tools(&client).await.len(), 18);
+        assert_eq!(tools(&client).await.len(), 19);
         cancel(client).await;
         let client = tcp(&address(&server), "/mcp", token).await;
-        assert_eq!(tools(&client).await.len(), 18);
+        assert_eq!(tools(&client).await.len(), 19);
         cancel(client).await;
         let client = unix(&server.home, "/mcp/admin").await;
         assert!(
@@ -1257,7 +1257,7 @@ async fn documented_connections() {
         cancel(client).await;
         let mut child = bridge(&server.home, &["mcp", "--start-server"]);
         let client = stdio(&mut child).await;
-        assert_eq!(tools(&client).await.len(), 18);
+        assert_eq!(tools(&client).await.len(), 19);
         cancel(client).await;
         assert!(
             timeout(BOUND, child.wait())

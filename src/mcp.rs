@@ -622,6 +622,9 @@ fn tool_description(name: &str) -> &'static str {
             "Hide memories from retrieval without deleting them. memory_restore undoes it."
         }
         "memory_get" => "Fetch full memory records by ID. Records an access.",
+        "memory_graph" => {
+            "Read the neighbourhood of a memory or entity (ID, type:key or alias): typed relations with role, validity and evidence, mentions and near-duplicates, depth 1 to 3, at most 100 nodes. Records no usage."
+        }
         "memory_history" => "Read previous versions of a memory.",
         "memory_import" => {
             "Import inline memi JSONL, up to 5 MiB. Existing records are skipped by default."
@@ -629,7 +632,9 @@ fn tool_description(name: &str) -> &'static str {
         "memory_invalidate" => {
             "Mark memories as no longer true. They are kept but excluded from normal recall."
         }
-        "memory_link" => "Add or remove a typed, directed link between two memories.",
+        "memory_link" => {
+            "Add or remove a typed, directed relation between memories or entities (type:key), with an optional role, since/until and evidence memory. Relations and ends follow the scope's vocabulary (memory_vocab)."
+        }
         "memory_list" => "List memories by filters, not relevance, with cursor paging.",
         "memory_purge" => {
             "Permanently delete forgotten memories. Requires confirm: true; cannot be undone."
