@@ -551,8 +551,8 @@ struct NeighbourRow {
     id: String,
 }
 
-/// The neighbour summaries of a page of memories, with a fixed number of queries per page
-/// (design D22): the relations at either end, then the other ends' nodes in batches.
+/// The neighbour summaries of a page of memories (design D14, D22): one relation query per
+/// direction, then the other ends' nodes in batches of 500 IDs, never one query per memory.
 pub(crate) fn neighbours(
     conn: &Connection,
     policy: &ScopePolicy,

@@ -558,9 +558,12 @@ definition.
 It counts visible relations, both directions, excluding forgotten memory ends; not mentions (they
 are in `entities`) and not near-duplicates. `first` holds at most five, outgoing before incoming,
 then by relation name, then newest. It is always present (`{"total":0,"counts":{"out":{},"in":{}},
-"first":[]}`) so the shape is stable. Cost per page (at most 100 memories): one grouped count query
-over the two relation indexes, one windowed query for the first five, one batched lookup of the
-neighbour nodes. `list` items become a flattened `ListItem {memory, neighbours}`, so `Memory`, the
+"first":[]}`) so the shape is stable. Cost per page (at most 100 memories): one query per
+direction reads the page's relations (counts and the first five are computed from those rows),
+then the distinct neighbour memories and entities are looked up in batches of 500 IDs each, so
+`2 + ceil(M/500) + ceil(T/500)` queries for M neighbour memories and T neighbour things: at most 4
+while a page has fewer than 500 of each, a few more when a hub on the page has thousands of
+neighbours (DEV-28). `list` items become a flattened `ListItem {memory, neighbours}`, so `Memory`, the
 export and import types do not change and the text renderer keeps reading the memory fields. The
 text rows of recall and list are unchanged (the `memory-mcp` row format stays pinned); text-only
 clients use `memory_graph` or `get`.
@@ -729,19 +732,19 @@ memory-ui delta MODIFIES the main requirements whose rules change and ADDS only 
 Every MODIFIED block quotes the current main text, changes only what is named above, and keeps
 all its scenarios. V6 is not blocked.
 
-## D21. Migration of the owner's store
+## D21. Migration of a user's store
 
 ```mermaid
 sequenceDiagram
-  participant O as Owner
+  participant U as User
   participant S as memi serve (new)
-  O->>O: copy the stopped store file (rehearsal copy)
-  O->>S: start on the copy (temporary MEMI_HOME): migrate, apply vocabularies, bind, check
-  O->>O: stop the old server
-  O->>S: start on the live store
+  U->>U: sqlite3 .backup of the store into a temporary MEMI_HOME (rehearsal copy)
+  U->>S: env -i ... server start on the copy: migrate, apply vocabularies, bind, check
+  U->>U: stop the old server
+  U->>S: start on the live store
   S->>S: VACUUM INTO memi.db.schema1-<time>.bak
   S->>S: one IMMEDIATE transaction: tables, links to relations, terms, core entities, user_version 2
-  O->>S: memi vocab apply ...; memi vocab bind ...; memi vocab check
+  U->>S: memi vocab apply ...; memi vocab bind ...; memi vocab check
 ```
 
 - Fresh stores are created at schema 2.
@@ -766,9 +769,19 @@ sequenceDiagram
   server, put the `.bak` file back, run the old binary; writes made after the migration are lost
   unless re-entered. Decided (owner), decision 1: the migration is approved; it runs automatically
   at server start, after the automatic `VACUUM INTO` backup, rehearsed on a copy first.
-- **Rehearsal.** The rehearsal runs the new binary on a copy of the store file in a temporary
-  `MEMI_HOME`, so the migration, the vocabularies and `check` are tried before the live store is
-  touched. It does not go through export and import: the live data moves by migration only.
+- **Rehearsal.** Any user can rehearse before restarting on the new binary; it is documented in
+  `docs/vocabularies.md` ("Rehearsal on a copy") and is not specific to one workspace (owner
+  decision, DEV-26). It runs the new binary, first on `PATH` (installed while the running server
+  keeps the old binary until it restarts, or built to a path). It copies the store with `sqlite3 .backup` (consistent while the server runs,
+  read-only on the store) into a `mktemp -d` directory and runs every `memi` command as
+  `env -i PATH="$PATH" MEMI_HOME="$rehearsal" memi ...`, so no `MEMI_*` variable of the user's
+  shell (`MEMI_DB`, `MEMI_SOCKET`, `MEMI_CONFIG`, ports, token) can point it at the live store,
+  socket, configuration or ports, and with no configuration file it opens no TCP listener. The
+  user confirms the backup file and the migration counts in `$rehearsal/state/server.log`, applies
+  and binds the software vocabulary and their own, and reads `total` and the items of
+  `memi vocab check`. It does not go through export and import: the live data moves by migration
+  only. Test `store_copy_rehearsal_documented_example` runs the documented block on a synthetic
+  schema 1 store with decoy `MEMI_*` variables set and asserts the decoys are untouched.
 - `Store::open` gains a versioned step list (`1 -> 2`), so later bumps add a step.
 
 ## D22. Performance
@@ -781,7 +794,9 @@ sequenceDiagram
   with compiled patterns and aliases. The cache is checked against a stamp of the vocabulary,
   binding and alias tables (and an `aliases.version` counter) on each use, and every vocabulary,
   binding or alias change also clears it inside the writer thread (DEV-15).
-- Neighbour summaries: a fixed number of queries per page (D14). Graph: one batched query per hop
+- Neighbour summaries: two relation queries per page plus one lookup per 500 distinct neighbour
+  memories and one per 500 distinct neighbour things (D14, DEV-28); the count grows only with a
+  hub's neighbours, never per memory. Graph: one batched query per hop
   and direction, at most 3 hops, capped at 100 nodes.
 - `check` scans the affected scopes' entity terms and relations once. Re-resolution (apply,
   add-type, bind, unbind, alias, unalias, entity remove) re-indexes every stored entity string of
@@ -835,8 +850,8 @@ The owner decided every item; the specs and tasks follow these decisions.
    `rejected`, exit 3 (D8, D18). Import accepts only the current export format (version 2,
    schema 2); format 1 import and anything that exists only to restore old exports or backups are
    dropped. The in-place store migration of decision 1 stays, because it keeps the live data. The
-   rollout verification (tasks V7) runs `check` on a rehearsal copy of the store migrated to
-   schema 2, or on an export made by the new binary after migration (DEV-4).
+   rollout verification (tasks V7) is the documented store-copy rehearsal any user runs, and its
+   test on a synthetic schema 1 store (D21, DEV-4, DEV-26).
 6. **Seed vocabularies.** Decided (owner): core in code with the D6 patterns (`person` as wide as
    the other slugs, `place` allowing `/`, `event` a date with an optional slug); the software
    vocabulary as a documented example in memi's docs; the workspace vocabulary only in the owner's

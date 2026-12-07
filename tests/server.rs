@@ -351,6 +351,272 @@ fn schema_2_store_without_entities_is_backfilled_once() {
     assert_v1_data(&server);
 }
 
+/// Stops every rehearsal server under `tmp` when the rehearsal test ends, also on failure.
+struct Rehearsals(std::path::PathBuf);
+
+impl Drop for Rehearsals {
+    fn drop(&mut self) {
+        for dir in fs::read_dir(&self.0).into_iter().flatten().flatten() {
+            if dir.path().join("run/memi.sock").exists()
+                && let Ok(mut child) = std::process::Command::new(env!("CARGO_BIN_EXE_memi"))
+                    .env_clear()
+                    .env("MEMI_HOME", dir.path())
+                    .args(["--deadline", "500ms", "server", "stop", "--timeout", "1s"])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            {
+                let _ =
+                    support::server::wait_bounded(&mut child, std::time::Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+/// D21 rehearsal: the "Rehearsal on a copy" block of docs/vocabularies.md, run as written on a
+/// synthetic schema 1 store, from a shell whose `MEMI_*` variables point at a decoy live
+/// installation. The block copies the store with `sqlite3 .backup`, migrates the copy in a
+/// temporary `MEMI_HOME`, applies and binds the software and a workspace vocabulary, and
+/// writes the check; the store and every decoy stay untouched.
+#[test]
+fn store_copy_rehearsal_documented_example() {
+    use std::{io::Read, net::TcpListener, process::Command, time::Duration};
+
+    let root = TestHome::new();
+    let path = |p: &str| root.path().join(p);
+    for dir in ["store", "decoy", "work/docs/vocabularies", "tmp"] {
+        fs::create_dir_all(path(dir)).unwrap();
+    }
+    // The user's store: schema 1 with case variants and strings core cannot resolve.
+    let store = path("store/memi.db");
+    let memory = |id, scope, text, entities: &'static [&'static str]| V1Memory {
+        id,
+        scope,
+        text,
+        entities,
+    };
+    const C: &str = "01900000-0000-7000-8000-00000000000c";
+    const D: &str = "01900000-0000-7000-8000-00000000000d";
+    const E: &str = "01900000-0000-7000-8000-00000000000e";
+    schema_v1::build(
+        &store,
+        &[
+            memory(
+                V1_A,
+                "project:demo",
+                "review of webapp",
+                &["person:Alex", "mr:WebApp!61"],
+            ),
+            memory(
+                V1_B,
+                "project:demo",
+                "webapp merged",
+                &["person:alex", "mr:webapp!61"],
+            ),
+            memory(C, "project:demo", "backups on node1", &["Node1"]),
+            memory(D, "project:demo", "node1 disk", &["host:node1"]),
+            memory(E, "work:acme", "first assignment", &["assignment:Demo-1"]),
+        ],
+        &[
+            V1Link {
+                from: V1_A,
+                to: V1_B,
+                relation: "related",
+                created_at: "2026-01-02T03:04:06.000Z",
+            },
+            V1Link {
+                from: V1_GONE,
+                to: "01900000-0000-7000-8000-0000000000fe",
+                relation: "related",
+                created_at: "2026-01-02T03:04:07.000Z",
+            },
+        ],
+    );
+    let original = fs::read(&store).unwrap();
+    // A decoy live installation that the shell's MEMI_* variables point at.
+    let decoy_db = path("decoy/live.db");
+    let decoy_config = path("decoy/config.toml");
+    fs::write(&decoy_db, b"decoy live store").unwrap();
+    fs::write(&decoy_config, "[server]\nui = true\nmcp = true\n").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port().to_string();
+    let decoy_listing = || {
+        let mut names: Vec<_> = fs::read_dir(path("decoy"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let decoys_before = decoy_listing();
+    // The user's files: the documented software vocabulary and a workspace vocabulary.
+    fs::write(
+        path("work/docs/vocabularies/software.json"),
+        include_str!("../docs/vocabularies/software.json"),
+    )
+    .unwrap();
+    fs::write(
+        path("work/workspace.json"),
+        serde_json::json!({"name":"workspace","description":"Workspace","types":[
+            {"name":"assignment","pattern":"^[a-z0-9-]+$","case":"lower",
+             "description":"An assignment"}]})
+        .to_string(),
+    )
+    .unwrap();
+    let doc = include_str!("../docs/vocabularies.md");
+    let (_, block) = doc
+        .split_once("<!-- tested: rehearsal -->\n```sh\n")
+        .expect("rehearsal block");
+    let (commands, _) = block.split_once("```").expect("unterminated example");
+    assert!(
+        commands.starts_with("store=/path/to/memi.db\n"),
+        "{commands}"
+    );
+    let commands = commands.replacen(
+        "store=/path/to/memi.db",
+        &format!("store='{}'", store.display()),
+        1,
+    );
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_memi"))
+        .parent()
+        .unwrap();
+    let search = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let _rehearsals = Rehearsals(path("tmp"));
+    let mut child = Command::new("bash")
+        .env_clear()
+        .env("PATH", search)
+        .env("HOME", path("decoy"))
+        .env("TMPDIR", path("tmp"))
+        .env("MEMI_HOME", path("decoy"))
+        .env("MEMI_DB", &decoy_db)
+        .env("MEMI_SOCKET", path("decoy/live.sock"))
+        .env("MEMI_CONFIG", &decoy_config)
+        .env("MEMI_MCP_PORT", &port)
+        .env("MEMI_UI_PORT", &port)
+        .env("MEMI_MCP_TOKEN", "decoy-token")
+        .env("MEMI_SCOPE", "decoy:scope")
+        .env("MEMI_START_SERVER", "1")
+        .current_dir(path("work"))
+        .args(["-c", &format!("set -eo pipefail\n{commands}")])
+        .stdin(std::process::Stdio::null())
+        .stdout(fs::File::create(path("script.out")).unwrap())
+        .stderr(fs::File::create(path("script.err")).unwrap())
+        .spawn()
+        .unwrap();
+    let status = support::server::wait_bounded(&mut child, Duration::from_secs(30))
+        .expect("rehearsal script timed out");
+    let out = fs::read_to_string(path("script.out")).unwrap();
+    let err = fs::read_to_string(path("script.err")).unwrap();
+    assert!(status.success(), "stdout: {out}\nstderr: {err}");
+    // The rehearsal lives in one temporary directory; the server there has stopped.
+    let rehearsals: Vec<_> = fs::read_dir(path("tmp"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(rehearsals.len(), 1, "{rehearsals:?}");
+    let rehearsal = &rehearsals[0];
+    assert!(!rehearsal.join("run/memi.sock").exists());
+    // The copy was migrated, with a backup beside it holding the schema 1 copy.
+    let copy = rehearsal.join("memi.db");
+    assert_eq!(schema_v1::user_version(&copy), 2);
+    let backups = schema_v1::backups(&copy);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert_eq!(schema_v1::user_version(&backups[0]), 1);
+    assert!(out.contains(&backups[0].display().to_string()), "{out}");
+    // The migration log counts, as the block's grep shows them.
+    let log = fs::read_to_string(rehearsal.join("state/server.log")).unwrap();
+    let migrated = log
+        .lines()
+        .find(|l| l.contains("store migrated"))
+        .unwrap_or_else(|| panic!("{log}"));
+    assert!(out.contains("store migrated"), "{out}");
+    for count in [
+        "relations_moved=1",
+        "relations_dropped=1",
+        "entities_created=2",
+        "strings_unresolved=4",
+    ] {
+        assert!(migrated.contains(count), "{count}: {migrated}");
+    }
+    // The check after both vocabularies are applied and bound.
+    let check: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(rehearsal.join("check.json")).unwrap()).unwrap();
+    assert_eq!(check["ok"], true, "{check}");
+    assert_eq!(check["total"], 4, "{check}");
+    let mut items: Vec<_> = check["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["scope"].as_str().unwrap().to_owned(),
+                i["value"].as_str().unwrap().to_owned(),
+                i["rule"].as_str().unwrap().to_owned(),
+                i["suggestion"].as_str().map(str::to_owned),
+            )
+        })
+        .collect();
+    items.sort();
+    let item = |scope: &str, value: &str, rule: &str, suggestion: &str| {
+        (
+            scope.to_owned(),
+            value.to_owned(),
+            rule.to_owned(),
+            Some(suggestion.to_owned()),
+        )
+    };
+    assert_eq!(
+        items,
+        [
+            // D5 rule 1: the untyped string suggests the one entity whose key matches it.
+            item("project:demo", "Node1", "entity_untyped", "host:node1"),
+            item(
+                "project:demo",
+                "mr:WebApp!61",
+                "entity_not_canonical",
+                "mr:webapp!61"
+            ),
+            item(
+                "project:demo",
+                "person:Alex",
+                "entity_not_canonical",
+                "person:alex"
+            ),
+            item(
+                "work:acme",
+                "assignment:Demo-1",
+                "entity_not_canonical",
+                "assignment:demo-1"
+            ),
+        ]
+    );
+    // The user's store and the decoys are untouched. The decoy port is still held here, so a
+    // rehearsal server listening on it would have failed to start; nothing connected to it.
+    assert_eq!(fs::read(&store).unwrap(), original);
+    assert_eq!(fs::read(&decoy_db).unwrap(), b"decoy live store");
+    assert_eq!(
+        fs::read_to_string(&decoy_config).unwrap(),
+        "[server]\nui = true\nmcp = true\n"
+    );
+    assert_eq!(decoy_listing(), decoys_before);
+    assert!(!path("decoy/live.sock").exists());
+    match listener.accept() {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+        Ok((mut stream, _)) => {
+            let mut buf = Vec::new();
+            let _ = stream.read_to_end(&mut buf);
+            panic!("the rehearsal connected to the decoy port");
+        }
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[cfg(feature = "test-hooks")]
 #[test]
 fn failed_migration_leaves_the_store_unchanged() {
     let home = TestHome::new();

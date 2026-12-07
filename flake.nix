@@ -53,7 +53,8 @@
           nativeBuildInputs = [pkgs.pkg-config pkgs.cmake];
           dontUseCmakeConfigure = true;
           buildInputs = [pkgs.openssl];
-          nativeCheckInputs = [pkgs.jq];
+          # sqlite3: the store-copy rehearsal test runs the documented `sqlite3 .backup`.
+          nativeCheckInputs = [pkgs.jq pkgs.sqlite];
           meta.mainProgram = "memi";
         };
 
@@ -72,6 +73,7 @@
             pkgs.openssl
             pkgs.jq
             pkgs.nodejs_24
+            pkgs.sqlite
           ];
 
           shellHook = ''

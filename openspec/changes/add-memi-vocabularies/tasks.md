@@ -744,27 +744,62 @@ Playwright in Chromium, and its screenshot gate (light and dark, 1440 and 1024 p
 
 # Milestone V7: Rollout verification
 
-## 18. Clean check on the owner's data
+## 18. Store-copy rehearsal any user can run
 
-The owner supplies one of two inputs; memi never reads the live store, socket or ports. Either input
-is used only in a temporary `MEMI_HOME`, and neither it nor any data from it is committed.
+Decided (owner): the rollout check is universal, not specific to one workspace (DEV-26). memi
+documents a rehearsal that any user runs on a copy of their own store before restarting on the new
+binary, and a test performs exactly those steps on a synthetic schema 1 store. No user's store,
+socket, configuration or ports are read by the test; the rehearsal reads the user's store once, to
+copy it.
 
-- [ ] 18.1 Rehearsal copy of the store (preferred). With a copy of the owner's store file, start the
-  new server on that copy in a temporary `MEMI_HOME`, so that it migrates the copy to schema 2:
-  confirm the `VACUUM INTO` backup file beside the copy and the migration log counts (relations
-  moved and dropped, entities created, strings left unresolved). Then apply
-  `docs/vocabularies/software.json` and the owner's workspace vocabulary file, create the bindings
-  the owner lists, and run `memi vocab check`. Expected: `check` `total` 0. Record the re-measured
-  memory and scope counts, and every checked item with its rule and suggestion for the owner.
-- [ ] 18.2 Export made by the new binary (if the owner provides that instead of a store copy). The
-  export is format 2, written by the new binary from the store after its migration, holding the
-  vocabularies and bindings. In a temporary `MEMI_HOME` on a fresh store, import it and run
-  `memi vocab check`. Expected: `rejected` empty and `check` `total` 0. Record the counts and every
-  rejected or checked item with its rule and suggestion for the owner. Stored strings that break
-  the vocabularies are refused by import (decision 5), so they appear in `rejected`, not in
-  `check`.
-- [ ] 18.3 Final checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+- [x] 18.1 Rehearsal doc. `docs/vocabularies.md`, "Schema 2 migration", subsection "Rehearsal on a
+  copy" (block marked `<!-- tested: rehearsal -->`): copy the store with
+  `sqlite3 "$store" ".backup '$rehearsal/memi.db'"` into a `mktemp -d` directory; run every `memi`
+  command through `rehearse() { env -i PATH="$PATH" MEMI_HOME="$rehearsal" memi "$@"; }`, so no
+  `MEMI_*` variable of the user's shell (`MEMI_DB`, `MEMI_SOCKET`, `MEMI_CONFIG`, ports, token,
+  scope) applies and, with no configuration file, no TCP listener is opened; `server start`; confirm
+  the `memi.db.schema1-*.bak` copy and the `store migrated` log line with its counts in
+  `$rehearsal/state/server.log`; apply and bind `docs/vocabularies/software.json` and the user's own
+  vocabularies (example `workspace.json` bound to `work:*`); `vocab check --limit 1000` saved to
+  `$rehearsal/check.json`, whose `total`, `counts` and items the user reads; `server stop`. The
+  text says the new binary runs the rehearsal and how to get it without restarting the live
+  server (install it, since the running server keeps the old binary until it restarts, or build it
+  to a path put first on `PATH`), and explains why each step is safe and what to read.
+  Test: `store_copy_rehearsal_documented_example` (tests/server.rs).
+  `sqlite3` added to the devShell and the package's `nativeCheckInputs` (DEV-27).
+- [x] 18.2 Rehearsal test. `store_copy_rehearsal_documented_example` builds a schema 1 store with
+  `support::schema_v1` (placeholder data: `person:Alex`/`person:alex`, `mr:WebApp!61`/
+  `mr:webapp!61`, untyped `Node1`, `host:node1`, `assignment:Demo-1` in `work:acme`, a `related`
+  link and an unreachable link), writes the documented `software.json` and a synthetic
+  `workspace.json`, and runs the documented block with `bash` (only the `store=` line replaced by
+  the synthetic path) from a shell whose `MEMI_HOME`, `MEMI_DB`, `MEMI_SOCKET`, `MEMI_CONFIG` (a
+  config enabling MCP and UI), `MEMI_MCP_PORT`, `MEMI_UI_PORT` (a port the test holds),
+  `MEMI_MCP_TOKEN`, `MEMI_SCOPE` and `MEMI_START_SERVER` point at a decoy installation. It asserts:
+  one backup at schema 1 beside the migrated copy; `relations_moved=1`, `relations_dropped=1`,
+  `entities_created=2`, `strings_unresolved=4`; `check` `total` 4 with exactly the items
+  `Node1` (`entity_untyped`, suggesting `host:node1` by D5 rule 1, DEV-30), `mr:WebApp!61`,
+  `person:Alex` and
+  `assignment:Demo-1` (`entity_not_canonical`, suggesting the lowercase key); the source store
+  unchanged byte for byte; the decoy files, directory listing and socket untouched; nothing
+  connected to the held port; the rehearsal server stopped.
+- [x] 18.3 Final checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
   `cargo clippy --all-targets --features test-hooks -- -D warnings`,
   `cargo test --features test-hooks`, the UI vitest and Playwright suites, and
   `openspec validate add-memi-vocabularies --strict`, with every scenario of this change covered by
   its named test.
+  Run (inside `nix develop -c`, bounded, separate `--target-dir` per feature set): `cargo fmt
+  --check` ok; clippy without and with `test-hooks` ok; `cargo test --features test-hooks
+  --no-fail-fast` 510 passed, 0 failed, 6 ignored (`--test docs` 13, `--test server` 24 with
+  `store_copy_rehearsal_documented_example`, `ui_build` 4, `ui_build_support` 6); `--test perf --
+  --ignored` 2 passed (`perf_smoke`, `neighbours_and_check_on_10k_memories`); the four
+  `tests/live.rs` tests stay ignored (they need a local embedding server); `npm --prefix web/ui run
+  test` 119 passed; `npm --prefix web/ui run test:e2e` 39 passed; `openspec validate
+  add-memi-vocabularies --strict` valid. Scenarios: 166 in the change's specs; 159 are named in
+  this file, and the other 7 are kept main scenarios with their existing named tests, which pass
+  (`text_rendering_of_a_get`, `configured_profile`, `profile_cannot_widen_the_policy`,
+  `profile_hides_a_tool`, `output_schema_is_opt_in`, `recall_result`,
+  `write_results_keep_their_one_line_text`).
+  Review: `failed_migration_leaves_the_store_unchanged` is gated by `test-hooks` (it needs the
+  fault hook; the package's check phase failed on it, DEV-27). Rerun after the review fixes: the
+  same counts, plus `cargo test --release` without features (as the package's check phase runs
+  it) 0 failed, `--test server` 23 there.

@@ -116,14 +116,42 @@ Vocabularies need store schema 2. When a newer `memi serve` starts on a schema 1
 
 The migration is a one-way door: an older memi refuses a schema 2 store with `schema_too_new`. To roll back, stop the server, put the `.bak` file back in place of the store, and run the older binary; writes made after the migration are lost unless re-entered.
 
-Rehearse on a copy first. Copy the stopped store file into a temporary `MEMI_HOME`, start the new binary there, apply and bind your vocabularies, and run `memi vocab check`:
+### Rehearsal on a copy
 
+Rehearse on a copy of your store before you restart on the new binary. The rehearsal needs the `sqlite3` shell and the new `memi`, the version you are upgrading to, first on `PATH`: `rehearse` runs whatever `memi` `PATH` finds, and only the new binary migrates the copy as the restart will migrate your store. Get it without restarting your server in one of two ways:
+
+- Install the new version as you usually do. Your running server keeps the old binary until it restarts, so leave it running until the rehearsal is clean; anything that would start a stopped server (`memi mcp --start-server`, a service manager) would start the new binary on your live store.
+- Or build it to a path and put that path first on `PATH` in the shell that runs the block, for example `nix build --out-link /tmp/memi-new` in a memi checkout, then `PATH=/tmp/memi-new/bin:$PATH`.
+
+`memi version` shows which binary the shell finds. The rehearsal reads your store once, to copy it, and never writes to it. Your store is the path that `memi config show` reports as `server.db.value` while your server runs. Set `store` to that path, list your own vocabulary files and bindings after the software example, and run the block from the root of a memi checkout (for `docs/vocabularies/software.json`) or adjust that path:
+
+<!-- tested: rehearsal -->
 ```sh
+store=/path/to/memi.db
 rehearsal=$(mktemp -d)
-cp /path/to/stopped/memi.db "$rehearsal/memi.db"
-MEMI_HOME=$rehearsal memi serve &
-MEMI_HOME=$rehearsal memi vocab apply --in docs/vocabularies/software.json
-MEMI_HOME=$rehearsal memi vocab check
+sqlite3 "$store" ".backup '$rehearsal/memi.db'"
+rehearse() { env -i PATH="$PATH" MEMI_HOME="$rehearsal" memi "$@"; }
+rehearse server start
+ls "$rehearsal"/memi.db.schema1-*.bak
+grep -E 'store (backed up|migrated)' "$rehearsal/state/server.log"
+rehearse vocab apply --in docs/vocabularies/software.json
+rehearse vocab bind software 'project:*'
+# Your own vocabularies and bindings, for example:
+rehearse vocab apply --in workspace.json
+rehearse vocab bind workspace 'work:*'
+rehearse vocab check --limit 1000 | tee "$rehearsal/check.json"
+rehearse server stop
 ```
 
-When the rehearsal is clean, stop the old server, start the new one on the live store, and apply the same vocabularies right away.
+Why each step is safe:
+
+- `sqlite3 .backup` makes a consistent copy even while your server is running, and only reads the store.
+- `rehearse` runs `memi` with an empty environment except `PATH` and the temporary `MEMI_HOME`. `MEMI_DB`, `MEMI_SOCKET`, `MEMI_CONFIG`, `MEMI_MCP_PORT`, `MEMI_UI_PORT`, `MEMI_MCP_TOKEN` and every other `MEMI_*` variable in your shell are dropped, so they cannot point the rehearsal at your live store, socket, configuration or ports. The temporary home has no configuration file, so the rehearsal server opens no TCP port (the MCP and UI listeners are off) and listens only on `$rehearsal/run/memi.sock`.
+
+What to read:
+
+- `ls` shows the `memi.db.schema1-<UTC time>.bak` copy the migration wrote beside the rehearsal store. On a store already at schema 2 nothing is migrated: there is no `.bak` and no `store migrated` line.
+- The `store migrated` log line gives `relations_moved`, `relations_dropped`, `entities_created` and `strings_unresolved`.
+- `check.json` holds the `vocab check` result: `total` (0 when every stored string and relation follows the rules), `counts` per rule, and one item per breaking value with its `scope`, `value`, `rule` and, where one exists, the closest valid form in `suggestion`. Fix them on the live store after the upgrade with `memi update --entity` and `memi link`, add aliases with `memi entity alias`, or adjust your vocabularies and rehearse again.
+
+`rm -rf "$rehearsal"` removes the rehearsal. When it is clean, stop the old server, start the new one on the live store, and apply and bind the same vocabularies right away.

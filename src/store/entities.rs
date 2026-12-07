@@ -545,7 +545,11 @@ pub(crate) fn recognise(
 // ─── Enforcement (design D5, D8) ─────────────────────────────────────────────
 
 /// D5 rule 1: the visible entities whose key or alias equals `value` ignoring case.
-fn untyped_matches(conn: &Connection, value: &str, policy: &ScopePolicy) -> Result<Vec<String>> {
+pub(crate) fn untyped_matches(
+    conn: &Connection,
+    value: &str,
+    policy: &ScopePolicy,
+) -> Result<Vec<String>> {
     let mut statement = conn.prepare_cached(
         "SELECT DISTINCT e.id,e.public_id,e.curated,e.type,e.key FROM entities e
         LEFT JOIN entity_aliases a ON a.entity_id=e.id

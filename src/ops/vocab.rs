@@ -357,7 +357,21 @@ pub(crate) async fn check(server: &Server, request: VocabCheckRequest) -> Result
                             .iter()
                             .any(|pattern| model::scope_matches(pattern, scope)))
             };
-            let items = collect(conn, &catalog, request.name.as_deref(), &selected, &policy)?;
+            let mut items = collect(conn, &catalog, request.name.as_deref(), &selected, &policy)?;
+            // D5 rule 1, as on writes: an untyped string matching one visible entity suggests it.
+            let mut matches = HashMap::<String, Option<String>>::new();
+            for item in &mut items {
+                if item.kind == "entity" && item.rule == "entity_untyped" {
+                    let value = item.value.trim();
+                    if !matches.contains_key(value) {
+                        let mut found =
+                            crate::store::entities::untyped_matches(conn, value, &policy)?;
+                        let one = (found.len() == 1).then(|| found.remove(0));
+                        matches.insert(value.to_owned(), one);
+                    }
+                    item.suggestion = matches[value].clone();
+                }
+            }
             Ok(summarize(items, limit))
         })
         .await
