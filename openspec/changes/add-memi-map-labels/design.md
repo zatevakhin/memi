@@ -89,8 +89,9 @@ Input: the layout `x`, `y` (`Float32Array`, n points). A tree of clusters with u
    level `d + 1` and the same step is applied to each of them from grid `j + 1`; if no `j` gives two,
    the cluster is a leaf. A single possible child is never a child: it would only rename the same
    blob. A cluster keeps all its points; points of no child stay with the parent alone.
-6. **Order and identity.** Clusters of a level are ordered by size (larger first), then by the least
-   `(cell y, cell x)` of their cells; ids are `<level>.<rank>` from that order. Nothing uses row
+6. **Order and identity.** Clusters of a level are ordered by size (larger first), then by the lower
+   corner of their footprint, y then x (data units, since a level can hold clusters of two grids); ids
+   are `<level>.<rank>` from that order. Nothing uses row
    order. A cluster stores its member rows, its **footprint** (the bounding box of its cells in data
    units) and its **anchor**, the median x and median y of its points.
 
@@ -406,3 +407,7 @@ The owner decided these after review (binding); the specs and tasks follow them:
 - The rare-words scenario puts the number, short and long tokens in two rows each, so the test
   tells the token filters apart from the two-row rule.
 - The screenshot gate includes UMAP, as D6 of `add-memi-ui` asks for both projections.
+- Owner-confirmed after the implementation review: a label whose box would leave the plot is dropped,
+  not shifted inward (D6 step 4).
+- Owner-confirmed after the implementation review: stopwords come only from each row's detected
+  language (`extract_keywords`), with no extra English list (D3).

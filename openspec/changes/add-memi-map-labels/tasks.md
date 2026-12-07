@@ -204,6 +204,8 @@ Usable on its own: the Map draws labels with the checkbox.
   - Done: `map.test.ts` 43 passed (`reads_saved_labels_switch`, `unknown_labels_value_reads_as_on`,
     `nothing_to_label_is_said` added); e2e `labels_checkbox_hides_and_shows_labels`, `map_settings_survive_reload`
     and `invalid_map_settings_fall_back` pass. The hint is `labelsHint` in `map.ts`.
+  - Whole-change review: the checkbox was shown with no points too; it now renders only with Fit all
+    (`plotted`), as this task and design D7 say. Full e2e rerun below.
 - [x] 3.4 Fixture. `tests/ui_browser_fixture.rs`: `seed_labels` behind `MEMI_UI_FIXTURE_LABELS`, on
   top of the map data: 3 broad topics of 2 sub-topics of about 30 memories (design D11), each with
   two topics and one entity of a core type. `web/ui/e2e/fixture.ts`: option `labelData`. First read
@@ -267,3 +269,8 @@ Usable on its own: the Map draws labels with the checkbox.
     `map_labels_on_10k_memories`: 1 passed (1.07 s); vitest: 11 files, 140 passed; full
     `npm --prefix web/ui run test:e2e`: 45 passed, 0 failed (7.6 min); `openspec validate --strict`: valid.
     The 16 `map-labels-*` captures retaken by that run pass the D6 gate.
+  - Whole-change review (base `9f7704d`): `cargo fmt --check` clean; clippy `-D warnings` clean with and
+    without `--features test-hooks` (`clippy-a`, `clippy-b`); `cargo test --features test-hooks`: 520
+    passed, 0 failed; `ui_build` (no default features): 3 passed; release `map_labels_on_10k_memories`:
+    1 passed (1.06 s, 4 390 086 bytes, 709 864 bytes of terms); vitest: 11 files, 140 passed; full e2e:
+    45 passed, 0 failed (8.5 min); `openspec validate --strict`: valid.

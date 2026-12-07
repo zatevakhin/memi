@@ -196,7 +196,7 @@ export function MapView({ id }: { id?: string }) {
       <label><span>Color by</span><select value={by} onChange={(e) => changeBy(e.target.value as Grouping)}>
         {groupings.map((item) => <option key={item} value={item}>{groupingLabel[item]}</option>)}
       </select></label>
-      <label className="check"><input type="checkbox" checked={labels} onChange={(e) => changeLabels(e.target.checked)} /> Labels</label>
+      {plotted && <label className="check"><input type="checkbox" checked={labels} onChange={(e) => changeLabels(e.target.checked)} /> Labels</label>}
       {plotted && <button type="button" className="fit-toggle" aria-pressed={fitAll} onClick={() => setFitAll((value) => !value)}>Fit all</button>}
     </form>;
   return <>
