@@ -84,6 +84,8 @@ Later changes, also archived:
 - [`2026-12-07-add-memi-vocabularies/`](openspec/changes/archive/2026-12-07-add-memi-vocabularies/):
   vocabularies (`memory-vocabularies`), entities and typed relations (`memory-graph`), schema 2
   and export format 2.
+- [`2026-12-07-add-memi-map-labels/`](openspec/changes/archive/2026-12-07-add-memi-map-labels/):
+  keyword cluster labels on the Map by zoom level, with a Labels switch (`memory-ui`).
 
 ## Lineage
 
