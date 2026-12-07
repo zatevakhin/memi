@@ -7,7 +7,10 @@ use nalgebra::DMatrix;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use super::{ApiError, Ui};
+use super::{
+    ApiError, Ui,
+    map_terms::{self, RowText},
+};
 use crate::{
     embed::{queue::table_exists, worker::meta},
     error::{Error, Result},
@@ -36,6 +39,9 @@ pub(super) struct MapResult {
     component_dim: usize,
     xy_f32le: String,
     components_f32le: String,
+    terms: Vec<String>,
+    row_terms_u32le: String,
+    row_term_starts_u32le: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     query_xy_f32le: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -46,6 +52,8 @@ struct Snapshot {
     generation: Option<String>,
     dims: usize,
     rows: Vec<Row>,
+    /// Summary, topics and entities of each row, outside the serialized `Row`.
+    texts: Vec<RowText>,
     vectors: Vec<f64>,
 }
 
@@ -96,6 +104,7 @@ fn snapshot(conn: &Connection, policy: &ScopePolicy) -> Result<Snapshot> {
         generation,
         dims,
         rows: Vec::new(),
+        texts: Vec::new(),
         vectors: Vec::new(),
     };
     if dims == 0 || !table_exists(&tx)? {
@@ -103,12 +112,13 @@ fn snapshot(conn: &Connection, policy: &ScopePolicy) -> Result<Snapshot> {
     }
     let now = model::timestamp(model::now());
     let mut stmt = tx.prepare(
-        "SELECT m.public_id,s.name,m.kind,m.status,m.expires_at,m.summary,v.embedding
+        "SELECT m.public_id,s.name,m.kind,m.status,m.expires_at,m.summary,v.embedding,
+        m.topics_json,m.entities_json
         FROM memory_vectors v JOIN memories m ON m.id=v.memory_id JOIN scopes s ON s.id=m.scope_id
         ORDER BY m.public_id,v.chunk",
     )?;
     let mut rows = stmt.query([])?;
-    let mut record: Option<Row> = None;
+    let mut record: Option<(Row, RowText)> = None;
     let mut sum = vec![0.0; dims];
     while let Some(row) = rows.next()? {
         let scope: String = row.get(1)?;
@@ -116,22 +126,34 @@ fn snapshot(conn: &Connection, policy: &ScopePolicy) -> Result<Snapshot> {
             continue;
         }
         let id: String = row.get(0)?;
-        if record.as_ref().is_none_or(|record| record.id != id) {
+        if record.as_ref().is_none_or(|(record, _)| record.id != id) {
             if let Some(record) = record.take() {
                 snapshot.push(record, &mut sum);
             }
             let expires_at: Option<String> = row.get(4)?;
-            record = Some(Row {
-                id,
-                scope,
-                kind: row.get(2)?,
-                state: model::effective_state(
-                    &row.get::<_, String>(3)?,
-                    expires_at.as_deref(),
-                    &now,
-                ),
-                summary: model::default_summary(&row.get::<_, String>(5)?),
-            });
+            let summary = model::default_summary(&row.get::<_, String>(5)?);
+            let list = |index| -> Result<Vec<String>> {
+                Ok(serde_json::from_str(&row.get::<_, String>(index)?).unwrap_or_default())
+            };
+            let text = RowText {
+                summary: summary.clone(),
+                topics: list(7)?,
+                entities: list(8)?,
+            };
+            record = Some((
+                Row {
+                    id,
+                    scope,
+                    kind: row.get(2)?,
+                    state: model::effective_state(
+                        &row.get::<_, String>(3)?,
+                        expires_at.as_deref(),
+                        &now,
+                    ),
+                    summary,
+                },
+                text,
+            ));
         }
         if let Some(vector) = decode(&row.get::<_, Vec<u8>>(6)?, dims) {
             for (sum, value) in sum.iter_mut().zip(vector) {
@@ -146,11 +168,12 @@ fn snapshot(conn: &Connection, policy: &ScopePolicy) -> Result<Snapshot> {
 }
 
 impl Snapshot {
-    fn push(&mut self, row: Row, sum: &mut [f64]) {
+    fn push(&mut self, (row, text): (Row, RowText), sum: &mut [f64]) {
         // Normalizing the sum is equivalent to normalizing the equal-weight mean.
         let norm = sum.iter().map(|value| value * value).sum::<f64>().sqrt();
         if norm > 0.0 && norm.is_finite() {
             self.rows.push(row);
+            self.texts.push(text);
             self.vectors.extend(sum.iter().map(|value| value / norm));
         }
         sum.fill(0.0);
@@ -180,6 +203,7 @@ fn fit(
 ) -> MapResult {
     let Snapshot {
         rows,
+        texts,
         dims,
         vectors,
         ..
@@ -278,11 +302,15 @@ fn fit(
             None,
         ),
     };
+    let labels = map_terms::build(&texts);
     MapResult {
         rows,
         component_dim,
         xy_f32le: STANDARD.encode(xy),
         components_f32le: STANDARD.encode(components),
+        terms: labels.terms,
+        row_terms_u32le: labels.row_terms_u32le,
+        row_term_starts_u32le: labels.row_term_starts_u32le,
         query_xy_f32le,
         query_unavailable,
     }
@@ -304,10 +332,12 @@ mod tests {
                 summary: String::new(),
             })
             .collect();
+        let texts = (0..vectors.len()).map(|_| RowText::default()).collect();
         let snapshot = Snapshot {
             generation: None,
             dims: 3,
             rows,
+            texts,
             vectors: vectors.concat(),
         };
         fit(snapshot, Some(Ok(query.to_vec())))

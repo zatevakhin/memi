@@ -3,6 +3,8 @@ import {
   bucketRows, fitViewport, hitTest, OTHER, panViewport, zoomViewport, type MapRow, type Viewport,
 } from './map';
 import { token, type Resolved } from './mapTheme';
+import { MapLabels, measureLabel } from './MapLabels';
+import { placeLabels, type ClusterTree, type PlacedLabel } from './mapLabels';
 import type { Layout } from './mapUmap';
 
 /** Says so when the renderer throws, instead of switching to another view. */
@@ -24,6 +26,8 @@ export type CanvasProps = {
   results?: Marked; query?: { x: number; y: number }; selected?: string; theme: Resolved;
   /** Fit the full extent instead of the 2nd to 98th percentile. */
   fitAll: boolean;
+  /** The clusters and names to label; none with Labels off. */
+  labels?: { tree: ClusterTree; names: Map<string, string> };
   onSelect: (id: string) => void;
 };
 
@@ -81,10 +85,11 @@ export function drawScatter(context: CanvasRenderingContext2D, width: number, he
 }
 
 /** The flat scatter of one projection: category points plus result and query layers, on a 2D canvas. */
-export function MapCanvas({ rows, layout, category, categoryColors, results, query, selected, theme, fitAll, onSelect }: CanvasProps) {
+export function MapCanvas({ rows, layout, category, categoryColors, results, query, selected, theme, fitAll, labels, onSelect }: CanvasProps) {
   const frame = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState<{ width: number; height: number }>();
+  const [placed, setPlaced] = useState<PlacedLabel[]>([]);
   const [hover, setHover] = useState<{ row: number; x: number; y: number }>();
   // The canvas exists only while the frame has an area; listeners on it are re-attached when it comes back.
   const shown = !!size && size.width > 0 && size.height > 0;
@@ -120,6 +125,8 @@ export function MapCanvas({ rows, layout, category, categoryColors, results, que
 
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
+  const labelsRef = useRef(labels);
+  labelsRef.current = labels;
   const frameId = useRef(0);
   const draw = useCallback(() => {
     cancelAnimationFrame(frameId.current);
@@ -128,11 +135,17 @@ export function MapCanvas({ rows, layout, category, categoryColors, results, que
       const context = element?.getContext('2d');
       if (!element || !context || !current || !dimensions) return;
       drawScatter(context, dimensions.width, dimensions.height, element.width / dimensions.width, current, sceneRef.current);
+      // The placed list is state only when it changes, so a pan that moves no label renders nothing.
+      const wanted = labelsRef.current;
+      const next = (wanted ? placeLabels(wanted.tree, wanted.names, current, home.current, dimensions.width, dimensions.height, measureLabel) : [])
+        .map((label) => ({ ...label, x: Math.round(label.x), y: Math.round(label.y) }));
+      const key = (list: PlacedLabel[]) => list.map((label) => `${label.id}:${label.x}:${label.y}`).join('|');
+      setPlaced((before) => key(before) === key(next) ? before : next);
     });
   }, []);
   const sizeRef = useRef(size);
   sizeRef.current = size;
-  useEffect(() => { draw(); }, [draw, scene, size, fitted]);
+  useEffect(() => { draw(); }, [draw, scene, size, fitted, labels]);
   useEffect(() => () => cancelAnimationFrame(frameId.current), []);
 
   // The device pixel ratio changes with browser zoom and when the window moves to another screen; the latter
@@ -224,6 +237,7 @@ export function MapCanvas({ rows, layout, category, categoryColors, results, que
         style={{ width: size.width, height: size.height }}
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp}
         onPointerCancel={() => { drag.current = undefined; }} onPointerLeave={() => setHover(undefined)} onKeyDown={onKeyDown} />
+      {labels && <MapLabels labels={placed} />}
       {tip && <p className="map-tip" role="tooltip" style={{
         left: Math.min(tip.x + 12, size.width - 8), top: Math.min(tip.y + 12, size.height - 8),
         transform: `translate(${tip.x + 12 > size.width / 2 ? '-100%' : '0'}, ${tip.y + 12 > size.height / 2 ? '-100%' : '0'})`,

@@ -1,13 +1,16 @@
 import type { Locator, Page, Request } from '@playwright/test';
 import { expect, recallForm, screenshots, test } from './fixture';
 import {
-  decodeMap, fitViewport, groupRows, KIND_COLORS, OTHER, palette, paletteColors, SLATE, type Grouped, type Grouping, type MapResponse, type MapRow,
+  decodeMap, decodeU32, fitViewport, groupRows, KIND_COLORS, OTHER, palette, paletteColors, SLATE, type Grouped, type Grouping, type MapResponse, type MapRow,
 } from '../src/map';
 
 test.use({ mapData: true });
 
 const plot = (page: Page) => page.locator('.map-plot');
 const legend = (page: Page) => page.getByLabel('Legend');
+const labelsBox = (page: Page) => page.getByRole('checkbox', { name: 'Labels' });
+/** Tests that sample plot pixels run with Labels off: label text would cover the points they read. */
+const labelsOff = (page: Page) => page.addInitScript(() => localStorage.setItem('memi.map.labels', 'off'));
 const status = (page: Page) => page.getByRole('status', { name: 'Map status' });
 
 type Rgb = [number, number, number];
@@ -124,6 +127,7 @@ async function groupColors(page: Page, rows: MapRow[], by: Grouping) {
 const near = (pixel: Rgb, color: string, within = 3) => Math.hypot(...rgb(color).map((v, k) => v - pixel[k]) as Rgb) < within;
 
 test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) => {
+  await labelsOff(page);
   const { maps } = watch(page);
   const assets: { url: string; status: number; type: string }[] = [];
   page.on('response', (response) => {
@@ -281,8 +285,10 @@ test('map_changes_projection_and_color_grouping', async ({ page, fixtureUrl }) =
   }, { message: 'the view is kept after regrouping' }).toBe(true);
 
   // The canvas takes keyboard focus with a visible ring, and the arrow keys pan. Tab goes from the controls
-  // (Projection, Color by, Fit all) to the canvas.
+  // (Projection, Color by, Labels, Fit all) to the canvas.
   await page.getByLabel('Color by').focus();
+  await page.keyboard.press('Tab');
+  await expect(labelsBox(page)).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: 'Fit all' })).toBeFocused();
   await page.keyboard.press('Tab');
@@ -397,11 +403,14 @@ test('map_overlays_the_latest_playground_results', async ({ page, fixtureUrl }) 
 
 
 const encode = (values: number[]) => Buffer.from(new Uint8Array(new Float32Array(values).buffer)).toString('base64');
+const u32 = (values: number[]) => Buffer.from(new Uint8Array(new Uint32Array(values).buffer)).toString('base64');
+const noTerms = (count: number) => ({ terms: [], row_terms_u32le: '', row_term_starts_u32le: count === 0 ? '' : u32(Array(count + 1).fill(0)) });
 const stub = (count: number, extra: (i: number) => number[] = () => []): MapResponse => ({
   rows: Array.from({ length: count }, (_, i) => ({ id: `stub${i}`, scope: 'work:platform', kind: 'note', state: 'live', summary: `Stub ${i}` })),
   component_dim: 2,
   xy_f32le: encode(Array.from({ length: count }, (_, i) => [i, (i * 7) % 5]).flat()),
   components_f32le: encode(Array.from({ length: count }, (_, i) => extra(i).length ? extra(i) : [i, (i * 7) % 5]).flat()),
+  ...noTerms(count),
 });
 
 test.describe('unavailable', () => {
@@ -409,7 +418,7 @@ test.describe('unavailable', () => {
 
   test('map_handles_unavailable_data', async ({ page, fixtureUrl }) => {
         // No usable embeddings: the empty text depends on the embedding status and never draws a point.
-    await page.route('**/api/map', (route) => route.fulfill({ json: { rows: [], component_dim: 0, xy_f32le: '', components_f32le: '' } }));
+    await page.route('**/api/map', (route) => route.fulfill({ json: { rows: [], component_dim: 0, xy_f32le: '', components_f32le: '', ...noTerms(0) } }));
     await page.goto(`${fixtureUrl}/#map`);
     await expect(page.getByText('No memories have a usable embedding.')).toBeVisible();
     await expect(plot(page)).toHaveCount(0);
@@ -519,7 +528,7 @@ function recordDraws() {
   }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-projection', 'data-grouping', 'data-ready'] });
 }
 const draws = (page: Page) => page.evaluate(() => (window as unknown as { mapDraws: string[] }).mapDraws);
-const saved = (page: Page) => page.evaluate(() => [localStorage.getItem('memi.map.projection'), localStorage.getItem('memi.map.color')]);
+const saved = (page: Page) => page.evaluate(() => [localStorage.getItem('memi.map.projection'), localStorage.getItem('memi.map.color'), localStorage.getItem('memi.map.labels')]);
 
 test('map_settings_survive_reload', async ({ page, context, fixtureUrl }) => {
   test.setTimeout(180_000);
@@ -530,12 +539,14 @@ test('map_settings_survive_reload', async ({ page, context, fixtureUrl }) => {
   // Nothing saved: PCA coloured by scope group, and nothing is written until the user changes a setting.
   await expect(plot(page)).toHaveAttribute('data-projection', 'pca');
   await expect(plot(page)).toHaveAttribute('data-grouping', 'group');
-  expect(await saved(page)).toEqual([null, null]);
+  expect(await saved(page)).toEqual([null, null, null]);
+  await expect(labelsBox(page)).toBeChecked();
 
   await page.getByLabel('Projection').selectOption('umap');
   await page.getByLabel('Color by').selectOption('kind');
+  await labelsBox(page).uncheck();
   await expect(status(page)).toHaveText(`${api.rows.length} points, UMAP of the PCA components`, { timeout: 60_000 });
-  expect(await saved(page)).toEqual(['umap', 'kind']);
+  expect(await saved(page)).toEqual(['umap', 'kind', 'off']);
 
   // A reload and a new tab both start in UMAP coloured by kind: the plot never exists in PCA or another grouping.
   const second = await context.newPage();
@@ -545,6 +556,8 @@ test('map_settings_survive_reload', async ({ page, context, fixtureUrl }) => {
     await ready(tab);
     await expect(tab.getByLabel('Projection')).toHaveValue('umap');
     await expect(tab.getByLabel('Color by')).toHaveValue('kind');
+    await expect(labelsBox(tab)).not.toBeChecked();
+    await expect(tab.locator('.map-labels, .map-label')).toHaveCount(0);
     await expect(legend(tab).getByRole('heading', { name: 'Kind' })).toBeVisible();
     const seen = await draws(tab);
     expect(seen.length).toBeGreaterThan(0);
@@ -562,6 +575,7 @@ test('invalid_map_settings_fall_back', async ({ page, context, fixtureUrl }) => 
     sessionStorage.setItem('seeded', '1');
     localStorage.setItem('memi.map.projection', 'tsne');
     localStorage.setItem('memi.map.color', 'colour');
+    localStorage.setItem('memi.map.labels', 'maybe');
   });
   const api = await mapRows(page, fixtureUrl);
   await page.goto(`${fixtureUrl}/#map`);
@@ -571,12 +585,13 @@ test('invalid_map_settings_fall_back', async ({ page, context, fixtureUrl }) => 
   await expect(plot(page)).toHaveAttribute('data-grouping', 'group');
   await expect(page.getByLabel('Projection')).toHaveValue('pca');
   await expect(page.getByLabel('Color by')).toHaveValue('group');
+  await expect(labelsBox(page)).toBeChecked();
   await expect(legend(page).getByRole('heading', { name: 'Scope group' })).toBeVisible();
   expect(await legendItems(page)).toEqual(legendText(groupRows(api.rows, 'group')));
   // It keeps working: a change applies and replaces the unknown value.
   await page.getByLabel('Projection').selectOption('umap');
   await expect(status(page)).toHaveText(`${api.rows.length} points, UMAP of the PCA components`, { timeout: 60_000 });
-  expect(await saved(page)).toEqual(['umap', 'colour']);
+  expect(await saved(page)).toEqual(['umap', 'colour', 'maybe']);
 
   // Storage that throws on every read and write: the defaults, and the controls still work.
   const blocked = await context.newPage();
@@ -603,6 +618,7 @@ test.describe('rework data', () => {
 
   test('map_colours_stay_distinct_beyond_eight_groups', async ({ page, fixtureUrl }) => {
     test.setTimeout(240_000);
+    await labelsOff(page);
     const api = await mapRows(page, fixtureUrl);
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(`${fixtureUrl}/#map`);
@@ -677,6 +693,7 @@ test.describe('rework data', () => {
 
   test('map_kind_colours_are_fixed', async ({ page, fixtureUrl }) => {
     test.setTimeout(240_000);
+    await labelsOff(page);
     const raw = await (await page.request.post(`${fixtureUrl}/api/map`, { data: {} })).json() as MapResponse;
     const api = decodeMap(raw);
     const present = [...new Set(api.rows.map((row) => row.kind))].sort();
@@ -771,7 +788,9 @@ test.describe('rework data', () => {
       const rows = [...raw.rows, ...extra.map((_, k) => ({ id: `far${k}`, scope: 'global', kind: 'note', state: 'live', summary: `Far outlier ${k}` }))];
       const xy = [...Array.from(real.x, (x, i) => [x, real.y[i]]).flat(), ...extra.flat()];
       const components = [...real.components, ...extra.flatMap(([x, y]) => [x, y, ...Array(real.dim - 2).fill(0)])];
-      return { ...raw, rows, xy_f32le: f32(xy), components_f32le: f32(components) } satisfies MapResponse;
+      const starts = [...decodeU32(raw.row_term_starts_u32le)];
+      const row_term_starts_u32le = u32([...starts, ...extra.map(() => starts[starts.length - 1])]);
+      return { ...raw, rows, xy_f32le: f32(xy), components_f32le: f32(components), row_term_starts_u32le } satisfies MapResponse;
     })();
     const fitAll = page.getByRole('button', { name: 'Fit all' });
     for (const pass of ['rework', 'far outliers'] as const) {
@@ -856,5 +875,243 @@ test.describe('rework data', () => {
     expect(Math.abs(box.y + box.height - (1000 - 24))).toBeLessThanOrEqual(1);
     expect(box.height).toBeGreaterThanOrEqual(480);
     await screenshots(page, 'map-detail');
+  });
+});
+
+/** Cluster labels (add-memi-map-labels): the label data set is 3 regions of 2 blobs over the map data. */
+test.describe('labels', () => {
+  test.use({ mapData: true, labelData: true });
+
+  const labels = (page: Page) => plot(page).locator('li.map-label');
+  type Box = { id: string; level: number; text: string; x: number; y: number; width: number; height: number };
+  const boxes = (page: Page) => labels(page).evaluateAll((items) => items.map((item) => {
+    const at = item.getBoundingClientRect();
+    return { id: (item as HTMLElement).dataset.cluster!, level: Number((item as HTMLElement).dataset.level), text: item.textContent!, x: at.x, y: at.y, width: at.width, height: at.height };
+  })) as Promise<Box[]>;
+  /** Waits until the labels stop moving, e.g. after a resize has been laid out and drawn. */
+  async function stable(page: Page) {
+    let before = '';
+    await expect.poll(async () => { const now = JSON.stringify(await boxes(page)); const same = now === before; before = now; await page.waitForTimeout(250); return same; }, { timeout: 15_000 }).toBe(true);
+  }
+  const levels = async (page: Page) => [...new Set((await boxes(page)).map((box) => box.level))].sort();
+  const words = async (page: Page) => (await boxes(page)).flatMap((box) => box.text.split(' '));
+
+  /** The painted canvas pixels within `radius` CSS pixels of a viewport position. */
+  const paintedNear = (page: Page, x: number, y: number, radius: number) => plot(page).locator('canvas').evaluate((canvas: HTMLCanvasElement, at) => {
+    const rect = canvas.getBoundingClientRect(), ratio = canvas.width / rect.width;
+    const left = Math.max(0, Math.round((at.x - rect.x - at.radius) * ratio)), top = Math.max(0, Math.round((at.y - rect.y - at.radius) * ratio));
+    const size = Math.round(2 * at.radius * ratio);
+    const { data } = canvas.getContext('2d')!.getImageData(left, top, Math.min(size, canvas.width - left), Math.min(size, canvas.height - top));
+    let found = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] > 0) found += 1;
+    return found;
+  }, { x, y, radius });
+
+  /** Every label box lies inside the plot, no two intersect, and each sits over drawn points. */
+  async function expectPlaced(page: Page) {
+    const area = (await plot(page).boundingBox())!, all = await boxes(page);
+    for (const box of all) {
+      expect(box.x, box.text).toBeGreaterThanOrEqual(area.x - 1);
+      expect(box.y, box.text).toBeGreaterThanOrEqual(area.y - 1);
+      expect(box.x + box.width, box.text).toBeLessThanOrEqual(area.x + area.width + 1);
+      expect(box.y + box.height, box.text).toBeLessThanOrEqual(area.y + area.height + 1);
+      expect(await paintedNear(page, box.x + box.width / 2, box.y + box.height / 2, 40), `${box.text} over its blob`).toBeGreaterThan(5);
+    }
+    for (const a of all) for (const b of all) {
+      if (a === b) continue;
+      const apart = a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y;
+      expect(apart, `${a.text} and ${b.text} do not overlap`).toBe(true);
+    }
+  }
+
+  const canvas = (page: Page) => plot(page).locator('canvas');
+  /** Wheel zoom about a viewport position, in steps of 2.18 times. */
+  async function zoomAt(page: Page, x: number, y: number, steps: number) {
+    await page.mouse.move(x, y);
+    for (let i = 0; i < Math.abs(steps); i += 1) { await page.mouse.wheel(0, steps > 0 ? -520 : 520); await page.waitForTimeout(150); }
+  }
+  const centre = (box: Box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+  /** Drags the map so that a label's position is the middle of the plot. */
+  async function centreOn(page: Page, box: Box) {
+    const area = (await plot(page).boundingBox())!, from = centre(box);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2, { steps: 8 });
+    await page.mouse.up();
+    // The page handles the drag and the wheel events a frame later.
+    await page.waitForTimeout(300);
+  }
+  /** Zooms in on a region: it is moved to the middle of the plot first, so its sub-labels stay inside. */
+  async function zoomInOn(page: Page, box: Box) {
+    await centreOn(page, box);
+    const area = (await plot(page).boundingBox())!;
+    await zoomAt(page, area.x + area.width / 2, area.y + area.height / 2, 2);
+    return { x: area.x + area.width / 2, y: area.y + area.height / 2 };
+  }
+  /** A viewport position inside a label's box where a point is drawn: the pointer there picks that point. */
+  const pointUnder = (page: Page, box: Box) => plot(page).locator('canvas').evaluate((canvas: HTMLCanvasElement, at) => {
+    const rect = canvas.getBoundingClientRect(), ratio = canvas.width / rect.width;
+    const left = Math.round((at.x - rect.x) * ratio), top = Math.round((at.y - rect.y) * ratio), width = Math.round(at.width * ratio), height = Math.round(at.height * ratio);
+    const { data } = canvas.getContext('2d')!.getImageData(left, top, width, height);
+    for (let i = 0; i < width * height; i += 1) if (data[i * 4 + 3] > 0) return { x: at.x + (i % width) / ratio, y: at.y + Math.floor(i / width) / ratio };
+    return undefined;
+  }, box);
+
+  async function open(page: Page, fixtureUrl: string, width = 1440) {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.goto(`${fixtureUrl}/#map`);
+    await ready(page);
+    await expect.poll(async () => (await boxes(page)).length, { timeout: 15_000 }).toBeGreaterThan(0);
+  }
+
+  test('map_labels_zoomed_out_show_broad_labels', async ({ page, fixtureUrl }) => {
+    for (const width of [1440, 1024]) {
+      await open(page, fixtureUrl, width);
+      await page.setViewportSize({ width, height: 1000 });
+      await expect.poll(() => levels(page)).toEqual([0]);
+      await stable(page);
+      const all = await boxes(page);
+      expect(all.length).toBeGreaterThanOrEqual(2);
+      expect(all.length).toBeLessThanOrEqual(12);
+      // A label whose box would leave the plot is not drawn, so the narrow plot may lose a region at its edge.
+      if (width === 1440) expect(await words(page)).toEqual(expect.arrayContaining(['harbor', 'orchard', 'foundry']));
+      await expectPlaced(page);
+    }
+  });
+
+  test('map_labels_zoomed_in_show_finer_labels', async ({ page, fixtureUrl }) => {
+    await open(page, fixtureUrl);
+    const broad = (await boxes(page)).find((box) => box.text.includes('harbor'))!;
+    expect(broad.level).toBe(0);
+    const at = await zoomInOn(page, broad);
+    // The region's label is replaced by the labels of its two sub-clusters.
+    await expect.poll(async () => (await boxes(page)).some((box) => box.level === 1)).toBe(true);
+    const fine = await boxes(page);
+    expect(fine.some((box) => box.text.includes('harbor') && box.level === 0)).toBe(false);
+    const sub = fine.filter((box) => box.level === 1).map((box) => box.text).join(' ');
+    expect(sub).toMatch(/tide|crane/);
+    expect(sub).toMatch(/berth|pilot/);
+    await expectPlaced(page);
+    // Zooming back out restores the broad label.
+    await zoomAt(page, at.x, at.y, -2);
+    await expect.poll(async () => (await boxes(page)).some((box) => box.level === 0 && box.text.includes('harbor'))).toBe(true);
+    await expect.poll(() => levels(page)).toEqual([0]);
+    await expectPlaced(page);
+  });
+
+  /** The flat, token-coloured style of every label, in the page's current theme. */
+  async function expectFlatLabels(page: Page) {
+    const text = await tokenColor(page, 'text'), surface = await tokenColor(page, 'surface');
+    const styles = await labels(page).evaluateAll((items) => items.map((item) => {
+      const style = getComputedStyle(item);
+      return {
+        color: style.color, background: style.backgroundColor, border: style.borderTopWidth + style.borderRightWidth + style.borderBottomWidth + style.borderLeftWidth,
+        shadow: style.boxShadow, textShadow: style.textShadow, radius: style.borderRadius, filter: style.filter, stroke: style.webkitTextStroke,
+        events: style.pointerEvents, weight: style.fontWeight, size: style.fontSize, level: (item as HTMLElement).dataset.level, animation: style.animationName,
+        transition: style.transitionProperty,
+      };
+    }));
+    expect(styles.length).toBeGreaterThan(0);
+    const luminance = ([r, g, b]: Rgb) => [r, g, b].map((n) => n / 255).map((n) => n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4).reduce((sum, n, k) => sum + n * [0.2126, 0.7152, 0.0722][k], 0);
+    const [a, b] = [luminance(rgb(text)), luminance(rgb(surface))];
+    expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toBeGreaterThanOrEqual(4.5);
+    for (const style of styles) {
+      expect(style.color).toBe(text);
+      expect(style.stroke).toBe(`3px ${surface}`);
+      expect(style.background).toBe('rgba(0, 0, 0, 0)');
+      expect(style.border).toBe('0px0px0px0px');
+      expect([style.shadow, style.textShadow, style.filter]).toEqual(['none', 'none', 'none']);
+      expect(style.radius).toBe('0px');
+      expect(style.events).toBe('none');
+      expect(style.animation).toBe('none');
+      expect(style.transition).toBe('all');
+      expect([style.weight, style.size]).toEqual(style.level === '0' ? ['600', '14px'] : ['400', '12px']);
+    }
+  }
+
+  test('map_labels_use_theme_tokens', async ({ page, fixtureUrl }) => {
+    await open(page, fixtureUrl);
+    for (const choice of ['Light', 'Dark']) {
+      await page.getByRole('combobox', { name: 'Theme', exact: true }).selectOption({ label: choice });
+      await expect(page.locator('html')).toHaveAttribute('data-theme', choice.toLowerCase());
+      await expectFlatLabels(page);
+    }
+    // Zoomed in, the finer labels have the same style.
+    const region = (await boxes(page)).find((box) => box.text.includes('foundry'))!;
+    await zoomInOn(page, region);
+    await expect.poll(async () => (await boxes(page)).some((box) => box.level === 1)).toBe(true);
+    await expectFlatLabels(page);
+    // A label has no pointer events: clicking the point under it opens that memory.
+    const target = (await boxes(page)).find((box) => box.level === 1)!;
+    const at = (await pointUnder(page, target))!;
+    expect(at).toBeDefined();
+    await page.mouse.click(at.x, at.y);
+    await expect(page).toHaveURL(/#map\/[^/]+$/);
+    await expect(page.locator('.memory-layout.with-detail')).toBeVisible();
+  });
+
+  test('map_labels_follow_the_projection', async ({ page, fixtureUrl }) => {
+    test.setTimeout(180_000);
+    await open(page, fixtureUrl);
+    const pca = (await boxes(page)).map((box) => `${box.id}:${Math.round(box.x)},${Math.round(box.y)}`).join(' ');
+    await page.getByLabel('Projection').selectOption('umap');
+    // No canvas, so no label, while UMAP runs.
+    await expect(plot(page)).not.toHaveAttribute('data-ready', 'true');
+    await expect(labels(page)).toHaveCount(0);
+    await expect(plot(page)).toHaveAttribute('data-ready', 'true', { timeout: 120_000 });
+    await expect.poll(async () => (await boxes(page)).length, { timeout: 15_000 }).toBeGreaterThan(0);
+    await expect.poll(() => levels(page)).toEqual([0]);
+    const umap = (await boxes(page)).map((box) => `${box.id}:${Math.round(box.x)},${Math.round(box.y)}`).join(' ');
+    expect(umap).not.toBe(pca);
+    await expectPlaced(page);
+  });
+
+  test('labels_checkbox_hides_and_shows_labels', async ({ page, fixtureUrl }) => {
+    await page.goto(`${fixtureUrl}/#map`);
+    await ready(page);
+    await expect(labelsBox(page)).toBeChecked();
+    await expect.poll(async () => (await boxes(page)).length).toBeGreaterThan(0);
+    // The checkbox comes after Color by and before Fit all.
+    const left = async (locator: Locator) => (await locator.boundingBox())!.x;
+    expect(await left(page.getByLabel('Color by'))).toBeLessThan(await left(labelsBox(page)));
+    expect(await left(labelsBox(page))).toBeLessThan(await left(page.getByRole('button', { name: 'Fit all' })));
+    await labelsBox(page).uncheck();
+    await expect(labels(page)).toHaveCount(0);
+    await expect(page.locator('.map-labels')).toHaveCount(0);
+    expect(await saved(page)).toEqual([null, null, 'off']);
+    await labelsBox(page).check();
+    await expect.poll(async () => (await boxes(page)).length).toBeGreaterThan(0);
+    expect(await saved(page)).toEqual([null, null, 'on']);
+  });
+
+  test('map_labels_screenshots', async ({ page, fixtureUrl }) => {
+    test.setTimeout(300_000);
+    const api = await mapRows(page, fixtureUrl);
+    const harbor = api.rows.find((row) => row.summary.startsWith('harbor') || row.summary.includes('tide'))!;
+    await open(page, fixtureUrl);
+    const reset = async () => {
+      await canvas(page).focus();
+      await page.keyboard.press('0');
+      await expect.poll(() => levels(page)).toEqual([0]);
+      await stable(page);
+    };
+    const check = async () => { await expect.poll(async () => (await boxes(page)).length).toBeGreaterThan(0); await expectFlatLabels(page); await expectPlaced(page); };
+    await screenshots(page, 'map-labels-fit', { prepare: async () => { await reset(); await check(); } });
+    await screenshots(page, 'map-labels-zoomed', {
+      prepare: async () => {
+        await reset();
+        const broad = (await boxes(page)).find((box) => box.text.includes('foundry'))!;
+        await zoomInOn(page, broad);
+        await expect.poll(async () => (await boxes(page)).some((box) => box.level === 1)).toBe(true);
+        await check();
+      },
+    });
+    await page.goto(`${fixtureUrl}/#map/${encodeURIComponent(harbor.id)}`);
+    await ready(page);
+    await screenshots(page, 'map-labels-detail', { prepare: async () => { await expect(page.getByRole('heading', { name: 'Memory detail' }).or(page.locator('.memory-detail'))).toBeVisible(); await check(); } });
+    await page.goto(`${fixtureUrl}/#map`);
+    await page.getByLabel('Projection').selectOption('umap');
+    await expect(plot(page)).toHaveAttribute('data-ready', 'true', { timeout: 120_000 });
+    await screenshots(page, 'map-labels-umap', { prepare: async () => { await check(); } });
   });
 });

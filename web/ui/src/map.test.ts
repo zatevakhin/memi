@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  bucketRows, COLOR_KEY, decodeF32, KIND_COLORS, decodeMap, emptyText, fitViewport, groupKey, groupRows, hitTest, nearestRow, OTHER, palette, panViewport,
+  bucketRows, COLOR_KEY, decodeF32, labelsHint, LABELS_KEY, parseLabels, decodeU32, KIND_COLORS, decodeMap, emptyText, fitViewport, groupKey, groupRows, hitTest, nearestRow, OTHER, palette, panViewport,
   parseGrouping, parseProjection, percentileExtent, pixelsPerUnit, PROJECTION_KEY, readMapSettings, saveMapSetting, SLATE, toData, toScreen,
   zoomViewport, overlayRows, paletteColors, queryNote, queryPoint, queryText, umapUnavailable, wantsQuery, type MapResponse, type MapRow,
 } from './map';
@@ -13,11 +13,19 @@ const encode = (values: number[]) => {
   return btoa(String.fromCharCode(...new Uint8Array(view.buffer)));
 };
 
+/** Standard base64 of little-endian UInt32 values, byte by byte. */
+const encodeU32 = (values: number[]) => {
+  const view = new DataView(new ArrayBuffer(values.length * 4));
+  values.forEach((value, i) => view.setUint32(i * 4, value, true));
+  return btoa(String.fromCharCode(...new Uint8Array(view.buffer)));
+};
+
 const row = (id: string, scope = 'work', kind = 'note', state = 'live'): MapRow => ({ id, scope, kind, state, summary: id });
 const response = (rows: MapRow[], extra: Partial<MapResponse> = {}): MapResponse => ({
   rows, component_dim: 3,
   xy_f32le: encode(rows.flatMap((_, i) => [i, -i])),
   components_f32le: encode(rows.flatMap((_, i) => [i, -i, i * 0.5])),
+  terms: [], row_terms_u32le: '', row_term_starts_u32le: encodeU32(Array(rows.length + 1).fill(0)),
   ...extra,
 });
 const latest = (extra: Partial<Latest> = {}): Latest => ({ query: 'failover', mode: 'hybrid', ids: ['b', 'zz', 'a'], degraded: [], ...extra });
@@ -46,10 +54,39 @@ describe('matrix decoding', () => {
     expect(() => decodeF32(encode([Number.POSITIVE_INFINITY]))).toThrow(/non-finite/);
   });
 
+  it('reads_label_terms_aligned_with_the_rows', () => {
+    const projection = decodeMap(response([row('a'), row('b'), row('c')], {
+      terms: ['alpha', 'beta'], row_terms_u32le: encodeU32([0, 1, 1, 0]), row_term_starts_u32le: encodeU32([0, 3, 3, 4]),
+    }));
+    expect(projection.terms).toEqual(['alpha', 'beta']);
+    expect([...projection.rowTerms]).toEqual([0, 1, 1, 0]);
+    expect([...projection.rowTermStarts]).toEqual([0, 3, 3, 4]);
+  });
+
+  it('rejects_label_terms_that_do_not_match_the_rows', () => {
+    const rows = [row('a'), row('b')], terms = ['alpha', 'beta'];
+    const bad = (extra: Partial<MapResponse>) => () => decodeMap(response(rows, { terms, ...extra }));
+    expect(bad({ row_terms_u32le: encodeU32([0, 1]), row_term_starts_u32le: encodeU32([0, 2, 1]) })).toThrow(/decrease|end at/);
+    expect(bad({ row_terms_u32le: encodeU32([0, 1]), row_term_starts_u32le: encodeU32([0, 1, 1]) })).toThrow(/end at 1 for 2 ids/);
+    expect(bad({ row_terms_u32le: encodeU32([0, 2]), row_term_starts_u32le: encodeU32([0, 1, 2]) })).toThrow(/outside the 2 words/);
+    expect(bad({ row_terms_u32le: encodeU32([0, 1]), row_term_starts_u32le: encodeU32([0, 2]) })).toThrow(/offsets have 2 values for 2 rows/);
+    expect(bad({ row_terms_u32le: encodeU32([1, 0]), row_term_starts_u32le: encodeU32([1, 1, 2]) })).toThrow(/start at 0/);
+    expect(() => decodeU32(btoa('abc'))).toThrow(/whole number/);
+  });
+
   it('decodes_an_empty_set', () => {
-    const projection = decodeMap({ rows: [], component_dim: 0, xy_f32le: '', components_f32le: '' });
+    const projection = decodeMap(response([], { component_dim: 0, row_term_starts_u32le: '' }));
     expect(projection.rows).toEqual([]);
     expect(projection.x.length).toBe(0);
+  });
+
+  it('decodes_an_empty_term_set', () => {
+    const none = decodeMap(response([row('a'), row('b')]));
+    expect(none.terms).toEqual([]);
+    expect(none.rowTerms.length).toBe(0);
+    expect([...none.rowTermStarts]).toEqual([0, 0, 0]);
+    const empty = decodeMap(response([], { component_dim: 0, row_term_starts_u32le: '' }));
+    expect(empty.rowTermStarts.length).toBe(0);
   });
 });
 
@@ -222,20 +259,40 @@ describe('saved settings', () => {
 
   it('reads_and_writes_both_keys', () => {
     const { saved, storage } = store({});
-    expect(readMapSettings(storage)).toEqual({ projection: 'pca', color: 'group' });
+    expect(readMapSettings(storage)).toEqual({ projection: 'pca', color: 'group', labels: true });
     saveMapSetting(PROJECTION_KEY, 'umap', storage);
     saveMapSetting(COLOR_KEY, 'kind', storage);
-    expect(saved).toEqual({ 'memi.map.projection': 'umap', 'memi.map.color': 'kind' });
-    expect(readMapSettings(storage)).toEqual({ projection: 'umap', color: 'kind' });
-    expect(readMapSettings(store({ 'memi.map.projection': 'umap', 'memi.map.color': 'hue' }).storage)).toEqual({ projection: 'umap', color: 'group' });
+    saveMapSetting(LABELS_KEY, 'off', storage);
+    expect(saved).toEqual({ 'memi.map.projection': 'umap', 'memi.map.color': 'kind', 'memi.map.labels': 'off' });
+    expect(readMapSettings(storage)).toEqual({ projection: 'umap', color: 'kind', labels: false });
+    expect(readMapSettings(store({ 'memi.map.projection': 'umap', 'memi.map.color': 'hue' }).storage)).toEqual({ projection: 'umap', color: 'group', labels: true });
+  });
+
+  it('reads_saved_labels_switch', () => {
+    expect(readMapSettings(store({ [LABELS_KEY]: 'off' }).storage).labels).toBe(false);
+    expect(readMapSettings(store({ [LABELS_KEY]: 'on' }).storage).labels).toBe(true);
+    expect(readMapSettings(store({}).storage).labels).toBe(true);
+  });
+
+  it('unknown_labels_value_reads_as_on', () => {
+    for (const bad of [null, undefined, '', 'OFF', 'false', '0', 'no', 1]) expect(parseLabels(bad)).toBe(true);
+    expect(readMapSettings(store({ [LABELS_KEY]: 'maybe' }).storage).labels).toBe(true);
+    const blocked = () => { throw new Error('SecurityError'); };
+    expect(readMapSettings(blocked).labels).toBe(true);
+  });
+
+  it('nothing_to_label_is_said', () => {
+    expect(labelsHint(true, 0)).toBe('No cluster is large enough to label.');
+    expect(labelsHint(true, 3)).toBeUndefined();
+    expect(labelsHint(false, 0)).toBeUndefined();
   });
 
   it('ignores_storage_that_throws', () => {
     const blocked = () => { throw new Error('SecurityError'); };
-    expect(readMapSettings(blocked)).toEqual({ projection: 'pca', color: 'group' });
+    expect(readMapSettings(blocked)).toEqual({ projection: 'pca', color: 'group', labels: true });
     expect(() => saveMapSetting(COLOR_KEY, 'kind', blocked)).not.toThrow();
     const failing = () => ({ getItem: () => { throw new Error('denied'); }, setItem: () => { throw new Error('quota'); } });
-    expect(readMapSettings(failing)).toEqual({ projection: 'pca', color: 'group' });
+    expect(readMapSettings(failing)).toEqual({ projection: 'pca', color: 'group', labels: true });
     expect(() => saveMapSetting(PROJECTION_KEY, 'umap', failing)).not.toThrow();
   });
 });

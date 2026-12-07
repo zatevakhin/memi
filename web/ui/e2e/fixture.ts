@@ -33,22 +33,25 @@ export async function control(fixtureUrl: string, line: string, timeoutMs = 60_0
   }
 }
 
-export const test = base.extend<{ fixtureUrl: string; reindex: boolean; mapData: boolean; reworkData: boolean; graphData: boolean }>({
+export const test = base.extend<{ fixtureUrl: string; reindex: boolean; mapData: boolean; labelData: boolean; reworkData: boolean; graphData: boolean }>({
   reindex: [false, { option: true }],
   // Adds the extra memories that give the Map clusters, scopes, kinds and states to tell apart.
   mapData: [false, { option: true }],
+  // Adds the label data set on top of the map data (needs `mapData`): 3 broad topics of 2 sub-topics, 30 memories each,
+  // laid out as 3 regions of 2 blobs in PCA.
+  labelData: [false, { option: true }],
   // Adds the rework data set: about 20 scopes in prefix groups, lineage of each relation kind, metadata, near-duplicates.
   reworkData: [false, { option: true }],
   // Adds links on top of the rework data set (needs `reworkData`): a centre with more than 40 memories within two hops,
   // one with fewer, and a cross-scope link.
   graphData: [false, { option: true }],
-  fixtureUrl: async ({ reindex, mapData, reworkData, graphData }, use) => {
+  fixtureUrl: async ({ reindex, mapData, labelData, reworkData, graphData }, use) => {
     await mkdir(artifacts, { recursive: true });
     const dir = await mkdtemp(resolve(artifacts, 'fixture-'));
     const lease = resolve(dir, 'lease');
     await writeFile(lease, '');
     const child = spawn('timeout', ['120s', process.env.MEMI_UI_FIXTURE_BIN!], {
-      env: { ...process.env, MEMI_UI_FIXTURE_LEASE: lease, ...(reindex ? { MEMI_UI_FIXTURE_REINDEX: '1' } : {}), ...(mapData ? { MEMI_UI_FIXTURE_MAP: '1' } : {}), ...(reworkData ? { MEMI_UI_FIXTURE_REWORK: '1' } : {}), ...(graphData ? { MEMI_UI_FIXTURE_GRAPH: '1' } : {}) },
+      env: { ...process.env, MEMI_UI_FIXTURE_LEASE: lease, ...(reindex ? { MEMI_UI_FIXTURE_REINDEX: '1' } : {}), ...(mapData ? { MEMI_UI_FIXTURE_MAP: '1' } : {}), ...(labelData ? { MEMI_UI_FIXTURE_LABELS: '1' } : {}), ...(reworkData ? { MEMI_UI_FIXTURE_REWORK: '1' } : {}), ...(graphData ? { MEMI_UI_FIXTURE_GRAPH: '1' } : {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';

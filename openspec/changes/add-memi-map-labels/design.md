@@ -121,8 +121,8 @@ Three new response fields, in the style of the matrices:
 - `row_term_starts_u32le`: base64 little-endian UInt32, `rows.length + 1` offsets into the ids (empty
   when there are no rows).
 
-The client checks that the offsets are non-decreasing, end at the id count, and that ids are below
-`terms.length`; a mismatch is a decode error shown like the existing one, never a guess. Label terms
+The client checks that the offsets number `rows.length + 1` (none for no rows), start at 0, are
+non-decreasing and end at the id count, and that ids are below `terms.length` (DEV-7); a mismatch is a decode error shown like the existing one, never a guess. Label terms
 are the only new data in the response, so `rows` still carry only the five fields.
 
 **What a row's terms are** (one function, `src/ui/map_terms.rs`, which calls `extract_keywords` and
@@ -191,7 +191,9 @@ region's own words are left to its label.
   of the level is not a candidate for a later one (ties: score descending, then surface form
   lexicographic). So no two labels of a level share a word, and siblings never carry the same name.
 - **Nesting.** Levels are named top-down. A child's candidates exclude the words of its parent's name
-  (when the parent is unnamed or named by scope there is nothing to exclude). When the parent label is
+  (when the parent is unnamed or named by scope there is nothing to exclude); the words of further
+  ancestors are not excluded. Two stems that show the same surface word are one candidate, with the
+  better score, so a name never repeats a word (DEV-7). When the parent label is
   replaced by its children's labels on zoom, the children are more specific by construction.
 - **Fallback.** A cluster with no candidate left is named by the scope that holds at least 60 % of its
   points (the scope string as the legend shows it); with none, it has no name and no label (no
@@ -301,8 +303,10 @@ How they are met and checked:
   existing 10 000-memory test bounds a read at 5 s (`neighbours_and_check_on_10k_memories`), and
   `perf_smoke` reports percentiles at 50 000. A new ignored test in `tests/perf.rs` reads `POST
   /api/map` for 10 000 imported memories with summaries, topics and entities, asserts the 5 s bound,
-  and prints the terms step time and the response size at 10 000 (and at `MEMI_PERF_COUNT` when set,
-  as `perf_smoke` does). If the terms step misses its budget, `get_stopwords` gets a cached set per
+  and prints the read time, the response size and the bytes the terms add at 10 000 (and at
+  `MEMI_PERF_COUNT` when set, as `perf_smoke` does); the terms step alone is timed by the ignored unit
+  test `terms_step_on_10k_rows` in `src/ui/map_terms.rs`, since a test outside the server cannot time
+  a step inside its blocking task (DEV-4). If the terms step misses its budget, `get_stopwords` gets a cached set per
   language; nothing else (no rayon, no cache across requests, no flag).
 - Browser: grids are hash maps over three passes, scoring touches each term id of each clustered row
   once per level (about 0.6 million ids per level at 50 000). The vitest test asserts six times the
@@ -326,11 +330,13 @@ How they are met and checked:
 - **Fixture.** A new opt-in data set `MEMI_UI_FIXTURE_LABELS` (Playwright option `labelData`), on top
   of the map data: 3 broad topics, each with 2 sub-topics of about 30 memories, so that PCA and UMAP
   show 3 regions of 2 blobs. Each memory has a text of shared region words and sub-topic words, two
-  topics and one entity of a core type (`host:node1`, `repo:webapp`, `org:acme`). Placeholder names
-  only. The fake embedder is a hashed bag of words, so shared words pull a region together and
-  sub-topic words pull sub-blobs apart. **Trap:** whether PCA keeps two levels separate depends on the
-  embedder's dimension and hashing; task 3.4 first checks the fixture's projected layout through the
-  map API and tunes the word lists before writing the Playwright assertions. The fixture is not
+  topics and one entity of a core type (`host:node1`, `org:acme`, `project:demo`; `repo` is not a core
+  type). Placeholder names only. **Trap:** with the fake embedder's hashed bag of words the older map
+  data takes the first two PCA components and the label memories fall into one corner, so the fixture
+  sets each label memory's vector itself (region centre, sub-blob offset and spread on the first two
+  axes over a constant third axis), as the near-duplicate seed does; the texts still carry the region
+  and sub-topic words that name the clusters (DEV-5). Task 3.4 first checks the fixture's projected
+  layout through the map API before writing the Playwright assertions. The fixture is not
   counted by the other views (opt-in, like `MEMI_UI_FIXTURE_MAP`).
 
 ## D12. Docs

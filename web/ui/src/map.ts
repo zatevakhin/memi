@@ -4,6 +4,7 @@ import type { Latest } from './recall';
 export type MapRow = { id: string; scope: string; kind: string; state: string; summary: string };
 export type MapResponse = {
   rows: MapRow[]; component_dim: number; xy_f32le: string; components_f32le: string;
+  terms: string[]; row_terms_u32le: string; row_term_starts_u32le: string;
   query_xy_f32le?: string; query_unavailable?: string;
 };
 
@@ -11,6 +12,8 @@ export type MapResponse = {
 export type Projection = {
   rows: MapRow[]; dim: number;
   x: Float32Array<ArrayBuffer>; y: Float32Array<ArrayBuffer>; components: Float32Array<ArrayBuffer>;
+  /** Label words; row `i` holds the word ids `rowTerms[rowTermStarts[i] .. rowTermStarts[i + 1]]`, a word repeated for weight. */
+  terms: string[]; rowTerms: Uint32Array<ArrayBuffer>; rowTermStarts: Uint32Array<ArrayBuffer>;
   query?: { x: number; y: number }; queryUnavailable?: string;
 };
 
@@ -28,6 +31,28 @@ export function decodeF32(encoded: string): Float32Array<ArrayBuffer> {
   return values;
 }
 
+/** Standard base64 of little-endian UInt32 values, read independently of the host byte order. */
+export function decodeU32(encoded: string): Uint32Array<ArrayBuffer> {
+  const binary = atob(encoded);
+  if (binary.length % 4 !== 0) throw new Error('matrix is not a whole number of UInt32 values');
+  const view = new DataView(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) view.setUint8(i, binary.charCodeAt(i));
+  const values = new Uint32Array(binary.length / 4);
+  for (let i = 0; i < values.length; i += 1) values[i] = view.getUint32(i * 4, true);
+  return values;
+}
+
+/** The label term ids and offsets of a response, checked against the rows and the word list. */
+function decodeTerms(response: MapResponse, count: number) {
+  const ids = decodeU32(response.row_terms_u32le), starts = decodeU32(response.row_term_starts_u32le);
+  if (starts.length !== (count === 0 ? 0 : count + 1)) throw new Error(`label term offsets have ${starts.length} values for ${count} rows`);
+  if (starts.length > 0 && starts[0] !== 0) throw new Error('label term offsets do not start at 0');
+  for (let i = 1; i < starts.length; i += 1) if (starts[i] < starts[i - 1]) throw new Error('label term offsets decrease');
+  if ((starts.length > 0 ? starts[starts.length - 1] : 0) !== ids.length) throw new Error(`label term offsets end at ${starts[starts.length - 1]} for ${ids.length} ids`);
+  for (const id of ids) if (id >= response.terms.length) throw new Error(`label term ${id} is outside the ${response.terms.length} words`);
+  return { terms: response.terms, rowTerms: ids, rowTermStarts: starts };
+}
+
 /** Decodes the matrices and checks that they line up with the rows; a mismatch is an error, never a guess. */
 export function decodeMap(response: MapResponse): Projection {
   const count = response.rows.length, dim = response.component_dim;
@@ -43,7 +68,7 @@ export function decodeMap(response: MapResponse): Projection {
     if (point.length !== 2) throw new Error(`query point has ${point.length} values`);
     query = { x: point[0], y: point[1] };
   }
-  return { rows: response.rows, dim, x, y, components, query, queryUnavailable: response.query_unavailable };
+  return { rows: response.rows, dim, x, y, components, ...decodeTerms(response, count), query, queryUnavailable: response.query_unavailable };
 }
 
 export const groupings = ['group', 'scope', 'kind', 'state'] as const;
@@ -52,10 +77,11 @@ export const groupingLabel: Record<Grouping, string> = { group: 'Scope group', s
 export const projections = ['pca', 'umap'] as const;
 export type ProjectionMode = typeof projections[number];
 
-/** The `localStorage` keys of the two saved Map settings (design D4.4). */
+/** The `localStorage` keys of the saved Map settings (design D4.4, and D7 of the labels change). */
 export const PROJECTION_KEY = 'memi.map.projection';
 export const COLOR_KEY = 'memi.map.color';
-export type MapSettings = { projection: ProjectionMode; color: Grouping };
+export const LABELS_KEY = 'memi.map.labels';
+export type MapSettings = { projection: ProjectionMode; color: Grouping; labels: boolean };
 
 /** A saved projection, or PCA for a missing or unknown value. */
 export const parseProjection = (value: unknown): ProjectionMode =>
@@ -64,17 +90,24 @@ export const parseProjection = (value: unknown): ProjectionMode =>
 export const parseGrouping = (value: unknown): Grouping =>
   (groupings as readonly unknown[]).includes(value) ? value as Grouping : 'group';
 
+/** The saved Labels switch: on unless it is saved as `off`. */
+export const parseLabels = (value: unknown): boolean => value !== 'off';
+
+/** The line under the legend when Labels is on and no cluster has a name, else nothing. */
+export const labelsHint = (labels: boolean, named: number) =>
+  labels && named === 0 ? 'No cluster is large enough to label.' : undefined;
+
 type SettingsStorage = Pick<Storage, 'getItem' | 'setItem'>;
 const browserStorage = (): SettingsStorage => window.localStorage;
 
 /** The saved Map settings. Storage that is blocked or throws reads as nothing saved. */
 export function readMapSettings(storage: () => SettingsStorage = browserStorage): MapSettings {
   const read = (key: string) => { try { return storage().getItem(key); } catch { return null; } };
-  return { projection: parseProjection(read(PROJECTION_KEY)), color: parseGrouping(read(COLOR_KEY)) };
+  return { projection: parseProjection(read(PROJECTION_KEY)), color: parseGrouping(read(COLOR_KEY)), labels: parseLabels(read(LABELS_KEY)) };
 }
 
 /** Saves one Map setting; a storage failure is ignored and the choice still applies to this page. */
-export function saveMapSetting(key: typeof PROJECTION_KEY | typeof COLOR_KEY, value: string, storage: () => SettingsStorage = browserStorage) {
+export function saveMapSetting(key: typeof PROJECTION_KEY | typeof COLOR_KEY | typeof LABELS_KEY, value: string, storage: () => SettingsStorage = browserStorage) {
   try { storage().setItem(key, value); } catch { /* Storage can be blocked or full. */ }
 }
 

@@ -292,6 +292,100 @@ fn seed_map(server: &TestServer) {
     }
 }
 
+/// Label data set (`MEMI_UI_FIXTURE_LABELS`, on top of the map data): 3 broad topics of 2 sub-topics, 30
+/// memories each (design D11). A memory's text has words of its topic and of its sub-topic, two topics
+/// and one entity of a core type. The vectors are fixed here, not hashed from the words: a memory sits at
+/// a point of the plane of the first two basis axes around a large constant on a third axis, so the
+/// first two PCA components show 3 regions of 2 blobs wherever the words fall. Opt-in, because the
+/// other views count the base seed.
+fn seed_labels(server: &TestServer, fake: &FakeEmbedder) {
+    // (scope, entity, region words, sub-topic words, centre, offset of the two blobs from the centre; the offset
+    // of an outer region is not along its radius: normalizing the vector would squeeze that)
+    type Region = (
+        &'static str,
+        &'static str,
+        [&'static str; 3],
+        [[&'static str; 2]; 2],
+        [f32; 2],
+        [f32; 2],
+    );
+    let regions: [Region; 3] = [
+        (
+            "fleet:node1",
+            "host:node1",
+            ["harbor", "vessel", "mooring"],
+            [["tide", "crane"], ["berth", "pilot"]],
+            [-2.8, 0.8],
+            [LABEL_OFFSET, LABEL_OFFSET],
+        ),
+        (
+            "work:acme",
+            "org:acme",
+            ["orchard", "harvest", "cider"],
+            [["pruning", "grafting"], ["pollination", "hive"]],
+            [2.4, 2.0],
+            [-0.16, 0.19],
+        ),
+        (
+            "project:demo",
+            "project:demo",
+            ["foundry", "alloy", "casting"],
+            [["furnace", "crucible"], ["mould", "sand"]],
+            [0.4, -2.8],
+            [LABEL_OFFSET, LABEL_OFFSET],
+        ),
+    ];
+    let mut random = Lcg(7);
+    let mut made = Vec::new();
+    for (scope, entity, words, subs, centre, offset) in regions {
+        for (s, sub) in subs.iter().enumerate() {
+            let sign = if s == 0 { 1.0 } else { -1.0 };
+            for n in 0..30 {
+                let text = format!(
+                    "{} {} {} {} number {}",
+                    words[n % 3],
+                    words[(n / 3 + 1) % 3],
+                    sub[0],
+                    sub[1],
+                    n
+                );
+                let mut vector: Vec<f32> = (0..768)
+                    .map(|_| (random.next() as f32 - 0.5) * LABEL_NOISE)
+                    .collect();
+                let spread = |random: &mut Lcg| (random.next() as f32 - 0.5) * LABEL_SPREAD;
+                vector[0] += centre[0] + sign * offset[0] + spread(&mut random);
+                vector[1] += centre[1] + sign * offset[1] + spread(&mut random);
+                vector[2] += LABEL_CONSTANT;
+                fake.configure(|behavior| {
+                    behavior
+                        .vectors
+                        .insert(format!("title: none | text: {text}"), vector);
+                });
+                made.push(remember(
+                    server,
+                    scope,
+                    "fact",
+                    &text,
+                    &["--topic", words[0], "--topic", sub[0], "--entity", entity],
+                ));
+            }
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while server.ok(&["embeddings", "status"])["pending"] != 0 {
+        assert!(Instant::now() < deadline, "label seed did not embed");
+        thread::sleep(Duration::from_millis(40));
+    }
+    assert_eq!(made.len(), 180);
+}
+
+/// Label data set geometry: the constant on the third axis, the offset of each sub-blob from its
+/// region centre on both axes, the spread of a blob, and the noise on every axis.
+const LABEL_CONSTANT: f32 = 0.5;
+const LABEL_OFFSET: f32 = 0.25;
+const LABEL_SPREAD: f32 = 0.2;
+const LABEL_NOISE: f32 = 0.02;
+
 /// Deterministic pseudo-random numbers for the rework data set (the LCG of the UX audit's generator).
 struct Lcg(u64);
 
@@ -1228,6 +1322,9 @@ fn main() {
     seed(&server, &fake, map);
     if map {
         seed_map(&server);
+    }
+    if env::var_os("MEMI_UI_FIXTURE_LABELS").is_some() {
+        seed_labels(&server, &fake);
     }
     if env::var_os("MEMI_UI_FIXTURE_REWORK").is_some() {
         seed_rework(

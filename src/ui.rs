@@ -41,6 +41,7 @@ pub(crate) async fn bind(config: &Config) -> Result<(TcpListener, String)> {
 
 mod events;
 mod map;
+mod map_terms;
 
 pub(crate) async fn serve(
     listener: TcpListener,

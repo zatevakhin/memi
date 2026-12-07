@@ -1,10 +1,11 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { useRead } from './api';
 import {
-  COLOR_KEY, decodeMap, emptyText, groupingLabel, groupings, groupRows, overlayRows, paletteColors, PROJECTION_KEY, projections,
+  COLOR_KEY, decodeMap, emptyText, groupingLabel, groupings, groupRows, labelsHint, LABELS_KEY, overlayRows, paletteColors, PROJECTION_KEY, projections,
   queryNote, queryPoint, queryText, readMapSettings, saveMapSetting, umapUnavailable, type Grouped, type Grouping, type Projection,
   type ProjectionMode,
 } from './map';
+import { buildClusters, nameClusters } from './mapLabels';
 import { MemoryDetail } from './MemoryDetail';
 import { useRecall } from './recall';
 import { focusView, formatCount, LoadState, Toolbar } from './ui';
@@ -44,9 +45,9 @@ export function useFillHeight(element: RefObject<HTMLElement | null>) {
   return height;
 }
 
-function Legend({ colors, by, grouped, overlay, hint, query, height }: {
+function Legend({ colors, by, grouped, overlay, hint, labelsHint: unlabelled, query, height }: {
   colors: string[]; by: Grouping; grouped: Grouped; height: number;
-  overlay: { total: number; shown: number } | undefined; hint: string; query: string | undefined;
+  overlay: { total: number; shown: number } | undefined; hint: string; labelsHint: string | undefined; query: string | undefined;
 }) {
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -96,11 +97,12 @@ function Legend({ colors, by, grouped, overlay, hint, query, height }: {
       {overlay && overlay.shown < overlay.total && <p className="hint">{overlay.total - overlay.shown} of {overlay.total} results have no point.</p>}
     </div>}
     <p className="hint">{hint}</p>
+    {unlabelled && <p className="hint">{unlabelled}</p>}
   </aside>;
 }
 
-function Plot({ projection, mode, by, id, fitAll, controls }: {
-  projection: Projection; mode: ProjectionMode; by: Grouping; id?: string; fitAll: boolean; controls: ReactNode;
+function Plot({ projection, mode, by, id, fitAll, labels, controls }: {
+  projection: Projection; mode: ProjectionMode; by: Grouping; id?: string; fitAll: boolean; labels: boolean; controls: ReactNode;
 }) {
   const theme = useResolvedTheme();
   const recall = useRecall().latest;
@@ -110,6 +112,10 @@ function Plot({ projection, mode, by, id, fitAll, controls }: {
   // The palette, then `Other` in the theme's `--muted`.
   const colors = useMemo(() => [...paletteColors(theme), token('muted')], [theme]);
   const layout = mode === 'pca' ? projection : umap?.status === 'done' ? umap.layout : undefined;
+  // Clusters and names follow the layout on screen; with Labels off they are not computed.
+  const clusters = useMemo(() => labels && layout ? buildClusters(layout.x, layout.y) : undefined, [labels, layout]);
+  const names = useMemo(() => clusters ? nameClusters(clusters, projection, projection.rows) : undefined, [clusters, projection]);
+  const labelling = useMemo(() => clusters && names ? { tree: clusters, names } : undefined, [clusters, names]);
   const highlighted = useMemo(() => overlayRows(projection.rows, recall), [projection, recall]);
   const results = useMemo(() => layout && highlighted.length
     ? { x: Float32Array.from(highlighted, (index) => layout.x[index]), y: Float32Array.from(highlighted, (index) => layout.y[index]) }
@@ -136,12 +142,13 @@ function Plot({ projection, mode, by, id, fitAll, controls }: {
         data-fit={fitAll ? 'all' : 'percentile'} data-ready={layout ? 'true' : undefined}>
         {layout ? <Suspense fallback={<p className="notice" role="status">Loading renderer</p>}>
           <MapCanvas key={mode} rows={projection.rows} layout={layout} category={grouped.category} categoryColors={colors} results={results}
-            query={query} selected={id} theme={theme} fitAll={fitAll} onSelect={select} />
+            query={query} selected={id} theme={theme} fitAll={fitAll} labels={labelling} onSelect={select} />
         </Suspense> : <p className="notice" role={failed ? 'alert' : 'status'}>{failed ? status : 'Waiting for UMAP'}</p>}
       </div>
       <Legend key={by} colors={colors} by={by} grouped={grouped} height={height}
         overlay={recall && highlighted.length ? { total: recall.ids.length, shown: highlighted.length } : undefined}
         hint={mode === 'pca' ? 'Axes are the first two PCA components.' : 'Distances are not comparable between clusters.'}
+        labelsHint={names ? labelsHint(labels, names.size) : undefined}
         query={query ? `Query: ${recall!.query}` : undefined} />
     </div>
   </>;
@@ -159,6 +166,7 @@ export function MapView({ id }: { id?: string }) {
   const response = useRead<Parameters<typeof decodeMap>[0]>('map', request);
   const embeddings = useRead<Embeddings>('embeddings.status');
   const [by, setBy] = useState<Grouping>(saved.color);
+  const [labels, setLabels] = useState(saved.labels);
   const [fitAll, setFitAll] = useState(false);
   const lastId = useRef(id);
   useEffect(() => {
@@ -180,6 +188,7 @@ export function MapView({ id }: { id?: string }) {
     saveMapSetting(PROJECTION_KEY, value);
   };
   const changeBy = (value: Grouping) => { setBy(value); saveMapSetting(COLOR_KEY, value); };
+  const changeLabels = (value: boolean) => { setLabels(value); saveMapSetting(LABELS_KEY, value ? 'on' : 'off'); };
   const controls = <form className="map-controls" aria-label="Map options" onSubmit={(event) => event.preventDefault()}>
       <label><span>Projection</span><select value={mode} onChange={(e) => changeMode(e.target.value as ProjectionMode)}>
         {projections.map((item) => <option key={item} value={item}>{item.toUpperCase()}</option>)}
@@ -187,6 +196,7 @@ export function MapView({ id }: { id?: string }) {
       <label><span>Color by</span><select value={by} onChange={(e) => changeBy(e.target.value as Grouping)}>
         {groupings.map((item) => <option key={item} value={item}>{groupingLabel[item]}</option>)}
       </select></label>
+      <label className="check"><input type="checkbox" checked={labels} onChange={(e) => changeLabels(e.target.checked)} /> Labels</label>
       {plotted && <button type="button" className="fit-toggle" aria-pressed={fitAll} onClick={() => setFitAll((value) => !value)}>Fit all</button>}
     </form>;
   return <>
@@ -198,7 +208,7 @@ export function MapView({ id }: { id?: string }) {
             : decoded?.error !== undefined ? <p className="notice" role="alert">Could not read the map: {decoded.error}</p>
               : decoded && decoded.projection.rows.length === 0
                 ? <p className="notice" role="status">{embeddings?.data || embeddings?.error !== undefined ? emptyText(embeddings?.data) : 'Loading embedding status'}</p>
-                : decoded?.projection && <Plot projection={decoded.projection} mode={mode} by={by} id={id} fitAll={fitAll} controls={controls} />}
+                : decoded?.projection && <Plot projection={decoded.projection} mode={mode} by={by} id={id} fitAll={fitAll} labels={labels} controls={controls} />}
       </section>
       {id && <MemoryDetail id={id} href={memoryHref} closeHref={viewHref} />}
     </div>

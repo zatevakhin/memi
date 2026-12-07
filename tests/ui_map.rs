@@ -236,3 +236,180 @@ async fn query_projection_respects_the_semantic_budget() {
         assert_eq!(response[field], before[field]);
     }
 }
+
+fn u32s(value: &Value) -> Vec<u32> {
+    let bytes = STANDARD.decode(value.as_str().unwrap()).unwrap();
+    let (words, tail) = bytes.as_chunks::<4>();
+    assert!(tail.is_empty());
+    words.iter().copied().map(u32::from_le_bytes).collect()
+}
+
+fn word_list(response: &Value) -> Vec<&str> {
+    response["terms"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|term| term.as_str().unwrap())
+        .collect()
+}
+
+/// The distinct words of each row, in row order.
+fn row_words(response: &Value) -> Vec<Vec<&str>> {
+    let ids = u32s(&response["row_terms_u32le"]);
+    let starts = u32s(&response["row_term_starts_u32le"]);
+    let terms = word_list(response);
+    assert_eq!(starts.len(), response["rows"].as_array().unwrap().len() + 1);
+    assert_eq!(*starts.last().unwrap() as usize, ids.len());
+    starts
+        .windows(2)
+        .map(|pair| {
+            let mut words: Vec<_> = ids[pair[0] as usize..pair[1] as usize]
+                .iter()
+                .map(|&id| terms[id as usize])
+                .collect();
+            words.sort_unstable();
+            words.dedup();
+            words
+        })
+        .collect()
+}
+
+/// Remembers `text` with its own vector, so no two fixture memories coincide.
+fn remember_with(
+    server: &TestServer,
+    endpoint: &FakeEmbedder,
+    text: &str,
+    scope: &str,
+    extra: &[&str],
+    seed: usize,
+) -> String {
+    let n = seed as f32;
+    set_vector(endpoint, text, [1.0, 0.25 * n, (0.5 * n).sin()]);
+    let mut args = vec!["remember", text, "--scope", scope];
+    args.extend(extra);
+    let id = server.ok(&args)["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server.wait_embedding(&id, "embedded");
+    id
+}
+
+#[tokio::test]
+async fn label_terms_are_deterministic_and_policy_filtered() {
+    let (home, endpoint) = fixture();
+    let seed = TestServer::start(home.clone(), &[], &[]);
+    let args = ["--topic", "scheduling", "--entity", "host:node1"];
+    remember_with(
+        &seed,
+        &endpoint,
+        "deployments overnight",
+        "work:test",
+        &args,
+        1,
+    );
+    remember_with(
+        &seed,
+        &endpoint,
+        "deployments weekend",
+        "work:test",
+        &args,
+        2,
+    );
+    remember_with(&seed, &endpoint, "zeppelin hangar", "global", &[], 3);
+    remember_with(&seed, &endpoint, "zeppelin runway", "global", &[], 4);
+    drop(seed);
+    let server = TestServer::start(
+        home,
+        &["--ui", "--ui-port", "0", "--allow-scope", "work:*"],
+        &[],
+    );
+    let response = project(&server, None).await;
+    assert_eq!(project(&server, None).await, response);
+    assert_eq!(response["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(word_list(&response), ["deployments", "node1", "scheduling"]);
+    for words in row_words(&response) {
+        assert_eq!(words, ["deployments", "node1", "scheduling"]);
+    }
+}
+
+#[tokio::test]
+async fn label_terms_follow_each_rows_language() {
+    let (home, endpoint) = fixture();
+    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let texts = [
+        "the team reviewed the deployments of the new cluster in the morning",
+        "there were many deployments to the old cluster at the end of the week",
+        "Der schnelle Fuchs springt über den faulen Hund im Garten von Anna",
+        "Der braune Fuchs läuft über den kleinen Zaun und durch den Wald",
+        "Le renard brun rapide saute par-dessus le chien paresseux dans la forêt",
+        "Le renard gris dort avec le chien sous les arbres de la maison",
+    ];
+    for (seed, text) in texts.iter().enumerate() {
+        remember_with(&server, &endpoint, text, "work:test", &[], seed + 1);
+    }
+    let response = project(&server, None).await;
+    let words = word_list(&response);
+    for stopword in [
+        "the", "of", "to", "were", "der", "über", "den", "und", "von", "le", "dans", "la", "avec",
+        "les", "par",
+    ] {
+        assert!(!words.contains(&stopword), "{stopword} in {words:?}");
+    }
+    for shared in ["deployments", "fuchs", "renard", "chien"] {
+        assert!(words.contains(&shared), "{shared} missing in {words:?}");
+    }
+    assert!(
+        !words.contains(&"deploy"),
+        "terms are shown unstemmed: {words:?}"
+    );
+}
+
+#[tokio::test]
+async fn label_terms_skip_rare_words_and_numbers() {
+    let (home, endpoint) = fixture();
+    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let long = "k".repeat(40);
+    remember_with(
+        &server,
+        &endpoint,
+        &format!("gateway rarity 2024 ab {long}"),
+        "work:test",
+        &[],
+        1,
+    );
+    remember_with(
+        &server,
+        &endpoint,
+        &format!("gateway 2024 ab {long}"),
+        "work:test",
+        &[],
+        2,
+    );
+    let response = project(&server, None).await;
+    assert_eq!(word_list(&response), ["gateway"]);
+    for words in row_words(&response) {
+        assert_eq!(words, ["gateway"]);
+    }
+}
+
+#[tokio::test]
+async fn label_terms_of_an_empty_map_are_empty() {
+    let (home, endpoint) = fixture();
+    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let empty = project(&server, None).await;
+    assert_eq!(empty["terms"], json!([]));
+    assert!(u32s(&empty["row_terms_u32le"]).is_empty());
+    assert!(u32s(&empty["row_term_starts_u32le"]).is_empty());
+    remember_with(
+        &server,
+        &endpoint,
+        "scheduling notes",
+        "work:test",
+        &["--topic", "scheduling"],
+        1,
+    );
+    let single = project(&server, None).await;
+    assert_eq!(single["terms"], json!([]));
+    assert!(u32s(&single["row_terms_u32le"]).is_empty());
+}
