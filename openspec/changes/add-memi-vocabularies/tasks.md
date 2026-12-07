@@ -1,0 +1,483 @@
+# Tasks
+
+The owner decided every item of design.md "Decisions" and approved the schema change (decision 1).
+The specs and these tasks follow those decisions. Import reads only the current export format
+(decision 5, DEV-4). `add-memi-graph-view` is archived, so milestone V6 is not blocked (design
+D20).
+
+**Conventions:**
+- Each milestone is usable on its own and is reviewed before the next starts.
+- Scenario labels are `<capability> / <scenario title>`, from the delta specs. Each new scenario has
+  one primary test, named after the scenario in snake_case, in the file the task gives. Scenarios
+  kept inside MODIFIED requirements keep their existing tests, which must still pass.
+- Tests run against their own `memi serve`, started by `TestServer` (`tests/support/server.rs`) in a
+  temporary `MEMI_HOME` with ephemeral ports, with the fake embedding server
+  (`tests/support/fake_embedder.rs`) where embeddings are needed. They never touch a real memi
+  home, server, socket, port or store, and never the owner's store.
+- Schema 1 fixtures are built from a frozen copy of today's schema, `tests/support/schema_v1.sql`,
+  never from a real store.
+- New test files: `tests/vocab.rs` (memory-vocabularies) and `tests/graph.rs` (memory-graph).
+- Run commands inside the Nix devShell (`nix develop -c <command>`), each bounded with
+  `timeout -k 10 <secs>`. Do not run `nix build` or `nix flake check`.
+- Until V5, the expected default-profile tool count in `tests/mcp.rs` follows the tools added so far
+  (18 after V1, 19 after V3), and `profile_hides_a_tool` one less.
+- When ticking a task, record under it the commands run and their pass and fail counts.
+
+# Milestone V0: Fixes from real use
+
+Usable on its own: the six defects found on the live store are fixed on schema 1, with no schema
+change (design "V0. Fixes from real use"). Fixtures use placeholder scopes only.
+
+## 0. Fixes
+
+- [ ] 0.1 `list` takes `scopes` (`ListRequest` in `src/ops/read.rs`, CLI repeatable `--scope`,
+  `memory_list`), resolved through `ScopeSelection` like recall; a `scope` field is refused naming
+  `scopes`, with no alias (design V0.1). Tests in `tests/records.rs`:
+  - `memory-records / List takes the union of several scopes`
+  - `memory-records / Single scope field is refused`
+
+  Verify: the modified `memory-records / Patterns work over MCP` and the existing
+  `memory-records / Unconsolidated memories, oldest first`,
+  `memory-records / Cursor pages through results`, `memory-records / Prefix pattern in recall`,
+  `memory-records / Pattern combined with a literal scope`, `memory-records / Pattern in list and stats`,
+  `memory-records / Pattern in context and similar` and `memory-records / Pattern that matches nothing`
+  pass; update `memory-mcp / Parity check` fixtures if they send `scope` to `memory_list`.
+
+- [ ] 0.2 Supersede inherits every field the call does not set except `expires_at`, and derives the
+  summary from the new text unless given (`src/ops/changes.rs`, design V0.2). Test in
+  `tests/records.rs`:
+  - `memory-records / Replacement inherits unset fields`
+
+  Verify: the existing `memory-records / Fact is corrected` and
+  `memory-records / Superseded memory cannot be superseded again` pass.
+  `memory-records / Supersede keeps legacy entities` is tested in V2 (task 6.1).
+
+- [ ] 0.3 `searched_scopes` and `warnings` on `list`, `recall` and `context` results, the
+  `default_scopes_empty` warning, and their lines in the text rendering (`src/render.rs`)
+  (design V0.3). Tests in `tests/records.rs`:
+  - `memory-records / Searched scopes are reported`
+  - `memory-records / Empty default scopes warn`
+
+  Verify: the modified `memory-mcp / Recall rows carry scope and kind` and
+  `memory-cli / Text rendering of a list` (now ending with the `searched:` line), and the existing
+  `memory-cli / Text rendering of a recall` and `memory-mcp / Prompts show the same rows` pass;
+  update the text paragraph of `docs/mcp.md`.
+
+- [ ] 0.4 Recall relevance divided by the most the signals that ran can reach, the semantic term
+  scaled by similarity, and `parts` on every result (`src/retrieval.rs`, design V0.4). Tests in
+  `tests/retrieval.rs`:
+  - `memory-retrieval / Every result carries its score parts`
+  - `memory-retrieval / Unrelated query scores clearly lower` (fake embedder)
+
+  Verify: the existing `memory-retrieval / Importance breaks a relevance tie`,
+  `memory-retrieval / Irrelevant important memory is not recalled`, `memory-retrieval / Result shape`
+  and `memory-retrieval / Limit out of range` pass; update `docs/retrieval.md`.
+
+- [ ] 0.5 Literal tokens in the keyword signal: a count of literal query tokens found in the
+  candidates' summary and text, ordering keyword candidates before bm25; no change to the FTS table
+  or tokenizer (design V0.5). Test in `tests/retrieval.rs`:
+  - `memory-retrieval / Literal tokens rank first`
+
+  Verify: the existing `memory-retrieval / Inflections match` and
+  `memory-retrieval / Operator words are plain text` pass.
+
+- [ ] 0.6 `scopes` lists only scopes with a live memory unless `all` (`--all`, `memory_scopes`
+  input `all`); the UI picker reads its folded row with `all` (`web/ui`) (design V0.6). Test in
+  `tests/records.rs`:
+  - `memory-records / Scope without live memories is hidden`
+
+  Verify: the modified `memory-records / Forgotten-only scope is hidden` (now with `--all`), the
+  existing `memory-records / Prefix filter`, `memory-ui / UI honors the existing scope policy`, the
+  MCP resource tests in `tests/mcp.rs`, and in `web/ui/e2e` `memory-ui / Picker filters and groups
+  scopes`, `memory-ui / Group selection sends a pattern` and `memory-ui / Overview groups scopes by
+  prefix` pass; update the `memory_scopes` sentence of `skills/memi/SKILL.md` and the `scopes`
+  paragraph of `docs/records.md`.
+
+## 0b. Docs and checks (V0)
+
+- [ ] 0.7 Document the `memi exec --in` batch format (one CLI command per line, shell-quoted,
+  without `memi`; blank lines and `#` comments skipped; NDJSON results) in `memi exec --help` and
+  `docs/records.md`, with one batch-remember example; add a docs test in `tests/docs.rs` that runs
+  the example against a test server. State in `memi update --help` and `docs/records.md` that
+  `--entity` and `--topic` replace the whole list.
+- [ ] 0.8 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+  `cargo test --features test-hooks`, the UI vitest and Playwright suites and
+  `openspec validate add-memi-vocabularies --strict`. Review V0.
+
+# Milestone V1: Schema 2, vocabularies, bindings and check
+
+Usable on its own: the store is at schema 2, the owner can define, bind, show and check
+vocabularies. Writes are not yet checked against them.
+
+## 1. Store migration
+
+- [ ] 1.1 Add a versioned step list to `Store::open` (`src/store.rs`) and the schema 2 tables and
+  indexes to `src/store/schema.sql` (design D1, D21, D22). Before the `1 -> 2` step, write the
+  `VACUUM INTO` backup; in one transaction move `links` rows into `relations` (D2), re-normalize
+  `memory_terms` entity rows to lowercase, set `user_version` 2; log the counts. Route every link
+  read and write (`src/ops/read.rs`, `src/ops/changes.rs`, `src/ops/retention.rs`, consolidate,
+  supersede, import, export) through `relations` with unchanged results. Freeze
+  `tests/support/schema_v1.sql`. Tests in `tests/server.rs`:
+  - `memory-server / Schema 1 store is migrated with a backup` (the entity part is asserted from
+    V2 on; in V1 assert the backup, memories and link)
+  - `memory-server / Failed migration leaves the store unchanged` (fault injected through the
+    `test-hooks` feature)
+
+  Test in `tests/records.rs`:
+  - `memory-records / Link keeps its shape after the migration`
+
+  Verify: the new tests and the existing `memory-server / Newer store is refused`,
+  `memory-records / Link appears on both ends`, `memory-records / Reserved relation is refused`,
+  `memory-sync / Export round-trips through import` and all of `tests/retention.rs` pass.
+
+## 2. Vocabularies and bindings
+
+- [ ] 2.1 Vocabulary model, validation and the built-in core (design D6): names, anchored
+  patterns compiled with the `regex` crate (new dependency), case rules, examples, ends, roles,
+  inverse labels, store-wide unique names, reserved relation names. Core as a constant in code.
+  Tests in `tests/vocab.rs`:
+  - `memory-vocabularies / A duplicate name across vocabularies is refused`
+  - `memory-vocabularies / An example that breaks its type is refused`
+  - `memory-vocabularies / Core cannot be changed`
+
+- [ ] 2.2 Admin operations `vocab.apply`, `vocab.add_type`, `vocab.add_relation`, `vocab.bind`,
+  `vocab.unbind` (catalog, CLI `memi vocab ...` with `--in` read by the CLI, Admin tool
+  `memory_vocab_admin`, tool description, protocol parity fixtures), versions and history, no-ops
+  and `conflict`, the unrestricted-policy rule, read-only mode, `vocabulary.changed` events
+  (design D7, D10, D16, D19). Tests in `tests/vocab.rs`:
+  - `memory-vocabularies / A vocabulary is applied and shown`
+  - `memory-vocabularies / Additive change bumps the version`
+  - `memory-vocabularies / Restricted session cannot change vocabularies`
+
+  Test in `tests/mcp.rs`:
+  - `memory-vocabularies / Agents cannot extend a vocabulary`
+
+  Test in `tests/cli.rs`:
+  - `memory-cli / Vocabulary file is read by the CLI`
+
+  Verify: the tests, `memory-mcp / Parity check`, `memory-mcp / Tools describe themselves`,
+  `memory-cli / Sync from another directory` and `memory-cli / Export file is written by the CLI`
+  pass.
+
+- [ ] 2.3 Reads `vocab.show`, `vocab.list` (Agent tool `memory_vocab`, CLI `memi vocab show|list`)
+  (design D14). Split the `vocab` group into two tools in the parity test. Tests in
+  `tests/vocab.rs`:
+  - `memory-vocabularies / Show returns the union for a scope`
+  - `memory-vocabularies / List shows bindings and versions`
+
+  Test in `tests/mcp.rs`:
+  - `memory-mcp / Split groups map to two tools`
+
+## 3. Check and narrowing
+
+- [ ] 3.1 The resolver (design D4, D5) as a pure function over the rules in effect, used by `check`
+  now and by writes in V2; `vocab.check` (action `check` of `memory_vocab`) with `--name`,
+  `--scope`, `limit`, the policy filter (design D9, D15). Tests in `tests/vocab.rs`:
+  - `memory-vocabularies / Check lists legacy strings`
+  - `memory-vocabularies / Check tries a binding first`
+  - `memory-vocabularies / Check reads only allowed scopes`
+
+- [ ] 3.2 Narrowing checks for apply and unbind, in the change's transaction, with `invalid_state`
+  and `details.violations` (design D10). Tests in `tests/vocab.rs`:
+  - `memory-vocabularies / Unbind refused while in use`
+  - `memory-vocabularies / Unused type can be removed`
+
+## 4. Docs and checks (V1)
+
+- [ ] 4.1 Document vocabularies, bindings, check and the migration (one-way door, backup, rollback,
+  rehearsal on a copy) in `docs/records.md` and a new `docs/vocabularies.md`; add
+  `docs/vocabularies/software.json` (design D11) and a docs test in `tests/docs.rs` that applies it
+  to a test server. Verify: `cargo test --features test-hooks --test docs` passes.
+- [ ] 4.2 Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+  `cargo test --features test-hooks` and `openspec validate add-memi-vocabularies --strict`. Review
+  V1.
+
+# Milestone V2: Entities as nodes and enforcement on every write path
+
+Usable on its own: every entity written is checked and canonical, things exist as nodes with
+aliases, filters match keys and aliases.
+
+## 5. Entities
+
+- [ ] 5.1 Entity rows, `memory_entities`, creation on write, alias resolution, removal of
+  unreferenced uncurated entities, all inside `write_index` (`src/store/records.rs`) so every
+  writer of `entities_json` follows; re-resolution on apply, bind and alias changes; migration
+  backfill under core (design D13, D21). Tests in `tests/graph.rs`:
+  - `memory-graph / One entity across scopes`
+  - `memory-graph / First write creates the entity`
+  - `memory-graph / Alias resolves to the canonical key`
+  - `memory-graph / Unreferenced entity is removed`
+
+  Extend `memory-server / Schema 1 store is migrated with a backup` in `tests/server.rs` with the
+  entity assertion.
+
+- [ ] 5.2 The `entity` group as one Admin tool `memory_entity` (CLI `memi entity ...`, like
+  `memory_embeddings`): changes `entity.add|set|alias|unalias|remove` with `entity.changed` events
+  and read-only mode, and reads `entity.list|show` with visibility and counts (design D13, D15,
+  D16, D19).
+  Tests in `tests/graph.rs`:
+  - `memory-graph / Alias makes a short ID findable`
+  - `memory-graph / Conflicting alias is refused`
+  - `memory-graph / Match finds an entity by alias`
+  - `memory-graph / Entity counts honour the policy`
+  - `memory-graph / Entity from a disallowed scope stays hidden`
+
+  Tests in `tests/events.rs`:
+  - `memory-events / Vocabulary and entity events`
+
+  Test in `tests/records.rs`:
+  - `memory-records / Vocabulary and entity changes in read-only mode`
+
+  Verify: the tests and the existing `memory-records / Remember in read-only mode` pass.
+
+## 6. Enforcement
+
+- [ ] 6.1 Check entities on remember, update, supersede and consolidate with the resolver, before
+  idempotency and duplicate lookups; errors with `details.violations` and
+  `recovery.suggestions` (design D5, D8). Tests in `tests/vocab.rs`:
+  - `memory-vocabularies / Core works in an unbound scope`
+  - `memory-vocabularies / A binding applies to matching scopes only`
+  - `memory-vocabularies / The union of bindings applies`
+  - `memory-vocabularies / Case is normalized by the type's rule`
+  - `memory-vocabularies / Untyped and broken entities are refused`
+  - `memory-vocabularies / Every write refuses an unknown type`
+  - `memory-vocabularies / Old data does not block other changes`
+  - `memory-vocabularies / The closest valid form is suggested`
+  - `memory-vocabularies / An untyped key finds its entity`
+  - `memory-vocabularies / Suggestions disclose no disallowed scope`
+
+  Test in `tests/protocol.rs`:
+  - `memory-vocabularies / CLI and MCP report the same violation`
+
+  Tests in `tests/records.rs`:
+  - `memory-records / Entity outside the vocabulary is rejected`
+  - `memory-records / Supersede keeps legacy entities`
+
+  Verify: the tests and the existing `memory-records / Importance out of range`,
+  `memory-records / Insight kind is reserved` and the remember, update, supersede and consolidate
+  tests in `tests/records.rs` pass (fixtures that used free entity strings move to `type:key`).
+
+- [ ] 6.2 Sources sync: frontmatter entities through the resolver, a violating file skipped with an
+  error diagnostic (design D8). Test in `tests/sync.rs`:
+  - `memory-sync / Document with an invalid entity`
+
+  Verify: the existing `memory-sync / One broken file`, `memory-sync / Unsupported importance` and
+  `memory-sync / Broken file defers removals` tests pass.
+
+## 7. Entity filters
+
+- [ ] 7.1 Entity filters through `memory_entities` and aliases, lowercase fallback without stemming,
+  `entity_type` on list and recall, recall's structured signal (`src/retrieval.rs`) on the same
+  match (design D14). Tests in `tests/graph.rs`:
+  - `memory-graph / Short ID filter matches through an alias`
+  - `memory-graph / Filters no longer stem keys`
+  - `memory-graph / Entity type filter`
+
+  Test in `tests/retrieval.rs`:
+  - `memory-retrieval / Entity type filter in recall`
+
+  Verify: the existing `memory-records / Inflected filter matches` and
+  `memory-retrieval / Kind filter` pass.
+
+- [ ] 7.2 Recall reads query tokens as entities (`type:key`, alias, or a key without its type) and
+  feeds memories mentioning them to the entity signal, independent of the FTS tokenizer (design
+  V0, D14). Tests in `tests/graph.rs`:
+  - `memory-graph / Query names an entity with or without its type`
+  - `memory-graph / Query names an alias`
+
+## 8. Purge (entities)
+
+- [ ] 8.1 Purge removes `memory_entities` rows and unreferenced uncurated entities (design D17).
+  Test in `tests/retention.rs`:
+  - `memory-retention / Entity of a purged memory is gone`
+
+  Verify: the existing `memory-retention / Vacuumed purge` and
+  `memory-retention / Purged memory is gone everywhere` pass.
+
+## 9. Docs and checks (V2)
+
+- [ ] 9.1 Document entities, aliases, curation, enforcement and the closest valid form in
+  `docs/vocabularies.md` and `docs/records.md`. Run the full checks as in 4.2. Review V2.
+
+# Milestone V3: Typed relations and the graph read
+
+Usable on its own: relations join memories and things with validity, evidence and roles, and
+agents can read a neighbourhood. The graph read is in this milestone because it is the only read
+that shows a thing-to-thing relation.
+
+## 10. Relations
+
+- [ ] 10.1 `link.add`/`link.remove` with entity ends, `role`, `since`, `until`, `evidence` and
+  `scope`; relation scope (design D3); checks of relation, ends and role; identity and `conflict`;
+  `link.added`/`link.removed` with entity IDs (design D12, D16). Tests in `tests/vocab.rs`:
+  - `memory-vocabularies / Ends must be allowed`
+  - `memory-vocabularies / Unknown relations and roles are refused`
+  - `memory-vocabularies / A legacy relation can be removed`
+
+  Tests in `tests/graph.rs`:
+  - `memory-graph / Role qualifies a relation`
+  - `memory-graph / Changed values conflict`
+  - `memory-graph / Memory gets its relations to things`
+  - `memory-graph / Work history is written and read back`
+
+  Test in `tests/events.rs`:
+  - `memory-events / No entity keys in events`
+
+  Verify: the existing `memory-records / Link appears on both ends`,
+  `memory-records / Reserved relation is refused`, `memory-records / Batch get reports missing IDs`,
+  `memory-records / Single unknown ID is an error`,
+  `memory-records / No-touch get works across surfaces`, `memory-events / No content in events`,
+  `memory-events / Consolidation event` and `memory-events / Embedding completion` pass.
+
+- [ ] 10.2 Purge deletes relations and clears evidence (design D17). Test in `tests/retention.rs`:
+  - `memory-retention / Purge removes relations and evidence`
+
+  Verify: the existing `memory-retention / Purge needs confirmation`,
+  `memory-retention / Live memory cannot be purged` and `memory-retention / Purge by age` pass.
+
+## 11. Graph read
+
+- [ ] 11.1 `graph` (Agent tool `memory_graph`, CLI `memi graph`): breadth-first, depth 1 to 3,
+  relation and scope filters, `mentions` and `near_duplicate` edges, 100-node cap, `truncated`,
+  no-touch, the policy (design D14, D15). Tests in `tests/graph.rs`:
+  - `memory-graph / Thing-to-thing relation with validity and evidence`
+  - `memory-graph / Hidden relation and evidence`
+  - `memory-graph / Depth and relation filter`
+  - `memory-graph / Graph start node carries the entity`
+  - `memory-graph / Graph is capped`
+  - `memory-graph / Graph of an invisible node`
+
+  Test in `tests/usage.rs`:
+  - `memory-graph / Graph records no usage`
+
+## 12. Docs and checks (V3)
+
+- [ ] 12.1 Document relations, roles, validity, evidence and `memi graph` in
+  `docs/vocabularies.md` and `docs/mcp.md`. Run the full checks as in 4.2. Review V3.
+
+# Milestone V4: Export format 2 and import
+
+Usable on its own: stores move with their vocabularies, entities and relations. Only the current
+export format imports; older exports are refused (decision 5).
+
+## 13. Transfer
+
+- [ ] 13.1 Export format 2 records and header (design D18). Test in `tests/sync.rs`:
+  - `memory-sync / Export holds vocabularies, entities and relations`
+
+  Verify: the existing `memory-sync / Export round-trips through import` and
+  `memory-sync / Export to standard output or a file` pass; update `docs/export-format.md` and its
+  docs test.
+
+- [ ] 13.2 Import of format 2 only (version 1 refused before writing, no format 1 code path),
+  vocabulary, binding and entity records, per-record refusal with `rejected` and exit 3 (design D8,
+  D18). Tests in `tests/sync.rs`:
+  - `memory-sync / Older export format is refused`
+  - `memory-sync / Violating records are refused`
+
+  Verify: the existing `memory-sync / Re-import skips existing memories` passes. Run the full
+  checks as in 4.2. Review V4.
+
+# Milestone V5: Reads for agents
+
+Usable on its own: recall and list show neighbours, get text shows relations, the skill teaches
+vocabularies, and the toolsets are final.
+
+## 14. Neighbour summary
+
+- [ ] 14.1 `neighbours` on recall results and list items (`ListItem` wrapper), batched per page
+  (design D14, D22). Tests in `tests/graph.rs`:
+  - `memory-graph / Neighbour summary on recall and list`
+  - `memory-graph / Neighbours honour the policy`
+
+  Test in `tests/retrieval.rs`:
+  - `memory-retrieval / Result without relations has empty neighbours`
+
+  Verify: the existing `memory-retrieval / Result shape`, `memory-retrieval / Limit out of range`,
+  `memory-mcp / Recall rows carry scope and kind` and the `tests/perf.rs` recall and list budgets
+  pass; add a 10 000-memory neighbour and check case to `tests/perf.rs`.
+
+## 15. Text, skill and toolsets
+
+- [ ] 15.1 `get` text lines for relations (`src/render.rs`). Test in `tests/mcp.rs`:
+  - `memory-mcp / Get text shows relations to things`
+
+  Verify: the existing `memory-mcp / Get text shows the whole memory` and
+  `memory-mcp / Get text lists missing IDs` pass.
+
+- [ ] 15.2 Skill text in `skills/memi/SKILL.md` (design D14). Test in `tests/mcp.rs`:
+  - `memory-mcp / Skill explains vocabularies`
+
+  Verify: the existing `memory-mcp / Skill listing` passes.
+
+- [ ] 15.3 Final toolsets and annotations (design D19). Tests in `tests/mcp.rs`:
+  - `memory-mcp / Vocabulary and entity changes are admin tools`
+  - `memory-mcp / Admin tool annotations`
+
+  Verify: the modified `memory-mcp / Default toolset` (19) and
+  `memory-mcp / Read-only tools for plan modes` tests and the existing `memory-mcp / All tools`,
+  `memory-mcp / Parity check` and `memory-mcp / Same result as the CLI` pass. Run the full checks
+  as in 4.2. Review V5.
+
+# Milestone V6: Web UI
+
+Not blocked: `add-memi-graph-view` is archived and its Graph requirements are in the main
+memory-ui spec; this change modifies three of them (design D20). Follows that change's conventions: browser
+fixture `tests/ui_browser_fixture.rs` (temporary `MEMI_HOME`, fake embedder, ephemeral ports),
+Playwright in Chromium, and its screenshot gate (light and dark, 1440 and 1024 px).
+
+## 16. UI reads
+
+- [ ] 16.1 Add `graph` to the UI allowlist (`src/ui.rs`). Test in `tests/ui_api.rs`:
+  - `memory-ui / UI serves the graph read`
+
+  Verify: the existing `memory-ui / Embedded page and catalog reads`,
+  `memory-ui / UI refuses mutations` and `memory-ui / UI honors the existing scope policy` pass.
+
+## 17. Graph and detail
+
+- [ ] 17.1 Thing nodes (circles) and `mentions` edges in the memory-centred Graph
+  (`web/ui/src/graph.ts`, `Graph.tsx`), the thing-centred Graph and the detail's things (design
+  D20). Extend the browser fixture with entity and relation data. Tests in
+  `web/ui/e2e/graph.spec.ts`:
+  - `memory-ui / Memory graph shows things`
+  - `memory-ui / Thing-centred graph recentres`
+  - `memory-ui / Unknown thing`
+
+  Test in `web/ui/e2e/detail.spec.ts`:
+  - `memory-ui / Detail opens a thing's graph`
+
+  Verify: the scenarios kept in the modified Graph requirements,
+  `memory-ui / Graph shows two hops and caps the rest`,
+  `memory-ui / Graph reads leave usage unchanged`, `memory-ui / Graph edges follow the relation`,
+  `memory-ui / Graph shows missing targets as unavailable` and
+  `memory-ui / Graph kind colours match the Map`, every other existing `web/ui/e2e/graph.spec.ts`
+  and `detail.spec.ts` test and the vitest suite pass; screenshots reviewed. Update `docs/ui.md`.
+  Review V6.
+
+# Milestone V7: Rollout verification
+
+## 18. Clean check on the owner's data
+
+The owner supplies one of two inputs; memi never reads the live store, socket or ports. Either input
+is used only in a temporary `MEMI_HOME`, and neither it nor any data from it is committed.
+
+- [ ] 18.1 Rehearsal copy of the store (preferred). With a copy of the owner's store file, start the
+  new server on that copy in a temporary `MEMI_HOME`, so that it migrates the copy to schema 2:
+  confirm the `VACUUM INTO` backup file beside the copy and the migration log counts (relations
+  moved and dropped, entities created, strings left unresolved). Then apply
+  `docs/vocabularies/software.json` and the owner's workspace vocabulary file, create the bindings
+  the owner lists, and run `memi vocab check`. Expected: `check` `total` 0. Record the re-measured
+  memory and scope counts, and every checked item with its rule and suggestion for the owner.
+- [ ] 18.2 Export made by the new binary (if the owner provides that instead of a store copy). The
+  export is format 2, written by the new binary from the store after its migration, holding the
+  vocabularies and bindings. In a temporary `MEMI_HOME` on a fresh store, import it and run
+  `memi vocab check`. Expected: `rejected` empty and `check` `total` 0. Record the counts and every
+  rejected or checked item with its rule and suggestion for the owner. Stored strings that break
+  the vocabularies are refused by import (decision 5), so they appear in `rejected`, not in
+  `check`.
+- [ ] 18.3 Final checks: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
+  `cargo clippy --all-targets --features test-hooks -- -D warnings`,
+  `cargo test --features test-hooks`, the UI vitest and Playwright suites, and
+  `openspec validate add-memi-vocabularies --strict`, with every scenario of this change covered by
+  its named test.

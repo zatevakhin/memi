@@ -1,0 +1,37 @@
+## MODIFIED Requirements
+
+### Requirement: Purge permanently deletes forgotten memories
+
+`purge` SHALL permanently delete forgotten memories, given by ID or as those forgotten before an age. With them it SHALL delete their versions, vectors, near-duplicate records, idempotency keys, and relations, except the `derived_from` links of insights, and SHALL clear them as the evidence of other relations. It SHALL require confirmation (`--yes` on the CLI, `confirm` true over MCP). Purging a memory that is not forgotten SHALL fail with `invalid_state`.
+
+#### Scenario: Purge needs confirmation
+- **WHEN** `memi purge <id>` runs without `--yes`
+- **THEN** memi exits 1 with error code `confirmation_required`, and the memory still exists
+
+#### Scenario: Live memory cannot be purged
+- **WHEN** `memi purge <live-id> --yes` runs
+- **THEN** memi exits 3 with error code `invalid_state`, and the memory is unchanged
+
+#### Scenario: Purge by age
+- **WHEN** two memories were forgotten 40 days ago and one 5 days ago, and `memi purge --forgotten-before 30d --yes` runs
+- **THEN** the two older memories are deleted, and the result lists their IDs
+
+#### Scenario: Purge removes relations and evidence
+- **WHEN** memory `<m>` has an `about` relation to `person:alex` and is the evidence of a `stacked_on` relation between two merge requests, and is forgotten and purged
+- **THEN** `memi graph person:alex` has no edge from `<m>`, and the `stacked_on` relation remains without evidence
+
+### Requirement: Purged content leaves no trace
+
+After a purge, no memi operation SHALL return the purged text, summary, topics, entities or metadata, or an uncurated entity mentioned only by purged memories, and full-text search SHALL not match them. With `--vacuum`, once the purge has returned, neither the database file nor its write-ahead log SHALL contain the purged text. The purge event SHALL carry only IDs and the scope.
+
+#### Scenario: Vacuumed purge
+- **WHEN** a memory with the text "zebra-canary-42" is forgotten, then purged with `--yes --vacuum`
+- **THEN** after the command exits 0, a byte search for "zebra-canary-42" in the database file and its `-wal` file finds nothing
+
+#### Scenario: Purged memory is gone everywhere
+- **WHEN** a purged memory's ID is passed to `memi get`
+- **THEN** memi exits 3 with error code `not_found`
+
+#### Scenario: Entity of a purged memory is gone
+- **WHEN** the only memory mentioning `person:zebracanary` is forgotten and purged with `--yes --vacuum`
+- **THEN** `memi entity show person:zebracanary` exits 3 with `not_found`, `memi entity list --match zebracanary` is empty, and the database file does not contain `zebracanary`
