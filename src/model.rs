@@ -269,6 +269,17 @@ pub struct Memory {
     pub forgotten_at: Option<String>,
 }
 
+impl Memory {
+    pub(crate) fn same_evidence(&self, other: &Self) -> bool {
+        self.text == other.text
+            && self.summary == other.summary
+            && self.source == other.source
+            && self.attribution == other.attribution
+            && self.change_reason == other.change_reason
+            && self.references == other.references
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Managed {
     pub source: String,

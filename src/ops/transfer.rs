@@ -415,14 +415,14 @@ fn write_export(
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             if !chunks.is_empty() {
-                let size: Option<i64> = tx.query_row(
-                    "SELECT chunk_chars FROM memory_embeddings WHERE memory_id=?1",
+                let (size, truncated): (Option<i64>, Option<bool>) = tx.query_row(
+                    "SELECT chunk_chars,truncated FROM memory_embeddings WHERE memory_id=?1",
                     [rowid],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
                 emit(
                     json!({"type":"vectors","id":memory.id,"embedding":config,"chunks":chunks,
-                    "chunk_chars":size,"truncated":memory.embedding.truncated.unwrap_or_default()}),
+                    "chunk_chars":size,"truncated":truncated.unwrap_or_default()}),
                 )?;
                 result.vectors += 1;
             }

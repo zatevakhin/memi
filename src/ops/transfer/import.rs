@@ -159,7 +159,15 @@ impl ImportResult {
             .chain(&rejected)
             .map(String::as_str)
             .collect::<HashSet<_>>();
-        records.retain(|record| {
+        records.retain_mut(|record| {
+            if record["relation"] == "derived_from"
+                && record["to"]["memory"]
+                    .as_str()
+                    .is_some_and(|id| skipped.contains(id))
+                && let Some(record) = record.as_object_mut()
+            {
+                record.remove("source_version");
+            }
             !matches!(record["type"].as_str(), Some("version" | "vectors"))
                 || record["id"].as_str().is_none_or(|id| !skipped.contains(id))
         });
@@ -628,23 +636,16 @@ impl Batch<'_, '_> {
             }
         }
         let existing = self.lookup_id(&memory.id)?;
-        if let Some((rowid, _)) = existing
-            && self.conflict == Conflict::Skip
-        {
+        if existing.is_some() && self.conflict == Conflict::Skip {
             self.result.skipped += 1;
             // D11: a rerun after an interruption must restore what the interrupted run
             // left out. A memory committed unchanged by an earlier batch keeps its version
             // and vector records, which may follow in a later batch; both are idempotent.
-            let unchanged: bool = tx.query_row(
-                "SELECT version=?2 AND updated_at=?3 AND text_hash=?4 FROM memories WHERE id=?1",
-                params![
-                    rowid,
-                    memory.version,
-                    memory.updated_at,
-                    model::text_hash(&memory.text)
-                ],
-                |row| row.get(0),
-            )?;
+            let unchanged = records::by_id(tx, &memory.id, self.now)?.is_some_and(|stored| {
+                stored.memory.version == memory.version
+                    && stored.memory.updated_at == memory.updated_at
+                    && stored.memory.same_evidence(memory)
+            });
             if !unchanged {
                 self.skipped.insert(memory.id.clone());
                 self.result.skipped_ids.push(memory.id.clone());
@@ -690,6 +691,19 @@ impl Batch<'_, '_> {
             model::parse_timestamp(time)?;
         }
         if let Some((old, _)) = existing {
+            // Replacing a record discards its old revision history. Keep a local baseline only
+            // when it refers to the same current version and evidence in both copies. Relations
+            // included in this import bring their own baselines back later.
+            let retained_version = records::by_id(tx, &memory.id, self.now)?
+                .filter(|stored| {
+                    stored.memory.version == memory.version && stored.memory.same_evidence(memory)
+                })
+                .map(|stored| stored.memory.version);
+            tx.execute(
+                "UPDATE relations SET source_version=NULL WHERE to_kind='memory' AND to_id=?1
+                 AND relation='derived_from' AND (?2 IS NULL OR source_version<>?2)",
+                params![memory.id, retained_version],
+            )?;
             let old_scope =
                 tx.query_row("SELECT scope_id FROM memories WHERE id=?1", [old], |r| {
                     r.get(0)
@@ -1119,6 +1133,8 @@ impl Batch<'_, '_> {
         {
             return Err(Error::usage("since must not be after until"));
         }
+        // A retained local premise is not necessarily the revision the export cited.
+        let source_version = source_version.filter(|_| !self.skipped.contains(to.label()));
         let label = from.label().to_owned();
         // D12, DEV-19: `mentions` and `near_duplicate` are derived, never stored as records.
         if matches!(name.as_str(), "mentions" | "near_duplicate") {

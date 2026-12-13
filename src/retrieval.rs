@@ -1089,13 +1089,7 @@ impl<'a> SupportReader<'a> {
         else {
             return Ok(Some(SupportReason::UnknownBaseline));
         };
-        let changed = old.text != memory.text
-            || old.summary != memory.summary
-            || old.source != memory.source
-            || old.attribution != memory.attribution
-            || old.change_reason != memory.change_reason
-            || old.references != memory.references;
-        Ok(changed.then_some(SupportReason::EvidenceEdited))
+        Ok((!old.same_evidence(memory)).then_some(SupportReason::EvidenceEdited))
     }
 }
 

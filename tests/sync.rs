@@ -604,6 +604,110 @@ fn provenance_and_support_round_trip() {
 }
 
 #[test]
+fn conflicting_import_does_not_confirm_a_different_premise() {
+    let from = TestServer::new();
+    let source = from.ok(&[
+        "remember",
+        "The service runs on port 9000",
+        "--scope",
+        "myapp",
+        "--references",
+        r#"[{"locator":"notes/original.md"}]"#,
+    ]);
+    let id = source["memory"]["id"].as_str().unwrap();
+    let insight = from.ok(&[
+        "consolidate",
+        "--source",
+        id,
+        "--summary",
+        "The setup",
+        "--insight",
+        "Port 9000 is configured",
+    ]);
+    let insight = insight["memory"]["id"].as_str().unwrap();
+    let original = export_records(&from, &[]);
+    let mut different = original.iter().find(|r| r["id"] == id).unwrap().clone();
+    // Same ID, time, text and version, but not the evidence cited in the export.
+    different["references"][0]["locator"] = json!("notes/other.md");
+    let get = |server: &TestServer| server.ok(&["--no-touch", "get", insight]);
+    for split_batch in [false, true] {
+        let to = TestServer::new();
+        let file = write_jsonl(&to, "premise.jsonl", &[header(), different.clone()]);
+        to.ok(&["import", "--in", file.to_str().unwrap()]);
+        let mut records = original.clone();
+        if split_batch {
+            let scope = original.iter().find(|r| r["type"] == "scope").unwrap();
+            // Force the CLI to send the relation in a later batch than the premise.
+            let index = records
+                .iter()
+                .position(|r| r["type"] == "relation")
+                .unwrap();
+            records.splice(index..index, std::iter::repeat_n(scope.clone(), 1000));
+        }
+        let file = write_jsonl(&to, "whole.jsonl", &records);
+        to.ok(&["import", "--in", file.to_str().unwrap()]);
+        let got = get(&to);
+        assert_eq!(got["memories"][0]["support"], "needs_review");
+        assert_eq!(
+            got["memories"][0]["derived_from"][0]["reason"],
+            "unknown_baseline"
+        );
+    }
+
+    let file = write_jsonl(&from, "replacement.jsonl", &[header(), different]);
+    assert_eq!(get(&from)["memories"][0]["support"], "supported");
+    from.ok(&[
+        "import",
+        "--on-conflict",
+        "replace",
+        "--in",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(get(&from)["memories"][0]["support"], "needs_review");
+    let file = write_jsonl(&from, "whole.jsonl", &original);
+    from.ok(&[
+        "import",
+        "--on-conflict",
+        "replace",
+        "--in",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(get(&from)["memories"][0]["support"], "supported");
+}
+
+#[test]
+fn export_preserves_vector_metadata_without_an_embedder() {
+    let embedder = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&embedder.url, "dims = 768");
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    server.ok(&[
+        "remember",
+        "Evidence with stored vectors",
+        "--scope",
+        "myapp",
+        "--wait",
+        "10s",
+    ]);
+    assert!(server.stop().success());
+    let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    assert_eq!(
+        conn.execute("UPDATE memory_embeddings SET truncated=1", [])
+            .unwrap(),
+        1
+    );
+    drop(conn);
+    fs::remove_file(home.path().join("config.toml")).unwrap();
+    let before = embedder.requests().len();
+    let server = TestServer::start(home, &[], &[]);
+    let rows = export_records(&server, &["--include-vectors"]);
+    let vectors = rows.iter().find(|r| r["type"] == "vectors").unwrap();
+    assert_eq!(vectors["truncated"], true);
+    assert_eq!(vectors["embedding"]["dims"], 768);
+    assert_eq!(embedder.requests().len(), before);
+}
+
+#[test]
 fn schema_2_jsonl_is_refused_before_any_write() {
     let server = TestServer::new();
     let mut previous = header();
