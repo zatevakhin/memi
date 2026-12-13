@@ -11,4 +11,4 @@
 
 ## 3. Handoff
 
-- [ ] 3.1 Document preview limits and evidence navigation in `docs/ui.md` and README. Recheck Context preview is the actual briefing and Keyboard inspection at two widths in `tests/ui_api.rs` and `web/ui/e2e/views.spec.ts` in both themes. Run the repository Rust and UI checks including `tests/ui_build.rs` without default features.
+- [x] 3.1 Document preview limits and evidence navigation in `docs/ui.md` and README. Recheck Context preview is the actual briefing and Keyboard inspection at two widths in `tests/ui_api.rs` and `web/ui/e2e/views.spec.ts` in both themes. Run the repository Rust and UI checks including `tests/ui_build.rs` without default features.

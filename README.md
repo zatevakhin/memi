@@ -54,7 +54,7 @@ The bridge uses the running server's default agent profile. For administration, 
 
 ## Web UI
 
-The UI is off by default. Start it with `memi serve --ui` or `memi server start --ui`, then open the `ui.url` that `memi server status` reports (default `http://127.0.0.1:3041`). It browses memories, runs recall, follows the change feed, plots the embeddings and draws a memory's links as a graph, without recording any access or use. The default build needs Node and npm unless `MEMI_UI_DIST` names a prebuilt UI directory; `--no-default-features` builds without the UI. Settings, network exposure, how to use the Map and the Graph, and the development commands are in the [Web UI guide](docs/ui.md).
+The UI is off by default. Start it with `memi serve --ui` or `memi server start --ui`, then open the `ui.url` that `memi server status` reports (default `http://127.0.0.1:3041`). It browses memories, previews the briefing an agent would receive for a task, runs recall, follows the change feed, plots the embeddings and draws a memory's links or a thing as a graph, without recording any access or use. The default build needs Node and npm unless `MEMI_UI_DIST` names a prebuilt UI directory; `--no-default-features` builds without the UI. Settings, network exposure, how to use the Map and the Graph, and the development commands are in the [Web UI guide](docs/ui.md).
 
 ## Specification
 

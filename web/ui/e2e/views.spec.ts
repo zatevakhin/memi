@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { control, expect, recallForm, screenshots, test } from './fixture';
+import { contextForm, control, expect, recallForm, screenshots, test } from './fixture';
 
 test.use({ reworkData: true });
 
@@ -81,3 +81,42 @@ test('views_follow_the_shell_and_hierarchy_rules', async ({ page, fixtureUrl }) 
   await shell(page, 'Activity');
   await screenshots(page, 'view-activity');
 });
+
+for (const width of [1440, 1024]) {
+  test(`context_keyboard_inspection_at_${width}`, async ({ page, fixtureUrl }) => {
+    test.setTimeout(150_000);
+    await control(fixtureUrl, 'briefing');
+    await page.setViewportSize({ width, height: 1000 });
+    await page.goto(`${fixtureUrl}/#context`);
+    const context = contextForm(page);
+    await context.scopes(['brief:demo']);
+    await context.query.fill('canary');
+    // Enter in the query runs the preview.
+    const sent = page.waitForRequest((request) => request.url().endsWith('/api/context'));
+    await context.query.press('Enter');
+    await sent;
+    const items = page.getByRole('list').filter({ has: page.locator('li') }).locator('xpath=self::ol');
+    await expect(items.locator('> li').first()).toBeVisible();
+    const briefing = await page.getByLabel('Briefing Markdown').innerText();
+    const link = items.locator('> li').nth(1).getByRole('link');
+    const summary = await link.innerText();
+    await link.focus();
+    await page.keyboard.press('Enter');
+    const panel = page.getByRole('complementary', { name: 'Memory detail' });
+    await expect(panel).toContainText(summary);
+    await expect(page).toHaveURL(/#context\/[0-9a-f-]{36}$/);
+    await expect(panel.getByRole('heading', { name: 'Memory detail' })).toBeFocused();
+    // Below 1200 px the detail is a drawer, from 1200 px a column; the request stays visible behind or beside it.
+    const box = (await panel.boundingBox())!;
+    if (width >= 1200) expect(box.x + box.width).toBeLessThanOrEqual(width + 0.5);
+    else expect(box.x + box.width).toBeGreaterThanOrEqual(width - 1);
+    await screenshots(page, `context-detail-${width}`);
+    await page.keyboard.press('Escape');
+    await expect(panel).toHaveCount(0);
+    await expect(page).toHaveURL(/#context$/);
+    await expect(link).toBeFocused();
+    await expect(context.query).toHaveValue('canary');
+    await expect(context.picker).toHaveText(/brief:demo/);
+    await expect(page.getByLabel('Briefing Markdown')).toHaveText(briefing);
+  });
+}
