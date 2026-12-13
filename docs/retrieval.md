@@ -69,17 +69,18 @@ the keyword candidates.
 `list`, `recall` and `context` also report `searched_scopes` and `warnings`;
 see [Records](records.md).
 
-Activation rises with creation, updates, `get` accesses and explicit `used`
-marks, then fades with time since use. It only changes ranking; memi does not
+Activation decays from creation and is reinforced by explicit `used` marks.
+Edits and `get` accesses do not reinforce it. It only changes ranking; memi does not
 expire or delete a memory because it was not used. Recall records appearances,
 but they do not count toward activation unless `[retrieval].recall_counts_as_use`
 is enabled. Use `memi used <id>` after a memory actually helped. `--no-touch`
 suppresses usage recording, and `recall --explain` records no usage either.
 
 The `explain` field on a result shows its keyword rank and score; semantic
-rank, similarity and best chunk; matched topics and entities; fused relevance (divided by the most the signals can reach)
-score; ranking weights; and the contributions of importance, activation and
-pinning. Activation includes its unweighted value, use count and last-use time.
+rank, similarity and best chunk; matched topics and entities; fused relevance;
+ranking weights; and the contributions of importance, activation and pinning.
+Activation includes its unweighted value, the number of counted uses (creation,
+explicit uses and opt-in recall appearances), and the last of those timestamps.
 A missing signal's rank is `null`. `matched_by` names the contributing signals
 on a result even without `--explain`.
 

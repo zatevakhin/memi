@@ -806,7 +806,7 @@ fn an_old_memory_used_again_recovers() {
     let new = remember(&past, "marker", &["--allow-duplicate"]);
     past.stop();
     let mut today = at(&db, "2026-05-01T00:00:00Z");
-    today.ok(&["get", &old]);
+    today.ok(&["used", &old]);
     today.stop();
     let server = at(&db, "2026-05-01T00:00:00Z");
     assert_eq!(ids(&recall(&server, "marker", &[])), [&old, &new]);

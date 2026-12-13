@@ -738,8 +738,6 @@ fn activation(memory: &Memory, now: DateTime<Utc>, count_recall: bool) -> Activa
     let usage = &memory.usage;
     let last = [
         Some(memory.created_at.as_str()),
-        Some(memory.updated_at.as_str()),
-        usage.last_accessed_at.as_deref(),
         usage.last_used_at.as_deref(),
         if count_recall {
             usage.last_recalled_at.as_deref()
@@ -749,7 +747,7 @@ fn activation(memory: &Memory, now: DateTime<Utc>, count_recall: bool) -> Activa
     ]
     .into_iter()
     .flatten()
-    .max()
+    .max_by_key(|time| DateTime::parse_from_rfc3339(time).ok())
     .expect("created_at");
     let days = |time| {
         DateTime::parse_from_rfc3339(time).map_or(0.0, |time| {
@@ -758,10 +756,9 @@ fn activation(memory: &Memory, now: DateTime<Utc>, count_recall: bool) -> Activa
     };
     let latest = days(last).max(1.0 / 24.0);
     let lifetime = days(&memory.created_at).max(latest);
-    let uses = memory.version
-        + usage.access_count
-        + usage.use_count
-        + if count_recall { usage.recall_count } else { 0 };
+    let uses = 1_i64
+        .saturating_add(usage.use_count)
+        .saturating_add(if count_recall { usage.recall_count } else { 0 });
     // Rationalize the power difference in D9 to avoid cancellation for nearly equal ages.
     let strength =
         1.0 / latest.sqrt() + 2.0 * (uses - 1) as f64 / (lifetime.sqrt() + latest.sqrt());
