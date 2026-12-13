@@ -138,6 +138,19 @@ pub(super) fn nearest(
     conditions: &Conditions,
     limit: usize,
 ) -> Result<Vec<Hit>> {
+    let mut results = nearest_by_scope(conn, query, scopes, conditions, limit)?;
+    results.truncate(limit);
+    Ok(results)
+}
+
+/// Keep each scope's candidates so an across-scope briefing can consider them.
+pub(super) fn nearest_by_scope(
+    conn: &Connection,
+    query: &Query,
+    scopes: &[String],
+    conditions: &Conditions,
+    limit: usize,
+) -> Result<Vec<Hit>> {
     if meta(conn, "embedding.generation")? != query.generation
         || !crate::embed::queue::table_exists(conn)?
     {
@@ -219,7 +232,6 @@ pub(super) fn nearest(
         }
     }
     results.sort_by(Hit::order);
-    results.truncate(limit);
     Ok(results)
 }
 

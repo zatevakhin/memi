@@ -412,13 +412,49 @@ pub(crate) async fn recall_in_scopes(
     if !(1..=100).contains(&limit) {
         return Err(Error::usage("limit must be from 1 to 100"));
     }
+    let touch = !no_touch && !request.explain;
+    let (page, degraded, searched_scopes, warnings) =
+        search_in_scopes(server, request, selection, SearchFor::Recall(limit)).await?;
+    let SearchPage::Recall(results) = page else {
+        unreachable!("recall search returns a recall page");
+    };
+    if touch {
+        server.usage.record(
+            results.iter().map(|item| item.memory.id.as_str()),
+            Signal::Recall,
+        );
+    }
+    Ok(RecallResult {
+        results,
+        degraded,
+        searched_scopes,
+        warnings,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum SearchFor {
+    Recall(usize),
+    Briefing(usize),
+}
+
+enum SearchPage {
+    Recall(Vec<RecallMatch>),
+    Briefing(ContextResult),
+}
+
+async fn search_in_scopes(
+    server: &Server,
+    request: RecallRequest,
+    selection: ScopeSelection,
+    purpose: SearchFor,
+) -> Result<(SearchPage, Vec<Degraded>, Vec<String>, Vec<Warning>)> {
     let instant = model::now();
     let now = model::timestamp(instant);
     let entity_filter = crate::ops::read::entity_filter(server, &request.filters.entities).await?;
     let conditions = conditions(&request, &now, &entity_filter)?;
     let policy = server.policy.clone();
     let query_text = request.query.clone();
-    let touch = !no_touch && !request.explain;
     let mode = request.mode;
     let (keywords, language) = extract_keywords(&request.query);
     let terms = keywords
@@ -489,38 +525,49 @@ pub(crate) async fn recall_in_scopes(
         }
     }
     let groups = groups.into_values().map(fts_query).collect::<Vec<_>>();
-    let (results, reembedding, searched_scopes, warnings) = server.store.read(move |conn| {
+    let (page, reembedding, searched_scopes, warnings) = server.store.read(move |conn| {
         let tx = conn.unchecked_transaction()?;
         let scope_names = selection.resolve(&tx)?;
         let warnings = scope_warnings(&tx, &selection, &scope_names, &now)?;
         let mut conditions = conditions;
         add_scopes(&mut conditions, &scope_names);
-        let ceiling = limit.saturating_mul(4).max(40);
+        let (limit, lexical_ceiling, semantic_ceiling) = match purpose {
+            SearchFor::Recall(limit) => {
+                let ceiling = (limit * 4).max(40);
+                (limit, ceiling as i64, ceiling)
+            },
+            SearchFor::Briefing(_) => (0, -1, 100 * 4),
+        };
         let mut candidates = HashMap::<i64, Signals>::new();
         let base = conditions.where_sql();
         if mode != Mode::Semantic && !fts_terms.is_empty() {
             let query = fts_query(&fts_terms);
-            // V0.5: candidates holding more of the query's literal tokens come first, then bm25.
-            // SQLite's lower() folds ASCII only, as the literal match requires.
+            // Apply the scoring coverage before the candidate cut, not only after BM25.
             let literal_count = if literals.is_empty() { "0".to_owned() } else {
                 vec!["(instr(lower(m.summary),?)>0 OR instr(lower(m.text),?)>0)"; literals.len()].join("+")
             };
-            let sql = format!("SELECT m.id, bm25(memories_fts,10,1,4,4,0.5) AS score, {literal_count} AS literals
-                FROM memories_fts JOIN memories m ON m.id=memories_fts.rowid JOIN scopes s ON s.id=m.scope_id
-                WHERE memories_fts MATCH ? AND {base} ORDER BY literals DESC, score, m.created_at DESC, m.public_id DESC LIMIT ?");
+            let sql = format!("WITH coverage AS MATERIALIZED (
+                  SELECT memories_fts.rowid AS id, count(*) AS matched
+                  FROM json_each(?) g CROSS JOIN memories_fts WHERE memories_fts MATCH g.value
+                  GROUP BY memories_fts.rowid
+                ), hits AS (
+                  SELECT m.id, bm25(memories_fts,10,1,4,4,0.5) AS score,
+                    {literal_count} AS literals, coalesce(coverage.matched,0) AS matched, m.created_at, m.public_id
+                  FROM memories_fts JOIN memories m ON m.id=memories_fts.rowid JOIN scopes s ON s.id=m.scope_id
+                  LEFT JOIN coverage ON coverage.id=m.id WHERE memories_fts MATCH ? AND {base}
+                ), best AS (
+                  SELECT * FROM hits ORDER BY (matched + 2*literals) DESC, literals DESC,
+                    score, created_at DESC, public_id DESC LIMIT ?
+                ) SELECT id,score,literals,matched FROM best ORDER BY literals DESC, score, created_at DESC, public_id DESC");
+            let args = [Sql::Text(serde_json::json!(groups).to_string())].into_iter()
+                .chain(literals.iter().flat_map(|token| [Sql::Text(token.clone()), Sql::Text(token.clone())]))
+                .chain([Sql::Text(query)]).chain(conditions.values.iter().cloned()).chain([Sql::Integer(lexical_ceiling)]);
             let mut stmt = tx.prepare(&sql)?;
-            let args = literals.iter().flat_map(|token| [Sql::Text(token.clone()), Sql::Text(token.clone())])
-                .chain([Sql::Text(query)]).chain(conditions.values.iter().cloned()).chain([Sql::Integer(ceiling as i64)]);
             let rows = stmt.query_map(params_from_iter(args), |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, row.get::<_, i64>(2)?))
+                Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?, row.get::<_, i64>(2)?, row.get::<_, i64>(3)?))
             })?;
-            let mut covered = tx.prepare_cached("SELECT EXISTS(SELECT 1 FROM memories_fts WHERE rowid=?1 AND memories_fts MATCH ?2)")?;
             for (index, row) in rows.enumerate() {
-                let (id, score, exact) = row?;
-                let mut matches = 0;
-                for group in &groups {
-                    matches += covered.query_row(rusqlite::params![id, group], |r| r.get::<_, i64>(0))?;
-                }
+                let (id, score, exact, matches) = row?;
                 let coverage = (matches + 2 * exact) as f64 / (groups.len() + 2 * literals.len()).max(1) as f64;
                 candidates.entry(id).or_default().keyword = Some((index + 1, score, coverage * coverage));
             }
@@ -569,14 +616,18 @@ pub(crate) async fn recall_in_scopes(
                 args.extend(recognised.keys().copied().map(Sql::Integer));
                 args.extend(conditions.values.iter().cloned());
             }
-            args.push(Sql::Integer(ceiling as i64));
+            args.push(Sql::Integer(lexical_ceiling));
             for row in stmt.query_map(params_from_iter(args), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
                 let (id, matches) = row?;
                 candidates.entry(id).or_default().structured = matches;
             }
         }
         if let Some(vector) = vector {
-            for (index, hit) in semantic::nearest(&tx, &vector, &scope_names, &conditions, ceiling)?.into_iter().enumerate() {
+            let hits = match purpose {
+                SearchFor::Recall(_) => semantic::nearest(&tx, &vector, &scope_names, &conditions, semantic_ceiling)?,
+                SearchFor::Briefing(_) => semantic::nearest_by_scope(&tx, &vector, &scope_names, &conditions, semantic_ceiling)?,
+            };
+            for (index, hit) in hits.into_iter().enumerate() {
                 if mode == Mode::Semantic || hit.similarity > 0.0 {
                     let id = hit.id;
                     candidates.entry(id).or_default().semantic = Some((index + 1, hit));
@@ -593,10 +644,10 @@ pub(crate) async fn recall_in_scopes(
         let (sql, args) = if recent {
             let sql = format!("{SELECT_MEMORY} WHERE {base} ORDER BY m.created_at DESC, m.public_id DESC LIMIT ?");
             (sql, conditions.values.into_iter().chain([Sql::Integer(limit as i64)]).collect::<Vec<_>>())
-        } else if candidates.is_empty() {
-            return Ok((Vec::new(), reembedding, scope_names, warnings));
         } else {
-            (format!("{SELECT_MEMORY} WHERE m.id IN ({})", placeholders(candidates.len())), candidates.keys().copied().map(Sql::Integer).collect())
+            // A briefing can consider more candidates than SQLite permits bound parameters.
+            let ids = serde_json::json!(candidates.keys().copied().collect::<Vec<_>>()).to_string();
+            (format!("{SELECT_MEMORY} WHERE m.id IN (SELECT value FROM json_each(?))"), vec![Sql::Text(ids)])
         };
         let mut stmt = tx.prepare(&sql)?;
         let mut ranked = Vec::new();
@@ -635,6 +686,10 @@ pub(crate) async fn recall_in_scopes(
         if !recent {
             ranked.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| recency(&a.0, &b.0)));
         }
+        if let SearchFor::Briefing(budget) = purpose {
+            let result = ContextResult::from_ranked(ranked.into_iter().map(|item| item.0), budget);
+            return Ok((SearchPage::Briefing(result), reembedding, scope_names, warnings));
+        }
         ranked.truncate(limit);
         let page = ranked.iter().map(|item| item.0.id.as_str()).collect::<Vec<_>>();
         let mut neighbours = crate::ops::graph::neighbours(&tx, &policy, &now, &page)?;
@@ -670,14 +725,8 @@ pub(crate) async fn recall_in_scopes(
             });
             let neighbours = neighbours.remove(&memory.id).unwrap_or_default();
             Ok(RecallMatch { memory, snippet, score, matched_by, parts, neighbours, derived_from, explain })
-        }).collect::<Result<Vec<_>>>().map(|results| (results, reembedding, scope_names, warnings))
+        }).collect::<Result<Vec<_>>>().map(|results| (SearchPage::Recall(results), reembedding, scope_names, warnings))
     }).await?;
-    if touch {
-        server.usage.record(
-            results.iter().map(|item| item.memory.id.as_str()),
-            Signal::Recall,
-        );
-    }
     if reembedding {
         degraded.push(Degraded {
             signal: "semantic".into(),
@@ -686,12 +735,7 @@ pub(crate) async fn recall_in_scopes(
             retry_after_ms: None,
         });
     }
-    Ok(RecallResult {
-        results,
-        degraded,
-        searched_scopes,
-        warnings,
-    })
+    Ok((page, degraded, searched_scopes, warnings))
 }
 
 /// The query's literal tokens (design V0.5): whitespace-separated, stripped of surrounding
@@ -890,32 +934,22 @@ pub(crate) async fn context_in_scopes(
 ) -> Result<ContextResult> {
     let budget = budget.unwrap_or(4000) as usize;
     if let Some(query) = query.filter(|query| !query.trim().is_empty()) {
-        let recall = recall_in_scopes(
+        let (page, degraded, searched_scopes, warnings) = search_in_scopes(
             server,
             RecallRequest {
                 query,
-                limit: Some(100),
                 ..Default::default()
             },
-            true,
             selection,
+            SearchFor::Briefing(budget),
         )
         .await?;
-        let mut result =
-            ContextResult::new(recall.searched_scopes, recall.warnings, recall.degraded);
-        let mut represented = HashSet::new();
-        let mut repeats = Vec::new();
-        for hit in recall.results {
-            let memory = hit.memory;
-            if represented.contains(&memory.scope) {
-                repeats.push(memory);
-            } else if result.append("recall", memory, budget) {
-                represented.insert(result.items.last().expect("appended item").scope.clone());
-            }
-        }
-        for memory in repeats {
-            result.append("recall", memory, budget);
-        }
+        let SearchPage::Briefing(mut result) = page else {
+            unreachable!("task search returns a briefing");
+        };
+        result.searched_scopes = searched_scopes;
+        result.warnings = warnings;
+        result.degraded = degraded;
         return Ok(result);
     }
 
@@ -962,6 +996,23 @@ impl ContextResult {
             searched_scopes,
             warnings,
         }
+    }
+
+    fn from_ranked(memories: impl IntoIterator<Item = Memory>, budget: usize) -> Self {
+        let mut result = Self::new(Vec::new(), Vec::new(), Vec::new());
+        let mut represented = HashSet::new();
+        let mut repeats = Vec::new();
+        for memory in memories {
+            if represented.contains(&memory.scope) {
+                repeats.push(memory);
+            } else if result.append("recall", memory, budget) {
+                represented.insert(result.items.last().expect("appended item").scope.clone());
+            }
+        }
+        for memory in repeats {
+            result.append("recall", memory, budget);
+        }
+        result
     }
 
     fn append(&mut self, section: &str, memory: Memory, budget: usize) -> bool {

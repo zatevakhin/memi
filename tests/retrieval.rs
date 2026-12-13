@@ -1015,6 +1015,43 @@ fn project_requirements_survive_a_full_playbook() {
     assert_eq!(all["truncated"], false);
 }
 
+#[test]
+fn task_briefing_can_fit_a_match_beyond_the_recall_page() {
+    let server = TestServer::new();
+    let clutter = "large ".repeat(45);
+    for i in 0..101 {
+        remember(
+            &server,
+            &format!("release procedure {i} {clutter}"),
+            &["--scope", "demo"],
+        );
+    }
+    let shared = remember(&server, "release checklist", &["--scope", "shared"]);
+    let args = ["--scope", "demo", "--scope", "shared", "--limit", "100"];
+    assert!(!ids(&recall(&server, "release procedure", &args)).contains(&shared.as_str()));
+
+    let result = server.ok(&["context", "--query", "release procedure", "--budget", "80"]);
+    assert_eq!(ids(&result["items"]), [&shared]);
+    assert_eq!(result["truncated"], true);
+}
+
+#[test]
+fn keyword_coverage_survives_the_candidate_cut() {
+    let server = TestServer::new();
+    for term in ["quartz", "topaz"] {
+        for i in 0..41 {
+            remember(&server, &format!("{term} {term} {i}"), &[]);
+        }
+    }
+    let answer = remember(
+        &server,
+        &format!("{} quartz topaz", "padding ".repeat(75)),
+        &["--summary", "Gemstone comparison"],
+    );
+    let results = recall(&server, "quartz topaz", &["--limit", "1"]);
+    assert_eq!(ids(&results), [&answer]);
+}
+
 /// Scopes `fleet`, `fleet:a`, `fleet:b` and `project:x`, each with one pinned memory matching
 /// "backup". Returns the IDs in that order.
 fn fleet(server: &TestServer) -> [String; 4] {

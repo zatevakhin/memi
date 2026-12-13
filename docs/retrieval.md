@@ -37,7 +37,7 @@ memory important does not make an otherwise unrelated memory appear.
 
 Keyword and hybrid ranking score the strength of the evidence, not the
 position relative to the best candidate. Keyword evidence is squared query-term
-coverage; word and stem variants count once, and exact literal identifiers get
+coverage; word and stem variants count once, and literal identifiers get
 extra weight. Exact topic and entity matches add evidence up to the remaining
 lexical share. When vectors are available, hybrid reserves 30% of relevance for
 the squared positive cosine similarity of the best chunk. A nonpositive cosine
@@ -57,14 +57,15 @@ contributes 0. In semantic mode `score` and `parts.semantic` are the
 similarity. Every result also carries `neighbours`, the summary of its
 relations described in [vocabularies](vocabularies.md#graph).
 
-The keyword list holds the memories the full-text index finds, ordered first by
-how many of the query's literal tokens they contain, then by BM25. A literal
+The keyword candidate cut uses the same weighted coverage as scoring, so a
+strong match cannot be displaced by BM25 alone. The reported keyword rank
+orders those candidates by literal token count, then by BM25. A literal
 token is a whitespace-separated query word, stripped of surrounding `,;?()"'`
 and a trailing `.`, that holds a letter or digit and an inner `.`, `#`, `!`,
 `@`, `/` or `:`, or starts with `-`: `--version`, `0.1.0`, `a@b` or `x/y`. It is
 matched as a substring of the summary or text, ignoring ASCII case. The
-full-text tokenizer still splits such words, so this changes only the order of
-the keyword candidates.
+full-text tokenizer still splits such words; the literal bonus supplements, but
+does not replace, full-text matching.
 
 `list`, `recall` and `context` also report `searched_scopes` and `warnings`;
 see [Records](records.md).
@@ -92,7 +93,8 @@ instead. The best fitting match comes first, different matching scopes get a
 turn before repeats, and an unrelated pin does not get a place just for being
 pinned. Only the cited lines in `text` spend the character budget. An oversized
 line is skipped, not cut; `used_chars` counts the returned text and `truncated`
-reports any lines omitted for budget. Briefings do not record usage.
+reports any lines omitted for budget. The recall page limit does not apply to
+briefings. Briefings do not record usage.
 
 ## Degradation and re-embedding
 
