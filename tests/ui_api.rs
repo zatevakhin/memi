@@ -283,3 +283,90 @@ async fn ui_probes_leave_usage_unchanged() {
     .unwrap();
     assert_eq!(usage(id), before);
 }
+
+#[tokio::test]
+async fn context_preview_is_the_actual_briefing() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(
+        home,
+        &["--ui", "--ui-port", "0"],
+        &[("MEMI_TEST_SCALE", "0.01")],
+    );
+    let record = server.ok(&[
+        "remember",
+        "aurora inspection checklist",
+        "--scope",
+        "work:a",
+    ]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "embedded");
+    server.ok(&[
+        "remember",
+        "aurora budget note",
+        "--scope",
+        "work:a",
+        "--pin",
+    ]);
+    let control = server.ok(&["remember", "control record"]);
+    let control = control["memory"]["id"].as_str().unwrap();
+    let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
+    let before = usage(id);
+    let url = server.ui_url();
+    for (args, cli) in [
+        (
+            json!({"scopes":["work:a"],"query":"aurora","budget":4000,"_meta":{"no_touch":false}}),
+            vec!["context", "--scope", "work:a", "--query", "aurora"],
+        ),
+        (
+            json!({"scopes":["work:a"],"query":"aurora","budget":60}),
+            vec![
+                "context", "--scope", "work:a", "--query", "aurora", "--budget", "60",
+            ],
+        ),
+        (
+            json!({"scopes":["work:a"]}),
+            vec!["context", "--scope", "work:a"],
+        ),
+    ] {
+        let (status, preview) = post(&http, &server.ui_url(), "context", args).await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        let mut cli = server.ok(&cli);
+        cli.as_object_mut().unwrap().remove("ok");
+        assert_eq!(preview, cli);
+        assert!(preview["searched_scopes"] == json!(["work:a"]));
+    }
+    let (status, bad) = post(&http, &url, "context", json!({"budget":"large"})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    server.ok(&["get", control]);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while usage(control)["access_count"] == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(usage(id), before);
+}
+
+#[tokio::test]
+async fn ui_context_honors_the_existing_scope_policy() {
+    let (home, _endpoint, http) = fixture("");
+    let seed = TestServer::start(home.clone(), &[], &[]);
+    seed.ok(&["remember", "private information"]);
+    seed.ok(&["remember", "work information", "--scope", "work:alpha"]);
+    drop(seed);
+    let server = TestServer::start(
+        home,
+        &["--ui", "--ui-port", "0", "--allow-scope", "work:*"],
+        &[],
+    );
+    let url = server.ui_url();
+    let (status, body) = post(&http, &url, "context", json!({"scopes":["global"]})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "permission_denied");
+    assert!(!body.to_string().contains("private information"));
+    let (status, body) = post(&http, &url, "context", json!({"scopes":["*"]})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["searched_scopes"], json!(["work:alpha"]));
+    assert!(!body.to_string().contains("private information"));
+}

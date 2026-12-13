@@ -1,6 +1,6 @@
 ## 1. Passive preview
 
-- [ ] 1.1 Extend the allowlist and shared no-touch dispatch. Cover Context preview is the actual briefing, Embedded page and catalog reads, UI refuses mutations, UI honors the existing scope policy and UI serves the graph read in `tests/ui_api.rs`.
+- [x] 1.1 Extend the allowlist and shared no-touch dispatch. Cover Context preview is the actual briefing, Embedded page and catalog reads, UI refuses mutations, UI honors the existing scope policy and UI serves the graph read in `tests/ui_api.rs`.
 - [ ] 1.2 Implement `#context` and shared controls, preserving selections. Test Understand a partial response and Empty and failed responses do not look alike in `web/ui/e2e/recall.spec.ts` with `tests/ui_browser_fixture.rs`.
 
 ## 2. Knowledge and evidence
