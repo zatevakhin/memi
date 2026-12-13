@@ -113,7 +113,13 @@ fn body(method: &str, result: &Value) -> String {
             .filter_map(|record| {
                 let memory = record.get("memory").unwrap_or(record);
                 let id = memory["id"].as_str()?;
-                let summary = one_line(memory["summary"].as_str()?);
+                let mut summary = one_line(memory["summary"].as_str()?);
+                if method == "list"
+                    && let Some(status @ ("needs_review" | "unsupported")) =
+                        record["support"].as_str()
+                {
+                    summary.push_str(&format!(" [support: {status}]"));
+                }
                 Some(if rows {
                     format!(
                         "{id}\t{}\t{}\t{summary}",
@@ -288,6 +294,21 @@ fn record(memory: &Value) -> String {
         let value = field(name);
         if !value.is_empty() {
             line(name, value);
+        }
+    }
+    if let Some(status) = memory["support"].as_str() {
+        line("support", status.to_owned());
+        for source in memory["derived_from"].as_array().into_iter().flatten() {
+            let id = source["id"].as_str().unwrap_or_default();
+            let state = source["state"].as_str().unwrap_or_default();
+            let mut value = format!("{id} ({state})");
+            if let Some(version) = source["captured_version"].as_i64() {
+                value.push_str(&format!(" version {version}"));
+            }
+            if let Some(reason) = source["reason"].as_str() {
+                value.push_str(&format!(" [{reason}]"));
+            }
+            line("derived_from", value);
         }
     }
     for reference in memory["references"].as_array().into_iter().flatten() {

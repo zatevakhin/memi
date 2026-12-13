@@ -2030,6 +2030,50 @@ async fn prompts_show_the_same_rows() {
 }
 
 #[tokio::test]
+async fn text_only_clients_can_investigate_unsupported_insights() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let source = remember_in(&server, "global", "Workshop temperature record", &[]);
+    let insight = server.ok(&[
+        "consolidate",
+        "--source",
+        &source,
+        "--summary",
+        "Pump status",
+        "--insight",
+        "Pump status",
+        "--pin",
+    ]);
+    let id = insight["memory"]["id"].as_str().unwrap();
+    server.ok(&["invalidate", &source]);
+    let client = unix(&server.home, "/mcp").await;
+    let recalled = call(
+        &client,
+        "memory_recall",
+        json!({"query":"Pump status","mode":"keyword","no_touch":true}),
+    )
+    .await;
+    let seen = text_block(&recalled);
+    assert!(seen.contains(id) && seen.contains("unsupported"), "{seen}");
+    let got = call(&client, "memory_get", json!({"ids":[id],"no_touch":true})).await;
+    let seen = text_block(&got);
+    assert!(
+        seen.contains("support: unsupported") && seen.contains(&format!("{source} (invalidated)")),
+        "{seen}"
+    );
+    let context = call(&client, "memory_context", json!({"query":"Pump status"})).await;
+    assert!(text_block(&context).contains(&format!("{id}: unsupported")));
+    let context = context.structured_content.unwrap();
+    assert_eq!(context["items"], json!([]));
+    let list = call(&client, "memory_list", json!({"needs_review":true}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(list["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(list["memories"][0]["id"], id);
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn external_references_are_atomic_revisioned_and_never_merged() {
     let home = TestHome::new();
     let fake = fake_embedder::FakeEmbedder::start();

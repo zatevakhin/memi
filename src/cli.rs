@@ -619,6 +619,9 @@ struct ListArgs {
     /// Match an exact attached locator.
     #[arg(long)]
     reference: Option<String>,
+    /// Show only insights with questionable or unavailable evidence.
+    #[arg(long)]
+    needs_review: bool,
     #[arg(long)]
     has_near_duplicates: bool,
     #[arg(long, value_enum, default_value = "newest")]
@@ -1382,6 +1385,7 @@ impl Cli {
                         managed_source: args.managed_source.clone(),
                         text_contains: args.text_contains.clone(),
                         reference: args.reference.clone(),
+                        needs_review: args.needs_review,
                         has_near_duplicates: args.has_near_duplicates,
                         unconsolidated: args
                             .unconsolidated

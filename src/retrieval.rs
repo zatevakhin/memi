@@ -164,6 +164,34 @@ pub enum SupportStatus {
     Unsupported,
 }
 
+impl SupportStatus {
+    pub(crate) fn affected(self) -> bool {
+        self != Self::Supported
+    }
+
+    fn warning(self, id: &str, excluded: bool) -> Warning {
+        let status = match self {
+            Self::Supported => "supported",
+            Self::NeedsReview => "needs_review",
+            Self::Unsupported => "unsupported",
+        };
+        let prefix = if excluded {
+            "excluded insight"
+        } else {
+            "insight"
+        };
+        Warning {
+            code: if excluded {
+                "insight_excluded"
+            } else {
+                "insight_support"
+            }
+            .into(),
+            message: format!("{prefix} {id}: {status}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     pub id: String,
@@ -556,7 +584,8 @@ async fn search_in_scopes(
     let (page, reembedding, searched_scopes, warnings) = server.store.read(move |conn| {
         let tx = conn.unchecked_transaction()?;
         let scope_names = selection.resolve(&tx)?;
-        let warnings = scope_warnings(&tx, &selection, &scope_names, &now)?;
+        let mut warnings = scope_warnings(&tx, &selection, &scope_names, &now)?;
+        let mut support = SupportReader::new(&tx, &policy, &now);
         let mut conditions = conditions;
         add_scopes(&mut conditions, &scope_names);
         let (limit, lexical_ceiling) = match purpose {
@@ -706,10 +735,36 @@ async fn search_in_scopes(
                 }
             };
             let score = parts.sum();
-            ranked.push((memory, signals, score, relevance, activation, parts));
+            let insight = support.read(&memory)?;
+            if matches!(purpose, SearchFor::Briefing(_))
+                && let Some(details) = &insight && details.support.affected()
+            {
+                warnings.push(details.support.warning(&memory.id, true));
+                continue;
+            }
+            ranked.push((memory, signals, score, relevance, activation, parts, insight));
         }
         if !recent {
-            ranked.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| recency(&a.0, &b.0)));
+            let affected = |evidence: &Option<InsightSupport>| evidence.as_ref().is_some_and(|s| s.support.affected());
+            // Make an affected insight rank below every equally relevant sound candidate,
+            // without replacing the evidence score shown in the response.
+            let mut sound = HashMap::<u64, f64>::new();
+            for (_, _, score, relevance, _, _, evidence) in &ranked {
+                if !affected(evidence) {
+                    sound.entry(relevance.to_bits()).and_modify(|min| *min = min.min(*score)).or_insert(*score);
+                }
+            }
+            ranked.sort_by(|a, b| {
+                let a_affected = affected(&a.6);
+                let b_affected = affected(&b.6);
+                let key = |score: f64, relevance: f64, affected: bool| {
+                    if affected { score.min(*sound.get(&relevance.to_bits()).unwrap_or(&score)) } else { score }
+                };
+                key(b.2, b.3, b_affected).total_cmp(&key(a.2, a.3, a_affected))
+                    .then_with(|| a_affected.cmp(&b_affected))
+                    .then_with(|| b.2.total_cmp(&a.2))
+                    .then_with(|| recency(&a.0, &b.0))
+            });
         }
         if let SearchFor::Briefing(budget) = purpose {
             let result = ContextResult::from_ranked(ranked.into_iter().map(|item| item.0), budget);
@@ -718,8 +773,7 @@ async fn search_in_scopes(
         ranked.truncate(limit);
         let page = ranked.iter().map(|item| item.0.id.as_str()).collect::<Vec<_>>();
         let mut neighbours = crate::ops::graph::neighbours(&tx, &policy, &now, &page)?;
-        let mut support = SupportReader::new(&tx, &policy, &now);
-        ranked.into_iter().map(|(mut memory, signals, score, relevance, mut activation, parts)| {
+        ranked.into_iter().map(|(mut memory, signals, score, relevance, mut activation, parts, insight)| {
             let mut matched_by = Vec::new();
             if signals.keyword.is_some() { matched_by.push("keyword".into()); }
             if signals.semantic.is_some() { matched_by.push("semantic".into()); }
@@ -737,7 +791,9 @@ async fn search_in_scopes(
                     .parts.get(hit.chunk).copied().unwrap_or(&memory.text)
             } else { &memory.text };
             let snippet = snippet(snippet_text, &fts_terms);
-            let insight = support.read(&memory)?;
+            if let Some(details) = &insight && details.support.affected() {
+                warnings.push(details.support.warning(&memory.id, false));
+            }
             if !request.include_text { memory.text.clear(); }
             activation.contribution = parts.activation;
             let explain = request.explain.then(|| Explanation {
@@ -1127,10 +1183,14 @@ pub(crate) async fn context_in_scopes(
     let cutoff = model::timestamp(instant - chrono::Duration::days(30));
     let count_recall = server.recall_counts_as_use;
     let conditions = conditions(&RecallRequest::default(), &now, &[])?;
+    let policy = server.policy.clone();
     let (briefing, searched_scopes, warnings) = server.store.read(move |conn| {
         let mut conditions = conditions;
+        let tx = conn.unchecked_transaction()?;
+        let conn = &*tx;
         let searched_scopes = selection.resolve(conn)?;
-        let warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
+        let mut warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
+        let mut support = SupportReader::new(conn, &policy, &now);
         add_scopes(&mut conditions, &searched_scopes);
         let mut stmt = conn.prepare(&format!("{SELECT_MEMORY} WHERE {} AND (m.pinned OR m.kind='insight' OR (m.created_at>=? AND m.importance>=0.7)) ORDER BY m.created_at DESC,m.public_id DESC", conditions.where_sql()))?;
         let mut pinned = Vec::new();
@@ -1138,6 +1198,10 @@ pub(crate) async fn context_in_scopes(
         let mut recent = Vec::new();
         for row in stmt.query_map(params_from_iter(conditions.values.into_iter().chain([Sql::Text(cutoff)])), |r| Ok(Stored::from_row(r, &now)?.memory))? {
             let memory = row?;
+            if let Some(details) = support.read(&memory)? && details.support.affected() {
+                warnings.push(details.support.warning(&memory.id, true));
+                continue;
+            }
             if memory.pinned { pinned.push(memory); }
             else if memory.kind == Kind::Insight {
                 let score = 0.6 * memory.importance + 0.4 * activation(&memory, instant, count_recall).value;

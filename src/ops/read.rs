@@ -344,6 +344,9 @@ pub struct ListRequest {
     pub text_contains: Option<String>,
     /// Match an exact attached locator.
     pub reference: Option<String>,
+    /// Page only insights whose evidence needs review or is unsupported.
+    #[serde(default)]
+    pub needs_review: bool,
     /// Restrict to memories with a live near-duplicate.
     #[serde(default)]
     pub has_near_duplicates: bool,
@@ -598,6 +601,9 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
             [locator.into()],
         );
     }
+    if request.needs_review {
+        conditions.add("m.kind='insight'", []);
+    }
     if request.has_near_duplicates {
         conditions.add(
             "EXISTS(SELECT 1 FROM near_duplicates d JOIN memories other
@@ -666,20 +672,33 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
             let searched_scopes = selection.resolve(conn)?;
             let warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
             add_scopes(&mut conditions, &searched_scopes);
-            let sql = format!(
-                "{SELECT_MEMORY} WHERE {} ORDER BY {order_by} {direction},m.public_id {direction} LIMIT ?",
+            let mut sql = format!(
+                "{SELECT_MEMORY} WHERE {} ORDER BY {order_by} {direction},m.public_id {direction}",
                 conditions.where_sql()
             );
-            conditions.values.push(i64::from(limit + 1).into());
+            if !request.needs_review {
+                sql.push_str(" LIMIT ?");
+                conditions.values.push(i64::from(limit + 1).into());
+            }
             let mut statement = conn.prepare(&sql)?;
-            let mut memories = statement
-                .query_map(params_from_iter(conditions.values), |row| {
-                    Ok(Stored::from_row(row, &now)?.memory)
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut support = SupportReader::new(conn, &policy, &now);
+            let mut memories = Vec::new();
+            for row in statement.query_map(params_from_iter(conditions.values), |row| {
+                Ok(Stored::from_row(row, &now)?.memory)
+            })? {
+                let memory = row?;
+                let insight = support.read(&memory)?;
+                if request.needs_review && !insight.as_ref().is_some_and(|s| s.support.affected()) {
+                    continue;
+                }
+                memories.push((memory, insight));
+                if memories.len() > limit as usize {
+                    break;
+                }
+            }
             let next_cursor = if memories.len() > limit as usize {
                 memories.pop();
-                let last = memories.last().expect("nonempty result page");
+                let (last, _) = memories.last().expect("nonempty result page");
                 let mut time = last.created_at.as_str();
                 if matches!(request.order, Order::LastUsed) {
                     time = [
@@ -700,17 +719,19 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
             } else {
                 None
             };
-            let ids = memories.iter().map(|m| m.id.as_str()).collect::<Vec<_>>();
+            let ids = memories
+                .iter()
+                .map(|(m, _)| m.id.as_str())
+                .collect::<Vec<_>>();
             let mut neighbours = super::graph::neighbours(conn, &policy, &now, &ids)?;
-            let mut support = SupportReader::new(conn, &policy, &now);
             let memories = memories
                 .into_iter()
-                .map(|memory| Ok(ListItem {
+                .map(|(memory, insight)| ListItem {
                     neighbours: neighbours.remove(&memory.id).unwrap_or_default(),
-                    insight: support.read(&memory)?,
+                    insight,
                     memory,
-                }))
-                .collect::<Result<_>>()?;
+                })
+                .collect();
             Ok(ListResult {
                 memories,
                 next_cursor,

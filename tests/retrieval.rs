@@ -633,6 +633,57 @@ fn insight_result_lists_sources() {
 }
 
 #[test]
+fn affected_insights_stay_searchable_but_are_excluded_from_briefings() {
+    let server = TestServer::new();
+    let staging = remember(&server, "Staging runs version 15", &[]);
+    let old = server.ok(&[
+        "consolidate",
+        "--source",
+        &staging,
+        "--summary",
+        "Staging version",
+        "--insight",
+        "Staging version",
+        "--pin",
+    ]);
+    let insight = old["memory"]["id"].as_str().unwrap();
+    server.ok(&["supersede", &staging, "Staging version is 16"]);
+    let matching = remember(&server, "Staging version", &["--allow-duplicate"]);
+    let recalled = server.ok(&["recall", "--mode", "keyword", "Staging version"]);
+    let rows = recalled["results"].as_array().unwrap();
+    let rank = |id| rows.iter().position(|row| row["id"] == id).unwrap();
+    assert!(rank(matching.as_str()) < rank(insight), "{recalled}");
+    assert!(recalled["warnings"].to_string().contains(insight));
+    assert!(recalled["warnings"].to_string().contains("unsupported"));
+    for query in [&["--query", "Staging version"][..], &[]] {
+        let mut args = vec!["context"];
+        args.extend_from_slice(query);
+        let result = server.ok(&args);
+        let warnings = result["warnings"].to_string();
+        assert!(
+            warnings.contains(insight) && warnings.contains("unsupported"),
+            "{result}"
+        );
+        assert!(!result["items"].to_string().contains(insight));
+        assert!(!result["text"].as_str().unwrap().contains(insight));
+        if !query.is_empty() {
+            assert!(
+                result["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Staging version is 16")
+            );
+        }
+        let text = server.run(&[args, vec!["--text"]].concat());
+        let output = String::from_utf8_lossy(&text.stdout);
+        assert!(
+            text.status.success() && output.contains(&format!("{insight}: unsupported")),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
 fn superseding_one_premise_leaves_the_other_cited() {
     let server = TestServer::new();
     let (insight, staging, production) = insight(&server, "servers");

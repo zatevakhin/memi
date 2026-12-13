@@ -1569,6 +1569,69 @@ fn empty_default_scopes_warn() {
 }
 
 #[test]
+fn review_pages_only_affected_insights_without_recording_usage() {
+    let server = TestServer::new();
+    let source = server.ok(&["remember", "--scope", "s", "Port number 9000"]);
+    let id = source["memory"]["id"].as_str().unwrap();
+    let make = |label| {
+        server.ok(&[
+            "consolidate",
+            "--source",
+            id,
+            "--summary",
+            label,
+            "--insight",
+            label,
+        ])
+    };
+    let old = make("First insight");
+    server.ok(&["update", id, "--recorded-by", "agent:a"]);
+    let stable = server.ok(&["remember", "--scope", "s", "Weather today"]);
+    let stable = stable["memory"]["id"].as_str().unwrap();
+    server.ok(&[
+        "consolidate",
+        "--source",
+        stable,
+        "--summary",
+        "Third",
+        "--insight",
+        "Weather conclusion",
+    ]);
+    let second = make("Second insight");
+    server.ok(&[
+        "update",
+        id,
+        "--references",
+        r#"[{"locator":"notes/new-evidence"}]"#,
+    ]);
+    let old_id = old["memory"]["id"].as_str().unwrap();
+    let second_id = second["memory"]["id"].as_str().unwrap();
+    let opts = [
+        "list",
+        "--scope",
+        "s",
+        "--needs-review",
+        "--order",
+        "oldest",
+        "--limit",
+        "1",
+    ];
+    let before = server.ok(&["get", "--no-touch", old_id, second_id]);
+    let page = server.ok(&opts);
+    assert_eq!(page["memories"][0]["id"], old_id);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let page = server.ok(&[&opts[..], &["--cursor", cursor]].concat());
+    assert_eq!(page["memories"][0]["id"], second_id);
+    assert_eq!(page["memories"][0]["support"], "needs_review");
+    assert!(page["next_cursor"].is_null());
+    let text = server.run(&[&opts[..], &["--text"]].concat());
+    assert!(text.status.success());
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains(old_id) && text.contains("needs_review"));
+    assert_eq!(server.ok(&["get", "--no-touch", old_id, second_id]), before);
+}
+
+#[test]
 fn descriptions_do_not_create_scopes_or_change_scope_selection() {
     let home = TestHome::new();
     let mut server = TestServer::start(home.clone(), &["--allow-scope", "docs:*"], &[]);
