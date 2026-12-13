@@ -531,12 +531,9 @@ async fn search_in_scopes(
         let warnings = scope_warnings(&tx, &selection, &scope_names, &now)?;
         let mut conditions = conditions;
         add_scopes(&mut conditions, &scope_names);
-        let (limit, lexical_ceiling, semantic_ceiling) = match purpose {
-            SearchFor::Recall(limit) => {
-                let ceiling = (limit * 4).max(40);
-                (limit, ceiling as i64, ceiling)
-            },
-            SearchFor::Briefing(_) => (0, -1, 100 * 4),
+        let (limit, lexical_ceiling) = match purpose {
+            SearchFor::Recall(limit) => (limit, (limit * 4).max(40) as i64),
+            SearchFor::Briefing(_) => (0, -1),
         };
         let mut candidates = HashMap::<i64, Signals>::new();
         let base = conditions.where_sql();
@@ -624,8 +621,8 @@ async fn search_in_scopes(
         }
         if let Some(vector) = vector {
             let hits = match purpose {
-                SearchFor::Recall(_) => semantic::nearest(&tx, &vector, &scope_names, &conditions, semantic_ceiling)?,
-                SearchFor::Briefing(_) => semantic::nearest_by_scope(&tx, &vector, &scope_names, &conditions, semantic_ceiling)?,
+                SearchFor::Recall(_) => semantic::nearest(&tx, &vector, &scope_names, &conditions, lexical_ceiling as usize)?,
+                SearchFor::Briefing(_) => semantic::briefing_hits(&tx, &vector, &conditions)?,
             };
             for (index, hit) in hits.into_iter().enumerate() {
                 if mode == Mode::Semantic || hit.similarity > 0.0 {

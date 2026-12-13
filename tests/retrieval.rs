@@ -1036,6 +1036,66 @@ fn task_briefing_can_fit_a_match_beyond_the_recall_page() {
 }
 
 #[test]
+fn task_briefing_can_fit_a_semantic_match_beyond_the_candidate_cut() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| {
+        b.dimensions = Some(2);
+        b.vectors.insert(
+            "task: search result | query: automobile".into(),
+            vec![1.0, 0.0],
+        );
+    });
+    home.embedding_config(&fake.url, "dims = 2");
+    let server = TestServer::start(home, &[], &[]);
+    let seed = remember(&server, "configuration probe", &["--scope", "seed"]);
+    server.wait_embedding(&seed, "embedded");
+    let export = server.run(&["export", "--scope", "seed", "--include-vectors"]);
+    assert!(export.status.success(), "{export:?}");
+    let identity = String::from_utf8(export.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["type"] == "vectors")
+        .unwrap()["embedding"]
+        .clone();
+    let mut jsonl = json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
+    for i in 0..=400 {
+        let id = format!("01940000-0000-7000-8000-{i:012x}");
+        let (text, vector) = if i < 400 {
+            (format!("Vehicle {i}: {}", "large ".repeat(45)), [1.0, 0.0])
+        } else {
+            ("Car keys".to_owned(), [0.8, 0.6])
+        };
+        jsonl.push_str(&format!(
+            "\n{}\n{}",
+            json!({"type":"memory","id":id,"scope":"demo","kind":"note","text":text,"created_at":"2025-01-01T00:00:00Z"}),
+            json!({"type":"vectors","id":id,"embedding":identity,"chunks":[vector]})
+        ));
+    }
+    std::fs::write(server.home.path().join("briefing.jsonl"), jsonl + "\n").unwrap();
+    assert_eq!(
+        server.ok(&["import", "--in", "briefing.jsonl"])["imported"],
+        401
+    );
+    let result = server.ok(&[
+        "context",
+        "--scope",
+        "demo",
+        "--query",
+        "automobile",
+        "--budget",
+        "80",
+    ]);
+    assert!(result.get("degraded").is_none(), "{result}");
+    assert_eq!(
+        ids(&result["items"]),
+        ["01940000-0000-7000-8000-000000000190"]
+    );
+    assert_eq!(result["truncated"], true);
+}
+
+#[test]
 fn keyword_coverage_survives_the_candidate_cut() {
     let server = TestServer::new();
     for term in ["quartz", "topaz"] {
