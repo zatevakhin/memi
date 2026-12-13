@@ -1,0 +1,10 @@
+## Decisions
+
+- Reuse the canonical entity IDs, alias resolution and existing relation visibility rules. `memi recall --related` asks for optional supporting leads. Collect direct results first, then batch lookup for one explicit link or two mentions of the same entity. Return IDs and reasons, not another page of bodies. Prefer explicit links to co-mentions; within a tier prefer newer memories, then ID. Reuse the existing neighbour preview size of five per hit and signal overflow. Do not spend the direct result limit on leads or silently increase usage.
+- Keep explicit qualifications separate from optional suggestions. Use `memi link add <exception> <rule> --relation elaborates` for a partial amendment. The label is additional context, not proof that any specific clause is revoked. `contradicts` warns in either direction. A complete replacement still uses `supersede`. Do not add a reserved `amends` relation that might collide with existing vocabularies. Do not infer either relationship from shared words or entity mentions.
+- Check current validity and scope before counting or selecting any lead. Do not rely on the truncated neighbour sample to detect qualifying links. For a selected rule include a fitting qualification after direct task coverage, or report its ID outside the budget. A warning must survive a small budget. Keep the existing graph view and neighbour summary semantics; no recursive expansion.
+- Extend the existing validation suggestion path for a literal fixed-width decimal pattern only. Validate any candidate against the actual type. Avoid regex inversion, per-project rules or a new format language. No upstream knowledge-layer code is imported; adapt `src/vocab.rs` and memi's existing graph and retrieval reads.
+
+## Review gate
+
+Compare shared-entity, exception, contradiction and unrelated high-fanout cases with direct recall alone. Report saved follow-up lookups, added text and latency, including negative cases. If shared mentions are noisy, leave them opt-in or drop that portion rather than complicating ranking. No migration or backfill.
