@@ -17,7 +17,7 @@ use crate::{
     config::{self, Config, Overrides, parse_duration},
     error::{Error, Result},
     lifecycle,
-    model::{Fields, Importance, Kind},
+    model::{Attribution, ChangeReason, Fields, Importance, Kind},
     ops::{
         self, Operation, StatsRequest,
         changes::{
@@ -171,7 +171,7 @@ enum Cmd {
     Update(Box<UpdateArgs>),
     /// Read previous memory versions. Requires a running memi server.
     History { id: String },
-    /// Replace a memory with a correction. Requires a running memi server.
+    /// Replace a memory with a new assertion. Requires a running memi server.
     Supersede(Box<SupersedeArgs>),
     /// Mark memories as no longer true. Requires a running memi server.
     Invalidate {
@@ -385,6 +385,8 @@ struct ConsolidateArgs {
     summary: String,
     #[arg(long)]
     insight: String,
+    #[command(flatten)]
+    attribution: Attribution,
     #[arg(long = "topic")]
     topics: Vec<String>,
     #[arg(long = "entity")]
@@ -658,6 +660,9 @@ struct SupersedeArgs {
     id: String,
     #[arg(value_name = "TEXT")]
     replacement: Option<String>,
+    /// Whether the assertion changed, corrects a mistake, or refines the original.
+    #[arg(long, value_enum)]
+    change_reason: Option<ChangeReason>,
     #[arg(long)]
     force: bool,
     #[command(flatten)]
@@ -670,6 +675,8 @@ struct FieldsArgs {
     summary: Option<String>,
     #[arg(long)]
     source: Option<String>,
+    #[command(flatten)]
+    attribution: Attribution,
     #[arg(long, value_parser = parse_kind)]
     kind: Option<Kind>,
     #[arg(long = "entity")]
@@ -731,6 +738,7 @@ impl From<FieldsArgs> for Fields {
         Fields {
             summary: args.summary,
             source: args.source,
+            attribution: args.attribution,
             kind: args.kind,
             entities: (!args.entities.is_empty()).then_some(args.entities),
             topics: (!args.topics.is_empty()).then_some(args.topics),
@@ -1283,6 +1291,7 @@ impl Cli {
                             idempotency_key: args.idempotency_key,
                             summary: args.summary,
                             insight: args.insight,
+                            attribution: args.attribution,
                             topics: args.topics,
                             entities: args.entities,
                             connections: args.connections,
@@ -1397,6 +1406,7 @@ impl Cli {
                             scope,
                             text,
                             fields: fields.into(),
+                            change_reason: args.change_reason,
                         },
                     )
                     .await?,

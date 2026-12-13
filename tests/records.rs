@@ -8,6 +8,110 @@ use support::server::{TestHome, TestServer, fault, ok};
 mod fake_embedder;
 
 #[test]
+fn provenance_edits_keep_history_and_corrections_start_fresh() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let observed = "2025-01-02T03:04:05.123456+01:00";
+    let result = server.ok(&[
+        "remember",
+        "--source",
+        " user interview ",
+        "--recorded-by",
+        "agent:a",
+        "--origin",
+        "user",
+        "--observed-at",
+        observed,
+        "The service uses port 9000",
+    ]);
+    let id = result["memory"]["id"].as_str().unwrap();
+    let embedded = server.wait_embedding(id, "embedded");
+    let updated = server.ok(&[
+        "update",
+        id,
+        "--recorded-by",
+        "agent:b",
+        "--expected-version",
+        "1",
+    ]);
+    let memory = &updated["memory"];
+    assert_eq!(memory["recorded_by"], "agent:b");
+    assert_eq!(memory["origin"], "user");
+    assert_eq!(memory["observed_at"], observed);
+    assert_eq!(memory["embedding"], embedded);
+    assert_eq!(memory["version"], 2);
+    let history = server.ok(&["history", id]);
+    let prior = &history["versions"][0]["snapshot"];
+    assert_eq!(prior["recorded_by"], "agent:a");
+    assert_eq!(prior["observed_at"], observed);
+    let replacement = server.ok(&[
+        "supersede",
+        id,
+        "--change-reason",
+        "correction",
+        "The service uses port 9001",
+    ]);
+    let new = &replacement["memory"];
+    assert_eq!(new["change_reason"], "correction");
+    assert_eq!(new["source"], " user interview ");
+    for key in ["recorded_by", "origin", "observed_at"] {
+        assert!(new[key].is_null());
+    }
+    let new_id = new["id"].as_str().unwrap();
+    let get = server.ok(&["get", "--no-touch", id, new_id]);
+    assert_eq!(get["memories"][0]["state"], "superseded");
+    assert_eq!(get["memories"][0]["recorded_by"], "agent:b");
+    assert_eq!(get["memories"][1]["links"]["outgoing"][0]["to"], id);
+    let text = server.run(&["get", "--text", "--no-touch", new_id]);
+    assert!(text.status.success());
+    assert!(String::from_utf8_lossy(&text.stdout).contains("change_reason: correction"));
+
+    let insight = server.ok(&[
+        "consolidate",
+        "--source",
+        new_id,
+        "--summary",
+        "Service configuration",
+        "--insight",
+        "Current port is 9001",
+        "--recorded-by",
+        "agent:c",
+        "--origin",
+        "inferred",
+        "--observed-at",
+        observed,
+    ]);
+    assert_eq!(insight["memory"]["recorded_by"], "agent:c");
+    assert_eq!(insight["memory"]["origin"], "inferred");
+    assert_eq!(insight["memory"]["observed_at"], observed);
+}
+
+#[test]
+fn invalid_provenance_does_not_change_records_versions_or_events() {
+    let server = TestServer::new();
+    let result = server.ok(&["remember", "The workshop has a pump"]);
+    let id = result["memory"]["id"].as_str().unwrap();
+    let before = server.ok(&["events", "--since", "0"]);
+    let original = server.ok(&["get", "--no-touch", id]);
+    for args in [
+        &["update", id, "--origin", "third_party"][..],
+        &["update", id, "--observed-at", "yesterday"],
+        &["update", id, "--recorded-by", ""],
+        &["supersede", id, "--change-reason", "unknown", "Replacement"],
+    ] {
+        fault(&server.run(args), 1, "invalid_argument");
+    }
+    assert_eq!(server.ok(&["get", "--no-touch", id]), original);
+    assert_eq!(
+        server.ok(&["history", id])["versions"],
+        serde_json::json!([])
+    );
+    assert_eq!(server.ok(&["events", "--since", "0"]), before);
+}
+
+#[test]
 fn text_change_requires_re_embedding() {
     let home = TestHome::new();
     let fake = fake_embedder::FakeEmbedder::start();

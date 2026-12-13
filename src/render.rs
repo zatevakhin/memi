@@ -274,6 +274,11 @@ fn record(memory: &Value) -> String {
         }
     }
     for name in [
+        "source",
+        "recorded_by",
+        "origin",
+        "observed_at",
+        "change_reason",
         "created_at",
         "updated_at",
         "consolidated_at",

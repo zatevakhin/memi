@@ -1969,6 +1969,91 @@ async fn prompts_show_the_same_rows() {
 }
 
 #[tokio::test]
+async fn attribution_distinguishes_a_user_statement_and_a_changed_fact() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp").await;
+    for tool in tools(&client).await {
+        if [
+            "memory_remember",
+            "memory_update",
+            "memory_supersede",
+            "memory_consolidate",
+        ]
+        .contains(&tool.name.as_ref())
+        {
+            for field in ["recorded_by", "origin", "observed_at"] {
+                assert!(
+                    !tool.input_schema["properties"][field].is_null(),
+                    "{} missing {field}",
+                    tool.name
+                );
+            }
+        }
+        if tool.name == "memory_supersede" {
+            assert!(!tool.input_schema["properties"]["change_reason"].is_null());
+        }
+    }
+    let observed = "2024-12-01T10:00:00Z";
+    let stored = call(
+        &client,
+        "memory_remember",
+        json!({
+            "text":"I work from the north office", "kind":"preference", "source":"interview",
+            "recorded_by":"agent:a", "origin":"user", "observed_at":observed
+        }),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    let id = stored["memory"]["id"].as_str().unwrap();
+    let created = stored["memory"]["created_at"].as_str().unwrap();
+    assert_ne!(observed, created);
+    let out = server.run(&["get", "--text", "--no-touch", id]);
+    assert!(out.status.success());
+    let text = std::str::from_utf8(&out.stdout).unwrap();
+    for line in [
+        "recorded_by: agent:a".to_owned(),
+        "source: interview".into(),
+        "origin: user".into(),
+        format!("observed_at: {observed}"),
+        format!("created_at: {created}"),
+    ] {
+        assert!(text.lines().any(|actual| actual == line), "{text}");
+    }
+    let got = call(&client, "memory_get", json!({"ids":[id],"no_touch":true}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(got["memories"][0]["recorded_by"], "agent:a");
+    assert_eq!(got["memories"][0]["origin"], "user");
+    assert_eq!(got["memories"][0]["observed_at"], observed);
+    assert_eq!(got["memories"][0]["created_at"], created);
+    for args in [
+        json!({"id":id,"origin":"invalid"}),
+        json!({"id":id,"observed_at":"not a date"}),
+    ] {
+        tool_fault(&client, "memory_update", args, "invalid_argument").await;
+    }
+    let updated = call(
+        &client,
+        "memory_supersede",
+        json!({
+            "id":id,"text":"I now work from the south office","change_reason":"changed",
+            "recorded_by":"agent:b","origin":"observed"
+        }),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(updated["memory"]["change_reason"], "changed");
+    assert_eq!(updated["memory"]["recorded_by"], "agent:b");
+    assert!(updated["memory"]["observed_at"].is_null());
+    assert_eq!(updated["previous"]["state"], "superseded");
+    assert_eq!(updated["previous"]["recorded_by"], "agent:a");
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn get_text_shows_the_whole_memory() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let target = remember_in(&server, "s", "link target", &[]);

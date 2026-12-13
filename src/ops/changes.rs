@@ -101,6 +101,7 @@ pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<Me
         }
         macro_rules! apply { ($field:ident) => { if let Some(value) = fields.$field { memory.$field = value; } }; }
         apply!(source); apply!(kind); apply!(entities); apply!(topics); apply!(connections); apply!(pinned); apply!(metadata);
+        memory.attribution.apply(fields.attribution);
         if let Some(importance) = fields.importance { memory.importance = importance.score()?; }
         if expiry.is_some() || clear_expiry {
             memory.expires_at = expiry;
@@ -111,10 +112,13 @@ pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<Me
         memory.version += 1;
         tx.execute("UPDATE memories SET kind=?1,summary=?2,summary_defaulted=?3,text=?4,text_hash=?5,source=?6,
             entities_json=?7,topics_json=?8,connections_json=?9,metadata_json=?10,importance=?11,pinned=?12,
-            updated_at=?13,expires_at=?14,version=?15 WHERE id=?16", params![memory.kind.as_str(), memory.summary,
+            updated_at=?13,expires_at=?14,version=?15,recorded_by=?17,origin=?18,observed_at=?19 WHERE id=?16",
+            params![memory.kind.as_str(), memory.summary,
             summary_defaulted, memory.text, model::text_hash(&memory.text), memory.source, json!(memory.entities).to_string(),
             json!(memory.topics).to_string(), json!(memory.connections).to_string(), memory.metadata.to_string(),
-            memory.importance, memory.pinned, now, memory.expires_at, memory.version, rowid])?;
+            memory.importance, memory.pinned, now, memory.expires_at, memory.version, rowid,
+            memory.attribution.recorded_by, memory.attribution.origin.map(model::Origin::as_str),
+            memory.attribution.observed_at])?;
         if let Some(embed) = embed {
             if check_inputs {
                 crate::embed::queue::enqueue(tx, rowid, &mut memory, summary_defaulted, &embed.settings)?;
@@ -134,6 +138,7 @@ fn has_non_pin_fields(fields: &Fields) -> bool {
     let Fields {
         summary,
         source,
+        attribution,
         kind,
         entities,
         topics,
@@ -146,6 +151,7 @@ fn has_non_pin_fields(fields: &Fields) -> bool {
     } = fields;
     summary.is_some()
         || source.is_some()
+        || !attribution.is_empty()
         || kind.is_some()
         || entities.is_some()
         || topics.is_some()
@@ -247,6 +253,8 @@ pub struct SupersedeRequest {
     pub text: Option<String>,
     /// Destination scope; defaults to the original memory's scope.
     pub scope: Option<String>,
+    /// Why the original assertion was replaced.
+    pub change_reason: Option<model::ChangeReason>,
     #[serde(flatten)]
     pub fields: Fields,
 }
@@ -310,8 +318,8 @@ pub(crate) async fn supersede(
             if let Some(values) = &fields.entities {
                 fields.entities = Some(entities::enforce(tx, &policy, &scope, "entities", values)?);
             }
-            // V0.2: every field the call does not set is inherited, except the expiry; the
-            // summary follows the new text unless given.
+            // Unset legacy fields are inherited except expiry and summary. Attribution belongs
+            // to the replacement assertion and is never inherited.
             fields.source.get_or_insert_with(|| previous.source.clone());
             fields
                 .entities
@@ -336,6 +344,7 @@ pub(crate) async fn supersede(
                 instant,
                 max_text_bytes,
             )?;
+            memory.change_reason = request.change_reason;
             let new_scope = records::insert(
                 tx,
                 &mut memory,

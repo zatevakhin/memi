@@ -287,6 +287,15 @@ fn entity_records(
     Ok(records)
 }
 
+// Until format 3, export only the fields that the current import can restore.
+fn omit_schema_3_fields(value: &mut Value) {
+    if let Some(record) = value.as_object_mut() {
+        for field in ["recorded_by", "origin", "observed_at", "change_reason"] {
+            record.remove(field);
+        }
+    }
+}
+
 fn write_export(
     conn: &Connection,
     request: &ExportRequest,
@@ -374,17 +383,20 @@ fn write_export(
         let rowid: i64 = row.get(0)?;
         let mut record = super::encode(&memory)?;
         record.as_object_mut().unwrap().remove("embedding");
+        omit_schema_3_fields(&mut record);
         record["type"] = json!("memory");
-        record["summary_defaulted"] = json!(row.get::<_, bool>(37)?);
-        record["status_before_forget"] = json!(row.get::<_, Option<String>>(38)?);
-        record["managed_fingerprint"] = json!(row.get::<_, Option<String>>(39)?);
-        record["idempotency_key"] = json!(row.get::<_, Option<String>>(40)?);
+        record["summary_defaulted"] = json!(row.get::<_, bool>("summary_defaulted")?);
+        record["status_before_forget"] =
+            json!(row.get::<_, Option<String>>("status_before_forget")?);
+        record["managed_fingerprint"] = json!(row.get::<_, Option<String>>("managed_fingerprint")?);
+        record["idempotency_key"] = json!(row.get::<_, Option<String>>("idempotency_key")?);
         emit(record)?;
         result.memories += 1;
         let mut prior = versions.query([rowid])?;
         while let Some(version) = prior.next()? {
-            let snapshot: Value = serde_json::from_str(&version.get::<_, String>(1)?)
+            let mut snapshot: Value = serde_json::from_str(&version.get::<_, String>(1)?)
                 .map_err(|_| Error::new("store_unavailable", "invalid version snapshot"))?;
+            omit_schema_3_fields(&mut snapshot);
             emit(
                 json!({"type":"version","id":memory.id,"version":version.get::<_, i64>(0)?,
                 "snapshot":snapshot,"replaced_at":version.get::<_, String>(2)?}),
