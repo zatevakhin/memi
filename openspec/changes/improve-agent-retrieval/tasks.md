@@ -8,7 +8,7 @@
 
 - [x] 2.1 Implement relevance-first ranking and test Answer beats a shared word, Importance breaks a relevance tie, Irrelevant important memory is not recalled and Unrelated query scores clearly lower in `tests/retrieval.rs`; verify score parts and deterministic ties.
 - [x] 2.2 Change activation and explanations; exercise Used memory outranks an unused one, Unused memory fades, Inspection and maintenance are not reinforcement, An old memory used again recovers and recall opt-in in `tests/retrieval.rs` and `tests/usage.rs`.
-- [ ] 2.3 Implement shared passive briefing selection. Cover Pinned memories come first, Budget is respected, An oversized line does not end selection, Project requirements survive a full playbook and No task evidence in `tests/retrieval.rs` and `tests/usage.rs`.
+- [x] 2.3 Implement shared passive briefing selection. Cover Pinned memories come first, Budget is respected, An oversized line does not end selection, Project requirements survive a full playbook and No task evidence in `tests/retrieval.rs` and `tests/usage.rs`.
 
 ## 3. Expose and evaluate
 

@@ -84,6 +84,16 @@ explicit uses and opt-in recall appearances), and the last of those timestamps.
 A missing signal's rank is `null`. `matched_by` names the contributing signals
 on a result even without `--explain`.
 
+## Standing and task briefings
+
+Use `context` without a query for standing knowledge: pins, then insights,
+then important recent memories. With a task query, it uses passive recall
+instead. The best fitting match comes first, different matching scopes get a
+turn before repeats, and an unrelated pin does not get a place just for being
+pinned. Only the cited lines in `text` spend the character budget. An oversized
+line is skipped, not cut; `used_chars` counts the returned text and `truncated`
+reports any lines omitted for budget. Briefings do not record usage.
+
 ## Degradation and re-embedding
 
 Writes make new text visible to keyword recall immediately; vectors arrive in

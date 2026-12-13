@@ -119,6 +119,36 @@ fn inspection_and_maintenance_are_not_reinforcement() {
 }
 
 #[test]
+fn task_briefing_records_no_usage() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let ids = ["demo", "shared"].map(|scope| {
+        server.ok(&["remember", "--scope", scope, "Release procedure"])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let result = server.ok(&[
+        "context",
+        "--scope",
+        "demo",
+        "--scope",
+        "shared",
+        "--query",
+        "release procedure",
+    ]);
+    assert_eq!(result["items"].as_array().unwrap().len(), 2);
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &[], &[]);
+    for id in &ids {
+        let usage = &get(&server, id)["usage"];
+        for field in ["access_count", "use_count", "recall_count"] {
+            assert_eq!(usage[field], 0);
+        }
+    }
+}
+
+#[test]
 fn listing_records_nothing() {
     let server = TestServer::start(TestHome::new(), &[], &[("MEMI_TEST_SCALE", "0.01")]);
     let m = remember(&server, "no touch on list");

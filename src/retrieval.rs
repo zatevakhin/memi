@@ -821,7 +821,7 @@ pub struct ContextRequest {
     /// Scopes or patterns (`*`, `prefix*`) to brief. Empty uses a supplied default alone, or discovers across allowed scopes if no default was supplied.
     #[serde(default)]
     pub scopes: Vec<String>,
-    /// Append relevant recall hits after the briefing.
+    /// Brief relevant task matches instead of standing memories.
     pub query: Option<String>,
     /// Maximum briefing length in characters; defaults to 4000.
     pub budget: Option<u32>,
@@ -834,7 +834,10 @@ pub struct ContextRequest {
 pub struct ContextResult {
     pub items: Vec<ContextItem>,
     pub text: String,
+    pub used_chars: usize,
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub degraded: Vec<Degraded>,
     /// The scopes searched, sorted, after defaults, patterns and the policy.
     pub searched_scopes: Vec<String>,
     pub warnings: Vec<Warning>,
@@ -871,12 +874,43 @@ pub(crate) async fn context_in_scopes(
     budget: Option<u32>,
     selection: ScopeSelection,
 ) -> Result<ContextResult> {
+    let budget = budget.unwrap_or(4000) as usize;
+    if let Some(query) = query.filter(|query| !query.trim().is_empty()) {
+        let recall = recall_in_scopes(
+            server,
+            RecallRequest {
+                query,
+                limit: Some(100),
+                ..Default::default()
+            },
+            true,
+            selection,
+        )
+        .await?;
+        let mut result =
+            ContextResult::new(recall.searched_scopes, recall.warnings, recall.degraded);
+        let mut represented = HashSet::new();
+        let mut repeats = Vec::new();
+        for hit in recall.results {
+            let memory = hit.memory;
+            if represented.contains(&memory.scope) {
+                repeats.push(memory);
+            } else if result.append("recall", memory, budget) {
+                represented.insert(result.items.last().expect("appended item").scope.clone());
+            }
+        }
+        for memory in repeats {
+            result.append("recall", memory, budget);
+        }
+        return Ok(result);
+    }
+
     let instant = model::now();
     let now = model::timestamp(instant);
     let cutoff = model::timestamp(instant - chrono::Duration::days(30));
     let count_recall = server.recall_counts_as_use;
     let conditions = conditions(&RecallRequest::default(), &now, &[])?;
-    let (mut briefing, searched_scopes, warnings) = server.store.read(move |conn| {
+    let (briefing, searched_scopes, warnings) = server.store.read(move |conn| {
         let mut conditions = conditions;
         let searched_scopes = selection.resolve(conn)?;
         let warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
@@ -896,42 +930,27 @@ pub(crate) async fn context_in_scopes(
         insights.sort_by(|a,b| b.0.total_cmp(&a.0).then_with(|| recency(&a.1,&b.1)));
         Ok((pinned.into_iter().map(|m| ("pinned",m)).chain(insights.into_iter().map(|(_,m)| ("insights",m))).chain(recent.into_iter().map(|m| ("recent",m))).collect::<Vec<_>>(), searched_scopes, warnings))
     }).await?;
-    if let Some(query) = query {
-        let recall = recall_in_scopes(
-            server,
-            RecallRequest {
-                query,
-                ..Default::default()
-            },
-            true,
-            ScopeSelection {
-                literals: searched_scopes.clone(),
-                patterns: Vec::new(),
-                policy: server.policy.clone(),
-                defaulted: false,
-            },
-        )
-        .await?;
-        briefing.extend(
-            recall
-                .results
-                .into_iter()
-                .map(|item| ("recall", item.memory)),
-        );
-    }
-    let mut budget = budget.unwrap_or(4000) as usize;
-    let mut result = ContextResult {
-        items: Vec::new(),
-        text: String::new(),
-        truncated: false,
-        searched_scopes,
-        warnings,
-    };
-    let mut seen = HashSet::new();
+    let mut result = ContextResult::new(searched_scopes, warnings, Vec::new());
     for (section, memory) in briefing {
-        if !seen.insert(memory.id.clone()) {
-            continue;
+        result.append(section, memory, budget);
+    }
+    Ok(result)
+}
+
+impl ContextResult {
+    fn new(searched_scopes: Vec<String>, warnings: Vec<Warning>, degraded: Vec<Degraded>) -> Self {
+        Self {
+            items: Vec::new(),
+            text: String::new(),
+            used_chars: 0,
+            truncated: false,
+            degraded,
+            searched_scopes,
+            warnings,
         }
+    }
+
+    fn append(&mut self, section: &str, memory: Memory, budget: usize) -> bool {
         let summary = memory
             .summary
             .split_whitespace()
@@ -939,19 +958,19 @@ pub(crate) async fn context_in_scopes(
             .join(" ");
         let line = format!("- [{}] {} ({})\n", memory.kind.as_str(), summary, memory.id);
         let len = line.chars().count();
-        if len > budget {
-            result.truncated = true;
-            break;
+        if len > budget - self.used_chars {
+            self.truncated = true;
+            return false;
         }
-        budget -= len;
-        result.text.push_str(&line);
-        result.items.push(ContextItem {
+        self.used_chars += len;
+        self.text.push_str(&line);
+        self.items.push(ContextItem {
             section: section.into(),
             id: memory.id,
             scope: memory.scope,
             kind: memory.kind,
             summary: memory.summary,
         });
+        true
     }
-    Ok(result)
 }

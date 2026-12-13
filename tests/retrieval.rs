@@ -923,7 +923,8 @@ fn pinned_memories_come_first() {
         "recent marker",
         &["--scope", "s", "--importance", "high"],
     );
-    let result = server.ok(&["context", "--scope", "s", "--query", "marker"]);
+    let result = server.ok(&["context", "--scope", "s", "--query", "   "]);
+    assert_eq!(result, server.ok(&["context", "--scope", "s"]));
     let items = &result["items"];
     assert_eq!(ids(items), [&pinned, &insight, &recent]);
     assert_eq!(items[0]["section"], "pinned");
@@ -944,7 +945,74 @@ fn budget_is_respected() {
     let result = server.ok(&["context", "--scope", "s", "--budget", "500"]);
     let text = result["text"].as_str().unwrap();
     assert!(text.chars().count() <= 500 && !text.is_empty());
+    assert_eq!(result["used_chars"], text.chars().count());
     assert_eq!(result["truncated"], true);
+}
+
+#[test]
+fn an_oversized_line_does_not_end_selection() {
+    let server = TestServer::new();
+    let small = remember(&server, "small caf\u{e9} marker", &["--pin"]);
+    let large = format!("marker {}", "large ".repeat(60));
+    remember(&server, &large, &["--pin"]);
+    let result = server.ok(&["context", "--budget", "70"]);
+    let text = result["text"].as_str().unwrap();
+    assert_eq!(ids(&result["items"]), [&small]);
+    assert!(text.contains(&small));
+    assert_eq!(result["used_chars"], text.chars().count());
+    assert_eq!(result["truncated"], true);
+    let empty = server.ok(&["context", "--budget", "1"]);
+    assert_eq!(empty["text"], "");
+    assert_eq!(empty["used_chars"], 0);
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["truncated"], true);
+}
+
+#[test]
+fn project_requirements_survive_a_full_playbook() {
+    let server = TestServer::new();
+    let first = remember(
+        &server,
+        "Release procedure uses a signed tag",
+        &["--scope", "demo", "--importance", "high"],
+    );
+    let second = remember(
+        &server,
+        "Release procedure posts a changelog",
+        &["--scope", "demo"],
+    );
+    let shared = remember(
+        &server,
+        "Keep a release checklist",
+        &["--scope", "shared", "--pin"],
+    );
+    for i in 0..5 {
+        remember(
+            &server,
+            &format!("Rule {i}: {}", "expense approval ".repeat(20)),
+            &["--scope", "shared", "--pin"],
+        );
+    }
+    let briefing = |budget| {
+        server.ok(&[
+            "context",
+            "--scope",
+            "shared",
+            "--scope",
+            "demo",
+            "--query",
+            "release procedure",
+            "--budget",
+            budget,
+        ])
+    };
+    let fitting = briefing("170");
+    assert_eq!(ids(&fitting["items"]), [&first, &shared]);
+    assert_eq!(fitting["degraded"][0]["reason"], "not_configured");
+    assert_eq!(fitting["truncated"], true);
+    let all = briefing("4000");
+    assert_eq!(ids(&all["items"]), [&first, &shared, &second]);
+    assert_eq!(all["truncated"], false);
 }
 
 /// Scopes `fleet`, `fleet:a`, `fleet:b` and `project:x`, each with one pinned memory matching

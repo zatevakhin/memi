@@ -16,3 +16,7 @@ description: Recall and maintain durable knowledge in a shared memi memory store
 - When many memories have accumulated, use `memory_list` to find unconsolidated entries. Group related entries and call `memory_consolidate` with their IDs and a durable insight. Preserve evidence and keep unrelated facts separate.
 
 The `memi serve --mcp` process owns the store. MCP and CLI operations share that store and respect the server's scope and read-only policies. For a stdio client, launch `memi mcp`. From a shell, use `memi recall`, `memi remember`, `memi used`, `memi supersede`, and `memi consolidate`; their normal output is JSON.
+
+CLI context JSON and MCP `memory_context` structured output include `.used_chars`
+for the size of `.text`, `.truncated` for budget omissions, and `.degraded[]`
+when a retrieval signal could not run. Diagnostics are outside the Markdown budget.

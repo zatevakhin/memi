@@ -1395,6 +1395,27 @@ fn text_block(result: &CallToolResult) -> String {
 }
 
 #[tokio::test]
+async fn no_task_evidence() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    remember_in(
+        &server,
+        "demo",
+        "Always check the deployment log",
+        &["--pin"],
+    );
+    let client = unix(&server.home, "/mcp").await;
+    let value = call(&client, "memory_context", json!({"query": "pizza topping"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(value["items"], json!([]));
+    assert_eq!(value["text"], "");
+    assert_eq!(value["used_chars"], 0);
+    assert_eq!(value["truncated"], false);
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn discover_without_knowing_a_scope() {
     let server = with_config("[mcp.profiles.notes]\nscopes = [\"a\"]");
     let a = remember_in(&server, "a", "staging marker", &[]);
