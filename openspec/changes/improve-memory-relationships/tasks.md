@@ -1,7 +1,7 @@
 ## 1. Compare existing paths and optional evidence
 
 - [x] 1.1 Record the baseline for An entity bridges different wording and No automatic expansion with the manual guide. Build synthetic cases in `tests/graph.rs` and `tests/retrieval.rs`.
-- [ ] 1.2 Implement opt-in lead selection and rendering. Test Many paths do not flood the answer, An entity bridges different wording and Hidden or expired evidence cannot influence a suggestion in `tests/graph.rs`, `tests/mcp.rs` and `tests/usage.rs`.
+- [x] 1.2 Implement opt-in lead selection and rendering. Test Many paths do not flood the answer, An entity bridges different wording and Hidden or expired evidence cannot influence a suggestion in `tests/graph.rs`, `tests/mcp.rs` and `tests/usage.rs`.
 
 ## 2. Carry qualifications and assist writers
 

@@ -217,6 +217,33 @@ fn stale_memories() {
     );
 }
 
+#[test]
+fn recall_records_usage_only_for_direct_hits() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let a = server.ok(&["remember", "--entity", "host:node1", "Service manual"]);
+    let b = server.ok(&["remember", "--entity", "host:node1", "Replaced PSU"]);
+    let a = a["memory"]["id"].as_str().unwrap();
+    let b = b["memory"]["id"].as_str().unwrap();
+    let result = server.ok(&[
+        "recall",
+        "--mode",
+        "keyword",
+        "--limit",
+        "1",
+        "--related",
+        "service manual",
+    ]);
+    assert_eq!(result["results"][0]["id"], a);
+    assert_eq!(result["results"][0]["leads"][0]["id"], b);
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &[], &[]);
+    assert_eq!(get(&server, a)["usage"]["recall_count"], 1);
+    for field in ["access_count", "use_count", "recall_count"] {
+        assert_eq!(get(&server, b)["usage"][field], 0);
+    }
+}
+
 #[tokio::test]
 async fn graph_records_no_usage() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[("MEMI_TEST_SCALE", "0.01")]);

@@ -92,6 +92,9 @@ pub struct RecallRequest {
     /// Return full memory text as well as snippets.
     #[serde(default)]
     pub include_text: bool,
+    /// Preview related memory IDs without expanding the ranked results.
+    #[serde(default)]
+    pub related: bool,
     /// Include the score breakdown without recording recall usage.
     #[serde(default)]
     pub explain: bool,
@@ -144,10 +147,29 @@ pub struct RecallMatch {
     pub parts: Parts,
     /// Visible relations in both directions (design D14).
     pub neighbours: crate::ops::graph::Neighbours,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leads: Option<Vec<Lead>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leads_truncated: Option<bool>,
     #[serde(flatten)]
     pub insight: Option<InsightSupport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explain: Option<Explanation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Lead {
+    pub id: String,
+    pub scope: String,
+    #[serde(flatten)]
+    pub reason: LeadReason,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "via", rename_all = "snake_case")]
+pub enum LeadReason {
+    Relation { relation: String, direction: String },
+    Entity { entity: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -697,7 +719,7 @@ async fn search_in_scopes(
         } else { false };
         let (sql, args) = if recent {
             let sql = format!("{SELECT_MEMORY} WHERE {base} ORDER BY m.created_at DESC, m.public_id DESC LIMIT ?");
-            (sql, conditions.values.into_iter().chain([Sql::Integer(limit as i64)]).collect::<Vec<_>>())
+            (sql, conditions.values.iter().cloned().chain([Sql::Integer(limit as i64)]).collect::<Vec<_>>())
         } else {
             // A briefing can consider more candidates than SQLite permits bound parameters.
             let ids = serde_json::json!(candidates.keys().copied().collect::<Vec<_>>()).to_string();
@@ -773,6 +795,11 @@ async fn search_in_scopes(
         ranked.truncate(limit);
         let page = ranked.iter().map(|item| item.0.id.as_str()).collect::<Vec<_>>();
         let mut neighbours = crate::ops::graph::neighbours(&tx, &policy, &now, &page)?;
+        let eligible_hits = ranked.iter().filter(|item| item.0.state == "live"
+            && !item.6.as_ref().is_some_and(|s| s.support.affected())).map(|item| item.0.id.as_str());
+        let mut leads = if request.related {
+            related_leads(&mut support, &conditions, &scope_names, eligible_hits.collect::<Vec<_>>().as_slice())?
+        } else { HashMap::new() };
         ranked.into_iter().map(|(mut memory, signals, score, relevance, mut activation, parts, insight)| {
             let mut matched_by = Vec::new();
             if signals.keyword.is_some() { matched_by.push("keyword".into()); }
@@ -806,7 +833,9 @@ async fn search_in_scopes(
                 activation, pinned: parts.pinned, weights,
             });
             let neighbours = neighbours.remove(&memory.id).unwrap_or_default();
-            Ok(RecallMatch { memory, snippet, score, matched_by, parts, neighbours, insight, explain })
+            let (preview, truncated) = leads.remove(&memory.id).unwrap_or_default();
+            Ok(RecallMatch { memory, snippet, score, matched_by, parts, neighbours, insight, explain,
+                leads: request.related.then_some(preview), leads_truncated: request.related.then_some(truncated) })
         }).collect::<Result<Vec<_>>>().map(|results| (SearchPage::Recall(results), reembedding, scope_names, warnings))
     }).await?;
     if reembedding {
@@ -818,6 +847,108 @@ async fn search_in_scopes(
         });
     }
     Ok((page, degraded, searched_scopes, warnings))
+}
+
+type LeadPreviews = HashMap<String, (Vec<Lead>, bool)>;
+
+fn related_leads(
+    support: &mut SupportReader<'_>,
+    conditions: &Conditions,
+    scopes: &[String],
+    hits: &[&str],
+) -> Result<LeadPreviews> {
+    let mut previews = HashMap::new();
+    if hits.is_empty() {
+        return Ok(previews);
+    }
+    let edge = |near: &str, far: &str, direction: &str| {
+        format!(
+            "SELECT h.public_id, target.id, r.relation, '{direction}', NULL, r.evidence_id
+            FROM hits h JOIN relations r ON r.{near}_kind='memory' AND r.{near}_id=h.public_id
+            JOIN selected ON selected.id=r.scope_id
+            JOIN memories target ON target.public_id=r.{far}_id AND r.{far}_kind='memory'
+            WHERE (r.since IS NULL OR r.since<=?3) AND (r.until IS NULL OR r.until>?3)"
+        )
+    };
+    // Stream candidates in preview order; don't count a path until its endpoint and evidence
+    // are eligible, and never count the same endpoint twice.
+    let sql = format!(
+        "WITH hits AS (
+            SELECT id, public_id FROM memories WHERE public_id IN (SELECT value FROM json_each(?1))
+        ), selected AS (
+            SELECT id FROM scopes WHERE name IN (SELECT value FROM json_each(?2))
+        ), paths(hit, target, relation, direction, entity, evidence) AS (
+            {} UNION ALL {}
+            UNION ALL
+            SELECT h.public_id, other.memory_id, NULL, NULL, e.type || ':' || e.key, NULL
+            FROM hits h JOIN memory_entities own ON own.memory_id=h.id
+            JOIN memory_entities other ON other.entity_id=own.entity_id
+            JOIN entities e ON e.id=own.entity_id
+        )
+        SELECT p.hit, m.public_id, s.name, m.kind='insight', p.relation, p.direction, p.entity,
+            evidence.public_id, evidence.kind='insight'
+        FROM paths p JOIN memories m ON m.id=p.target JOIN scopes s ON s.id=m.scope_id
+        LEFT JOIN memories evidence ON evidence.public_id=p.evidence
+        WHERE p.hit<>m.public_id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?3)
+          AND (p.evidence IS NULL OR (evidence.scope_id IN (SELECT id FROM selected)
+            AND evidence.status='live' AND (evidence.expires_at IS NULL OR evidence.expires_at>?3)))
+          AND {}
+        ORDER BY p.hit, p.relation IS NULL, m.created_at DESC, m.public_id DESC,
+            p.relation, p.direction DESC, p.entity, p.evidence",
+        edge("from", "to", "out"),
+        edge("to", "from", "in"),
+        conditions.where_sql()
+    );
+    let mut stmt = support.conn.prepare(&sql)?;
+    let args = [
+        serde_json::json!(hits).to_string(),
+        serde_json::json!(scopes).to_string(),
+        support.now.into(),
+    ];
+    let mut rows = stmt.query(params_from_iter(
+        args.into_iter()
+            .map(Sql::Text)
+            .chain(conditions.values.iter().cloned()),
+    ))?;
+    while let Some(row) = rows.next()? {
+        let hit: String = row.get(0)?;
+        let id: String = row.get(1)?;
+        let (leads, truncated): &mut (Vec<Lead>, bool) = previews.entry(hit).or_default();
+        if *truncated || leads.iter().any(|lead| lead.id == id) {
+            continue;
+        }
+        if row.get::<_, bool>(3)? && support.insight(&id)?.support.affected() {
+            continue;
+        }
+        if row.get::<_, Option<bool>>(8)? == Some(true)
+            && support
+                .insight(&row.get::<_, String>(7)?)?
+                .support
+                .affected()
+        {
+            continue;
+        }
+        if leads.len() == crate::ops::graph::FIRST_NEIGHBOURS {
+            *truncated = true;
+            continue;
+        }
+        let reason = if let Some(relation) = row.get(4)? {
+            LeadReason::Relation {
+                relation,
+                direction: row.get(5)?,
+            }
+        } else {
+            LeadReason::Entity {
+                entity: row.get(6)?,
+            }
+        };
+        leads.push(Lead {
+            id,
+            scope: row.get(2)?,
+            reason,
+        });
+    }
+    Ok(previews)
 }
 
 /// The query's literal tokens (design V0.5): whitespace-separated, stripped of surrounding
@@ -963,12 +1094,16 @@ impl<'a> SupportReader<'a> {
         if memory.kind != Kind::Insight {
             return Ok(None);
         }
-        if let Some(record) = self.memo.get(&memory.id) {
-            return Ok(Some(record.clone()));
+        self.insight(&memory.id).map(Some)
+    }
+
+    fn insight(&mut self, id: &str) -> Result<InsightSupport> {
+        if let Some(record) = self.memo.get(id) {
+            return Ok(record.clone());
         }
         // Use an explicit DFS stack: imported lineage can be deep or cyclic.
-        let mut visiting = HashSet::from([memory.id.clone()]);
-        let mut stack = vec![self.frame(memory.id.clone())?];
+        let mut visiting = HashSet::from([id.to_owned()]);
+        let mut stack = vec![self.frame(id.to_owned())?];
         while let Some(frame) = stack.last_mut() {
             if let Some((source, is_insight)) = frame.sources.get_mut(frame.next) {
                 if *is_insight && source.reason.is_none() {
@@ -1009,7 +1144,7 @@ impl<'a> SupportReader<'a> {
                 },
             );
         }
-        Ok(self.memo.get(&memory.id).cloned())
+        Ok(self.memo[id].clone())
     }
 
     fn frame(&self, id: String) -> Result<SupportFrame> {

@@ -2030,6 +2030,34 @@ async fn prompts_show_the_same_rows() {
 }
 
 #[tokio::test]
+async fn related_recall_is_opt_in_and_distinct_in_text() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let flags = ["--entity", "host:node1"];
+    let manual = remember_in(&server, "ops", "Service manual", &flags);
+    let event = remember_in(&server, "maintenance", "Replaced PSU", &flags);
+    let client = unix(&server.home, "/mcp").await;
+    let mut args = json!({"query":"service manual","mode":"keyword","limit":1,"no_touch":true});
+    let direct = call(&client, "memory_recall", args.clone()).await;
+    let before = direct.structured_content.unwrap();
+    assert!(before["results"][0].get("leads").is_none());
+    args["related"] = json!(true);
+    let related = call(&client, "memory_recall", args).await;
+    assert!(text_block(&related).contains(&format!(
+        "lead: {event} (maintenance; shared entity host:node1)"
+    )));
+    let after = related.structured_content.unwrap();
+    assert_eq!(after["results"].as_array().unwrap().len(), 1);
+    assert_eq!(after["results"][0]["id"], manual);
+    assert_eq!(after["results"][0]["leads"][0]["id"], event);
+    assert_eq!(after["results"][0]["score"], before["results"][0]["score"]);
+    assert_eq!(
+        after["results"][0]["neighbours"],
+        before["results"][0]["neighbours"]
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn text_only_clients_can_investigate_unsupported_insights() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let source = remember_in(&server, "global", "Workshop temperature record", &[]);

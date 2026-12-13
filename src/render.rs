@@ -120,7 +120,7 @@ fn body(method: &str, result: &Value) -> String {
                 {
                     summary.push_str(&format!(" [support: {status}]"));
                 }
-                Some(if rows {
+                let mut row = if rows {
                     format!(
                         "{id}\t{}\t{}\t{summary}",
                         one_line(memory["scope"].as_str()?),
@@ -128,7 +128,27 @@ fn body(method: &str, result: &Value) -> String {
                     )
                 } else {
                     format!("{id}\t{summary}")
-                })
+                };
+                if method == "recall" {
+                    for lead in record["leads"].as_array().into_iter().flatten() {
+                        let id = one_line(lead["id"].as_str().unwrap_or_default());
+                        let scope = one_line(lead["scope"].as_str().unwrap_or_default());
+                        let reason = if let Some(entity) = lead["entity"].as_str() {
+                            format!("shared entity {}", one_line(entity))
+                        } else {
+                            format!(
+                                "{} {}",
+                                one_line(lead["direction"].as_str().unwrap_or_default()),
+                                one_line(lead["relation"].as_str().unwrap_or_default())
+                            )
+                        };
+                        row.push_str(&format!("\n  lead: {id} ({scope}; {reason})"));
+                    }
+                    if record["leads_truncated"] == true {
+                        row.push_str("\n  more leads omitted");
+                    }
+                }
+                Some(row)
             })
             .collect::<Vec<_>>()
             .join("\n");
