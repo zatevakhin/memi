@@ -114,7 +114,10 @@ fn json_column<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Re
     })
 }
 
-fn enum_column<T: DeserializeOwned>(row: &Row<'_>, name: &str) -> rusqlite::Result<Option<T>> {
+pub(crate) fn enum_column<T: DeserializeOwned>(
+    row: &Row<'_>,
+    name: &str,
+) -> rusqlite::Result<Option<T>> {
     let index = row.as_ref().column_index(name)?;
     row.get::<_, Option<String>>(index)?
         .map(|value| {

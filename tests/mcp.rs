@@ -2058,6 +2058,82 @@ async fn related_recall_is_opt_in_and_distinct_in_text() {
 }
 
 #[tokio::test]
+async fn contradiction_survives_a_tight_budget() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let a = remember_in(
+        &server,
+        "global",
+        "Pump status is green",
+        &["--kind", "fact"],
+    );
+    let b = remember_in(
+        &server,
+        "global",
+        "Control panel shows a red warning",
+        &["--kind", "fact"],
+    );
+    for i in 0..6 {
+        server.ok(&[
+            "link",
+            "add",
+            &a,
+            &format!("host:node{i}"),
+            "--relation",
+            "about",
+        ]);
+    }
+    server.ok(&["link", "add", &b, &a, "--relation", "contradicts"]);
+    let client = unix(&server.home, "/mcp").await;
+    let warning_text = format!("{b} contradicts {a}");
+    for query in ["pump status", "control panel"] {
+        let res = call(
+            &client,
+            "memory_recall",
+            json!({"query":query,"mode":"keyword","no_touch":true}),
+        )
+        .await;
+        assert!(text_block(&res).contains(&warning_text));
+        let value = res.structured_content.unwrap();
+        if query == "pump status" {
+            assert_eq!(value["results"][0]["neighbours"]["total"], 7);
+            let first = value["results"][0]["neighbours"]["first"]
+                .as_array()
+                .unwrap();
+            assert!(first.iter().all(|link| link["relation"] == "about"));
+        }
+        assert_eq!(value["warnings"][0]["relation"], "contradicts");
+        assert_eq!(value["results"][0]["state"], "live");
+    }
+    let res = call(
+        &client,
+        "memory_context",
+        json!({"query":"pump status","budget":70}),
+    )
+    .await;
+    assert!(text_block(&res).contains(&warning_text));
+    let value = res.structured_content.unwrap();
+    assert_eq!(value["items"].as_array().unwrap().len(), 1);
+    assert_eq!(value["items"][0]["id"], a);
+    assert_eq!(value["truncated"], true);
+    assert_eq!(value["warnings"][0]["from"], b);
+    assert_eq!(value["warnings"][0]["to"], a);
+    let cli = server.run(&[
+        "--text",
+        "context",
+        "--query",
+        "pump status",
+        "--budget",
+        "70",
+    ]);
+    let text = String::from_utf8(cli.stdout).unwrap();
+    assert!(
+        text.contains(&warning_text) && text.contains("truncated"),
+        "{text}"
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn text_only_clients_can_investigate_unsupported_insights() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let source = remember_in(&server, "global", "Workshop temperature record", &[]);

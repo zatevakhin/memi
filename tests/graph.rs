@@ -539,6 +539,43 @@ fn hidden_or_expired_evidence_cannot_influence_a_suggestion() {
 }
 
 #[test]
+fn recall_warns_on_incoming_amendments_within_its_filters() {
+    let server = TestServer::new();
+    let rule = remember(&server, &["--kind", "procedure", "Release procedure"]);
+    let exception = remember(&server, &["--kind", "fact", "Weekend hotfix"]);
+    let rule_id = rule["id"].as_str().unwrap();
+    let exception_id = exception["id"].as_str().unwrap();
+    server.ok(&[
+        "link",
+        "add",
+        exception_id,
+        rule_id,
+        "--relation",
+        "elaborates",
+    ]);
+    let result = recall(&server, &["--mode", "keyword", "release procedure"]);
+    assert_eq!(result["warnings"][0]["from"], exception_id);
+    assert_eq!(result["warnings"][0]["to"], rule_id);
+    assert_eq!(result["warnings"][0]["relation"], "elaborates");
+    assert!(result["results"][0].get("leads").is_none());
+    let filtered = recall(
+        &server,
+        &[
+            "--mode",
+            "keyword",
+            "--kind",
+            "procedure",
+            "--related",
+            "release procedure",
+        ],
+    );
+    assert_eq!(filtered["warnings"], json!([]));
+    assert_eq!(filtered["results"][0]["leads"], json!([]));
+    let outgoing = recall(&server, &["--mode", "keyword", "weekend hotfix"]);
+    assert_eq!(outgoing["warnings"], json!([]));
+}
+
+#[test]
 fn short_id_filter_matches_through_an_alias() {
     let server = TestServer::new();
     apply_and_bind(&server, &software(), "*");
