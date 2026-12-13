@@ -12,7 +12,7 @@
 
 ## 3. Expose and evaluate
 
-- [ ] 3.1 Implement profile defaults and guidance. Exercise Reader is passive, Contributor can correct but not administer, Reader guidance matches the available tools, No embedding endpoint, Configured profile, Profile cannot widen the policy, Profile hides a tool, Bridge profile and Bridge profile from the environment in `tests/mcp.rs`.
+- [x] 3.1 Implement profile defaults and guidance. Exercise Reader is passive, Contributor can correct but not administer, Reader guidance matches the available tools, No embedding endpoint, Configured profile, Profile cannot widen the policy, Profile hides a tool, Bridge profile and Bridge profile from the environment in `tests/mcp.rs`.
 - [ ] 3.2 Share outcome diagnostics; test Pin request was not applied, A retry used different text and Empty text still explains omissions in `tests/cli.rs` and `tests/mcp.rs` with output schemas on and off.
 - [ ] 3.3 Report fallback and remaining cooldown; test An empty fallback is not a definitive miss and A query timeout is not an open circuit in `tests/cli.rs`, `tests/retrieval.rs` and `tests/mcp.rs`. Document changed JSON selectors in the skill; check Duplicate checks read the same path across modes in `tests/docs.rs`, `tests/cli.rs` and `tests/mcp.rs`.
 - [ ] 3.4 Repeat Compare two builds (`tests/docs.rs`, `tests/retrieval.rs`), report regressions and verify schema 2 was not migrated. Run the repository Rust checks before handoff.

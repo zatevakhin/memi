@@ -356,6 +356,128 @@ async fn tool_fault(client: &Client, name: &str, args: Value, code: &str) {
 }
 
 #[tokio::test]
+async fn reader_is_passive() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &["--mcp"], &[]);
+    let id = remember_in(&server, "global", "reader marker", &[]);
+    let client = unix(&server.home, "/mcp/reader").await;
+    let names = tools(&client)
+        .await
+        .into_iter()
+        .map(|tool| tool.name.into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "memory_context",
+            "memory_get",
+            "memory_list",
+            "memory_recall",
+            "memory_scopes"
+        ]
+    );
+    for (name, args) in [
+        ("memory_remember", json!({"text":"no"})),
+        ("memory_used", json!({"ids":[&id]})),
+    ] {
+        let error = client
+            .call_tool(
+                CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("unknown tool"));
+    }
+    let recall = call(
+        &client,
+        "memory_recall",
+        json!({"query":"marker","no_touch":false}),
+    )
+    .await;
+    assert_eq!(recall.structured_content.unwrap()["results"][0]["id"], id);
+    let get = call(&client, "memory_get", json!({"ids":[&id],"no_touch":false})).await;
+    assert_eq!(get.structured_content.unwrap()["memories"][0]["id"], id);
+    let (resource, _) = read_resource(&client, &format!("memi://memories/{id}")).await;
+    assert!(resource.contains(&id));
+    let prompt = prompt(&client, "recall_answer", json!({"question":"marker"})).await;
+    assert!(prompt.contains(&id));
+    assert!(!prompt.contains("memory_used"));
+    cancel(client).await;
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &[], &[]);
+    let usage = &server.ok(&["--no-touch", "get", &id])["memories"][0]["usage"];
+    for field in ["access_count", "use_count", "recall_count"] {
+        assert_eq!(usage[field], 0);
+    }
+}
+
+#[tokio::test]
+async fn reader_guidance_matches_the_available_tools() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/reader").await;
+    let info = client.peer_info().unwrap();
+    let instructions = info.instructions.as_deref().unwrap();
+    for text in [
+        "Profile: reader",
+        "Write default scope: global",
+        "Read-only: true",
+        "discover across allowed scopes",
+        "memory_context for a task briefing",
+        "memory_recall for lookup",
+        "Cite the memory IDs",
+    ] {
+        assert!(instructions.contains(text), "{instructions}");
+    }
+    for text in [
+        "store durable facts",
+        "memory_remember",
+        "memory_used",
+        "consolidat",
+    ] {
+        assert!(!instructions.contains(text), "{instructions}");
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn contributor_can_correct_but_not_administer() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let id = remember_in(&server, "global", "old fact", &[]);
+    let client = unix(&server.home, "/mcp/contributor").await;
+    let names = tools(&client)
+        .await
+        .into_iter()
+        .map(|tool| tool.name.into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "memory_context",
+            "memory_get",
+            "memory_list",
+            "memory_recall",
+            "memory_remember",
+            "memory_scopes",
+            "memory_supersede",
+            "memory_update",
+            "memory_vocab"
+        ]
+    );
+    let result = call(
+        &client,
+        "memory_supersede",
+        json!({"id":id,"text":"new fact"}),
+    )
+    .await;
+    assert_eq!(result.structured_content.unwrap()["ok"], true);
+    assert_eq!(
+        server.ok(&["--no-touch", "get", &id])["memories"][0]["state"],
+        "superseded"
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn configured_profile() {
     let server = with_config(
         "[mcp.profiles.notes]\nread_only = true\nscopes = ['notes:*']\ndefault_scope = 'notes:inbox'\n",

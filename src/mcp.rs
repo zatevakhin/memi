@@ -67,6 +67,8 @@ pub(crate) struct Profiles {
 struct Profile {
     toolset: Selection,
     read_only: bool,
+    #[serde(skip)]
+    passive: bool,
     scopes: Option<Vec<String>>,
     default_scope: Option<String>,
 }
@@ -96,6 +98,36 @@ impl Profiles {
             toolset: Selection::Set(Toolset::All),
             ..Profile::default()
         });
+        let reader = [
+            "memory_recall",
+            "memory_context",
+            "memory_get",
+            "memory_scopes",
+            "memory_list",
+        ];
+        profiles.entry("reader".into()).or_insert_with(|| Profile {
+            toolset: Selection::List(reader.into_iter().map(str::to_owned).collect()),
+            read_only: true,
+            passive: true,
+            ..Profile::default()
+        });
+        profiles
+            .entry("contributor".into())
+            .or_insert_with(|| Profile {
+                toolset: Selection::List(
+                    reader
+                        .into_iter()
+                        .chain([
+                            "memory_remember",
+                            "memory_supersede",
+                            "memory_update",
+                            "memory_vocab",
+                        ])
+                        .map(str::to_owned)
+                        .collect(),
+                ),
+                ..Profile::default()
+            });
         for (name, profile) in &profiles {
             if name.is_empty()
                 || !name
@@ -421,14 +453,49 @@ impl ServerHandler for Session {
             if server.policy.restricted() {
                 instructions.push_str(&format!("Allowed scopes: {:?}. ", server.policy.patterns()));
             }
-            instructions.push_str(match &server.embed {
-                Some(embed) if embed.health().consecutive_failures > 0 => {
-                    "Semantic recall is degraded because the embedding endpoint is failing. "
+            if let Some(embed) = &server.embed {
+                let health = embed.health();
+                if health.consecutive_failures > 0 {
+                    let reason = health
+                        .last_error
+                        .as_ref()
+                        .map_or("endpoint_unavailable", |error| error.code);
+                    instructions.push_str(&format!("Semantic recall is degraded ({reason}) because the embedding endpoint is failing. "));
+                } else {
+                    instructions.push_str("Semantic recall is available. ");
                 }
-                Some(_) => "Semantic recall is available. ",
-                None => "Recall is keyword-only because no embedding endpoint is configured. ",
-            });
-            instructions.push_str("Recall before relying on past knowledge. Mark helpful memories used, store durable facts, supersede changed facts, cite memory IDs, and consolidate when many memories are unconsolidated.");
+            } else {
+                instructions.push_str(
+                    "Recall is keyword-only because no embedding endpoint is configured. ",
+                );
+            }
+            if self.profile.passive {
+                instructions.push_str("Reads do not record usage. ");
+            }
+            for (tool, guidance) in [
+                ("memory_context", "Use memory_context for a task briefing. "),
+                (
+                    "memory_recall",
+                    "Use memory_recall for lookup before relying on past knowledge. ",
+                ),
+                (
+                    "memory_remember",
+                    "Use memory_remember to store durable facts. ",
+                ),
+                (
+                    "memory_supersede",
+                    "Use memory_supersede to correct knowledge that changed. ",
+                ),
+                (
+                    "memory_used",
+                    "Call memory_used only for records that helped. ",
+                ),
+            ] {
+                if self.has_tool(&server, tool) {
+                    instructions.push_str(guidance);
+                }
+            }
+            instructions.push_str("Cite the memory IDs you rely on.");
             info.instructions = Some(instructions);
         }
         info
@@ -455,7 +522,7 @@ impl ServerHandler for Session {
         request: ReadResourceRequestParams,
         _: McpContext<RoleServer>,
     ) -> std::result::Result<ReadResourceResponse, ErrorData> {
-        workflows::read_resource(&self.scoped()?, request.uri).await
+        workflows::read_resource(&self.scoped()?, request.uri, self.profile.passive).await
     }
 
     async fn list_prompts(
@@ -471,7 +538,8 @@ impl ServerHandler for Session {
         request: GetPromptRequestParams,
         _: McpContext<RoleServer>,
     ) -> std::result::Result<GetPromptResponse, ErrorData> {
-        workflows::get_prompt(&self.scoped()?, request)
+        let server = self.scoped()?;
+        workflows::get_prompt(&server, request, |tool| self.has_tool(&server, tool))
             .await
             .map(Into::into)
     }
@@ -539,7 +607,12 @@ impl ServerHandler for Session {
                 "session is read-only",
             ))));
         }
-        let work = execute(&server, variants, request.arguments.unwrap_or_default());
+        let work = execute(
+            &server,
+            variants,
+            request.arguments.unwrap_or_default(),
+            self.profile.passive,
+        );
         let result = tokio::select! {
             biased;
             _ = context.ct.cancelled() => Err(Error::new("interrupted", "request cancelled")),
@@ -558,6 +631,13 @@ impl ServerHandler for Session {
 }
 
 impl Session {
+    fn has_tool(&self, server: &Server, name: &str) -> bool {
+        tools().get(name).is_some_and(|variants| {
+            self.profile.toolset.allows(name, variants[0].toolset)
+                && (!server.read_only || read_only(variants))
+        })
+    }
+
     fn scoped(&self) -> std::result::Result<Server, ErrorData> {
         self.server
             .upgrade()
@@ -925,6 +1005,7 @@ async fn execute(
     server: &Server,
     variants: &[&Metadata],
     mut args: JsonObject,
+    passive: bool,
 ) -> Result<(&'static str, Value)> {
     let method = if variants.len() == 1 {
         variants[0].method
@@ -956,7 +1037,7 @@ async fn execute(
         .remove("no_touch")
         .and_then(|v| v.as_bool())
         .unwrap_or_default();
-    let context = protocol::RequestContext::unary(server.stopping.subscribe(), no_touch);
+    let context = protocol::RequestContext::unary(server.stopping.subscribe(), passive || no_touch);
     if method == "wait" {
         let timeout = match args.remove("timeout") {
             None => Duration::from_secs(30),
