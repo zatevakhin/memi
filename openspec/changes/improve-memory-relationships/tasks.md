@@ -7,4 +7,4 @@
 
 - [x] 2.1 Surface explicit qualifications without additional calls. Cover An exception is not full supersession and Contradiction survives a tight budget in `tests/retrieval.rs`, `tests/graph.rs` and `tests/mcp.rs`.
 - [x] 2.2 Improve format diagnostics; cover Correctable width error and Ambiguity is not silently repaired in `tests/vocab.rs` and `tests/mcp.rs`.
-- [ ] 2.3 Update `docs/vocabularies.md`, `docs/retrieval.md` and the agent skill with the distinction between mention, qualification and replacement. Recheck No automatic expansion and An exception is not full supersession in `tests/docs.rs` and `tests/graph.rs`; compare cost and usefulness, then run repository Rust checks.
+- [x] 2.3 Update `docs/vocabularies.md`, `docs/retrieval.md` and the agent skill with the distinction between mention, qualification and replacement. Recheck No automatic expansion and An exception is not full supersession in `tests/docs.rs` and `tests/graph.rs`; compare cost and usefulness, then run repository Rust checks.

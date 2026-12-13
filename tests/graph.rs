@@ -575,6 +575,50 @@ fn recall_warns_on_incoming_amendments_within_its_filters() {
     assert_eq!(outgoing["warnings"], json!([]));
 }
 
+#[cfg(feature = "test-hooks")]
+#[test]
+fn relationship_validity_compares_instants_not_offset_spellings() {
+    let server = TestServer::start(
+        TestHome::new(),
+        &[],
+        &[("MEMI_TEST_NOW", "2026-12-13T10:00:00Z")],
+    );
+    let hit = remember(&server, &["Service manual"]);
+    let hit = hit["id"].as_str().unwrap();
+    let mut active = None;
+    for (text, flag, bound) in [
+        ("Active exception", "--since", "2026-12-13T10:30:00+01:00"),
+        ("Future exception", "--since", "2026-12-13T09:30:00-01:00"),
+        ("Ended exception", "--until", "2026-12-13T10:30:00+01:00"),
+        ("Just ended exception", "--until", "2026-12-13T10:00:00Z"),
+    ] {
+        let other = remember(&server, &[text]);
+        let id = other["id"].as_str().unwrap();
+        server.ok(&[
+            "link",
+            "add",
+            id,
+            hit,
+            "--relation",
+            "elaborates",
+            flag,
+            bound,
+        ]);
+        if text == "Active exception" {
+            active = Some(other["id"].clone());
+        }
+    }
+    let active = active.unwrap();
+    let result = recall(
+        &server,
+        &["--mode", "keyword", "--related", "service manual"],
+    );
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(result["warnings"][0]["from"], active);
+    assert_eq!(result["results"][0]["leads"].as_array().unwrap().len(), 1);
+    assert_eq!(result["results"][0]["leads"][0]["id"], active);
+}
+
 #[test]
 fn short_id_filter_matches_through_an_alias() {
     let server = TestServer::new();

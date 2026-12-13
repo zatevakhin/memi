@@ -127,6 +127,35 @@ memi embeddings status
 memi doctor
 ```
 
+## Relationship follow-ups
+
+Ordinary recall does not expand through the graph. Use `--related` (MCP
+`memory_recall` with `related: true`) when a direct hit is useful but you want
+IDs for follow-up. For example, a service manual and an event written in
+unrelated words may both mention `host:node1`, even through different aliases.
+
+```sh
+memi --no-touch recall --scope demo --scope shared --mode keyword --limit 1 'service manual'
+memi --no-touch recall --scope demo --scope shared --mode keyword --limit 1 --related 'service manual'
+```
+
+Each hit then has `leads`: up to five distinct IDs with scopes and reasons.
+Direct links come before shared entities, newest then descending ID within a
+category. `leads_truncated` indicates more eligible leads. These are one-step
+pointers, not additional answers: no rank, score, direct limit, usage count or
+stored link changes. A shared mention is not a typed relationship or proof of
+relevance. Both endpoints must be live and eligible in the searched scopes;
+future or ended links and links relying on unavailable evidence do not qualify.
+
+Explicit qualifications are different. With a matching rule and an authored
+incoming `elaborates` link, or a `contradicts` link in either direction, recall
+and task context warn with both IDs and the relation, even without `--related`.
+Context includes a qualification's summary and citation after the direct
+matches if it fits and is not already cited. Otherwise it sets `truncated` and
+keeps the warning outside the Markdown budget. Neither relation changes the
+lifecycle state or decides which claim is correct. See
+[Relations](vocabularies.md#relations) for when to use a link or supersession.
+
 ## Compare two builds
 
 1. Make a private, disposable `MEMI_HOME` outside the repository. Run only a

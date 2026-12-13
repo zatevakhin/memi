@@ -971,21 +971,21 @@ fn visit_relationships(
         let filter = if include_mentions {
             ""
         } else if direction == "out" {
-            "AND r.relation='contradicts'"
+            "WHERE r.relation='contradicts'"
         } else {
-            "AND r.relation IN ('elaborates','contradicts')"
+            "WHERE r.relation IN ('elaborates','contradicts')"
         };
         format!(
-            "SELECT h.public_id, target.id, r.relation, '{direction}', NULL, r.evidence_id
+            "SELECT h.public_id, target.id, r.relation, '{direction}', NULL, r.evidence_id, r.since, r.until
             FROM hits h JOIN relations r ON r.{near}_kind='memory' AND r.{near}_id=h.public_id
             JOIN selected ON selected.id=r.scope_id
             JOIN memories target ON target.public_id=r.{far}_id AND r.{far}_kind='memory'
-            WHERE (r.since IS NULL OR r.since<=?3) AND (r.until IS NULL OR r.until>?3) {filter}"
+            {filter}"
         )
     };
     let mentions = if include_mentions {
         "UNION ALL
-            SELECT h.public_id, other.memory_id, NULL, NULL, e.type || ':' || e.key, NULL
+            SELECT h.public_id, other.memory_id, NULL, NULL, e.type || ':' || e.key, NULL, NULL, NULL
             FROM hits h JOIN memory_entities own ON own.memory_id=h.id
             JOIN memory_entities other ON other.entity_id=own.entity_id
             JOIN entities e ON e.id=own.entity_id"
@@ -1003,11 +1003,11 @@ fn visit_relationships(
             SELECT id, public_id FROM memories WHERE public_id IN (SELECT value FROM json_each(?1))
         ), selected AS (
             SELECT id FROM scopes WHERE name IN (SELECT value FROM json_each(?2))
-        ), paths(hit, target, relation, direction, entity, evidence) AS (
+        ), paths(hit, target, relation, direction, entity, evidence, since, until) AS (
             {} UNION ALL {} {mentions}
         )
         SELECT p.hit, m.public_id, s.name, m.kind='insight', p.relation, p.direction, p.entity,
-            evidence.public_id, evidence.kind='insight', m.kind, {summary} AS summary
+            evidence.public_id, evidence.kind='insight', m.kind, {summary} AS summary, p.since, p.until
         FROM paths p JOIN memories m ON m.id=p.target JOIN scopes s ON s.id=m.scope_id
         LEFT JOIN memories evidence ON evidence.public_id=p.evidence
         WHERE p.hit<>m.public_id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?3)
@@ -1031,8 +1031,20 @@ fn visit_relationships(
             .map(Sql::Text)
             .chain(conditions.values.iter().cloned()),
     ))?;
+    // Relation timestamps preserve the author's spelling (date or RFC 3339 with
+    // an offset); compare instants, not stored strings.
+    let now = DateTime::parse_from_rfc3339(support.now).expect("valid evaluation timestamp");
+    let bound = |row: &rusqlite::Row<'_>, name| {
+        row.get::<_, Option<String>>(name)?
+            .map(|value| crate::ops::relation::validity(&value, name))
+            .transpose()
+    };
     while let Some(row) = rows.next()? {
-        visit(row, support)?;
+        if bound(row, "since")?.is_none_or(|since| since <= now)
+            && bound(row, "until")?.is_none_or(|until| now < until)
+        {
+            visit(row, support)?;
+        }
     }
     Ok(())
 }
