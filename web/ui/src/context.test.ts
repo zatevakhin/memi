@@ -39,6 +39,7 @@ describe('context outcomes', () => {
     expect(citedIds({ code: 'insight_excluded', message: `excluded insight ${id}: needs_review` })).toEqual([id]);
     expect(citedIds({ code: 'x', message: 'no ids here' })).toEqual([]);
     expect(citedIds({ code: 'x', message: id, from: id, to: item.id })).toEqual([id, item.id]);
+    expect(citedIds({ code: 'default_scopes_empty', message: `scopes (${id}) hold no live memory` })).toEqual([]);
   });
 });
 

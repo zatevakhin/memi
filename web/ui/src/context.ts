@@ -56,9 +56,13 @@ export function outcome(response: ContextResponse): Outcome {
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 
-/** Memory IDs a warning cites: explicit relation ends, then any UUID in its message, in order and unique. */
+/**
+ * Memory IDs a warning cites: its structured relation ends, then, for an insight warning (`insight <id>: <status>`,
+ * which has no structured field), the UUIDs in its message; in order and unique.
+ */
 export function citedIds(warning: ContextWarning): string[] {
-  return [...new Set([warning.from, warning.to, ...(warning.message.match(UUID) ?? [])].filter((id): id is string => !!id && /^[0-9a-f-]{36}$/.test(id)))];
+  const named = warning.code.startsWith('insight_') ? warning.message.match(UUID) ?? [] : [];
+  return [...new Set([warning.from, warning.to, ...named].filter((id): id is string => !!id && /^[0-9a-f-]{36}$/.test(id)))];
 }
 
 export type ContextState = {
