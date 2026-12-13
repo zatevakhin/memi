@@ -59,6 +59,8 @@ function FilterPanel({ criteria, apply }: { criteria: Criteria; apply: (criteria
     <label><span>Stale for</span><input className="duration" {...stale} placeholder="e.g. 30d" title="Duration such as 12h, 30d or 1w" /></label>
     <label className="check-filter"><input type="checkbox" checked={criteria.nearDuplicates}
       onChange={(e) => change('nearDuplicates', e.target.checked)} /> Has near duplicates</label>
+    <label className="check-filter"><input type="checkbox" checked={criteria.needsReview}
+      onChange={(e) => change('needsReview', e.target.checked)} /> Insights needing review</label>
   </div>;
 }
 

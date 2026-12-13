@@ -1250,6 +1250,11 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
 
 /// Runs one command written by the browser tests into `<lease dir>/commands/<n>.cmd`.
 /// `embedder down|slow|up` changes the fake endpoint; `remember <scope> <text>` makes one change;
+/// `replacements` adds a correction, a change and a standalone fact to `project:memi` and returns their IDs;
+/// `review` adds an unsupported and a changed-source insight to `project:memi` and returns their IDs;
+/// `evidence` seeds scope `evidence:demo` with attributed records, a correction and shared-entity leads;
+/// `entity` adds a thing with 48 mentions and one relation in two described scopes and returns their IDs;
+/// `briefing` seeds scope `brief:demo` for the Context preview and returns its IDs;
 /// `churn <n>` toggles the pin on one memory n times (n changes). The result goes to `<n>.done`.
 fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
     let (name, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
@@ -1273,6 +1278,11 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
             let (scope, text) = rest.split_once(' ').unwrap();
             remember(server, scope, "note", text, &[])
         }
+        "briefing" => briefing(server),
+        "entity" => entity(server),
+        "evidence" => evidence(server),
+        "review" => review(server),
+        "replacements" => replacements(server),
         "churn" => {
             let count: usize = rest.parse().unwrap();
             assert!(
@@ -1292,6 +1302,278 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
         }
         other => panic!("unknown fixture command {other}"),
     }
+}
+
+/// Scope `brief:demo` for the Context preview: two short candidates, one oversized candidate and an insight
+/// whose source changed after it was derived. Returns their IDs as JSON.
+fn briefing(server: &TestServer) -> String {
+    const BRIEF: &str = "brief:demo";
+    let first = remember(
+        server,
+        BRIEF,
+        "fact",
+        "Canary rollout covers five percent of traffic",
+        &[],
+    );
+    let second = remember(
+        server,
+        BRIEF,
+        "fact",
+        "Canary rollback needs the previous image tag",
+        &[],
+    );
+    let oversized = remember(
+        server,
+        BRIEF,
+        "fact",
+        &format!(
+            "Canary checklist {}",
+            "with a long stretch of operational detail that no short budget can hold ".repeat(5)
+        ),
+        &[],
+    );
+    let source = remember(
+        server,
+        BRIEF,
+        "fact",
+        "Canary dashboards show the error rate",
+        &[],
+    );
+    let insight = id(&server.ok(&[
+        "consolidate",
+        "--source",
+        &source,
+        "--source",
+        &first,
+        "--summary",
+        "Canary releases pause when the error rate climbs",
+        "--insight",
+        "Pause every canary release while the error rate climbs.",
+    ]));
+    server.ok(&[
+        "update",
+        &source,
+        "--text",
+        "Canary dashboards show the error rate and latency",
+    ]);
+    for memory in [&first, &second, &oversized, &source, &insight] {
+        server.wait_embedding(memory, "embedded");
+    }
+    serde_json::json!({
+        "scope": BRIEF, "first": first, "second": second, "oversized": oversized, "source": source, "insight": insight,
+    })
+    .to_string()
+}
+
+/// Three new records in `project:memi` for the Overview's replacements: a correction, a changed statement
+/// and a standalone fact. Returns their IDs, and those they replace, as JSON.
+fn replacements(server: &TestServer) -> String {
+    const SCOPE: &str = "project:memi";
+    let first = remember(
+        server,
+        SCOPE,
+        "fact",
+        "The staging gateway listens on port 8080",
+        &[],
+    );
+    let corrected = id(&server.ok(&[
+        "supersede",
+        &first,
+        "The staging gateway listens on port 8443",
+        "--change-reason",
+        "correction",
+    ]));
+    let second = remember(
+        server,
+        SCOPE,
+        "fact",
+        "Nightly builds run at two in the morning",
+        &[],
+    );
+    let changed = id(&server.ok(&[
+        "supersede",
+        &second,
+        "Nightly builds run at four in the morning",
+        "--change-reason",
+        "changed",
+    ]));
+    let standalone = remember(
+        server,
+        SCOPE,
+        "fact",
+        "Release notes are published on Fridays",
+        &[],
+    );
+    serde_json::json!({
+        "corrected": corrected, "corrected_from": first, "changed": changed, "changed_from": second, "standalone": standalone,
+    })
+    .to_string()
+}
+
+/// Two insights in `project:memi` for the Overview's review row: one whose sources were both invalidated
+/// (unsupported) and one whose source changed after the insight was derived. Returns their IDs as JSON.
+fn review(server: &TestServer) -> String {
+    const SCOPE: &str = "project:memi";
+    let mut insight = |label: &str| {
+        let one = remember(server, SCOPE, "fact", &format!("{label} source one"), &[]);
+        let two = remember(server, SCOPE, "fact", &format!("{label} source two"), &[]);
+        let derived = id(&server.ok(&[
+            "consolidate",
+            "--source",
+            &one,
+            "--source",
+            &two,
+            "--summary",
+            &format!("{label} insight"),
+            "--insight",
+            &format!("The {label} sources agree."),
+        ]));
+        (derived, one, two)
+    };
+    let (unsupported, one, two) = insight("Unsupported");
+    server.ok(&["invalidate", &one, &two, "--reason", "retired"]);
+    let (changed, source, _) = insight("Changed");
+    server.ok(&[
+        "update",
+        &source,
+        "--text",
+        "Changed source one, now edited",
+    ]);
+    serde_json::json!({"unsupported": unsupported, "changed": changed}).to_string()
+}
+
+/// Scope `evidence:demo` for the evidence trail: an attributed fact with references, its correction, an
+/// insight derived from the old fact, a bare note, and two facts that share an entity. Returns the IDs as JSON.
+fn evidence(server: &TestServer) -> String {
+    const SCOPE: &str = "evidence:demo";
+    let old = remember(
+        server,
+        SCOPE,
+        "fact",
+        "The ingest queue retains messages for 7 days",
+        &[
+            "--recorded-by",
+            "agent:planner",
+            "--origin",
+            "observed",
+            "--observed-at",
+            "2026-11-02T10:00:00Z",
+            "--references",
+            r#"[{"locator":"https://example.invalid/runbook#retention","description":"Runbook retention section"},{"locator":"ticket://OPS-4412"}]"#,
+        ],
+    );
+    let paging = remember(
+        server,
+        SCOPE,
+        "fact",
+        "Ingest queue alerts page the platform on-call",
+        &[],
+    );
+    let insight = id(&server.ok(&[
+        "consolidate",
+        "--source",
+        &old,
+        "--source",
+        &paging,
+        "--summary",
+        "Ingest retention and paging belong together",
+        "--insight",
+        "Review ingest queue retention together with its paging policy.",
+    ]));
+    let new = id(&server.ok(&[
+        "supersede",
+        &old,
+        "The ingest queue retains messages for 14 days",
+        "--change-reason",
+        "correction",
+        "--recorded-by",
+        "agent:reviewer",
+        "--origin",
+        "user",
+    ]));
+    let bare = remember(
+        server,
+        SCOPE,
+        "note",
+        "A note with no recorded evidence",
+        &[],
+    );
+    let freeze = remember(
+        server,
+        SCOPE,
+        "fact",
+        "Lighthouse deploys need a freeze window",
+        &["--entity", "device:lighthouse"],
+    );
+    let rotation = remember(
+        server,
+        SCOPE,
+        "fact",
+        "Pager rotation changes every Monday",
+        &["--entity", "device:lighthouse"],
+    );
+    serde_json::json!({
+        "scope": SCOPE, "old": old, "new": new, "paging": paging, "insight": insight, "bare": bare,
+        "freeze": freeze, "rotation": rotation,
+    })
+    .to_string()
+}
+
+/// Thing `device:atlas`, mentioned by 45 current facts in `entity:demo` (more than the graph shows), by three
+/// events in `entity:ops`, and by one more fact that is also related to it by `about`. Both scopes get a description. Returns the IDs as JSON.
+fn entity(server: &TestServer) -> String {
+    let mut facts = Vec::new();
+    for n in 1..=45 {
+        facts.push(remember(
+            server,
+            "entity:demo",
+            "fact",
+            &format!("Atlas rack note {n:02}"),
+            &["--entity", "device:atlas"],
+        ));
+    }
+    let events: Vec<String> = (1..=3)
+        .map(|n| {
+            remember(
+                server,
+                "entity:ops",
+                "event",
+                &format!("Atlas maintenance window {n}"),
+                &["--entity", "device:atlas"],
+            )
+        })
+        .collect();
+    let related = remember(
+        server,
+        "entity:demo",
+        "fact",
+        "Atlas is tracked by the capacity plan",
+        &["--entity", "device:atlas"],
+    );
+    server.ok(&[
+        "link",
+        "add",
+        &related,
+        "device:atlas",
+        "--relation",
+        "about",
+    ]);
+    server.ok(&[
+        "describe-scope",
+        "--description",
+        "Capacity notes kept by the platform team",
+        "entity:demo",
+    ]);
+    server.ok(&[
+        "describe-scope",
+        "--description",
+        "Operations log",
+        "entity:ops",
+    ]);
+    serde_json::json!({
+        "key": "device:atlas", "facts": facts, "events": events, "related": related,
+    })
+    .to_string()
 }
 
 fn serve(server: &TestServer, fake: &FakeEmbedder, lease: &std::path::Path) {

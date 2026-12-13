@@ -1,13 +1,17 @@
 import { useEffect, useRef } from 'react';
 import { read, useRead, type ScopeList } from './api';
+import { citedIds, shareInputs } from './context';
+import { thingHref } from './graph';
 import { MemoryDetail } from './MemoryDetail';
 import {
   contributions, editForm, filterSummary, fixed, includeStates, kinds, modes, rankCell, scoreShare, submitRecall, useRecall,
-  type Degraded, type Form, type RecallMatch, type RecallResponse,
+  type Degraded, type Form, type RecallMatch, type RecallResponse, type Warning,
 } from './recall';
 import { ScopePicker } from './ScopePicker';
+import type { MemoryGet } from './memories';
 import type { ScopeRow } from './scopes';
-import { focusView, LoadState, Toolbar } from './ui';
+import { supportText, supportTone } from './detail';
+import { focusView, LoadState, Status, Toolbar } from './ui';
 
 const viewHref = '#recall';
 const memoryHref = (id: string) => `${viewHref}/${encodeURIComponent(id)}`;
@@ -61,6 +65,9 @@ function Controls({ form, rows, busy }: { form: Form; rows: ScopeRow[]; busy: bo
             <input type="checkbox" checked={form.include.includes(state)} onChange={(e) => toggle(state, e.target.checked)} /> {state}
           </label>)}
         </fieldset>
+        <fieldset><legend>Leads</legend>
+          <label className="check"><input type="checkbox" checked={form.related} onChange={(e) => change('related', e.target.checked)} /> Preview related leads</label>
+        </fieldset>
         <fieldset><legend>Insights</legend>
           <label className="check"><input type="checkbox" checked={form.excludeInsights} onChange={(e) => change('excludeInsights', e.target.checked)} /> Exclude insights</label>
         </fieldset>
@@ -79,12 +86,42 @@ function Degradation({ degraded }: { degraded: Degraded[] }) {
   </div>;
 }
 
+function Warnings({ warnings }: { warnings: Warning[] }) {
+  if (!warnings.length) return null;
+  return <div className="notice degraded" role="status" aria-label="Warnings">
+    {warnings.map((warning, index) => <p key={`${warning.code}:${index}`}>
+      <strong>Warning</strong> <span className="mono">{warning.code}</span> {warning.message}
+      {citedIds(warning).map((id) => <a key={id} className="mono cited" href={memoryHref(id)} title={`Inspect ${id}`}>{id.slice(0, 8)}</a>)}
+    </p>)}
+  </div>;
+}
+
+/** Supporting leads of one result: other records it connects to. They are not ranked and have no score. */
+function Leads({ match, names, open }: { match: RecallMatch; names: Map<string, string>; open: (link: HTMLAnchorElement) => void }) {
+  if (!match.leads) return null;
+  const pick = (event: { metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; currentTarget: HTMLAnchorElement }) => {
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) open(event.currentTarget);
+  };
+  return <div className="leads" role="group" aria-label={`Related leads for ${match.summary || match.id}`}>
+    <span className="leads-label">Related leads (not ranked results)</span>
+    {match.leads.length ? <ul className="link-list">{match.leads.map((lead) => <li key={lead.id}>
+      <a href={memoryHref(lead.id)} title={lead.id} onClick={pick}>{names.get(lead.id) ?? lead.id}</a>
+      <span className="item-meta"><span className="mono">{lead.scope}</span>{' '}
+        {lead.via === 'entity' && lead.entity
+          ? <>shares <a className="mono" href={thingHref(lead.entity)}>{lead.entity}</a></>
+          : `${lead.relation} (${lead.direction})`}</span>
+    </li>)}</ul> : <span className="muted"> No related leads</span>}
+    {match.leads_truncated && <span className="muted"> More leads exist</span>}
+  </div>;
+}
+
 function Bar({ value }: { value: number }) {
   return <span className="bar" aria-hidden="true"><span style={{ width: `${Math.round(value * 100)}%` }} /></span>;
 }
 
-function Row({ match, index, mode, degraded, selected, open }: {
+function Row({ match, index, mode, degraded, selected, open, names }: {
   match: RecallMatch; index: number; mode: Form['mode']; degraded: Degraded[]; selected?: string; open: (link: HTMLAnchorElement) => void;
+  names: Map<string, string>;
 }) {
   const explain = match.explain;
   const cell = (signal: 'keyword' | 'semantic') => {
@@ -102,7 +139,9 @@ function Row({ match, index, mode, degraded, selected, open }: {
     <th scope="row"><a href={memoryHref(match.id)} aria-current={match.id === selected ? 'true' : undefined}
       onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) open(event.currentTarget); }}>
       <span className="clamp">{match.summary || match.id}</span></a>
-      <span className="result-meta"><span className="mono">{match.scope}</span> {match.kind}</span></th>
+      <span className="meta-line"><span className="result-meta"><span className="mono">{match.scope}</span> {match.kind}</span>
+      {match.support && match.support !== 'supported' && <span className="support"><Status tone={supportTone(match.support)}>{supportText(match.support)}</Status></span>}</span>
+      <Leads match={match} names={names} open={open} /></th>
     <td className="number score">{fixed(match.score)}<Bar value={scoreShare(match.score, explain)} /></td>
     {cell('keyword')}{cell('semantic')}
     {explain ? contributions(explain).map((item) => <td className="number contribution" key={item.label} title={item.title}>
@@ -115,6 +154,9 @@ function Results({ response, mode, selected, open }: {
   response: RecallResponse; mode: Form['mode']; selected?: string; open: (link: HTMLAnchorElement) => void;
 }) {
   const degraded = response.degraded ?? [];
+  const leadIds = [...new Set(response.results.flatMap((match) => (match.leads ?? []).map((lead) => lead.id)))].sort();
+  const named = useRead<MemoryGet>('get', leadIds.length ? { ids: leadIds, include_forgotten: true } : null);
+  const names = new Map(named?.data?.memories.map((memory) => [memory.id, memory.summary || memory.id]));
   return <>
     <Degradation degraded={degraded} />
     {response.results.length ? <>
@@ -126,11 +168,12 @@ function Results({ response, mode, selected, open }: {
             <th scope="col">Importance</th><th scope="col">Activation</th><th scope="col">Pinned</th>
           </tr></thead>
           <tbody>{response.results.map((match, index) =>
-            <Row key={match.id} match={match} index={index} mode={mode} degraded={degraded} selected={selected} open={open} />)}</tbody>
+            <Row key={match.id} match={match} index={index} mode={mode} degraded={degraded} selected={selected} open={open} names={names} />)}</tbody>
         </table>
       </div>
       <p className="legend">Keyword and Semantic are ranks. Fused is normalized RRF, 0 to 1. Importance, Activation and Pinned are weighted contributions to the score. Hover a cell for detail.</p>
     </> : <p className="notice" role="status">No matching memories</p>}
+    <Warnings warnings={response.warnings ?? []} />
   </>;
 }
 
@@ -165,6 +208,8 @@ export function Recall({ id }: { id?: string }) {
           Recall failed: {state.error?.code && <span className="mono">{state.error.code}</span>} {state.error?.message}
         </p>}
         {state.status === 'done' && state.response && <Results response={state.response} mode={mode} selected={id} open={(link) => { opened.current = link; }} />}
+        <p className="legend"><a href="#context" onClick={() => shareInputs({ query: state.form.query, scopes: state.form.scopes })}>
+          Preview this query as a briefing</a> in Context.</p>
       </section>
       {id && <MemoryDetail id={id} href={memoryHref} closeHref={viewHref} />}
     </div>

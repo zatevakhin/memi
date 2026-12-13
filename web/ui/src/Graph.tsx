@@ -9,6 +9,7 @@ import { useFillHeight } from './Map';
 import { KIND_COLORS, paletteColors } from './map';
 import { useResolvedTheme } from './mapTheme';
 import { kinds, type MemoryDetails, type MemoryGet } from './memories';
+import { EntityReading } from './EntityReading';
 import { MemoryDetail } from './MemoryDetail';
 import { Count, focusView, formatCount, Toolbar } from './ui';
 
@@ -489,7 +490,7 @@ function ThingInfo({ node }: { node: GraphResult['nodes'][number] }) {
 }
 
 /** `#graph/<type:key>`: the graph centred on a thing, from one no-touch `graph` read of depth 2 (design D20). */
-function ThingGraph({ centre }: { centre: string }) {
+function ThingGraph({ centre, id }: { centre: string; id?: string }) {
   const result = useRead<GraphResult>('graph', { node: centre, depth: 2 });
   const theme = useResolvedTheme();
   const palette = useMemo(() => paletteColors(theme), [theme]);
@@ -501,6 +502,17 @@ function ThingGraph({ centre }: { centre: string }) {
   const attachPlot = useCallback((node: HTMLDivElement | null) => { plotRef.current = node; setPlotNode(node); }, []);
   const model = useMemo(() => result?.data ? thingModel(result.data) : undefined, [result]);
   const layout = useMemo(() => model && width > 0 ? graphLayout(model, width, height - 2) : undefined, [model, width, height]);
+  // Closing the detail returns focus to the list item that opened it.
+  const opened = useRef<HTMLAnchorElement | null>(null);
+  const lastId = useRef(id);
+  useEffect(() => {
+    if (lastId.current && !id) {
+      if (opened.current?.isConnected) opened.current.focus({ preventScroll: true });
+      else focusView();
+      opened.current = null;
+    }
+    lastId.current = id;
+  }, [id]);
   // Focus the centre once drawn, as after a recentre on a memory (design G6).
   const focused = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -524,7 +536,7 @@ function ThingGraph({ centre }: { centre: string }) {
       : <><span className="mono">{formatCount(nodes)}</span> {nodes === 1 ? 'node' : 'nodes'}</>}
     , <span className="mono">{formatCount(model.edges.length)}</span> {model.edges.length === 1 ? 'edge' : 'edges'}
   </span>;
-  return <div className="memory-layout">
+  return <div className={`memory-layout${id ? ' with-detail' : ''}`}>
     <section aria-label="Memory graph view" className="graph-view">
       <Toolbar summary={summary}>
         {start && <p className="graph-centre">
@@ -541,7 +553,9 @@ function ThingGraph({ centre }: { centre: string }) {
         {model && start && <Legend model={model} colors={colors} info={<ThingInfo node={start} />} />}
         {model && <More model={model} open={false} />}
       </div>
+      {start && <EntityReading centre={centre} entity={start.key ?? centre} selected={id} open={(link) => { opened.current = link; }} />}
     </section>
+    {id && <MemoryDetail id={id} href={(target) => detailHref(centre, target)} closeHref={centreHref(centre)} />}
   </div>;
 }
 
@@ -556,6 +570,6 @@ export function Graph({ centre, id }: { centre?: string; id?: string }) {
       <p className="notice">Open a memory and choose Show graph to centre the graph on it.</p>
     </>;
   }
-  if (!MEMORY_ID.test(centre)) return <ThingGraph key={centre} centre={centre} />;
+  if (!MEMORY_ID.test(centre)) return <ThingGraph key={centre} centre={centre} id={id} />;
   return <CentreGraph centre={centre} id={id} />;
 }

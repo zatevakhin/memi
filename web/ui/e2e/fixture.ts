@@ -172,3 +172,26 @@ export function recallForm(page: Page) {
 }
 
 export { expect };
+
+/** The Context preview form: query, the multi-mode scope picker, budget and Preview on one row. */
+export function contextForm(page: Page) {
+  const form = page.getByRole('form', { name: 'Context preview' });
+  const picker = form.getByRole('button', { name: /^Scopes / });
+  const dialog = page.getByRole('dialog', { name: 'Choose scopes' });
+  return {
+    form, picker, dialog,
+    query: form.getByLabel('Query'),
+    budget: form.getByLabel('Budget'),
+    preview: form.getByRole('button', { name: 'Preview', exact: true }),
+    /** Checks scopes or groups by name through the picker's search, then closes it with Escape. */
+    async scopes(names: string[]) {
+      await picker.click();
+      for (const name of names) {
+        await dialog.getByRole('searchbox', { name: 'Search scopes' }).fill(name);
+        await dialog.getByRole('checkbox', { name: new RegExp(`^${escapeRegExp(name)}(?: \\(\\d+\\))? \\S+$`) }).setChecked(true);
+      }
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+    },
+  };
+}

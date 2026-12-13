@@ -381,8 +381,8 @@ button.picker-fold:hover { color: var(--text); }
 .detail .fields { border-top: 0; }
 .detail .fields > div { grid-template-columns: 144px minmax(0, 1fr); }
 .detail .fields dd pre { white-space: pre-wrap; margin: 0; }
-.relation { margin-top: 4px; }
-.relation h4 { font-weight: 600; }
+.relation, .evidence-group { margin-top: 4px; }
+.relation h4, .evidence-group h4 { font-weight: 600; }
 .link-list { margin: 0; padding: 0; list-style: none; }
 .link-list li { display: flex; align-items: baseline; gap: 8px; min-height: 24px; padding: 2px 0; }
 .link-list li > a { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -400,3 +400,48 @@ button.picker-fold:hover { color: var(--text); }
 /* Memories keeps its toolbar inside the grid, spanning both columns, so the detail keeps its place while scopes load. */
 .toolbar-grid { row-gap: 0; }
 .toolbar-grid > .toolbar { grid-column: 1 / -1; }
+
+/* Context preview: verbatim briefing beside the inspectable items; diagnostics stay outside the copyable text. */
+.inline-field { display: flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
+.context-budget { width: 88px; }
+.context-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 8px; align-items: start; }
+@media (min-width: 900px) { .memory-layout:not(.with-detail) .context-body { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); } }
+.context-body > section { min-width: 0; }
+.context-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; margin-top: 8px; padding: 8px 12px; max-height: 480px; overflow: auto; border: 1px solid var(--border); background: var(--surface); font-size: 13px; line-height: 20px; }
+.context-text:empty::before { content: 'Empty briefing'; color: var(--muted); }
+.context-items { list-style: none; margin: 8px 0 0; padding: 0; border: 1px solid var(--border); background: var(--surface); }
+.context-items li { padding: 6px 12px; border-top: 1px solid var(--border); counter-increment: item; }
+.context-items li:first-child { border-top: 0; }
+.context-items li[data-selected] { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.context-items { counter-reset: item; }
+.context-items li > a::before { content: counter(item) '. '; color: var(--muted); font-family: var(--mono); }
+.context-diagnostics { margin-top: 16px; }
+.context-diagnostics .plain-rows > div { display: grid; grid-template-columns: 88px minmax(0, 1fr); padding: 2px 0; }
+.context-diagnostics .plain-rows dt { color: var(--muted); }
+.scope-chip { margin-right: 8px; }
+.notice.diagnostic { width: fit-content; max-width: 100%; border-left: 3px solid var(--warn); padding: 4px 8px; margin-top: 8px; background: var(--surface); }
+.notice.diagnostic .cited { margin-left: 8px; }
+.context-items li > a { display: flex; gap: 6px; }
+.overview-top > section:last-child { grid-column: 1 / -1; }
+.replacement-table tbody th { min-width: 240px; max-width: 48ch; }
+.replacement-table td .earlier { display: block; max-width: 48ch; }
+
+/* Evidence, references and supporting leads. */
+.reference-list li, .source-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.locator { font-family: var(--mono); overflow-wrap: anywhere; user-select: all; }
+.reference .copy { height: 22px; padding: 0 8px; font-size: 12px; }
+.source-reason { flex-basis: 100%; }
+.leads { margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--border); font-size: 12px; line-height: 16px; }
+.leads-label { color: var(--muted); }
+.leads .link-list { margin: 2px 0 0; }
+.notice.degraded .cited { margin-left: 8px; }
+.meta-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.meta-line .support { font-size: 12px; line-height: 16px; }
+
+/* Entity reading view. */
+.entity-reading { margin-top: 24px; min-width: 0; }
+.entity-scopes { margin-top: 8px; }
+.entity-scopes > div { display: grid; grid-template-columns: minmax(120px, 200px) minmax(0, 1fr); padding: 2px 0; }
+.entity-scopes dt { color: var(--muted); }
+.occurrence { font-style: italic; }
+.entity-reading .paging { margin-top: 8px; }

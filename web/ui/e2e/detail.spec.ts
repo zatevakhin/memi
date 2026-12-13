@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, recallForm, screenshots, test } from './fixture';
+import { control, expect, recallForm, screenshots, test } from './fixture';
 
 // Hand-made records of the rework data set (seed_rework in tests/ui_browser_fixture.rs).
 const hero = '01940000-0000-7000-8000-00000000a001';
@@ -235,4 +235,80 @@ test.describe('things', () => {
     await expect(page.locator('.graph-plot a.graph-thing[data-hop="0"]')).toHaveAttribute('data-id', 'pr:demo#1');
     await expect(page.locator('.graph-plot a.graph-node[data-id="' + memory.id + '"]')).toHaveCount(1);
   });
+});
+
+test('detail_follows_the_evidence_and_returns', async ({ page, fixtureUrl }) => {
+  test.setTimeout(150_000);
+  const ids = JSON.parse(await control(fixtureUrl, 'evidence')) as Record<string, string>;
+  const requested: string[] = [];
+  page.on('request', (request) => requested.push(request.url()));
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${fixtureUrl}/#memories/${ids.insight}`);
+  const evidence = panel(page).getByRole('region', { name: 'Evidence' });
+  const row = (label: string) => evidence.locator('.fields > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd');
+
+  // The insight: its support and the source that no longer backs it, with the reason.
+  await expect(row('Support')).toHaveText('needs review');
+  await expect(row('Recorded by')).toHaveText('Not recorded');
+  const sources = panel(page).getByRole('region', { name: /^Insight sources/ });
+  const old = sources.locator('li', { hasText: 'The ingest queue retains messages for 7 days' });
+  await expect(old).toHaveAttribute('data-state', 'superseded');
+  await expect(old).toContainText('no longer a live record');
+  await expect(sources.locator('li', { hasText: 'Ingest queue alerts page' })).not.toHaveAttribute('data-reason', /.+/);
+  await screenshots(page, 'detail-evidence-insight');
+
+  // Follow the premise to the record that replaced it: its states and the reported reason name the chain.
+  await old.getByRole('link').click();
+  await expect(page).toHaveURL(new RegExp(`#memories/${ids.old}$`));
+  await expect(text(page)).toHaveText('The ingest queue retains messages for 7 days');
+  await expect(panel(page).locator('.detail-essentials .status')).toHaveText('superseded');
+  await expect(row('Recorded by')).toHaveText('agent:planner');
+  await expect(row('Origin')).toHaveText('observed');
+  await expect(row('Observed')).toHaveText('2026-11-02T10:00:00Z');
+  await expect(row('Recorded')).not.toHaveText('Not recorded');
+  // References are plain, copyable text: not links, and never requested.
+  const references = evidence.getByRole('group', { name: 'References' });
+  await expect(references.locator('code')).toHaveText(['https://example.invalid/runbook#retention', 'ticket://OPS-4412']);
+  await expect(references.getByRole('link')).toHaveCount(0);
+  await expect(references).toContainText('Runbook retention section');
+  await expect(references.getByRole('button', { name: 'Copy reference ticket://OPS-4412' })).toBeVisible();
+  const replaced = group(page, 'Superseded by').getByRole('listitem');
+  await expect(replaced).toContainText('The ingest queue retains messages for 14 days');
+  await expect(replaced).toContainText('reported correction');
+  await replaced.getByRole('link').click();
+  await expect(page).toHaveURL(new RegExp(`#memories/${ids.new}$`));
+  await expect(row('Change reason')).toHaveText('reported correction');
+  await expect(row('Recorded by')).toHaveText('agent:reviewer');
+  await expect(row('Origin')).toHaveText('user');
+  await expect(row('Observed')).toHaveText('Not recorded');
+  await expect(evidence).toContainText('No references');
+  await screenshots(page, 'detail-evidence-correction');
+
+  // Back retraces the chain to the original selection.
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`#memories/${ids.old}$`));
+  await page.goBack();
+  await expect(page).toHaveURL(new RegExp(`#memories/${ids.insight}$`));
+  await expect(panel(page).getByRole('region', { name: /^Insight sources/ })).toBeVisible();
+  await expect(row('Support')).toHaveText('needs review');
+  expect(requested.filter((url) => url.includes('example.invalid') || url.includes('OPS-4412'))).toEqual([]);
+
+  // A record with no attribution says so instead of guessing.
+  await page.goto(`${fixtureUrl}/#memories/${ids.bare}`);
+  await expect(row('Observed')).toHaveText('Not recorded');
+  await expect(row('Origin')).toHaveText('Not recorded');
+  await expect(evidence).toContainText('No references');
+});
+
+test('detail_marks_missing_evidence_unavailable', async ({ page, fixtureUrl }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const listed = await read(page, fixtureUrl, 'list', { scopes: ['project:memi'], text_contains: 'Recall tuning lessons', limit: 10 });
+  const insight = listed.memories.find((memory: { derived_from?: { id: string }[] }) => memory.derived_from?.some((source) => source.id === missing));
+  expect(insight).toBeDefined();
+  await page.goto(`${fixtureUrl}/#memories/${insight.id}`);
+  const gone = panel(page).getByRole('region', { name: /^Insight sources/ }).locator(`li[data-state=purged]`);
+  await expect(gone).toHaveCount(1);
+  await expect(gone).toContainText('purged, unavailable');
+  await expect(gone).toContainText('no longer a live record');
+  await expect(gone.getByRole('link')).toHaveText(missing);
 });

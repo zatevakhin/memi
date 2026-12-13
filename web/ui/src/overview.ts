@@ -52,3 +52,39 @@ export const ordered = (canonical: readonly string[], present: Record<string, nu
 
 /** `12-06 04:57` from an RFC 3339 UTC timestamp, for the newest memories. */
 export const shortTime = (stamp: string) => `${stamp.slice(5, 10)} ${stamp.slice(11, 16)}`;
+
+/** The limit of the bounded review read, as for near-duplicates. */
+export const REVIEW_LIMIT = 50;
+
+/** How many of the newest live memories are searched for replacements, and how many replacements are shown. */
+export const REPLACEMENT_SAMPLE = 50;
+export const REPLACEMENT_SHOWN = 8;
+
+type Listed = { id: string; support?: string; neighbours?: { counts: { out: Record<string, number> } } };
+
+/** The insights a review list holds, split by why they need review: `3 unsupported, 1 with changed sources`. */
+export function reviewText(page: { memories: Listed[]; next_cursor?: string }) {
+  const total = page.next_cursor ? `${page.memories.length}+` : String(page.memories.length);
+  const unsupported = page.memories.filter((item) => item.support === 'unsupported').length;
+  const changed = page.memories.filter((item) => item.support === 'needs_review').length;
+  const parts = [unsupported && `${unsupported} unsupported`, changed && `${changed} with changed sources`].filter(Boolean);
+  return { total, detail: parts.join(', ') };
+}
+
+/**
+ * The newest live records that replace an earlier one (an outgoing `supersedes` relation), within the sample
+ * the caller read. A record superseded later is no longer live and is not in a live sample.
+ */
+export function replacements<T extends Listed>(sample: T[]): T[] {
+  return sample.filter((item) => (item.neighbours?.counts.out.supersedes ?? 0) > 0).slice(0, REPLACEMENT_SHOWN);
+}
+
+/** What a recorded change reason claims; it reports a correction and does not prove the new statement. */
+export function reasonLabel(reason: string | undefined) {
+  switch (reason) {
+    case 'correction': return 'Reported correction';
+    case 'changed': return 'Reported change';
+    case 'refinement': return 'Reported refinement';
+    default: return 'No reason recorded';
+  }
+}

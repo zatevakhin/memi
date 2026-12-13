@@ -36,7 +36,7 @@ export function useRead<T>(operation: string, params: object | null = {}) {
 }
 
 export type ApiError = { code: string; message: string };
-export type ScopeList = { scopes: { scope: string; live: number; updated_at: string }[] };
+export type ScopeList = { scopes: { scope: string; live: number; updated_at: string; description?: string | null }[] };
 export type ServerStatus = {
   state: string; pid: number; version: string; protocol: number; started_at: string;
   store: { path: string; schema: number; size_bytes: number }; socket: string;

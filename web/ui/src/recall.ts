@@ -12,12 +12,12 @@ export { kinds };
 export type Form = {
   query: string; mode: Mode; scopes: Selection; limit: string; kind: Kind | ''; pinned: '' | 'yes' | 'no';
   minImportance: string; since: string; until: string; topics: string; entities: string;
-  include: string[]; excludeInsights: boolean;
+  include: string[]; excludeInsights: boolean; related: boolean;
 };
 
 export const initialForm: Form = {
   query: '', mode: 'hybrid', scopes: noSelection, limit: '10', kind: '', pinned: '', minImportance: '', since: '', until: '',
-  topics: '', entities: '', include: [], excludeInsights: false,
+  topics: '', entities: '', include: [], excludeInsights: false, related: false,
 };
 
 const list = (text: string) => text.split(',').map((item) => item.trim()).filter(Boolean);
@@ -39,6 +39,7 @@ export function recallParams(form: Form) {
     include: form.include.length ? form.include : undefined,
     min_importance: importance ? Number(importance) : undefined,
     include_insights: form.excludeInsights ? false : undefined,
+    related: form.related || undefined,
     limit: limit ? Number(limit) : undefined,
   };
 }
@@ -60,6 +61,7 @@ export function filterSummary(form: Form) {
     list(form.entities).length && `entities ${list(form.entities).join(', ')}`,
     form.include.length && `also ${form.include.join(', ')}`,
     form.excludeInsights && 'no insights',
+    form.related && 'related leads',
     limit && limit !== initialForm.limit && `limit ${limit}`,
   ].filter(Boolean);
   return active.length ? `Filters: ${active.join(', ')}` : 'Filters';
@@ -72,9 +74,15 @@ export type Explanation = {
   activation: { value: number; contribution: number; uses: number; last_use: string }; pinned: number;
   weights: { relevance: number; importance: number; activation: number; pinned: number };
 };
-export type RecallMatch = Memory & { snippet: string; score: number; matched_by: string[]; explain?: Explanation };
+export type Lead = { id: string; scope: string; via: 'relation' | 'entity'; relation?: string; direction?: string; entity?: string };
+/** A non-fatal note on a read: insight support, a partial qualification, an empty default scope. */
+export type Warning = { code: string; message: string; from?: string; to?: string; relation?: string };
+export type RecallMatch = Memory & {
+  snippet: string; score: number; matched_by: string[]; explain?: Explanation;
+  support?: 'supported' | 'needs_review' | 'unsupported'; leads?: Lead[]; leads_truncated?: boolean;
+};
 export type Degraded = { signal: string; reason: string };
-export type RecallResponse = { results: RecallMatch[]; degraded?: Degraded[] };
+export type RecallResponse = { results: RecallMatch[]; degraded?: Degraded[]; warnings?: Warning[] };
 
 export type RankCell =
   | { kind: 'rank'; text: string; title: string }

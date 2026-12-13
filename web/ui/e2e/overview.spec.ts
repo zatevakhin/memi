@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, screenshots, test } from './fixture';
+import { control, expect, screenshots, test } from './fixture';
 
 async function beforeApp(page: Page, url: string, scheme: 'light' | 'dark') {
   const release = Promise.withResolvers<void>();
@@ -137,6 +137,7 @@ test.describe('rework data', () => {
   test('overview_shows_what_needs_attention', async ({ page, fixtureUrl }) => {
     const lists: Record<string, unknown>[] = [];
     page.on('request', (req) => { if (req.url().endsWith('/api/list')) lists.push(req.postDataJSON()); });
+    const seeded = JSON.parse(await control(fixtureUrl, 'review')) as { unsupported: string; changed: string };
     await page.goto(fixtureUrl);
     const stats: Stats = await api(page, fixtureUrl, 'stats');
     const embeddings = await api(page, fixtureUrl, 'embeddings.status');
@@ -148,14 +149,37 @@ test.describe('rework data', () => {
     expect(stats.unconsolidated).toBeGreaterThan(0);
     expect(embeddings.failed).toBe(1);
     const attention = page.getByRole('region', { name: 'Needs attention' });
-    await expect(attention.locator('dt')).toHaveText(['Unconsolidated', 'With near-duplicates', 'Failed embeddings']);
+    await expect(attention.locator('dt')).toHaveText(['Insights to review', 'With near-duplicates', 'Failed embeddings']);
     const value = (label: string) => attention.locator('.fields > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd');
-    await expect(value('Unconsolidated')).toHaveText(stats.unconsolidated.toLocaleString('en-US'));
+    // An independent preference is not a problem: unconsolidated counts live in the scope table only.
+    await expect(attention.getByText('Unconsolidated')).toHaveCount(0);
+    const review = await api(page, fixtureUrl, 'list', { scopes: ['*'], needs_review: true, limit: 100 });
+    const reviewIds = review.memories.map((m: { id: string }) => m.id);
+    expect(reviewIds).toEqual(expect.arrayContaining([seeded.unsupported, seeded.changed]));
+    expect(reviewIds.length).toBeLessThan(50);
+    const supports = review.memories.map((m: { support: string }) => m.support);
+    const unsupported = supports.filter((s: string) => s === 'unsupported').length;
+    const changedSources = supports.filter((s: string) => s === 'needs_review').length;
+    expect(unsupported).toBeGreaterThan(0);
+    expect(changedSources).toBeGreaterThan(0);
+    await expect(value('Insights to review')).toHaveText(`${reviewIds.length} (${unsupported} unsupported, ${changedSources} with changed sources)Show in Memories`);
+    expect(lists).toContainEqual({ scopes: ['*'], needs_review: true, limit: 50 });
     await expect(value('With near-duplicates')).toHaveText(`${near.memories.length}Show in Memories`);
     await expect(value('Failed embeddings')).toContainText('1');
     await expect(value('Failed embeddings')).toContainText(embeddings.last_error.message);
     // One bounded list read for the near-duplicate count.
     expect(lists).toContainEqual({ scopes: ['*'], has_near_duplicates: true, limit: 50 });
+
+    // The review row opens Memories with that filter over all scopes.
+    await value('Insights to review').getByRole('link', { name: 'Show in Memories' }).click();
+    await expect(page).toHaveURL(/#memories$/);
+    const filters = page.getByRole('form', { name: 'Memory filters' });
+    await expect(filters.getByRole('button', { name: /^Scope / })).toHaveText(/All scopes/);
+    await expect(filters.getByRole('button', { name: /^Filters/ })).toHaveText(/Filters: needs review$/);
+    await expect(page.getByRole('table', { name: 'Memories' }).getByRole('rowheader')).toHaveCount(reviewIds.length);
+    expect(lists.at(-1)).toMatchObject({ scopes: ['*'], needs_review: true, state: 'live' });
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`${fixtureUrl}/?$`));
 
     // The near-duplicate row opens Memories with that filter over all scopes.
     await value('With near-duplicates').getByRole('link', { name: 'Show in Memories' }).click();
@@ -183,6 +207,41 @@ test.describe('rework data', () => {
     await panel.getByRole('link', { name: 'Close' }).click();
     await expect(panel).toHaveCount(0);
     await expect(rows.first().getByRole('link')).toBeFocused();
+  });
+
+  test('a_correction_is_distinguishable_from_a_new_fact', async ({ page, fixtureUrl }) => {
+    test.setTimeout(150_000);
+    const ids = JSON.parse(await control(fixtureUrl, 'replacements')) as Record<string, string>;
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(fixtureUrl);
+    const newest = page.getByRole('table', { name: 'Newest memories' });
+    // The standalone fact is among the newest records, so the section has to tell it from a replacement.
+    await expect(newest.getByRole('link', { name: 'Release notes are published on Fridays' })).toBeVisible();
+    const table = page.getByRole('table', { name: 'Recent replacements' });
+    const rows = table.locator('tbody tr');
+    await expect(rows.filter({ hasText: 'Reported correction' })).toHaveCount(1);
+    await expect(rows.filter({ hasText: 'Reported change' })).toHaveCount(1);
+    await expect(table.getByRole('link', { name: 'Release notes are published on Fridays' })).toHaveCount(0);
+    const corrected = rows.filter({ hasText: 'The staging gateway listens on port 8443' });
+    await expect(corrected).toHaveAttribute('data-reason', 'correction');
+    await expect(corrected.getByRole('cell').first()).toHaveText('Reported correction');
+    await expect(corrected.getByRole('link', { name: 'The staging gateway listens on port 8080' })).toHaveAttribute('href', `#overview/${ids.corrected_from}`);
+    const changed = rows.filter({ hasText: 'Nightly builds run at four in the morning' });
+    await expect(changed).toHaveAttribute('data-reason', 'changed');
+    await expect(changed.getByRole('cell').first()).toHaveText('Reported change');
+    await expect(changed.getByRole('link', { name: 'Nightly builds run at two in the morning' })).toHaveAttribute('href', `#overview/${ids.changed_from}`);
+    // The sample is named and the reason is not presented as verification.
+    const section = page.getByRole('region', { name: 'Recent replacements' });
+    await expect(section).toContainText('Searched the newest 50 live memories');
+    await expect(section).toContainText('not a finding that the new statement is true');
+    // Rows open detail; the earlier record opens too, and Close returns focus to what opened it.
+    await changed.getByRole('link', { name: 'Nightly builds run at four in the morning' }).click();
+    await expect(page).toHaveURL(new RegExp(`#overview/${ids.changed}$`));
+    const panel = page.getByRole('complementary', { name: 'Memory detail' });
+    await expect(panel).toContainText('Nightly builds run at four in the morning');
+    await panel.getByRole('link', { name: 'Close' }).click();
+    await expect(changed.getByRole('link', { name: 'Nightly builds run at four in the morning' })).toBeFocused();
+    await screenshots(page, 'overview-replacements', { height: 'fit' });
   });
 
   test('overview_groups_scopes_by_prefix', async ({ page, fixtureUrl }) => {

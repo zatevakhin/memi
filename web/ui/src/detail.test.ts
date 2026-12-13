@@ -76,3 +76,16 @@ describe('version changes', () => {
     ]);
   });
 });
+
+import { changeReasonText, sourceReason, supportText, supportTone } from './detail';
+
+describe('evidence wording', () => {
+  it('words a reason as reported and names why a source cannot back an insight', () => {
+    expect(changeReasonText('correction')).toBe('reported correction');
+    expect(sourceReason(undefined)).toBeUndefined();
+    expect(sourceReason('evidence_edited')).toBe('changed after the insight was derived');
+    expect(sourceReason('something_new')).toBe('something_new');
+    expect(supportText('needs_review')).toBe('needs review');
+    expect([supportTone('supported'), supportTone('needs_review'), supportTone('unsupported')]).toEqual(['ok', 'warn', 'bad']);
+  });
+});

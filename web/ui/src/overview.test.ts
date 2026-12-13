@@ -46,3 +46,25 @@ describe('near-duplicate count', () => {
 it('formats the newest memory time', () => {
   expect(shortTime('2026-12-06T04:57:31Z')).toBe('12-06 04:57');
 });
+
+import { reasonLabel, replacements, reviewText } from './overview';
+
+describe('what needs attention', () => {
+  it('splits a bounded review list by cause and shows overflow', () => {
+    const page = { memories: [{ id: 'a', support: 'unsupported' }, { id: 'b', support: 'needs_review' }, { id: 'c', support: 'needs_review' }], next_cursor: 'x' };
+    expect(reviewText(page)).toEqual({ total: '3+', detail: '1 unsupported, 2 with changed sources' });
+    expect(reviewText({ memories: [] })).toEqual({ total: '0', detail: '' });
+  });
+
+  it('keeps only records that replace another and labels reasons as reported', () => {
+    const sample: { id: string; neighbours?: { counts: { out: Record<string, number> } } }[] = [
+      { id: 'fact', neighbours: { counts: { out: {} } } },
+      { id: 'new', neighbours: { counts: { out: { supersedes: 1 } } } },
+      { id: 'plain' },
+    ];
+    expect(replacements(sample).map((item) => item.id)).toEqual(['new']);
+    expect(reasonLabel('correction')).toBe('Reported correction');
+    expect(reasonLabel('changed')).toBe('Reported change');
+    expect(reasonLabel(undefined)).toBe('No reason recorded');
+  });
+});
