@@ -218,7 +218,8 @@ fn purged_source_remains_cited() {
     let id = i["memory"]["id"].as_str().unwrap();
     server.ok(&["forget", &a]);
     server.ok(&["purge", &a, "--yes"]);
-    let expected = json!([{"id":a,"state":"purged"}, {"id":b,"state":"live"}]);
+    let expected = json!([{"id":a,"state":"purged","captured_version":1,"reason":"unavailable"},
+                          {"id":b,"state":"live","captured_version":1}]);
     assert_eq!(
         server.ok(&["get", id])["memories"][0]["derived_from"],
         expected

@@ -144,16 +144,44 @@ pub struct RecallMatch {
     pub parts: Parts,
     /// Visible relations in both directions (design D14).
     pub neighbours: crate::ops::graph::Neighbours,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub derived_from: Option<Vec<Source>>,
+    #[serde(flatten)]
+    pub insight: Option<InsightSupport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explain: Option<Explanation>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InsightSupport {
+    pub support: SupportStatus,
+    pub derived_from: Vec<Source>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportStatus {
+    Supported,
+    NeedsReview,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     pub id: String,
     pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captured_version: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<SupportReason>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportReason {
+    Unavailable,
+    UnknownBaseline,
+    EvidenceEdited,
+    AffectedInsight,
+    Cycle,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -690,6 +718,7 @@ async fn search_in_scopes(
         ranked.truncate(limit);
         let page = ranked.iter().map(|item| item.0.id.as_str()).collect::<Vec<_>>();
         let mut neighbours = crate::ops::graph::neighbours(&tx, &policy, &now, &page)?;
+        let mut support = SupportReader::new(&tx, &policy, &now);
         ranked.into_iter().map(|(mut memory, signals, score, relevance, mut activation, parts)| {
             let mut matched_by = Vec::new();
             if signals.keyword.is_some() { matched_by.push("keyword".into()); }
@@ -708,7 +737,7 @@ async fn search_in_scopes(
                     .parts.get(hit.chunk).copied().unwrap_or(&memory.text)
             } else { &memory.text };
             let snippet = snippet(snippet_text, &fts_terms);
-            let derived_from = if memory.kind == Kind::Insight { Some(sources(&tx, &memory.id, &now)?) } else { None };
+            let insight = support.read(&memory)?;
             if !request.include_text { memory.text.clear(); }
             activation.contribution = parts.activation;
             let explain = request.explain.then(|| Explanation {
@@ -721,7 +750,7 @@ async fn search_in_scopes(
                 activation, pinned: parts.pinned, weights,
             });
             let neighbours = neighbours.remove(&memory.id).unwrap_or_default();
-            Ok(RecallMatch { memory, snippet, score, matched_by, parts, neighbours, derived_from, explain })
+            Ok(RecallMatch { memory, snippet, score, matched_by, parts, neighbours, insight, explain })
         }).collect::<Result<Vec<_>>>().map(|results| (SearchPage::Recall(results), reembedding, scope_names, warnings))
     }).await?;
     if reembedding {
@@ -851,24 +880,167 @@ fn snippet(text: &str, terms: &BTreeSet<String>) -> String {
         .collect()
 }
 
-pub(crate) fn sources(conn: &Connection, id: &str, now: &str) -> Result<Vec<Source>> {
-    let mut stmt = conn.prepare_cached("SELECT l.to_id, m.status, m.expires_at FROM relations l LEFT JOIN memories m ON m.public_id=l.to_id
-        WHERE l.from_kind='memory' AND l.from_id=?1 AND l.to_kind='memory' AND l.relation='derived_from' ORDER BY l.to_id")?;
-    let entries = stmt
-        .query_map([id], |r| {
-            let state: Option<String> = r.get(1)?;
-            let expires_at: Option<String> = r.get(2)?;
-            Ok(Source {
-                id: r.get(0)?,
-                state: model::effective_state(
-                    state.as_deref().unwrap_or("purged"),
-                    expires_at.as_deref(),
-                    now,
-                ),
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(entries)
+pub(crate) struct SupportReader<'a> {
+    conn: &'a Connection,
+    policy: &'a ScopePolicy,
+    now: &'a str,
+    memo: HashMap<String, InsightSupport>,
+}
+
+struct SupportFrame {
+    id: String,
+    sources: Vec<(Source, bool)>,
+    next: usize,
+}
+
+impl<'a> SupportReader<'a> {
+    pub(crate) fn new(conn: &'a Connection, policy: &'a ScopePolicy, now: &'a str) -> Self {
+        Self {
+            conn,
+            policy,
+            now,
+            memo: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn read(&mut self, memory: &Memory) -> Result<Option<InsightSupport>> {
+        if memory.kind != Kind::Insight {
+            return Ok(None);
+        }
+        if let Some(record) = self.memo.get(&memory.id) {
+            return Ok(Some(record.clone()));
+        }
+        // Use an explicit DFS stack: imported lineage can be deep or cyclic.
+        let mut visiting = HashSet::from([memory.id.clone()]);
+        let mut stack = vec![self.frame(memory.id.clone())?];
+        while let Some(frame) = stack.last_mut() {
+            if let Some((source, is_insight)) = frame.sources.get_mut(frame.next) {
+                if *is_insight && source.reason.is_none() {
+                    if let Some(result) = self.memo.get(&source.id) {
+                        if result.support != SupportStatus::Supported {
+                            source.reason = Some(SupportReason::AffectedInsight);
+                        }
+                    } else if visiting.insert(source.id.clone()) {
+                        let child = self.frame(source.id.clone())?;
+                        stack.push(child);
+                        continue;
+                    } else {
+                        source.reason = Some(SupportReason::Cycle);
+                    }
+                }
+                frame.next += 1;
+                continue;
+            }
+            let frame = stack.pop().expect("visited frame");
+            let derived_from = frame
+                .sources
+                .into_iter()
+                .map(|(source, _)| source)
+                .collect::<Vec<_>>();
+            let support = if !derived_from.iter().any(|source| source.state == "live") {
+                SupportStatus::Unsupported
+            } else if derived_from.iter().any(|source| source.reason.is_some()) {
+                SupportStatus::NeedsReview
+            } else {
+                SupportStatus::Supported
+            };
+            visiting.remove(&frame.id);
+            self.memo.insert(
+                frame.id,
+                InsightSupport {
+                    support,
+                    derived_from,
+                },
+            );
+        }
+        Ok(self.memo.get(&memory.id).cloned())
+    }
+
+    fn frame(&self, id: String) -> Result<SupportFrame> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT l.to_id,l.source_version,s.name FROM relations l JOIN scopes s ON s.id=l.scope_id
+             WHERE l.from_kind='memory' AND l.from_id=?1 AND l.to_kind='memory'
+             AND l.relation='derived_from' ORDER BY l.to_id,l.id",
+        )?;
+        let edges = stmt
+            .query_map([&id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut sources = Vec::new();
+        for (id, captured_version, edge_scope) in edges {
+            if !self.policy.allows(&edge_scope) {
+                continue;
+            }
+            let source = crate::store::records::by_id(self.conn, &id, self.now)?.map(|s| s.memory);
+            if source
+                .as_ref()
+                .is_some_and(|memory| !self.policy.allows(&memory.scope))
+            {
+                continue;
+            }
+            let state = source
+                .as_ref()
+                .map_or_else(|| "purged".into(), |m| m.state.clone());
+            let is_insight = source.as_ref().is_some_and(|m| m.kind == Kind::Insight);
+            let reason = match (source.as_ref(), captured_version) {
+                (Some(memory), Some(version)) if memory.state == "live" => {
+                    self.compare(memory, version)?
+                }
+                (Some(memory), None) if memory.state == "live" => {
+                    Some(SupportReason::UnknownBaseline)
+                }
+                _ => Some(SupportReason::Unavailable),
+            };
+            sources.push((
+                Source {
+                    id,
+                    state,
+                    captured_version,
+                    reason,
+                },
+                is_insight,
+            ));
+        }
+        Ok(SupportFrame {
+            id,
+            sources,
+            next: 0,
+        })
+    }
+
+    fn compare(&self, memory: &Memory, version: i64) -> Result<Option<SupportReason>> {
+        if version == memory.version {
+            return Ok(None);
+        }
+        use rusqlite::OptionalExtension;
+        let snapshot: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT v.snapshot_json FROM memory_versions v JOIN memories m ON m.id=v.memory_id
+             WHERE m.public_id=?1 AND v.version=?2",
+                (&memory.id, version),
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(old) = snapshot
+            .as_ref()
+            .and_then(|json| serde_json::from_str::<Memory>(json).ok())
+        else {
+            return Ok(Some(SupportReason::UnknownBaseline));
+        };
+        let changed = old.text != memory.text
+            || old.summary != memory.summary
+            || old.source != memory.source
+            || old.attribution != memory.attribution
+            || old.change_reason != memory.change_reason
+            || old.references != memory.references;
+        Ok(changed.then_some(SupportReason::EvidenceEdited))
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]

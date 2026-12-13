@@ -6,7 +6,7 @@ use super::{Metadata, Operation, Toolset};
 use crate::{
     error::{Error, Result},
     model::{self, Kind, Memory},
-    retrieval::{ScopeSelection, add_scopes},
+    retrieval::{InsightSupport, ScopeSelection, SupportReader, add_scopes},
     server::{ScopePolicy, Server},
     store::records::{self, SELECT_MEMORY, Stored},
     text::normalize_term,
@@ -41,8 +41,8 @@ pub struct MemoryWithLinks {
     pub relations: super::relation::ThingRelations,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub near_duplicates: Vec<NearDuplicate>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub derived_from: Option<Vec<crate::retrieval::Source>>,
+    #[serde(flatten)]
+    pub insight: Option<InsightSupport>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -178,6 +178,9 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
     let result = server
         .store
         .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let conn = &*tx;
+            let mut support = SupportReader::new(conn, &policy, &now);
             let mut result = GetResult {
                 memories: Vec::new(),
                 missing: Vec::new(),
@@ -201,11 +204,7 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
                             &policy,
                         )?,
                         near_duplicates: near_duplicates(conn, &id, &now)?,
-                        derived_from: if record.memory.kind == Kind::Insight {
-                            Some(crate::retrieval::sources(conn, &id, &now)?)
-                        } else {
-                            None
-                        },
+                        insight: support.read(&record.memory)?,
                         memory: record.memory,
                     });
                 } else if single {
@@ -375,6 +374,8 @@ pub struct ListItem {
     #[serde(flatten)]
     pub memory: Memory,
     pub neighbours: super::graph::Neighbours,
+    #[serde(flatten)]
+    pub insight: Option<InsightSupport>,
 }
 
 /// A field that is `Some` whenever its key is present, even with a `null` value.
@@ -660,6 +661,8 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
     server
         .store
         .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let conn = &*tx;
             let searched_scopes = selection.resolve(conn)?;
             let warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
             add_scopes(&mut conditions, &searched_scopes);
@@ -699,13 +702,15 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
             };
             let ids = memories.iter().map(|m| m.id.as_str()).collect::<Vec<_>>();
             let mut neighbours = super::graph::neighbours(conn, &policy, &now, &ids)?;
+            let mut support = SupportReader::new(conn, &policy, &now);
             let memories = memories
                 .into_iter()
-                .map(|memory| ListItem {
+                .map(|memory| Ok(ListItem {
                     neighbours: neighbours.remove(&memory.id).unwrap_or_default(),
+                    insight: support.read(&memory)?,
                     memory,
-                })
-                .collect();
+                }))
+                .collect::<Result<_>>()?;
             Ok(ListResult {
                 memories,
                 next_cursor,

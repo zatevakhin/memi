@@ -256,10 +256,13 @@ pub(crate) async fn consolidate(
         };
         let mut memory = prepare_memory(request.insight, &fields, scope, Kind::Insight, instant, max_text_bytes)?;
         let scope_id = records::insert(tx, &mut memory, false, request.idempotency_key.as_deref(), embed.as_deref())?;
-        let ids = sources.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
-        for id in &ids {
-            records::add_link(tx, &memory.id, id, "derived_from", scope_id, &now)?;
+        let mut ids = Vec::with_capacity(sources.len());
+        for (id, source) in sources {
+            let version = source.expect("validated live source").version;
+            tx.execute("INSERT INTO relations(from_kind,from_id,to_kind,to_id,relation,scope_id,created_at,source_version)
+                VALUES ('memory',?1,'memory',?2,'derived_from',?3,?4,?5)", params![memory.id, id, scope_id, now, version])?;
             tx.execute("UPDATE memories SET consolidated_at=?1 WHERE public_id=?2 AND consolidated_at IS NULL", params![now, id])?;
+            ids.push(id);
         }
         outbox.append(tx, &now, "insight.created", Some(scope_id), vec![memory.id.clone()], json!({"derived_from": ids}))?;
         Ok(ConsolidateResult { created: true, memory })
