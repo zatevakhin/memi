@@ -481,6 +481,95 @@ fn schema_2_store_is_migrated_once_without_rebuilding() {
     assert_eq!(populated, 0);
 }
 
+#[test]
+fn fresh_and_migrated_stores_agree_on_new_provenance() {
+    let mut previous = None;
+    for from in [0, 1, 2] {
+        let home = TestHome::new();
+        if from == 1 {
+            v1_store(&home);
+        } else if from == 2 {
+            let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+            conn.execute_batch(include_str!("../src/store/schema.sql"))
+                .unwrap();
+            conn.pragma_update(None, "user_version", from).unwrap();
+        }
+        let server = TestServer::start(home, &[], &[]);
+        let source = server.ok(&[
+            "remember",
+            "--scope",
+            "proof",
+            "--recorded-by",
+            "agent:a",
+            "--origin",
+            "user",
+            "--observed-at",
+            "2025-01-01T04:05:06Z",
+            "--references",
+            r#"[{"locator":"notes/manual.md"}]"#,
+            "Pump manual lists three service steps",
+        ]);
+        let id = source["memory"]["id"].as_str().unwrap();
+        server.ok(&[
+            "describe-scope",
+            "proof",
+            "--description",
+            "Workshop references",
+        ]);
+        let insight = server.ok(&[
+            "consolidate",
+            "--source",
+            id,
+            "--summary",
+            "Workshop pump",
+            "--insight",
+            "Pump has three maintenance steps",
+        ]);
+        let insight = insight["memory"]["id"].as_str().unwrap();
+        assert_eq!(
+            server.ok(&["get", "--no-touch", insight])["memories"][0]["support"],
+            "supported"
+        );
+        server.ok(&["update", id, "--recorded-by", "agent:b"]);
+        let lookup = server.ok(&["list", "--scope", "proof", "--reference", "notes/manual.md"]);
+        assert_eq!(lookup["memories"][0]["id"], id);
+        let found = server.ok(&[
+            "recall",
+            "--scope",
+            "proof",
+            "--mode",
+            "keyword",
+            "maintenance",
+        ]);
+        assert_eq!(found["results"][0]["id"], insight);
+        let history = server.ok(&["history", id]);
+        let scopes = server.ok(&["scopes", "--prefix", "proof"]);
+        let measured = serde_json::json!({
+            "recorder": lookup["memories"][0]["recorded_by"],
+            "history_recorder": history["versions"][0]["snapshot"]["recorded_by"],
+            "historical_references": history["versions"][0]["snapshot"]["references"],
+            "current_references": lookup["memories"][0]["references"],
+            "description": scopes["scopes"][0]["description"],
+            "support": found["results"][0]["support"],
+            "captured": found["results"][0]["derived_from"][0]["captured_version"],
+        });
+        if let Some(expected) = &previous {
+            assert_eq!(expected, &measured, "schema {from} -> 3");
+        } else {
+            assert_eq!(
+                measured,
+                serde_json::json!({
+                    "recorder":"agent:b", "history_recorder":"agent:a",
+                    "historical_references":[{"locator":"notes/manual.md"}],
+                    "current_references":[{"locator":"notes/manual.md"}],
+                    "description":"Workshop references", "support":"needs_review", "captured":1,
+                })
+            );
+            previous = Some(measured);
+        }
+    }
+}
+
 struct Rehearsals(std::path::PathBuf);
 
 impl Drop for Rehearsals {

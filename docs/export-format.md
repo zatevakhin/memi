@@ -1,15 +1,15 @@
-# memi JSONL export format (version 2)
+# memi JSONL export format (version 3)
 
 `memi export --scope notes --out notes.jsonl` writes a portable UTF-8 dump. Omit `--out` to stream JSONL to stdout, and omit `--scope` to export every allowed scope. Use `--include-forgotten` to include forgotten memories and `--include-vectors` to include stored vectors. Treat the dump as sensitive: it contains the selected memories' text, metadata and history, and the vocabularies, entities and relations they use. It contains no local SQLite row IDs or server credentials.
 
-`memi import` reads only this format: version 2 with schema 2. A file with another version or schema, such as a version 1 export of an older memi, is refused with `invalid_argument` before anything is written. There is no conversion of older exports.
+`memi import` reads only this format: version 3 with schema 3. A file with another version or schema, such as a version 2 export of an older memi, is refused with `invalid_argument` before anything is written. There is no conversion of older exports.
 
 ## Writing a converter
 
 Write one JSON object per line, starting with exactly one header. Use canonical lowercase UUIDv7 strings for public memory IDs. Keep referenced IDs stable across runs. Use RFC 3339 UTC timestamps; for timestamps you generate, use a consistent precision. Escape text with a JSON encoder instead of interpolating it into strings. The CLI accepts stdin or `--in FILE`, so no memi database access is needed in a converter.
 
 ```jsonl
-{"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2025-01-01T00:00:00Z"}
+{"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2025-01-01T00:00:00Z"}
 {"type":"scope","name":"notes","created_at":"2025-01-01T00:00:00Z"}
 {"type":"memory","id":"01940000-0000-7000-8000-000000000001","scope":"notes","kind":"preference","text":"Use short, focused commits.","entities":["person:alex"],"created_at":"2025-01-01T00:00:00Z"}
 {"type":"relation","from":{"memory":"01940000-0000-7000-8000-000000000001"},"to":{"entity":"person:alex"},"relation":"about","created_at":"2025-01-01T00:00:00Z"}
@@ -23,19 +23,20 @@ An export writes its records in this order: `header`, `vocabulary`, `binding`, `
 
 | Record `type` | Fields |
 | --- | --- |
-| `header` | `format: "memi-export"`, `version: 2`, `schema: 2`, `exported_at`. Any other format, version or schema is refused before any writes. |
+| `header` | `format: "memi-export"`, `version: 3`, `schema: 3`, `exported_at`. Any other format, version or schema is refused before any writes. |
 | `vocabulary` | `definition` (the object `memi vocab apply` reads: `name`, `description`, `types`, `relations`), `version` (positive integer), optional `created_at` and `updated_at`. Never `core`. |
 | `binding` | `vocabulary`, `pattern` (a scope or a prefix ending in `*`), optional `created_at`. |
-| `scope` | `name`, `created_at`; optional `updated_at` defaults to `created_at`. Place scope records before their memories. A memory also creates its scope if there is no scope record. |
+| `scope` | `name`, `created_at`; optional `description` (null when unset) and `updated_at` (defaults to `created_at`). Place scope records before their memories. A memory also creates its scope if there is no scope record. |
 | `entity` | `key` (`type:key`), optional `id` (UUID), `curated` (default true), `name`, `aliases` (`type:alias` strings), `description`, `metadata` (object), `created_at`, `updated_at`. An export holds every entity its memories and relations reference, and every curated entity when no scope is selected. |
 | `memory` | Required: `id`, `scope`, `text`, `created_at`. Optional fields are listed below. |
 | `version` | `id` of a previously listed memory, `version` (positive integer), `snapshot` (the complete public memory object from that version), and `replaced_at`. The snapshot's `id` and `version` must match the record. |
-| `relation` | `from` and `to`, each `{"memory": "<id>"}` or `{"entity": "<type:key>"}`; `relation`; `created_at`; optional `role`, `since` and `until` (RFC 3339 time or `YYYY-MM-DD`), `evidence` (a memory ID), and `scope`. A relation with a memory end has that memory's scope; a relation between two entities needs `scope`. A `derived_from` relation can refer to a purged source in an unrestricted store. |
+| `relation` | `from` and `to`, each `{"memory": "<id>"}` or `{"entity": "<type:key>"}`; `relation`; `created_at`; optional `role`, `since` and `until` (RFC 3339 time or `YYYY-MM-DD`), `evidence` (a memory ID), and `scope`. A relation with a memory end has that memory's scope; a relation between two entities needs `scope`. A `derived_from` relation can refer to a purged source in an unrestricted store. Its optional positive `source_version` records the evidence revision at consolidation; omission means the baseline is unknown. |
 | `vectors` | `id` of a previously listed memory, `embedding` with `model`, `dims`, and `fingerprint`, and `chunks` in positional order, each an array of `dims` finite floats. Optional `chunk_chars` and `truncated` describe the original chunking. Copy these records from a memi export, not from another embedding space. |
 
 Optional `memory` fields:
 
 - Content: `kind` (`note` by default, or `fact`, `preference`, `procedure`, `event`, `insight`), `summary` (derived from `text` when omitted), `summary_defaulted` (true when derived), `source` (`import` by default for hand-written records), `topics`, `entities` and `connections` (string arrays, default empty), `metadata` (object, default empty), `importance` (number from 0 to 1, default 0.5), and `pinned` (default false).
+- Evidence: optional `recorded_by`, `origin` (`user`, `observed`, `inferred` or `imported`), RFC 3339 `observed_at`, `change_reason` (`changed`, `correction` or `refinement`), and ordered `references` (`locator` and optional `description`). These can also appear in version snapshots. Computed insight support is not stored in JSONL; it is evaluated after import.
 - Lifecycle: `state` (`live` by default, or `superseded`, `invalidated`, `inactive`, `forgotten`, `expired`), `version` (positive integer, default 1), `updated_at` (defaults to `created_at`), and nullable `status_reason`, `status_before_forget`, `consolidated_at`, `expires_at`, `invalidated_at` and `forgotten_at`. `expired` requires `expires_at`.
 - Identity and usage: nullable `idempotency_key`, nullable `managed` (`source`, `layer`, `key`) and `managed_fingerprint`. Omit managed fields for ordinary imports. `usage` defaults to zero counters; if supplied, use `access_count`, `use_count`, `recall_count`, and nullable `last_accessed_at`, `last_used_at`, `last_recalled_at`.
 

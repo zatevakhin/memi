@@ -533,8 +533,8 @@ fn imported_submicrosecond_boundary() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let header = serde_json::json!({"type":"header", "format":"memi-export", "version":2,
-        "schema":2, "exported_at":short});
+    let header = serde_json::json!({"type":"header", "format":"memi-export", "version":3,
+        "schema":3, "exported_at":short});
     std::fs::write(&path, format!("{header}\n{fixture}")).unwrap();
     assert_eq!(
         server.ok(&["import", "--in", path.to_str().unwrap()])["imported"],

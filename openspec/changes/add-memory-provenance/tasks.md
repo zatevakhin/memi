@@ -13,4 +13,4 @@
 
 - [x] 3.1 Capture source versions atomically. Exercise Superseding one premise changes the conclusion's support, Evidence revisions propagate through insights and Unavailable and legacy evidence in `tests/retrieval.rs` and `tests/retention.rs`.
 - [x] 3.2 Implement passive review filtering, warnings and briefing exclusions. Cover A stale summary does not lead a briefing, Text-only clients can investigate and Review is actionable without modifying evidence in `tests/retrieval.rs`, `tests/records.rs` and `tests/mcp.rs`.
-- [ ] 3.3 Update only the current JSONL contract and docs. Test Export round-trips through import, Export to standard output or a file and Export holds vocabularies, entities and relations in `tests/sync.rs`. Verify Fresh and migrated stores agree end to end and run repository Rust checks before releasing separately.
+- [x] 3.3 Update only the current JSONL contract and docs. Test Export round-trips through import, Export to standard output or a file and Export holds vocabularies, entities and relations in `tests/sync.rs`. Verify Fresh and migrated stores agree end to end and run repository Rust checks before releasing separately.

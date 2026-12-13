@@ -1714,8 +1714,8 @@ async fn imported_submicrosecond_boundary() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let header = json!({"type":"header", "format":"memi-export", "version":2,
-        "schema":2,"exported_at":short});
+    let header = json!({"type":"header", "format":"memi-export", "version":3,
+        "schema":3,"exported_at":short});
     let jsonl = format!("{header}\n{jsonl}");
     let imported = call(&client, "memory_import", json!({"jsonl":jsonl}))
         .await

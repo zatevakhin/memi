@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use support::server::{TestHome, TestServer, value};
+use support::server::{TestHome, TestServer, fault, value};
 
 #[path = "support/fake_embedder.rs"]
 mod fake_embedder;
@@ -524,6 +524,114 @@ fn export_round_trips_through_import() {
 }
 
 #[test]
+fn provenance_and_support_round_trip() {
+    let from = TestServer::new();
+    let to = TestServer::new();
+    let source = from.ok(&[
+        "remember",
+        "--scope",
+        "myapp",
+        "--recorded-by",
+        "agent:a",
+        "--origin",
+        "user",
+        "--observed-at",
+        "2025-01-01T04:05:06Z",
+        "--references",
+        r#"[{"locator":"notes/older.md","description":"First evidence"}]"#,
+        "The service runs on port 9000",
+    ]);
+    let id = source["memory"]["id"].as_str().unwrap();
+    from.ok(&[
+        "describe-scope",
+        "myapp",
+        "--description",
+        "Service configuration",
+    ]);
+    let insight = from.ok(&[
+        "consolidate",
+        "--source",
+        id,
+        "--summary",
+        "The setup",
+        "--insight",
+        "Port 9000 is configured",
+    ]);
+    let insight = insight["memory"]["id"].as_str().unwrap();
+    from.ok(&[
+        "update",
+        id,
+        "--references",
+        r#"[{"locator":"notes/new.md"},{"locator":"notes/more.md"}]"#,
+    ]);
+    let old = from.ok(&["remember", "--scope", "myapp", "Old location"]);
+    let old = old["memory"]["id"].as_str().unwrap();
+    let new = from.ok(&[
+        "supersede",
+        old,
+        "--change-reason",
+        "changed",
+        "New location",
+    ]);
+    let new = new["memory"]["id"].as_str().unwrap();
+    let file = export_file(&from, &to, &[]);
+    to.ok(&["import", "--in", file.to_str().unwrap()]);
+    let normalize = |mut rows: Vec<Value>| {
+        rows[0].as_object_mut().unwrap().remove("exported_at");
+        rows
+    };
+    assert_eq!(
+        normalize(export_records(&from, &[])),
+        normalize(export_records(&to, &[]))
+    );
+    let got = to.ok(&["get", "--no-touch", id, insight, new]);
+    assert_eq!(
+        got["memories"][0]["references"][0]["locator"],
+        "notes/new.md"
+    );
+    assert_eq!(got["memories"][0]["recorded_by"], "agent:a");
+    assert_eq!(got["memories"][1]["support"], "needs_review");
+    assert_eq!(got["memories"][1]["derived_from"][0]["captured_version"], 1);
+    assert_eq!(got["memories"][2]["change_reason"], "changed");
+    assert_eq!(
+        to.ok(&["history", id])["versions"][0]["snapshot"]["references"][0]["locator"],
+        "notes/older.md"
+    );
+    assert_eq!(
+        to.ok(&["scopes"])["scopes"][0]["description"],
+        "Service configuration"
+    );
+}
+
+#[test]
+fn schema_2_jsonl_is_refused_before_any_write() {
+    let server = TestServer::new();
+    let mut previous = header();
+    previous["version"] = json!(2);
+    previous["schema"] = json!(2);
+    let file = write_jsonl(
+        &server,
+        "previous.jsonl",
+        &[
+            previous,
+            json!({
+                "type":"scope", "name":"must-not-write", "created_at":"2025-01-01T00:00:00Z"
+            }),
+        ],
+    );
+    fault(
+        &server.run(&["import", "--in", file.to_str().unwrap()]),
+        1,
+        "invalid_argument",
+    );
+    assert!(
+        !export_all(&server, &[])
+            .iter()
+            .any(|r| r["name"] == "must-not-write")
+    );
+}
+
+#[test]
 fn re_import_skips_existing_memories() {
     let from = TestServer::new();
     let to = TestServer::new();
@@ -778,7 +886,7 @@ fn write_jsonl(server: &TestServer, name: &str, records: &[Value]) -> PathBuf {
 }
 
 fn header() -> Value {
-    json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2026-01-01T00:00:00Z"})
+    json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2026-01-01T00:00:00Z"})
 }
 
 /// The spec's store: `software` bound to `project:*`, a curated `host:node1` with an alias, and
@@ -807,8 +915,8 @@ fn export_holds_vocabularies_entities_and_relations() {
     let id = software_store(&server);
     let records = export_all(&server, &["--scope", "project:a"]);
     assert_eq!(records[0]["type"], "header");
-    assert_eq!(records[0]["version"], 2);
-    assert_eq!(records[0]["schema"], 2);
+    assert_eq!(records[0]["version"], 3);
+    assert_eq!(records[0]["schema"], 3);
     let of = |kind: &str| {
         records
             .iter()

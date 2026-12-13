@@ -14,7 +14,10 @@ use crate::{
     model,
     protocol::RequestContext,
     server::{ScopePolicy, Server},
-    store::records::{SELECT_MEMORY, Stored},
+    store::{
+        SCHEMA,
+        records::{SELECT_MEMORY, Stored},
+    },
     vocab::{CORE, Catalog},
 };
 
@@ -45,9 +48,7 @@ pub struct ExportResult {
 }
 
 /// The export format version this memi writes and the only one it imports (design D18).
-pub(crate) const FORMAT_VERSION: u32 = 2;
-// The v2 transfer record layout is unchanged until the v3 transfer milestone.
-const FORMAT_SCHEMA: u32 = 2;
+pub(crate) const FORMAT_VERSION: u32 = 3;
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct InlineExport {
@@ -158,7 +159,7 @@ fn exported_relations(
     let mut statement = tx.prepare(
         "SELECT r.from_kind,r.from_id,r.to_kind,r.to_id,r.relation,r.role,s.name,r.since,r.until,
             r.evidence_id,r.created_at,fm.status,fs.name,tm.status,ts.name,
-            fe.type||':'||fe.key,te.type||':'||te.key,ev.status,es.name
+            fe.type||':'||fe.key,te.type||':'||te.key,ev.status,es.name,r.source_version
         FROM relations r JOIN scopes s ON s.id=r.scope_id
         LEFT JOIN memories fm ON r.from_kind='memory' AND fm.public_id=r.from_id
         LEFT JOIN scopes fs ON fs.id=fm.scope_id
@@ -213,6 +214,9 @@ fn exported_relations(
         }
         let mut record = json!({"type":"relation","from":ends[0],"to":ends[1],"relation":relation,
             "scope":scope,"created_at":row.get::<_, String>(10)?});
+        if let Some(version) = row.get::<_, Option<i64>>(19)? {
+            record["source_version"] = json!(version);
+        }
         let role: String = row.get(5)?;
         if !role.is_empty() {
             record["role"] = json!(role);
@@ -287,21 +291,6 @@ fn entity_records(
     Ok(records)
 }
 
-// Until format 3, export only the fields that the current import can restore.
-fn omit_schema_3_fields(value: &mut Value) {
-    if let Some(record) = value.as_object_mut() {
-        for field in [
-            "recorded_by",
-            "origin",
-            "observed_at",
-            "change_reason",
-            "references",
-        ] {
-            record.remove(field);
-        }
-    }
-}
-
 fn write_export(
     conn: &Connection,
     request: &ExportRequest,
@@ -312,7 +301,7 @@ fn write_export(
     let now = model::timestamp(model::now());
     let mut result = ExportResult::default();
     emit(
-        json!({"type":"header","format":"memi-export","version":FORMAT_VERSION,"schema":FORMAT_SCHEMA,"exported_at":now}),
+        json!({"type":"header","format":"memi-export","version":FORMAT_VERSION,"schema":SCHEMA,"exported_at":now}),
     )?;
     let visible = |scope: &str| {
         request
@@ -353,15 +342,18 @@ fn write_export(
             result.bindings += 1;
         }
     }
-    let mut scopes = tx.prepare("SELECT name,created_at,updated_at FROM scopes ORDER BY name")?;
+    let mut scopes =
+        tx.prepare("SELECT name,created_at,updated_at,description FROM scopes ORDER BY name")?;
     let mut rows = scopes.query([])?;
     while let Some(row) = rows.next()? {
         let scope: String = row.get(0)?;
         if visible(&scope) {
             let created_at: String = row.get(1)?;
             let updated_at: String = row.get(2)?;
+            let description: Option<String> = row.get(3)?;
             emit(
-                json!({"type":"scope","name":scope,"created_at":created_at,"updated_at":updated_at}),
+                json!({"type":"scope","name":scope,"description":description,
+                "created_at":created_at,"updated_at":updated_at}),
             )?;
             result.scopes += 1;
         }
@@ -389,7 +381,6 @@ fn write_export(
         let rowid: i64 = row.get(0)?;
         let mut record = super::encode(&memory)?;
         record.as_object_mut().unwrap().remove("embedding");
-        omit_schema_3_fields(&mut record);
         record["type"] = json!("memory");
         record["summary_defaulted"] = json!(row.get::<_, bool>("summary_defaulted")?);
         record["status_before_forget"] =
@@ -400,9 +391,8 @@ fn write_export(
         result.memories += 1;
         let mut prior = versions.query([rowid])?;
         while let Some(version) = prior.next()? {
-            let mut snapshot: Value = serde_json::from_str(&version.get::<_, String>(1)?)
+            let snapshot: Value = serde_json::from_str(&version.get::<_, String>(1)?)
                 .map_err(|_| Error::new("store_unavailable", "invalid version snapshot"))?;
-            omit_schema_3_fields(&mut snapshot);
             emit(
                 json!({"type":"version","id":memory.id,"version":version.get::<_, i64>(0)?,
                 "snapshot":snapshot,"replaced_at":version.get::<_, String>(2)?}),
