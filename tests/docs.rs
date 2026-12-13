@@ -89,11 +89,21 @@ fn compare_two_builds_documented_probes() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(results.len(), 4);
-    let explicit = results[1]["results"].as_array().unwrap();
-    assert!(explicit.iter().any(|row| row["id"] == fact["memory"]["id"]));
+    for recall in &results[..2] {
+        assert_eq!(
+            recall["searched_scopes"],
+            serde_json::json!(["demo", "shared"])
+        );
+        assert_eq!(recall["results"][0]["id"], fact["memory"]["id"]);
+    }
     assert_eq!(results[2]["results"], serde_json::json!([]));
     assert_eq!(results[2]["degraded"][0]["reason"], "not_configured");
-    assert!(results[3]["text"].as_str().unwrap().chars().count() <= 160);
+    let briefing = &results[3];
+    let used = briefing["text"].as_str().unwrap().chars().count();
+    assert!(used > 0 && used <= 160);
+    assert_eq!(briefing["used_chars"], used);
+    assert_eq!(briefing["truncated"], true);
+    assert_eq!(briefing["degraded"][0]["reason"], "not_configured");
     for id in [&fact["memory"]["id"], &rule["memory"]["id"]] {
         let get = server.ok(&["--no-touch", "get", id.as_str().unwrap()]);
         assert_eq!(get["memories"][0]["usage"]["recall_count"], 0);

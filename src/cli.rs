@@ -2261,7 +2261,10 @@ impl Cli {
                 Ok(outcome) => {
                     succeeded += 1;
                     let value = match outcome {
-                        Outcome::Result(_, result) => result,
+                        Outcome::Result(_, result) => {
+                            warn_degraded(&result, self.quiet || cli.quiet);
+                            result
+                        }
                         Outcome::Version => json!({"version":crate::VERSION,"build":crate::BUILD}),
                         _ => unreachable!("streaming and server commands rejected up front"),
                     };
@@ -2526,11 +2529,7 @@ pub async fn main() -> ExitCode {
             if cli.text {
                 println!("{}", render::text(method, &result));
             } else {
-                if !cli.quiet {
-                    for diagnostic in render::degradation(&result) {
-                        eprintln!("warning: {diagnostic}");
-                    }
-                }
+                warn_degraded(&result, cli.quiet);
                 print_json(&render::ok(result), cli.pretty, io::stdout().lock());
             }
             ExitCode::SUCCESS
@@ -2548,6 +2547,14 @@ pub async fn main() -> ExitCode {
             cli.pretty,
             serving || matches!(cli.command, Cmd::Mcp { .. }),
         ),
+    }
+}
+
+fn warn_degraded(result: &Value, quiet: bool) {
+    if !quiet {
+        for diagnostic in render::degradation(result) {
+            eprintln!("warning: {diagnostic}");
+        }
     }
 }
 

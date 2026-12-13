@@ -692,7 +692,7 @@ fn tool_description(name: &str) -> &'static str {
             "Combine live memories from one scope into a new insight linked to them. The originals are kept."
         }
         "memory_context" => {
-            "Build a short Markdown briefing: pinned memories, insights, and recent important memories."
+            "Build a passive Markdown briefing for a task query, or standing knowledge without one."
         }
         "memory_doctor" => "Check store, embedding endpoint, and worker health.",
         "memory_embeddings" => {

@@ -2,7 +2,7 @@
 
 ### Requirement: Recall searches several scopes
 
-`memi recall`, `memory_recall`, `memi context` and `memory_context` SHALL use the union of explicitly selected literals and patterns without adding defaults. Absent selection and absent any supplied default, they SHALL search as `--scope '*'` within policy. With a supplied default, recall SHALL retain the literal default plus `global` once each, skipping disallowed implicit scopes and failing with `permission_denied` if none are allowed. With a supplied default, context SHALL search that literal scope alone, including when a task query is present. Results SHALL identify scopes and report `searched_scopes` and warnings as in memory-records.
+CLI and MCP recall and context SHALL report result scopes, `searched_scopes` and warnings. They SHALL use the union of selected literals and patterns, without defaults. Without either selection or supplied default they SHALL search as `--scope '*'` within policy. With only a supplied default, recall SHALL search its literal and `global` once each, skipping disallowed scopes or returning `permission_denied` if none remain; context SHALL use only the literal, even for a task.
 
 #### Scenario: Discover without knowing a scope
 - **WHEN** only `a` and `b` have matches, no default was configured, and policy allows only `a`
@@ -30,7 +30,7 @@
 
 ### Requirement: Ranking combines relevance with importance, activation and pinning
 
-Keyword and hybrid ranking SHALL use match evidence first. Importance, activation and pinning SHALL be bounded contributions for relevant results only. The configurable default weights remain relevance 0.70, importance 0.15, activation 0.10 and pinned 0.05. Relevance SHALL account for the strength of the available signals, not normalize against the best returned memory. A nonpositive cosine alone SHALL NOT qualify a hybrid result. `parts` SHALL sum to `score` and agree with `explain`. Semantic-only ordering and empty-query recency SHALL remain unchanged.
+Keyword and hybrid SHALL rank by absolute match evidence, not relative to the best hit, with importance, activation and pins bounded and only boosting relevant hits. Weights remain configurable (defaults: 0.70 relevance, 0.15 importance, 0.10 activation, 0.05 pinning). A nonpositive cosine alone SHALL NOT admit a hybrid hit. `parts` SHALL sum to `score` and agree with `explain`. Semantic-only ordering and blank-query recency SHALL not change.
 
 #### Scenario: Answer beats a shared word
 - **WHEN** an ordinary fact says "Staging database runs Postgres 16", a high-importance pin says "Staging deploys require approval", and the query is "Which Postgres version runs on staging?"
@@ -70,7 +70,7 @@ Activation SHALL decay from creation and increase with explicit `used` activity.
 
 ### Requirement: Context briefings summarize a scope
 
-`context` SHALL return Markdown `text` and ordered `items` for live memories, each ID once, each rendered line citing its ID. It SHALL count characters including separators against `budget` (default 4000), skip non-fitting lines, continue trying later candidates, and report `truncated` for budget omissions. It SHALL record no usage. With no nonblank query it SHALL prefer pins, then insights by importance and activation, then recent memories of importance at least 0.7. With a nonblank query it SHALL start with the highest ranked fitting match and include fitting matches across relevant scopes before repeating a scope. Pinning alone SHALL NOT admit unrelated records to a task briefing. Each item SHALL identify its scope and selection reason; the result SHALL report characters used and degraded retrieval signals.
+`context` SHALL return ordered, unique live `items` with scope and selection reason, and Markdown `text` of whole lines citing their IDs. It SHALL report used characters (including separators), `truncated` for budget omissions, and degraded signals, and record no usage. Default `budget` is 4000 characters; skip lines that do not fit. Standing briefings SHALL prefer pins, then insights by importance and activation, then recent memories with importance at least 0.7.
 
 #### Scenario: Pinned memories come first
 - **WHEN** a scope has a pinned note, an insight and an important recent memory, and `memi context --scope s` runs
@@ -84,6 +84,12 @@ Activation SHALL decay from creation and increase with explicit `used` activity.
 - **WHEN** the first eligible line exceeds the budget but a later line fits, including its citation
 - **THEN** only fitting lines appear, `truncated` is true and an all-oversized briefing returns empty text with `truncated` true
 
+## ADDED Requirements
+
+### Requirement: Task briefings select relevant matches
+
+With a nonblank query, context SHALL start with the highest ranked fitting match and include fitting matches across relevant scopes before repeating a scope. Pinning alone SHALL NOT admit unrelated memories.
+
 #### Scenario: Project requirements survive a full playbook
 - **WHEN** shared pins alone exceed the budget, a project answer ranks first, a shared rule also matches, and enough room exists for those two lines in `memi context --scope shared --scope demo --query "release procedure"`
 - **THEN** the project answer comes first, the relevant shared rule appears before a second project match, unrelated pins are absent and no usage counters change
@@ -91,8 +97,6 @@ Activation SHALL decay from creation and increase with explicit `used` activity.
 #### Scenario: No task evidence
 - **WHEN** task recall finds no candidates and pinned notes exist
 - **THEN** `memory_context` returns no items rather than substituting a standing briefing
-
-## ADDED Requirements
 
 ### Requirement: Semantic fallback is visible through a JSON pipeline
 
