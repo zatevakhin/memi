@@ -492,3 +492,76 @@ test.describe('context preview', () => {
     });
   });
 });
+
+test.describe('related leads', () => {
+  test('a_related_lead_is_not_another_hit', async ({ page, fixtureUrl }) => {
+    test.setTimeout(150_000);
+    const ids = JSON.parse(await control(fixtureUrl, 'evidence')) as Record<string, string>;
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(`${fixtureUrl}/#recall`);
+    const recall = recallForm(page);
+    await recall.query.fill('freeze window');
+    await recall.scopes(['evidence:demo']);
+    await recall.mode.selectOption('keyword');
+    const send = async () => {
+      const request = page.waitForRequest((req) => req.url().endsWith('/api/recall'));
+      await recall.run.click();
+      await expect(rows(page).first()).toBeVisible();
+      return (await request).postDataJSON();
+    };
+    expect(await send()).not.toHaveProperty('related');
+    const before = await rows(page).evaluateAll((nodes) => nodes.map((node) => [...node.querySelectorAll('td')].map((cell) => cell.textContent)));
+    await expect(page.getByRole('group', { name: /^Related leads/ })).toHaveCount(0);
+
+    // Leads are opt-in, and do not change the ranked list.
+    await recall.openFilters();
+    await recall.form.getByRole('checkbox', { name: 'Preview related leads' }).check();
+    await expect(recall.summary).toContainText('related leads');
+    await recall.closeFilters();
+    expect(await send()).toMatchObject({ related: true });
+    const after = await rows(page).evaluateAll((nodes) => nodes.map((node) => [...node.querySelectorAll('td')].map((cell) => cell.textContent)));
+    expect(after).toEqual(before);
+    await expect(table(page).locator('tbody tr > th > a')).toHaveText(['Lighthouse deploys need a freeze window']);
+    const leads = page.getByRole('group', { name: 'Related leads for Lighthouse deploys need a freeze window' });
+    await expect(leads).toContainText('not ranked results');
+    const lead = leads.getByRole('listitem');
+    await expect(lead).toHaveCount(1);
+    await expect(lead.getByRole('link').first()).toHaveText('Pager rotation changes every Monday');
+    await expect(lead).toContainText('evidence:demo shares device:lighthouse');
+    await expect(lead.getByRole('link', { name: 'device:lighthouse' })).toHaveAttribute('href', '#graph/device:lighthouse');
+    // The lead is not a result row and has no score.
+    await expect(table(page).locator('tbody tr > th > a', { hasText: 'Pager rotation' })).toHaveCount(0);
+    await expect(rows(page)).toHaveCount(1);
+    await screenshots(page, 'recall-leads');
+
+    // Open the lead; Back restores the original result with its leads.
+    await lead.getByRole('link').first().click();
+    await expect(page).toHaveURL(new RegExp(`#recall/${ids.rotation}$`));
+    await expect(page.getByRole('complementary', { name: 'Memory detail' })).toContainText('Pager rotation changes every Monday');
+    await page.goBack();
+    await expect(page).toHaveURL(/#recall$/);
+    await expect(rows(page)).toHaveCount(1);
+    expect(await rows(page).evaluateAll((nodes) => nodes.map((node) => [...node.querySelectorAll('td')].map((cell) => cell.textContent)))).toEqual(before);
+    await expect(leads).toBeVisible();
+  });
+
+  test('recall_warns_about_an_insight_apart_from_its_rank', async ({ page, fixtureUrl }) => {
+    test.setTimeout(150_000);
+    const ids = JSON.parse(await control(fixtureUrl, 'evidence')) as Record<string, string>;
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(`${fixtureUrl}/#recall`);
+    const recall = recallForm(page);
+    await recall.query.fill('Review ingest queue retention paging policy');
+    await recall.scopes(['evidence:demo']);
+    await recall.mode.selectOption('keyword');
+    await recall.run.click();
+    await expect(rows(page).first()).toBeVisible();
+    const warnings = page.getByRole('status', { name: 'Warnings' });
+    await expect(warnings).toContainText('insight_support');
+    await expect(warnings.getByRole('link', { name: ids.insight.slice(0, 8) })).toHaveAttribute('href', `#recall/${ids.insight}`);
+    const insight = rows(page).filter({ hasText: 'Ingest retention and paging belong together' });
+    await expect(insight.locator('.support .status')).toHaveText('needs review');
+    // Ranked cells are unchanged by the warning: the same seven columns of numbers.
+    expect(await insight.getByRole('cell').count()).toBe(8);
+  });
+});

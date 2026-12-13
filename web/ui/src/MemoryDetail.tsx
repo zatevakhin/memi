@@ -1,6 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { useRead } from './api';
-import { changedFields, day, GROUP_LIMIT, metadataRows, relatedIds, relationGroups, summaryIsDerived, type RelationGroup } from './detail';
+import {
+  changedFields, changeReasonText, day, GROUP_LIMIT, metadataRows, relatedIds, relationGroups, sourceReason, summaryIsDerived,
+  supportText, supportTone, type RelationGroup,
+} from './detail';
 import { MENTIONS, thingHref } from './graph';
 import type { History, Memory, MemoryDetails, MemoryGet, ThingRelation } from './memories';
 import { Fields, healthTone, LoadState, Status, yesNo } from './ui';
@@ -14,7 +17,7 @@ function Item({ id, related, href, similarity }: { id: string; related: Related;
   return <li>
     {similarity !== undefined && <span className="mono similarity">{similarity.toFixed(3)}</span>}{similarity !== undefined && ' '}
     <a href={href(id)} title={id} className={memory ? undefined : 'mono'}>{memory ? memory.summary : id}</a>
-    {memory && <span className="item-meta"><span className="mono">{memory.scope}</span> {memory.kind} {memory.state}</span>}
+    {memory && <span className="item-meta"><span className="mono">{memory.scope}</span> {memory.kind} {memory.state}{memory.change_reason && <>{" \u00b7 "}{changeReasonText(memory.change_reason)}</>}</span>}
   </li>;
 }
 
@@ -30,6 +33,64 @@ function Group({ group, related, href }: { group: RelationGroup; related: Relate
   </div>;
 }
 
+const notRecorded = <span className="muted">Not recorded</span>;
+
+/** A locator is opaque text: selectable, copyable and never a link, so nothing here fetches or opens it. */
+function Reference({ locator, description }: { locator: string; description?: string }) {
+  const [copied, setCopied] = useState(false);
+  return <li className="reference">
+    <code className="locator" data-locator>{locator}</code>
+    <button type="button" className="copy" aria-label={`Copy reference ${locator}`}
+      onClick={() => { void navigator.clipboard?.writeText(locator).then(() => setCopied(true), () => undefined); }}>{copied ? 'Copied' : 'Copy'}</button>
+    {description && <span className="item-meta">{description}</span>}
+  </li>;
+}
+
+/**
+ * Who asserted this, how and when it was observed against when it was recorded, why it replaced an earlier
+ * record, what it cites and, for an insight, whether its sources still back it. A missing value says so.
+ */
+function Evidence({ memory }: { memory: MemoryDetails }) {
+  const replaces = memory.links.outgoing.some((link) => link.relation === 'supersedes');
+  const references = memory.references ?? [];
+  const rows: [string, ReactNode][] = [
+    ['Recorded by', memory.recorded_by ?? notRecorded],
+    ['Origin', memory.origin ?? notRecorded],
+    ['Observed', memory.observed_at ? <time dateTime={memory.observed_at} title={memory.observed_at}>{memory.observed_at}</time> : notRecorded],
+    ['Recorded', <time dateTime={memory.created_at} title={memory.created_at}>{memory.created_at}</time>],
+  ];
+  if (memory.change_reason || replaces) rows.push(['Change reason', memory.change_reason ? changeReasonText(memory.change_reason) : notRecorded]);
+  if (memory.support) rows.push(['Support', <Status tone={supportTone(memory.support)}>{supportText(memory.support)}</Status>]);
+  return <section className="detail-section" aria-labelledby="detail-evidence">
+    <h3 id="detail-evidence" className="section-label">Evidence</h3>
+    <dl className="fields">{rows.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+    <div className="evidence-group" role="group" aria-label="References">
+      <h4>References <span className="muted">({references.length})</span></h4>
+      {references.length ? <ul className="link-list reference-list">{references.map((reference, index) =>
+        <Reference key={`${reference.locator}-${index}`} {...reference} />)}</ul> : <p className="muted">No references</p>}
+    </div>
+  </section>;
+}
+
+/** The insight's sources as captured: each one's state and, when it no longer backs the insight, why. */
+function Sources({ data, related, href }: { data: MemoryDetails; related: Related; href: MemoryHref }) {
+  const sources = data.derived_from ?? [];
+  if (data.kind !== 'insight' || !sources.length) return null;
+  return <section className="detail-section" aria-labelledby="detail-sources">
+    <h3 id="detail-sources" className="section-label">Insight sources <span>({sources.length})</span></h3>
+    <ul className="link-list source-list">{sources.map((source) => {
+      const memory = related?.get(source.id);
+      const reason = sourceReason(source.reason);
+      return <li key={source.id} data-state={source.state} data-reason={source.reason}>
+        <a href={href(source.id)} title={source.id} className={memory ? undefined : 'mono'}>{memory ? memory.summary : source.id}</a>
+        <span className="item-meta"><Status tone={healthTone(source.state)}>{source.state === 'purged' ? 'purged, unavailable' : source.state}</Status>
+          {source.captured_version !== undefined && <> derived from v{source.captured_version}</>}</span>
+        {reason && <span className="item-meta source-reason">{reason}</span>}
+      </li>;
+    })}</ul>
+  </section>;
+}
+
 function Lineage({ data, href }: { data: MemoryDetails; href: MemoryHref }) {
   const ids = relatedIds(data);
   // One no-touch batch names every linked and near-duplicate record. `links` already omits disallowed
@@ -40,6 +101,7 @@ function Lineage({ data, href }: { data: MemoryDetails; href: MemoryHref }) {
   const groups = relationGroups(data.links);
   const near = data.near_duplicates ?? [];
   return <>
+    <Sources data={data} related={related} href={href} />
     <section className="detail-section" aria-labelledby="detail-links">
       <h3 id="detail-links" className="section-label">Links</h3>
       {groups.length ? groups.map((group) => <Group key={group.key} group={group} related={related} href={href} />)
@@ -165,6 +227,7 @@ function Body({ data, history, href }: { data: MemoryDetails; history: ReturnTyp
     {!summaryIsDerived(data.summary, data.text) && <h3 className="detail-summary">{data.summary}</h3>}
     <p className="memory-text">{data.text || 'No text'}</p>
     <Context memory={data} />
+    <Evidence memory={data} />
     <SourceAndMetadata memory={data} />
     <Things data={data} />
     <Lineage data={data} href={href} />

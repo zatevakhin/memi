@@ -1252,6 +1252,7 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
 /// `embedder down|slow|up` changes the fake endpoint; `remember <scope> <text>` makes one change;
 /// `replacements` adds a correction, a change and a standalone fact to `project:memi` and returns their IDs;
 /// `review` adds an unsupported and a changed-source insight to `project:memi` and returns their IDs;
+/// `evidence` seeds scope `evidence:demo` with attributed records, a correction and shared-entity leads;
 /// `briefing` seeds scope `brief:demo` for the Context preview and returns its IDs;
 /// `churn <n>` toggles the pin on one memory n times (n changes). The result goes to `<n>.done`.
 fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
@@ -1277,6 +1278,7 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
             remember(server, scope, "note", text, &[])
         }
         "briefing" => briefing(server),
+        "evidence" => evidence(server),
         "review" => review(server),
         "replacements" => replacements(server),
         "churn" => {
@@ -1436,6 +1438,83 @@ fn review(server: &TestServer) -> String {
         "Changed source one, now edited",
     ]);
     serde_json::json!({"unsupported": unsupported, "changed": changed}).to_string()
+}
+
+/// Scope `evidence:demo` for the evidence trail: an attributed fact with references, its correction, an
+/// insight derived from the old fact, a bare note, and two facts that share an entity. Returns the IDs as JSON.
+fn evidence(server: &TestServer) -> String {
+    const SCOPE: &str = "evidence:demo";
+    let old = remember(
+        server,
+        SCOPE,
+        "fact",
+        "The ingest queue retains messages for 7 days",
+        &[
+            "--recorded-by",
+            "agent:planner",
+            "--origin",
+            "observed",
+            "--observed-at",
+            "2026-11-02T10:00:00Z",
+            "--references",
+            r#"[{"locator":"https://example.invalid/runbook#retention","description":"Runbook retention section"},{"locator":"ticket://OPS-4412"}]"#,
+        ],
+    );
+    let paging = remember(
+        server,
+        SCOPE,
+        "fact",
+        "Ingest queue alerts page the platform on-call",
+        &[],
+    );
+    let insight = id(&server.ok(&[
+        "consolidate",
+        "--source",
+        &old,
+        "--source",
+        &paging,
+        "--summary",
+        "Ingest retention and paging belong together",
+        "--insight",
+        "Review ingest queue retention together with its paging policy.",
+    ]));
+    let new = id(&server.ok(&[
+        "supersede",
+        &old,
+        "The ingest queue retains messages for 14 days",
+        "--change-reason",
+        "correction",
+        "--recorded-by",
+        "agent:reviewer",
+        "--origin",
+        "user",
+    ]));
+    let bare = remember(
+        server,
+        SCOPE,
+        "note",
+        "A note with no recorded evidence",
+        &[],
+    );
+    let freeze = remember(
+        server,
+        SCOPE,
+        "fact",
+        "Lighthouse deploys need a freeze window",
+        &["--entity", "device:lighthouse"],
+    );
+    let rotation = remember(
+        server,
+        SCOPE,
+        "fact",
+        "Pager rotation changes every Monday",
+        &["--entity", "device:lighthouse"],
+    );
+    serde_json::json!({
+        "scope": SCOPE, "old": old, "new": new, "paging": paging, "insight": insight, "bare": bare,
+        "freeze": freeze, "rotation": rotation,
+    })
+    .to_string()
 }
 
 fn serve(server: &TestServer, fake: &FakeEmbedder, lease: &std::path::Path) {

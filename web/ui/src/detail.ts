@@ -85,3 +85,20 @@ export function changedFields(before: Memory, after: Memory): [string, string, s
     .filter(([key]) => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
     .map(([key, label]) => [label, key === 'text' ? 'changed' : shown(key, before[key]), key === 'text' ? '' : shown(key, after[key])]);
 }
+
+/** What a recorded change reason claims. It is the recorder's report, not a finding about either statement. */
+export const changeReasonText = (reason: string) => `reported ${reason}`;
+
+const supportReasons: Record<string, string> = {
+  unavailable: 'no longer a live record, so it cannot back the insight',
+  unknown_baseline: 'the version the insight was derived from is unknown',
+  evidence_edited: 'changed after the insight was derived',
+  affected_insight: 'is itself an insight that needs review',
+  cycle: 'derives from this insight in a cycle',
+};
+
+/** Why a source of an insight cannot back it as captured; undefined when it can, and the code itself if new. */
+export const sourceReason = (reason: string | undefined) => reason === undefined ? undefined : supportReasons[reason] ?? reason;
+
+export const supportText = (support: string) => support === 'needs_review' ? 'needs review' : support;
+export const supportTone = (support: string) => support === 'supported' ? 'ok' : support === 'unsupported' ? 'bad' : 'warn';

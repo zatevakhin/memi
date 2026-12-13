@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import { failure, type Degraded } from './recall';
+import { failure, type Degraded, type Warning } from './recall';
 import type { Kind } from './memories';
 import { noSelection, selectionPatterns, type Selection } from './scopes';
 
@@ -10,7 +10,7 @@ export type ContextForm = { query: string; scopes: Selection; budget: string };
 export const initialContextForm: ContextForm = { query: '', scopes: noSelection, budget: String(DEFAULT_BUDGET) };
 
 export type ContextItem = { section: string; id: string; scope: string; kind: Kind; summary: string };
-export type ContextWarning = { code: string; message: string; from?: string; to?: string; relation?: string };
+export type ContextWarning = Warning;
 export type ContextResponse = {
   items: ContextItem[]; text: string; used_chars: number; truncated: boolean;
   degraded?: Degraded[]; searched_scopes: string[]; warnings: ContextWarning[];
