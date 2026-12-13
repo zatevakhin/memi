@@ -1,6 +1,6 @@
 ## 1. Establish the baseline and scope rules
 
-- [ ] 1.1 Document the generic exercise and report in `docs/retrieval.md`; check examples in `tests/docs.rs` (Compare two builds). Record a before report on disposable data outside the repository.
+- [x] 1.1 Document the generic exercise and report in `docs/retrieval.md`; check examples in `tests/docs.rs` (Compare two builds). Record a before report on disposable data outside the repository.
 - [ ] 1.2 Implement default-aware selection and update CLI, MCP and skill guidance; cover Discover without knowing a scope, Default recall includes global, Default recall skips disallowed defaults, No allowed default scope, Explicit scopes and Pattern scopes skip the defaults in `tests/retrieval.rs` and `tests/mcp.rs`. Retain Default scope is used when none is given, Environment selects the default scope, Invalid scope is rejected and Scopes are opaque in `tests/records.rs`.
 - [ ] 1.3 Fix cursor comparison and cover Imported submicrosecond boundary in `tests/records.rs` and `tests/mcp.rs`.
 

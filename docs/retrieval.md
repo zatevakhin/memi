@@ -105,3 +105,54 @@ memi wait --pending --scope retrieval-demo --timeout 5s
 memi embeddings status
 memi doctor
 ```
+
+## Compare two builds
+
+1. Make a private, disposable `MEMI_HOME` outside the repository. Run only a
+   test-owned server, with no inherited `MEMI_*` overrides or real service
+   endpoints. Seed a small synthetic sample once; keep its IDs and reuse the
+   unchanged store for both builds. Include facts, competing pins or shared
+   words, and a superseded fact with its live replacement. Stop the first server
+   before starting the second. Use each build's binary for both server and CLI.
+2. Before searching, write down the expected and forbidden IDs per question,
+   including stale IDs and a question with no answer. Include a task that needs
+   facts from more than one scope and a task where the budget cannot fit all the
+   relevant lines. Record the scope policy, default and explicit selectors,
+   ranking weights, retrieval mode, limits and context budget. Hold these fixed.
+   Use the same evaluation time with a test clock, or record both run times and
+   keep them close enough that decay and expiry do not confound the comparison.
+3. Run passive probes. For example, seed `demo` with a current staging Postgres
+   fact and `shared` with a staging deployment rule. Leave `global` empty to
+   check discovery, and choose a no-answer question absent from your sample:
+
+```sh
+memi --no-touch recall --mode keyword --limit 3 'Which Postgres version runs on staging?'
+memi --no-touch recall --scope demo --scope shared --mode keyword --limit 3 'Which Postgres version runs on staging?'
+memi --no-touch recall --scope demo --scope shared --limit 3 'favourite pizza topping'
+memi --no-touch context --scope demo --scope shared --query 'staging' --budget 160
+```
+
+4. Repeat with the same model, dimensions, and embedded coverage if testing
+   semantic search. Wait for the sample's embeddings before taking results.
+   If there is no endpoint, compare keyword runs separately from degraded
+   hybrid runs. Check `degraded` and any error before treating an empty result
+   as a miss. Keep timeouts, disabled signals and truncation separate from
+   ranking failures. Use `--explain` to inspect unexpected scores, without
+   touching usage, and compare `searched_scopes` before attributing a miss to
+   ranking.
+
+Use a report like this; keep one row per case and build. List the actual IDs in
+rank or briefing order, and mark whether the first hit and the top three contain
+an expected answer. Record `n/a` for measurements that do not apply.
+
+```text
+Build / evaluation time:
+Store schema / fixture / allowed scopes / default:
+Weights / model and embedded coverage / mode / limit / context budget:
+Case | expected IDs | forbidden IDs | first hit | top three | stale hits | no-answer outcome | briefing IDs / expected coverage | truncated / used_chars | degraded reason / error
+Regressions and explanations:
+```
+
+Read `text` and `items` together to check which cited lines fit. A no-answer
+case should not claim a match merely because some memory ranked first. Keep the
+reports and sample outside the repository.

@@ -13,10 +13,10 @@ fn retrieval_documented_examples() {
     let server = TestServer::start(home, &[], &[]);
     let mut script =
         String::from("set -o pipefail\nmemi() { \"$MEMI_BIN\" --deadline 2s \"$@\"; }\n");
-    for block in include_str!("../docs/retrieval.md")
-        .split("```sh\n")
-        .skip(1)
-    {
+    let (examples, _) = include_str!("../docs/retrieval.md")
+        .split_once("## Compare two builds")
+        .unwrap();
+    for block in examples.split("```sh\n").skip(1) {
         script.push_str(block.split_once("```").expect("unterminated example").0);
     }
     let output = server.home.run_script(&script);
@@ -36,6 +36,55 @@ fn retrieval_documented_examples() {
     assert_eq!(results[5]["embedded"], 1);
     assert_eq!(results[6]["pending"], 0);
     assert_eq!(results[7]["checks"]["endpoint"]["status"], "ok");
+}
+
+#[test]
+fn compare_two_builds_documented_probes() {
+    let server = TestServer::new();
+    let fact = server.ok(&[
+        "remember",
+        "--scope",
+        "demo",
+        "Staging database runs Postgres 16",
+    ]);
+    let rule = server.ok(&[
+        "remember",
+        "--scope",
+        "shared",
+        "--pin",
+        "Staging deploys require approval",
+    ]);
+    let (_, guide) = include_str!("../docs/retrieval.md")
+        .split_once("## Compare two builds")
+        .unwrap();
+    let probes = guide
+        .split("```sh\n")
+        .nth(1)
+        .unwrap()
+        .split("```")
+        .next()
+        .unwrap();
+    let output = server.home.run_script(&format!(
+        "memi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\n{probes}"
+    ));
+    assert!(output.status.success(), "{output:?}");
+    let results: Vec<serde_json::Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(results.len(), 4);
+    let explicit = results[1]["results"].as_array().unwrap();
+    assert!(explicit.iter().any(|row| row["id"] == fact["memory"]["id"]));
+    assert_eq!(results[2]["results"], serde_json::json!([]));
+    assert_eq!(results[2]["degraded"][0]["reason"], "not_configured");
+    assert!(results[3]["text"].as_str().unwrap().chars().count() <= 160);
+    for id in [&fact["memory"]["id"], &rule["memory"]["id"]] {
+        let get = server.ok(&["--no-touch", "get", id.as_str().unwrap()]);
+        assert_eq!(get["memories"][0]["usage"]["recall_count"], 0);
+        assert_eq!(get["memories"][0]["usage"]["access_count"], 0);
+        assert_eq!(get["memories"][0]["usage"]["use_count"], 0);
+    }
 }
 
 #[test]
