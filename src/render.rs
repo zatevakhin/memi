@@ -71,7 +71,14 @@ pub(crate) fn degradation(result: &Value) -> impl Iterator<Item = String> + '_ {
         .map(|diagnostic| {
             let signal = one_line(diagnostic["signal"].as_str().unwrap_or_default());
             let reason = one_line(diagnostic["reason"].as_str().unwrap_or_default());
-            format!("degraded: {signal}: {reason}")
+            let mut line = format!("degraded: {signal}: {reason}");
+            if let Some(message) = diagnostic["message"].as_str() {
+                line.push_str(&format!("; {}", one_line(message)));
+            }
+            if let Some(delay) = diagnostic["retry_after_ms"].as_u64() {
+                line.push_str(&format!("; another query can try again in {delay} ms"));
+            }
+            line
         })
 }
 

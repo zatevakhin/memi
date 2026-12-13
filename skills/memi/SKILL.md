@@ -20,3 +20,11 @@ The `memi serve --mcp` process owns the store. MCP and CLI operations share that
 CLI context JSON and MCP `memory_context` structured output include `.used_chars`
 for the size of `.text`, `.truncated` for budget omissions, and `.degraded[]`
 when a retrieval signal could not run. Diagnostics are outside the Markdown budget.
+
+For duplicate checks, read `.results[].id` and `.results[].summary` in CLI
+recall JSON and `memory_recall` structured content, in keyword, semantic, hybrid
+and degraded hybrid modes. Replace the old nested `.results[].memory.summary`
+selector with `.results[].summary` (and `.results[].memory.id` with `.results[].id`).
+Check `.degraded[].signal` and `.degraded[].reason` before treating an empty
+search as definitive; `.degraded[].retry_after_ms` is the remaining circuit
+cooldown and `.degraded[].message` can explain an expired query budget.

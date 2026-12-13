@@ -128,6 +128,10 @@ pub struct Parts {
 pub struct Degraded {
     pub signal: String,
     pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_ms: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -452,6 +456,14 @@ pub(crate) async fn recall_in_scopes(
                 degraded.push(Degraded {
                     signal: "semantic".into(),
                     reason: reason.into(),
+                    message: (reason == "endpoint_timeout").then_some(failure.message),
+                    retry_after_ms: if reason == "circuit_open" {
+                        failure
+                            .retry_after
+                            .map(|delay| delay.as_nanos().div_ceil(1_000_000) as u64)
+                    } else {
+                        None
+                    },
                 });
                 None
             }
@@ -670,6 +682,8 @@ pub(crate) async fn recall_in_scopes(
         degraded.push(Degraded {
             signal: "semantic".into(),
             reason: "reembedding".into(),
+            message: None,
+            retry_after_ms: None,
         });
     }
     Ok(RecallResult {

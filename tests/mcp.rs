@@ -1835,6 +1835,67 @@ async fn pin_request_was_not_applied() {
 }
 
 #[tokio::test]
+async fn duplicate_checks_read_the_same_path_across_modes() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(
+        &fake.url,
+        "circuit_failures = 1\ncircuit_cooldown_secs = 12",
+    );
+    let server = TestServer::start(home, &["--mcp"], &[]);
+    let id = remember_in(&server, "global", "Postgres 16", &[]);
+    server.wait_embedding(&id, "embedded");
+    let client = unix(&server.home, "/mcp").await;
+    for (mode, query) in [
+        ("keyword", "postgres"),
+        ("semantic", "postgres"),
+        ("hybrid", "postgres"),
+        ("hybrid", "postgres 16"),
+    ] {
+        if query == "postgres 16" {
+            fake.configure(|b| b.errors.push_back((400, "unavailable".into())));
+        }
+        let result = call(
+            &client,
+            "memory_recall",
+            json!({"mode":mode,"query":query,"no_touch":true}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(
+            result.get("degraded").is_some(),
+            query == "postgres 16",
+            "{result}"
+        );
+        let row = &result["results"][0];
+        assert_eq!(row["id"], id);
+        assert_eq!(row["summary"], "Postgres 16");
+        assert!(row.get("memory").is_none());
+    }
+    let fallback = call(
+        &client,
+        "memory_recall",
+        json!({"query":"manual","no_touch":true}),
+    )
+    .await;
+    let text = text_block(&fallback);
+    let result = fallback.structured_content.unwrap();
+    assert_eq!(result["results"], json!([]));
+    let outcome = &result["degraded"][0];
+    assert_eq!(outcome["reason"], "circuit_open");
+    let delay = outcome["retry_after_ms"].as_u64().unwrap();
+    assert!((11_000..=12_000).contains(&delay), "{outcome}");
+    assert!(
+        text.contains(&format!(
+            "semantic: circuit_open; another query can try again in {delay} ms"
+        )),
+        "{text}"
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn empty_text_still_explains_omissions() {
     for enabled in [false, true] {
         let home = TestHome::new();

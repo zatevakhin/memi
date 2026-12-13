@@ -56,12 +56,10 @@ pub(crate) async fn query(server: &Server, text: &str) -> Result<EmbedResult<Que
             false,
         )));
     };
-    if embed.health().circuit_open() {
-        return Ok(Err(Failure::new(
-            "circuit_open",
-            "embedding endpoint circuit is open",
-            true,
-        )));
+    if let Some(remaining) = embed.health().circuit_remaining() {
+        let mut failure = Failure::new("circuit_open", "embedding endpoint circuit is open", true);
+        failure.retry_after = Some(remaining);
+        return Ok(Err(failure));
     }
     let (generation, dims) = server
         .store
@@ -95,7 +93,10 @@ pub(crate) async fn query(server: &Server, text: &str) -> Result<EmbedResult<Que
     .unwrap_or_else(|_| {
         Err(Failure::new(
             "endpoint_timeout",
-            "semantic embedding budget expired",
+            format!(
+                "semantic query budget expired ({} ms)",
+                server.semantic_budget.as_millis()
+            ),
             true,
         ))
     });

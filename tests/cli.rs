@@ -442,6 +442,88 @@ fn not_found() {
 }
 
 #[test]
+fn an_empty_fallback_is_not_a_definitive_miss() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(
+        &fake.url,
+        "circuit_failures = 1\ncircuit_cooldown_secs = 12",
+    );
+    let server = TestServer::start(home, &[], &[]);
+    fake.configure(|b| b.errors.push_back((400, "unavailable".into())));
+    server.ok(&["--no-touch", "recall", "prime circuit"]);
+    let output = server
+        .home
+        .run_script("set -o pipefail\n\"$MEMI_BIN\" --no-touch recall manual | jq -c .");
+    let result = support::server::ok(&output);
+    assert_eq!(result["results"], serde_json::json!([]));
+    let outcome = &result["degraded"][0];
+    assert_eq!(outcome["signal"], "semantic");
+    assert_eq!(outcome["reason"], "circuit_open");
+    let delay = outcome["retry_after_ms"].as_u64().unwrap();
+    assert!((11_000..=12_000).contains(&delay), "{outcome}");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains(&format!(
+            "semantic: circuit_open; another query can try again in {delay} ms"
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_query_timeout_is_not_an_open_circuit() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "\n[retrieval]\nsemantic_budget_ms = 25");
+    let server = TestServer::start(home, &[], &[]);
+    fake.configure(|b| b.latency = std::time::Duration::from_secs(1));
+    let output = server.run(&["--text", "recall", "manual"]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.contains("semantic: endpoint_timeout; semantic query budget expired (25 ms)"),
+        "{text}"
+    );
+    assert!(!text.contains("try again"), "{text}");
+    let output = server.run(&["--quiet", "recall", "another manual"]);
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let result = support::server::ok(&output);
+    assert_eq!(result["degraded"][0]["reason"], "endpoint_timeout");
+    assert!(result["degraded"][0].get("retry_after_ms").is_none());
+}
+
+#[test]
+fn duplicate_checks_read_the_same_path_across_modes() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let memory = server.ok(&["remember", "Postgres 16"])["memory"].clone();
+    server.wait_embedding(memory["id"].as_str().unwrap(), "embedded");
+    for (mode, query) in [
+        ("keyword", "postgres"),
+        ("semantic", "postgres"),
+        ("hybrid", "postgres"),
+        ("hybrid", "postgres 16"),
+    ] {
+        if query == "postgres 16" {
+            fake.configure(|b| b.errors.push_back((400, "unavailable".into())));
+        }
+        let result = server.ok(&["--no-touch", "recall", "--mode", mode, query]);
+        assert_eq!(
+            result.get("degraded").is_some(),
+            query == "postgres 16",
+            "{result}"
+        );
+        let row = &result["results"][0];
+        assert_eq!(row["id"], memory["id"]);
+        assert_eq!(row["summary"], memory["summary"]);
+        assert!(row.get("memory").is_none());
+    }
+}
+
+#[test]
 fn a_retry_used_different_text() {
     let server = TestServer::new();
     let original = server.ok(&["remember", "--key", "k", "A"]);

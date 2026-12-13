@@ -694,10 +694,9 @@ fn open_circuit_skips_the_network() {
     assert_eq!(fake.requests().len(), 3);
     assert_eq!(server.ok(&["embeddings", "status"])["circuit"], "open");
     let result = server.ok(&["recall", "failure"]);
-    assert_eq!(
-        result["degraded"],
-        serde_json::json!([{"signal":"semantic","reason":"circuit_open"}])
-    );
+    assert_eq!(result["degraded"][0]["signal"], "semantic");
+    assert_eq!(result["degraded"][0]["reason"], "circuit_open");
+    assert!((1..=30_000).contains(&result["degraded"][0]["retry_after_ms"].as_u64().unwrap()));
     assert_eq!(fake.requests().len(), 3);
 }
 

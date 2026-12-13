@@ -104,6 +104,10 @@ Hybrid recall gives query embedding up to `[retrieval].semantic_budget_ms`
 (default 1500 ms). It still answers from keyword and structured signals when
 semantic search cannot run. Inspect `degraded` for the semantic reason:
 `not_configured`, `endpoint_unavailable`, `endpoint_timeout` or `circuit_open`.
+The JSON CLI also warns on stderr unless `--quiet`; piping stdout to a JSON
+reader does not hide a fallback. A query budget expiry reports its budget in
+`degraded[].message`. For `circuit_open`, `degraded[].retry_after_ms` says when
+another query can try again, not that any retry is scheduled.
 Semantic mode instead returns `embedding_unavailable` when it cannot obtain a
 query embedding; it does not silently switch modes.
 

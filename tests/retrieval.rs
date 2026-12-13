@@ -141,7 +141,7 @@ fn endpoint_slower_than_the_budget() {
     assert_eq!(response["results"][0]["id"], id);
     assert_eq!(
         response["degraded"],
-        json!([{"signal":"semantic","reason":"endpoint_timeout"}])
+        json!([{"signal":"semantic","reason":"endpoint_timeout","message":"semantic query budget expired (1500 ms)"}])
     );
 }
 

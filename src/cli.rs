@@ -2526,6 +2526,11 @@ pub async fn main() -> ExitCode {
             if cli.text {
                 println!("{}", render::text(method, &result));
             } else {
+                if !cli.quiet {
+                    for diagnostic in render::degradation(&result) {
+                        eprintln!("warning: {diagnostic}");
+                    }
+                }
                 print_json(&render::ok(result), cli.pretty, io::stdout().lock());
             }
             ExitCode::SUCCESS

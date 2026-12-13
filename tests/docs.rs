@@ -39,6 +39,21 @@ fn retrieval_documented_examples() {
 }
 
 #[test]
+fn duplicate_check_selectors_are_documented() {
+    let skill = include_str!("../skills/memi/SKILL.md");
+    for selector in [
+        ".results[].memory.summary",
+        ".results[].summary",
+        ".results[].id",
+        ".used_chars",
+        ".degraded[].retry_after_ms",
+        ".degraded[].message",
+    ] {
+        assert!(skill.contains(selector), "missing selector {selector}");
+    }
+}
+
+#[test]
 fn compare_two_builds_documented_probes() {
     let server = TestServer::new();
     let fact = server.ok(&[
