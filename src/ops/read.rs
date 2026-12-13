@@ -343,6 +343,8 @@ pub struct ListRequest {
     pub managed_source: Option<String>,
     /// Literal substring of summary or text, matching ASCII letters case-insensitively.
     pub text_contains: Option<String>,
+    /// Match an exact attached locator.
+    pub reference: Option<String>,
     /// Restrict to memories with a live near-duplicate.
     #[serde(default)]
     pub has_near_duplicates: bool,
@@ -586,6 +588,13 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
         conditions.add(
             "(instr(lower(m.summary), ?) > 0 OR instr(lower(m.text), ?) > 0)",
             [needle.clone().into(), needle.into()],
+        );
+    }
+    if let Some(locator) = request.reference {
+        conditions.add(
+            "EXISTS(SELECT 1 FROM scope_references r JOIN memory_attachments a ON a.reference_id=r.id
+             WHERE r.scope_id=m.scope_id AND r.locator=? AND a.memory_id=m.id)",
+            [locator.into()],
         );
     }
     if request.has_near_duplicates {

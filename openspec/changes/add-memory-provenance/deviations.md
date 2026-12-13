@@ -11,7 +11,7 @@
 ## DEV-2: Keep the v2 transfer header until the transfer milestone
 - Ref: tasks.md 1.1 and 3.3; memory-sync spec, Export writes portable JSONL
 - Planned: Bump the database schema in 1.1 and the current JSONL contract in 3.3.
-- Implemented: During the intermediate milestones, the unchanged JSONL layout keeps the existing version 2 / schema 2 header. One temporary transfer constant separates that header from the database version; no second format is accepted. New attribution fields and the replacement reason are omitted from this format, including from exported snapshots.
+- Implemented: During the intermediate milestones, the unchanged JSONL layout keeps the existing version 2 / schema 2 header. One temporary transfer constant separates that header from the database version; no second format is accepted. New attribution fields, replacement reasons and attachments are omitted from this format, including from exported snapshots.
 - Why: This keeps unchanged JSONL examples and import/export working until the change can emit and restore all schema 3 fields.
 - Contradicts a requirement or design decision: no
 - Status: open

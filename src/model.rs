@@ -184,6 +184,26 @@ impl Attribution {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    /// Exact, opaque locator. Memi does not resolve or fetch it.
+    pub locator: String,
+    /// Description of this attachment, not of the shared locator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+pub(crate) fn validate_references(references: &[Reference]) -> Result<()> {
+    if references
+        .iter()
+        .any(|reference| reference.locator.trim().is_empty())
+    {
+        return Err(Error::usage("reference locator must not be blank"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Fields {
     /// Short display summary; derived from text on creation if omitted.
@@ -192,6 +212,8 @@ pub struct Fields {
     pub source: Option<String>,
     #[serde(flatten)]
     pub attribution: Attribution,
+    /// Ordered attachments; on update an empty array clears them.
+    pub references: Option<Vec<Reference>>,
     /// Memory category; insight is reserved for consolidation.
     pub kind: Option<Kind>,
     /// Named entities for filtering; up to 32 entries.
@@ -225,6 +247,8 @@ pub struct Memory {
     pub attribution: Attribution,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub change_reason: Option<ChangeReason>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<Reference>,
     pub entities: Vec<String>,
     pub topics: Vec<String>,
     pub connections: Vec<String>,
@@ -284,6 +308,9 @@ pub struct Usage {
 impl Fields {
     pub fn validate(&self) -> Result<()> {
         self.attribution.validate()?;
+        if let Some(references) = &self.references {
+            validate_references(references)?;
+        }
         self.importance
             .as_ref()
             .map(Importance::score)
@@ -342,6 +369,7 @@ impl Fields {
         field!(attribution.recorded_by);
         field!(attribution.origin);
         field!(attribution.observed_at);
+        field!(references);
         field!(topics);
         field!(entities);
         field!(connections);

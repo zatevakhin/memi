@@ -664,6 +664,11 @@ impl Batch<'_, '_> {
             model::parse_timestamp(time)?;
         }
         if let Some((old, _)) = existing {
+            let old_scope =
+                tx.query_row("SELECT scope_id FROM memories WHERE id=?1", [old], |r| {
+                    r.get(0)
+                })?;
+            records::replace_references(tx, old, old_scope, &[])?;
             queue::delete_vectors(tx, old)?;
             tx.execute(
                 "DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1",

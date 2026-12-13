@@ -290,6 +290,14 @@ fn record(memory: &Value) -> String {
             line(name, value);
         }
     }
+    for reference in memory["references"].as_array().into_iter().flatten() {
+        let locator = reference["locator"].as_str().unwrap_or_default();
+        let label = reference["description"].as_str().map_or_else(
+            || locator.to_owned(),
+            |description| format!("{locator} ({description})"),
+        );
+        line("reference", label);
+    }
     lines.push(format!("text:\n{}", field("text")));
     lines.join("\n")
 }

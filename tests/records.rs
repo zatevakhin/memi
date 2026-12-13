@@ -24,6 +24,8 @@ fn provenance_edits_keep_history_and_corrections_start_fresh() {
         "user",
         "--observed-at",
         observed,
+        "--references",
+        r#"[{"locator":"archive://ports"}]"#,
         "The service uses port 9000",
     ]);
     let id = result["memory"]["id"].as_str().unwrap();
@@ -40,6 +42,7 @@ fn provenance_edits_keep_history_and_corrections_start_fresh() {
     assert_eq!(memory["recorded_by"], "agent:b");
     assert_eq!(memory["origin"], "user");
     assert_eq!(memory["observed_at"], observed);
+    assert_eq!(memory["references"][0]["locator"], "archive://ports");
     assert_eq!(memory["embedding"], embedded);
     assert_eq!(memory["version"], 2);
     let history = server.ok(&["history", id]);
@@ -56,6 +59,7 @@ fn provenance_edits_keep_history_and_corrections_start_fresh() {
     let new = &replacement["memory"];
     assert_eq!(new["change_reason"], "correction");
     assert_eq!(new["source"], " user interview ");
+    assert!(new.get("references").is_none());
     for key in ["recorded_by", "origin", "observed_at"] {
         assert!(new[key].is_null());
     }
@@ -63,6 +67,10 @@ fn provenance_edits_keep_history_and_corrections_start_fresh() {
     let get = server.ok(&["get", "--no-touch", id, new_id]);
     assert_eq!(get["memories"][0]["state"], "superseded");
     assert_eq!(get["memories"][0]["recorded_by"], "agent:b");
+    assert_eq!(
+        get["memories"][0]["references"][0]["locator"],
+        "archive://ports"
+    );
     assert_eq!(get["memories"][1]["links"]["outgoing"][0]["to"], id);
     let text = server.run(&["get", "--text", "--no-touch", new_id]);
     assert!(text.status.success());
@@ -82,10 +90,101 @@ fn provenance_edits_keep_history_and_corrections_start_fresh() {
         "inferred",
         "--observed-at",
         observed,
+        "--references",
+        r#"[{"locator":"archive://deployment"}]"#,
     ]);
+    assert_eq!(
+        insight["memory"]["references"][0]["locator"],
+        "archive://deployment"
+    );
     assert_eq!(insight["memory"]["recorded_by"], "agent:c");
     assert_eq!(insight["memory"]["origin"], "inferred");
     assert_eq!(insight["memory"]["observed_at"], observed);
+}
+
+#[test]
+fn references_are_scope_local_and_match_exactly() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let add = |scope: &str, description: &str| {
+        let attachment =
+            serde_json::json!([{"locator":"notes/manual.md","description": description}]);
+        server.ok(&[
+            "remember",
+            "--scope",
+            scope,
+            "--references",
+            &attachment.to_string(),
+            description,
+        ])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first = add("a", "First manual");
+    let second = add("a", "Second manual");
+    let other = add("b", "Hidden manual");
+    let list = |scope: &str, locator: &str| {
+        server.ok(&[
+            "list",
+            "--scope",
+            scope,
+            "--reference",
+            locator,
+            "--order",
+            "oldest",
+        ])
+    };
+    assert!(
+        list("a", "Notes/manual.md")["memories"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let rows = list("a", "notes/manual.md");
+    assert_eq!(rows["memories"].as_array().unwrap().len(), 2);
+    for (n, id, description) in [(0, &first, "First manual"), (1, &second, "Second manual")] {
+        assert_eq!(rows["memories"][n]["id"], *id);
+        assert_eq!(
+            rows["memories"][n]["references"][0]["description"],
+            description
+        );
+    }
+    let page = server.ok(&[
+        "list",
+        "--scope",
+        "a",
+        "--reference",
+        "notes/manual.md",
+        "--order",
+        "oldest",
+        "--limit",
+        "1",
+    ]);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let next = server.ok(&[
+        "list",
+        "--scope",
+        "a",
+        "--reference",
+        "notes/manual.md",
+        "--order",
+        "oldest",
+        "--limit",
+        "1",
+        "--cursor",
+        cursor,
+    ]);
+    assert_eq!(next["memories"][0]["id"], second);
+    server.ok(&["forget", &first]);
+    server.ok(&["purge", "--yes", &first]);
+    assert_eq!(list("a", "notes/manual.md")["memories"][0]["id"], second);
+    assert_eq!(list("b", "notes/manual.md")["memories"][0]["id"], other);
+    assert!(server.stop().success());
+    let restricted = TestServer::start(home, &["--allow-scope", "a"], &[]);
+    let rows = restricted.ok(&["list", "--scope", "*", "--reference", "notes/manual.md"]);
+    assert_eq!(rows["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["memories"][0]["id"], second);
 }
 
 #[test]

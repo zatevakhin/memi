@@ -290,7 +290,13 @@ fn entity_records(
 // Until format 3, export only the fields that the current import can restore.
 fn omit_schema_3_fields(value: &mut Value) {
     if let Some(record) = value.as_object_mut() {
-        for field in ["recorded_by", "origin", "observed_at", "change_reason"] {
+        for field in [
+            "recorded_by",
+            "origin",
+            "observed_at",
+            "change_reason",
+            "references",
+        ] {
             record.remove(field);
         }
     }

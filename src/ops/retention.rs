@@ -212,6 +212,7 @@ pub(crate) async fn purge(server: &Server, request: PurgeRequest) -> Result<Purg
                 events.entry(scope).or_default().push(id.clone());
             }
             for (scope, ids) in events {
+                crate::store::records::prune_references(tx, scope)?;
                 tx.execute(
                     "UPDATE scopes SET updated_at=?2 WHERE id=?1",
                     params![scope, now],

@@ -102,6 +102,10 @@ pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<Me
         macro_rules! apply { ($field:ident) => { if let Some(value) = fields.$field { memory.$field = value; } }; }
         apply!(source); apply!(kind); apply!(entities); apply!(topics); apply!(connections); apply!(pinned); apply!(metadata);
         memory.attribution.apply(fields.attribution);
+        if let Some(references) = fields.references {
+            records::replace_references(tx, rowid, scope_id, &references)?;
+            memory.references = references;
+        }
         if let Some(importance) = fields.importance { memory.importance = importance.score()?; }
         if expiry.is_some() || clear_expiry {
             memory.expires_at = expiry;
@@ -139,6 +143,7 @@ fn has_non_pin_fields(fields: &Fields) -> bool {
         summary,
         source,
         attribution,
+        references,
         kind,
         entities,
         topics,
@@ -152,6 +157,7 @@ fn has_non_pin_fields(fields: &Fields) -> bool {
     summary.is_some()
         || source.is_some()
         || !attribution.is_empty()
+        || references.is_some()
         || kind.is_some()
         || entities.is_some()
         || topics.is_some()

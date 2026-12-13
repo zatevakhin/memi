@@ -80,6 +80,7 @@ pub(crate) fn prepare_memory(
         source: fields.source.clone().unwrap_or_else(|| "cli".into()),
         attribution: fields.attribution.clone(),
         change_reason: None,
+        references: fields.references.clone().unwrap_or_default(),
         entities: fields.entities.clone().unwrap_or_default(),
         topics: fields.topics.clone().unwrap_or_default(),
         connections: fields.connections.clone().unwrap_or_default(),
@@ -167,6 +168,8 @@ pub struct ConsolidateRequest {
     pub insight: String,
     #[serde(flatten)]
     pub attribution: model::Attribution,
+    /// Ordered attachments to external resources.
+    pub references: Option<Vec<model::Reference>>,
     /// Topic labels for filtering; up to 32 entries.
     #[serde(default)]
     pub topics: Vec<String>,
@@ -201,6 +204,9 @@ pub(crate) async fn consolidate(
 ) -> Result<ConsolidateResult> {
     super::read::validate_ids(&request.source_ids)?;
     request.attribution.validate()?;
+    if let Some(references) = &request.references {
+        model::validate_references(references)?;
+    }
     if let Some(scope) = &request.scope {
         model::validate_scope(scope)?;
         server.policy.check(scope)?;
@@ -245,7 +251,7 @@ pub(crate) async fn consolidate(
         let fields = Fields {
             summary: Some(request.summary), topics: Some(request.topics), entities: Some(insight_entities),
             connections: Some(request.connections), importance: request.importance, pinned: Some(request.pinned),
-            attribution: request.attribution,
+            attribution: request.attribution, references: request.references,
             ..Default::default()
         };
         let mut memory = prepare_memory(request.insight, &fields, scope, Kind::Insight, instant, max_text_bytes)?;

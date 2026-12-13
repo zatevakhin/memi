@@ -17,7 +17,7 @@ use crate::{
     config::{self, Config, Overrides, parse_duration},
     error::{Error, Result},
     lifecycle,
-    model::{Attribution, ChangeReason, Fields, Importance, Kind},
+    model::{Attribution, ChangeReason, Fields, Importance, Kind, Reference},
     ops::{
         self, Operation, StatsRequest,
         changes::{
@@ -387,6 +387,9 @@ struct ConsolidateArgs {
     insight: String,
     #[command(flatten)]
     attribution: Attribution,
+    /// A JSON array of references with locator and optional description.
+    #[arg(long, value_parser = parse_references)]
+    references: Option<ReferenceList>,
     #[arg(long = "topic")]
     topics: Vec<String>,
     #[arg(long = "entity")]
@@ -607,6 +610,9 @@ struct ListArgs {
     /// Match a literal substring of the summary or text (ASCII case-insensitive).
     #[arg(long)]
     text_contains: Option<String>,
+    /// Match an exact attached locator.
+    #[arg(long)]
+    reference: Option<String>,
     #[arg(long)]
     has_near_duplicates: bool,
     #[arg(long, value_enum, default_value = "newest")]
@@ -677,6 +683,9 @@ struct FieldsArgs {
     source: Option<String>,
     #[command(flatten)]
     attribution: Attribution,
+    /// A JSON array of references with locator and optional description.
+    #[arg(long, value_parser = parse_references)]
+    references: Option<ReferenceList>,
     #[arg(long, value_parser = parse_kind)]
     kind: Option<Kind>,
     #[arg(long = "entity")]
@@ -703,6 +712,17 @@ struct FieldsArgs {
 fn parse_metadata(input: &str) -> Result<Value> {
     serde_json::from_str(input)
         .map_err(|error| Error::usage(format!("metadata must be valid JSON: {error}")))
+}
+
+// One JSON array per option, rather than clap's repeatable Vec argument.
+type ReferenceList = Vec<Reference>;
+
+fn parse_references(input: &str) -> Result<ReferenceList> {
+    serde_json::from_str(input).map_err(|error| {
+        Error::usage(format!(
+            "references must be a JSON array of attachments: {error}"
+        ))
+    })
 }
 
 fn parse_kind(input: &str) -> Result<Kind> {
@@ -739,6 +759,7 @@ impl From<FieldsArgs> for Fields {
             summary: args.summary,
             source: args.source,
             attribution: args.attribution,
+            references: args.references,
             kind: args.kind,
             entities: (!args.entities.is_empty()).then_some(args.entities),
             topics: (!args.topics.is_empty()).then_some(args.topics),
@@ -1292,6 +1313,7 @@ impl Cli {
                             summary: args.summary,
                             insight: args.insight,
                             attribution: args.attribution,
+                            references: args.references,
                             topics: args.topics,
                             entities: args.entities,
                             connections: args.connections,
@@ -1342,6 +1364,7 @@ impl Cli {
                         source: args.source.clone(),
                         managed_source: args.managed_source.clone(),
                         text_contains: args.text_contains.clone(),
+                        reference: args.reference.clone(),
                         has_near_duplicates: args.has_near_duplicates,
                         unconsolidated: args
                             .unconsolidated

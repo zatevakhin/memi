@@ -3,7 +3,9 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     error::Result,
-    model::{self, Attribution, ChangeReason, Embedding, Kind, Managed, Memory, Origin, Usage},
+    model::{
+        self, Attribution, ChangeReason, Embedding, Kind, Managed, Memory, Origin, Reference, Usage,
+    },
     text::{extract_keywords, normalize_entity, normalize_term, stem_keywords},
 };
 
@@ -16,7 +18,10 @@ pub(crate) const SELECT_MEMORY: &str =
     m.last_used_at, m.recall_count, m.last_recalled_at,
     e.chunks, CASE WHEN e.chunks IS NOT NULL THEN e.truncated END,
     e.attempts, e.error_code, e.error_message,
-    m.recorded_by, m.origin, m.observed_at, m.change_reason
+    m.recorded_by, m.origin, m.observed_at, m.change_reason,
+    (SELECT json_group_array(json_object('locator', r.locator, 'description', a.description) ORDER BY a.position)
+        FROM memory_attachments a JOIN scope_references r ON r.id=a.reference_id AND r.scope_id=m.scope_id
+        WHERE a.memory_id=m.id) AS references_json
     FROM memories m JOIN scopes s ON s.id=m.scope_id
     LEFT JOIN memory_embeddings e ON e.memory_id=m.id
         AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'";
@@ -60,6 +65,7 @@ impl Stored {
                     observed_at: row.get("observed_at")?,
                 },
                 change_reason: enum_column(row, "change_reason")?,
+                references: json_column(row, row.as_ref().column_index("references_json")?)?,
                 entities: json_column(row, 7)?,
                 topics: json_column(row, 8)?,
                 connections: json_column(row, 9)?,
@@ -160,11 +166,61 @@ pub(crate) fn insert(
         key, now, memory.expires_at, memory.attribution.recorded_by, memory.attribution.origin.map(Origin::as_str),
         memory.attribution.observed_at, memory.change_reason.map(ChangeReason::as_str)])?;
     let rowid = tx.last_insert_rowid();
+    insert_references(tx, rowid, scope_id, &memory.references)?;
     write_index(tx, rowid, memory)?;
     if let Some(embed) = embed {
         crate::embed::queue::enqueue(tx, rowid, memory, summary_defaulted, &embed.settings)?;
     }
     Ok(scope_id)
+}
+
+pub(crate) fn insert_references(
+    tx: &Transaction<'_>,
+    rowid: i64,
+    scope_id: i64,
+    references: &[Reference],
+) -> Result<()> {
+    for (position, reference) in references.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO scope_references(scope_id,locator) VALUES (?1,?2) ON CONFLICT DO NOTHING",
+            params![scope_id, reference.locator],
+        )?;
+        tx.execute(
+            "INSERT INTO memory_attachments(memory_id,position,reference_id,description)
+             SELECT ?1,?2,id,?3 FROM scope_references WHERE scope_id=?4 AND locator=?5",
+            params![
+                rowid,
+                position as i64,
+                reference.description,
+                scope_id,
+                reference.locator
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn replace_references(
+    tx: &Transaction<'_>,
+    rowid: i64,
+    scope_id: i64,
+    references: &[Reference],
+) -> Result<()> {
+    let removed = tx.execute("DELETE FROM memory_attachments WHERE memory_id=?1", [rowid])?;
+    insert_references(tx, rowid, scope_id, references)?;
+    if removed > 0 {
+        prune_references(tx, scope_id)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn prune_references(tx: &Transaction<'_>, scope_id: i64) -> Result<()> {
+    tx.execute(
+        "DELETE FROM scope_references WHERE scope_id=?1 AND NOT EXISTS
+         (SELECT 1 FROM memory_attachments WHERE reference_id=scope_references.id)",
+        [scope_id],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn write_index(tx: &Transaction<'_>, rowid: i64, memory: &Memory) -> Result<()> {

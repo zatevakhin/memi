@@ -1969,6 +1969,112 @@ async fn prompts_show_the_same_rows() {
 }
 
 #[tokio::test]
+async fn external_references_are_atomic_revisioned_and_never_merged() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp").await;
+    let locator = "archive://manuals/a";
+    let bookmark = "Manual for the workshop pump";
+    let refs =
+        json!([{"locator":locator,"description":"Service manual"},{"locator":"notes/manual.md"}]);
+    tool_fault(
+        &client,
+        "memory_remember",
+        json!({"text":bookmark,"references":[{"locator":locator},{"locator":" \t "}]}),
+        "invalid_argument",
+    )
+    .await;
+    let conn = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    for table in ["memories", "scope_references", "memory_attachments"] {
+        let count = conn
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0, "{table}");
+    }
+    drop(conn);
+    let stored = server.ok(&[
+        "remember",
+        "--references",
+        &refs.to_string(),
+        "--recorded-by",
+        "agent:a",
+        bookmark,
+    ]);
+    let id = stored["memory"]["id"].as_str().unwrap();
+    assert_eq!(stored["memory"]["kind"], "note");
+    let embedding = server.wait_embedding(id, "embedded");
+    let document_requests = || {
+        fake.requests()
+            .iter()
+            .filter(|r| r.input.iter().any(|text| text.contains(bookmark)))
+            .count()
+    };
+    let before = document_requests();
+    assert!(before > 0);
+    let got = call(&client, "memory_get", json!({"ids":[id],"no_touch":true})).await;
+    let text = text_block(&got);
+    assert!(
+        text.contains(
+            "reference: archive://manuals/a (Service manual)\nreference: notes/manual.md"
+        )
+    );
+    assert_eq!(
+        got.structured_content.unwrap()["memories"][0]["references"],
+        refs
+    );
+    let evidence = json!([{"locator":"file://new/manual","description":"A second manual"}]);
+    let duplicate = call(
+        &client,
+        "memory_remember",
+        json!({"text":bookmark,"recorded_by":"agent:b","references":evidence}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(duplicate["reason"], "exact_duplicate");
+    assert_eq!(
+        duplicate["differences"]["recorded_by"],
+        json!({"stored":"agent:a","requested":"agent:b"})
+    );
+    assert_eq!(
+        duplicate["differences"]["references"],
+        json!({"stored":refs,"requested":evidence})
+    );
+    let updated = call(
+        &client,
+        "memory_update",
+        json!({"id":id,"recorded_by":"agent:b","references":[],"expected_version":1}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(updated["memory"]["version"], 2);
+    assert_eq!(updated["memory"]["embedding"], embedding);
+    assert!(updated["memory"].get("references").is_none());
+    let old = server.ok(&["history", id]);
+    assert_eq!(old["versions"][0]["snapshot"]["references"], refs);
+    assert_eq!(old["versions"][0]["snapshot"]["recorded_by"], "agent:a");
+    tool_fault(
+        &client,
+        "memory_update",
+        json!({"id":id,"references":evidence,"expected_version":1}),
+        "conflict",
+    )
+    .await;
+    let listed = call(&client, "memory_list", json!({"reference":locator}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(listed["memories"], json!([]));
+    assert_eq!(document_requests(), before);
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn attribution_distinguishes_a_user_statement_and_a_changed_fact() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp").await;
