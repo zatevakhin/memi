@@ -2,7 +2,7 @@
 
 ### Requirement: Recall searches several scopes
 
-CLI and MCP recall and context SHALL report result scopes, `searched_scopes` and warnings. They SHALL use the union of selected literals and patterns, without defaults. Without either selection or supplied default they SHALL search as `--scope '*'` within policy. With only a supplied default, recall SHALL search its literal and `global` once each, skipping disallowed scopes or returning `permission_denied` if none remain; context SHALL use only the literal, even for a task.
+CLI and MCP recall and context SHALL report result scopes, `searched_scopes` and warnings as in memory-records. They SHALL use the union of selected literals and patterns, without defaults. Without either selection or supplied default they SHALL search as `--scope '*'` within policy. With only a supplied default, recall SHALL search its literal and `global` once each, skipping disallowed scopes or returning `permission_denied` if none remain; context SHALL use only the literal, even for a task.
 
 #### Scenario: Discover without knowing a scope
 - **WHEN** only `a` and `b` have matches, no default was configured, and policy allows only `a`
@@ -70,7 +70,7 @@ Activation SHALL decay from creation and increase with explicit `used` activity.
 
 ### Requirement: Context briefings summarize a scope
 
-`context` SHALL return ordered, unique live `items` with scope and selection reason, and Markdown `text` of whole lines citing their IDs. It SHALL report used characters (including separators), `truncated` for budget omissions, and degraded signals, and record no usage. Default `budget` is 4000 characters; skip lines that do not fit. Standing briefings SHALL prefer pins, then insights by importance and activation, then recent memories with importance at least 0.7.
+`context` SHALL return ordered, unique live `items` with scope and selection reason and Markdown `text` citing each ID. It SHALL count characters and separators against `budget` (default 4000), skip non-fitting lines and try later ones, and report characters used, `truncated` for budget omissions and degraded signals. It SHALL record no usage. With no nonblank query it SHALL prefer pins, then insights by importance and activation, then recent memories with importance at least 0.7.
 
 #### Scenario: Pinned memories come first
 - **WHEN** a scope has a pinned note, an insight and an important recent memory, and `memi context --scope s` runs

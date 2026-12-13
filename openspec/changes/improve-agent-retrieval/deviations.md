@@ -6,4 +6,5 @@
 - Implemented: Shortened four overlong requirement descriptions, split the compact-profile tool lists and task briefing selection into their own requirements, and made the reader's no-touch exception explicit in the existing read-only requirement.
 - Why: Strict OpenSpec validation rejected the original descriptions for exceeding 500 characters. The split preserves the rules and removes ambiguity about passive reads.
 - Contradicts a requirement or design decision: no
-- Status: open
+- Status: accepted
+- Ruling: OpenSpec 2.4.1 strict validation at `8e5b308` fails on exactly the four descriptions named above. The split preserves every original rule and scenario, and the passive exception does not change ordinary read-only tracking. The task plan now records the requirement split under 3.4.
