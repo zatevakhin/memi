@@ -437,3 +437,11 @@ button.picker-fold:hover { color: var(--text); }
 .notice.degraded .cited { margin-left: 8px; }
 .meta-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
 .meta-line .support { font-size: 12px; line-height: 16px; }
+
+/* Entity reading view. */
+.entity-reading { margin-top: 24px; min-width: 0; }
+.entity-scopes { margin-top: 8px; }
+.entity-scopes > div { display: grid; grid-template-columns: minmax(120px, 200px) minmax(0, 1fr); padding: 2px 0; }
+.entity-scopes dt { color: var(--muted); }
+.occurrence { font-style: italic; }
+.entity-reading .paging { margin-top: 8px; }

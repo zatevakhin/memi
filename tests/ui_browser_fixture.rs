@@ -1253,6 +1253,7 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
 /// `replacements` adds a correction, a change and a standalone fact to `project:memi` and returns their IDs;
 /// `review` adds an unsupported and a changed-source insight to `project:memi` and returns their IDs;
 /// `evidence` seeds scope `evidence:demo` with attributed records, a correction and shared-entity leads;
+/// `entity` adds a thing with 48 mentions and one relation in two described scopes and returns their IDs;
 /// `briefing` seeds scope `brief:demo` for the Context preview and returns its IDs;
 /// `churn <n>` toggles the pin on one memory n times (n changes). The result goes to `<n>.done`.
 fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
@@ -1278,6 +1279,7 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
             remember(server, scope, "note", text, &[])
         }
         "briefing" => briefing(server),
+        "entity" => entity(server),
         "evidence" => evidence(server),
         "review" => review(server),
         "replacements" => replacements(server),
@@ -1513,6 +1515,63 @@ fn evidence(server: &TestServer) -> String {
     serde_json::json!({
         "scope": SCOPE, "old": old, "new": new, "paging": paging, "insight": insight, "bare": bare,
         "freeze": freeze, "rotation": rotation,
+    })
+    .to_string()
+}
+
+/// Thing `device:atlas`, mentioned by 45 current facts in `entity:demo` (more than the graph shows), by three
+/// events in `entity:ops`, and by one more fact that is also related to it by `about`. Both scopes get a description. Returns the IDs as JSON.
+fn entity(server: &TestServer) -> String {
+    let mut facts = Vec::new();
+    for n in 1..=45 {
+        facts.push(remember(
+            server,
+            "entity:demo",
+            "fact",
+            &format!("Atlas rack note {n:02}"),
+            &["--entity", "device:atlas"],
+        ));
+    }
+    let events: Vec<String> = (1..=3)
+        .map(|n| {
+            remember(
+                server,
+                "entity:ops",
+                "event",
+                &format!("Atlas maintenance window {n}"),
+                &["--entity", "device:atlas"],
+            )
+        })
+        .collect();
+    let related = remember(
+        server,
+        "entity:demo",
+        "fact",
+        "Atlas is tracked by the capacity plan",
+        &["--entity", "device:atlas"],
+    );
+    server.ok(&[
+        "link",
+        "add",
+        &related,
+        "device:atlas",
+        "--relation",
+        "about",
+    ]);
+    server.ok(&[
+        "describe-scope",
+        "--description",
+        "Capacity notes kept by the platform team",
+        "entity:demo",
+    ]);
+    server.ok(&[
+        "describe-scope",
+        "--description",
+        "Operations log",
+        "entity:ops",
+    ]);
+    serde_json::json!({
+        "key": "device:atlas", "facts": facts, "events": events, "related": related,
     })
     .to_string()
 }

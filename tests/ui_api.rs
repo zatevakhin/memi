@@ -370,3 +370,100 @@ async fn ui_context_honors_the_existing_scope_policy() {
     assert_eq!(body["searched_scopes"], json!(["work:alpha"]));
     assert!(!body.to_string().contains("private information"));
 }
+
+#[tokio::test]
+async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
+    let (home, _endpoint, http) = fixture("");
+    let seed = TestServer::start(home.clone(), &[], &[]);
+    let allowed = seed.ok(&[
+        "remember",
+        "Atlas rack inspection",
+        "--scope",
+        "work:alpha",
+        "--entity",
+        "device:atlas",
+    ]);
+    let allowed = allowed["memory"]["id"].as_str().unwrap().to_owned();
+    seed.ok(&[
+        "remember",
+        "Atlas private maintenance",
+        "--entity",
+        "device:atlas",
+    ]);
+    seed.ok(&[
+        "describe-scope",
+        "--description",
+        "Hidden scope description",
+        "global",
+    ]);
+    seed.ok(&[
+        "describe-scope",
+        "--description",
+        "Visible scope description",
+        "work:alpha",
+    ]);
+    drop(seed);
+    let server = TestServer::start(
+        home,
+        &["--ui", "--ui-port", "0", "--allow-scope", "work:*"],
+        &[("MEMI_TEST_SCALE", "0.01")],
+    );
+    let control = server.ok(&["remember", "control record", "--scope", "work:alpha"]);
+    let control = control["memory"]["id"].as_str().unwrap();
+    let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
+    let before = usage(&allowed);
+    let url = server.ui_url();
+    let request = json!({"scopes":["*"],"entities":["device:atlas"],"state":"live","order":"newest","limit":20});
+    let (status, page) = post(&http, &url, "list", request.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let mut cli = server.ok(&[
+        "list",
+        "--scope",
+        "*",
+        "--entity",
+        "device:atlas",
+        "--limit",
+        "20",
+    ]);
+    cli.as_object_mut().unwrap().remove("ok");
+    assert_eq!(page, cli);
+    let ids: Vec<&Value> = page["memories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|memory| &memory["id"])
+        .collect();
+    assert_eq!(ids, [&json!(allowed)], "{page}");
+    assert!(!page.to_string().contains("private maintenance"));
+    let (_, scopes) = post(&http, &url, "scopes", json!({"all":true})).await;
+    assert!(scopes.to_string().contains("Visible scope description"));
+    assert!(!scopes.to_string().contains("Hidden scope description"));
+    let (_, details) = post(&http, &url, "get", json!({"ids":[allowed]})).await;
+    assert_eq!(details["memories"][0]["entities"], json!(["device:atlas"]));
+    let (status, denied) = post(
+        &http,
+        &url,
+        "list",
+        json!({"scopes":["global"],"entities":["device:atlas"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    let (status, graph) = post(
+        &http,
+        &url,
+        "graph",
+        json!({"node":"device:atlas","depth":2}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{graph}");
+    assert!(!graph.to_string().contains("private maintenance"));
+    server.ok(&["get", control]);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while usage(control)["access_count"] == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(usage(&allowed), before);
+}

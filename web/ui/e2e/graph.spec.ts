@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { expect, recallForm, screenshots, test } from './fixture';
+import { control, expect, recallForm, screenshots, test } from './fixture';
 import { KIND_COLORS, paletteColors, SLATE } from '../src/map';
 
 // Hand-made records of the rework data set and the centres of the graph data set (tests/ui_browser_fixture.rs).
@@ -535,3 +535,82 @@ test('unknown_thing', async ({ page, fixtureUrl }) => {
   await expect(page.getByRole('alert')).toHaveText('Could not load thing person:nobody: entity `person:nobody` not found');
   await expect(plot(page)).toHaveCount(0);
 });
+
+const reading = (page: Page) => page.getByRole('region', { name: 'Memories mentioning this thing' });
+const readingRows = (page: Page) => reading(page).getByRole('table', { name: 'Memories of this thing' }).locator('tbody tr');
+
+test('entity_reading_view_reads_beyond_the_graph_sample', async ({ page, fixtureUrl }) => {
+  test.setTimeout(240_000);
+  const ids = JSON.parse(await control(fixtureUrl, 'entity', 150_000)) as { key: string; facts: string[]; events: string[]; related: string };
+  const lists: Record<string, unknown>[] = [];
+  page.on('request', (request) => { if (request.url().endsWith('/api/list')) lists.push(request.postDataJSON()); });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto(`${fixtureUrl}/#graph/${ids.key}`);
+  await expect(plot(page)).toHaveAttribute('data-state', 'ready');
+  // The graph is a sample: it draws at most 40 nodes of the 49 memories (and the thing).
+  await expect(counts(page)).toContainText(/40 of \d+ nodes/);
+  const total = ids.facts.length + ids.events.length + 1;
+  expect(total).toBe(49);
+
+  // The page is paged by the canonical entity and reaches the memories the graph left out.
+  await expect(reading(page)).toBeVisible();
+  await expect(readingRows(page)).toHaveCount(20);
+  expect(lists).toContainEqual({ scopes: ['*'], entities: [ids.key], state: 'live', order: 'newest', limit: 20 });
+  const everything = await read(page, fixtureUrl, 'list', { scopes: ['*'], entities: [ids.key], state: 'live', limit: 100 });
+  expect(everything.memories).toHaveLength(total);
+  // Events are historical occurrences and are labelled; current records and ties are separate cells.
+  await expect(readingRows(page).filter({ has: page.getByText('Event', { exact: true }) })).toHaveCount(3);
+  const first = readingRows(page).first();
+  await expect(first.getByRole('rowheader')).toHaveText('Atlas is tracked by the capacity plan');
+  await expect(first.getByRole('cell').nth(0)).toHaveText('Current fact');
+  await expect(first.getByRole('cell').nth(2)).toHaveText('mentions, about');
+  await expect(readingRows(page).nth(1).getByRole('cell').nth(0)).toHaveText('Event');
+  await expect(readingRows(page).nth(1).getByRole('cell').nth(2)).toHaveText('mentions');
+  // Scopes are named, with their descriptions where they have one.
+  const scopes = reading(page).getByLabel('Scopes on this page');
+  await expect(scopes).toContainText('entity:ops');
+  await expect(scopes).toContainText('Operations log');
+  await expect(scopes).toContainText('Capacity notes kept by the platform team');
+  await screenshots(page, 'graph-entity-reading', { height: 'fit' });
+
+  // Pages reach the oldest mentions, then stop.
+  const pager = reading(page).getByRole('navigation', { name: 'Entity pages' });
+  await expect(pager.getByRole('button', { name: 'Previous' })).toBeDisabled();
+  await pager.getByRole('button', { name: 'Next' }).click();
+  await expect(pager).toContainText('Page 2');
+  await expect(readingRows(page)).toHaveCount(20);
+  await pager.getByRole('button', { name: 'Next' }).click();
+  await expect(pager).toContainText('Page 3, last page');
+  await expect(readingRows(page)).toHaveCount(total - 40);
+  await expect(pager.getByRole('button', { name: 'Next' })).toBeDisabled();
+  await expect(readingRows(page).getByRole('rowheader').filter({ hasText: 'Atlas rack note 01' })).toHaveCount(1);
+  await pager.getByRole('button', { name: 'Previous' }).click();
+  await expect(pager).toContainText('Page 2');
+});
+
+for (const width of [1440, 1024]) {
+  test(`entity_page_keyboard_inspection_at_${width}`, async ({ page, fixtureUrl }) => {
+    test.setTimeout(240_000);
+    const ids = JSON.parse(await control(fixtureUrl, 'entity', 150_000)) as { key: string };
+    await page.setViewportSize({ width, height: 1000 });
+    await page.goto(`${fixtureUrl}/#graph/${ids.key}`);
+    await expect(readingRows(page)).toHaveCount(20);
+    await reading(page).getByRole('navigation', { name: 'Entity pages' }).getByRole('button', { name: 'Next' }).click();
+    await expect(reading(page).getByRole('navigation', { name: 'Entity pages' })).toContainText('Page 2');
+    const link = readingRows(page).nth(2).getByRole('rowheader').getByRole('link');
+    const summary = await link.innerText();
+    await link.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(new RegExp(`#graph/device%3Aatlas/[0-9a-f-]{36}$`));
+    await expect(panel(page)).toContainText(summary);
+    await expect(panel(page).getByRole('heading', { name: 'Memory detail' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(panel(page)).toHaveCount(0);
+    await expect(page).toHaveURL(new RegExp(`#graph/device%3Aatlas$`));
+    await expect(link).toBeFocused();
+    // The page is where it was.
+    await expect(reading(page).getByRole('navigation', { name: 'Entity pages' })).toContainText('Page 2');
+    await expect(readingRows(page).nth(2).getByRole('rowheader')).toHaveText(summary);
+    await screenshots(page, `graph-entity-keyboard-${width}`);
+  });
+}
