@@ -186,3 +186,20 @@ test('memory_detail_shows_lineage_and_versions', async ({ page, fixtureUrl }) =>
   await other.getByRole('cell').first().click();
   await expect(text).toHaveText('The incident lead approves replica promotion');
 });
+
+test('memories_filters_insights_needing_review', async ({ page, fixtureUrl }) => {
+  const lists: Record<string, unknown>[] = [];
+  page.on('request', (req) => { if (req.url().endsWith('/api/list')) lists.push(req.postDataJSON()); });
+  await page.goto(`${fixtureUrl}/#memories?scope=*&needs_review=1`);
+  const toolbar = page.getByRole('form', { name: 'Memory filters' });
+  await expect(toolbar.getByRole('button', { name: /^Filters/ })).toHaveText(/Filters: needs review$/);
+  await expect(page.getByRole('status').filter({ hasText: 'No matching memories' })).toBeVisible();
+  expect(lists.at(-1)).toMatchObject({ scopes: ['*'], needs_review: true, state: 'live' });
+  // The criteria came from the link and left the URL; the checkbox turns the filter off again.
+  await expect(page).toHaveURL(/#memories$/);
+  await toolbar.getByRole('button', { name: /^Filters/ }).click();
+  await page.getByRole('checkbox', { name: 'Insights needing review' }).uncheck();
+  await expect(toolbar.getByRole('button', { name: /^Filters/ })).toHaveText(/Filters$/);
+  await expect(page.getByRole('table', { name: 'Memories' }).getByRole('rowheader').first()).toBeVisible();
+  expect(lists.at(-1)).not.toHaveProperty('needs_review');
+});

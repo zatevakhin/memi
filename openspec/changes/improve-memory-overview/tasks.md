@@ -5,7 +5,7 @@
 
 ## 2. Knowledge and evidence
 
-- [ ] 2.1 Update Overview and filtered Memories routes. Cover Overview reflects the running server, Overview shows what needs attention, Overview groups scopes by prefix and A correction is distinguishable from a new fact in `web/ui/e2e/overview.spec.ts` and `web/ui/e2e/memories.spec.ts`.
+- [x] 2.1 Update Overview and filtered Memories routes. Cover Overview reflects the running server, Overview shows what needs attention, Overview groups scopes by prefix and A correction is distinguishable from a new fact in `web/ui/e2e/overview.spec.ts` and `web/ui/e2e/memories.spec.ts`.
 - [ ] 2.2 Render evidence, source state and related leads. Exercise Follow the evidence and return and A related lead is not another hit in `web/ui/e2e/detail.spec.ts` and `web/ui/e2e/recall.spec.ts`.
 - [ ] 2.3 Add the entity reading view. Cover Read beyond the graph sample and Keyboard inspection at two widths in `web/ui/e2e/graph.spec.ts` and `web/ui/e2e/views.spec.ts`; verify unchanged usage in `tests/ui_api.rs`.
 

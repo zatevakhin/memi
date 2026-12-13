@@ -422,3 +422,6 @@ button.picker-fold:hover { color: var(--text); }
 .notice.diagnostic { width: fit-content; max-width: 100%; border-left: 3px solid var(--warn); padding: 4px 8px; margin-top: 8px; background: var(--surface); }
 .notice.diagnostic .cited { margin-left: 8px; }
 .context-items li > a { display: flex; gap: 6px; }
+.overview-top > section:last-child { grid-column: 1 / -1; }
+.replacement-table tbody th { min-width: 240px; max-width: 48ch; }
+.replacement-table td .earlier { display: block; max-width: 48ch; }

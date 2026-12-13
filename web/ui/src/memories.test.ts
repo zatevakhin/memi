@@ -52,11 +52,14 @@ describe('memory queries', () => {
     expect(presetCriteria('other=1', criteria)).toBeUndefined();
     expect(presetCriteria('scope=*&near_duplicates=1', criteria)).toEqual({ ...criteria, scope: '*', nearDuplicates: true });
     expect(presetCriteria('scope=fleet%3A*', criteria)).toEqual({ ...criteria, scope: 'fleet:*' });
+    expect(presetCriteria('scope=*&needs_review=1', criteria)).toEqual({ ...criteria, scope: '*', needsReview: true });
+    expect(listParams(startPaging({ ...criteria, needsReview: true }))).toMatchObject({ needs_review: true });
+    expect(filterSummary({ ...criteria, needsReview: true })).toBe('Filters: needs review');
   });
 
   it.each<Partial<Criteria>>([
     { order: 'oldest' }, { scope: 'different' }, { kind: 'note' }, { state: 'expired' },
-    { pinned: 'yes' }, { stale: '30d' }, { nearDuplicates: true }, { text: 'replica' },
+    { pinned: 'yes' }, { stale: '30d' }, { nearDuplicates: true }, { needsReview: true }, { text: 'replica' },
   ])('restarts on applying %o', (change) => {
     const next = paging(startPaging(criteria), { type: 'next', cursor: 'previous' });
     const updated = paging(next, { type: 'apply', criteria: { ...criteria, ...change } });

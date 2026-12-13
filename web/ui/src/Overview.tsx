@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRead, type ApiError, type ServerStatus } from './api';
-import { kinds, states, type MemoryList } from './memories';
+import { kinds, states, type MemoryDetails, type MemoryGet, type MemoryList } from './memories';
 import { MemoryDetail } from './MemoryDetail';
 import {
-  columns, groupedScopes, NEAR_DUPLICATE_LIMIT, nearDuplicateText, ordered, shortTime, sumCounts,
+  columns, groupedScopes, NEAR_DUPLICATE_LIMIT, nearDuplicateText, ordered, reasonLabel, REPLACEMENT_SAMPLE, replacements, REVIEW_LIMIT, reviewText, shortTime, sumCounts,
   type ScopeCounts, type Stats,
 } from './overview';
 import { foldText } from './ScopePicker';
@@ -19,6 +19,7 @@ const viewHref = '#overview';
 const memoryHref = (id: string) => `${viewHref}/${encodeURIComponent(id)}`;
 /** Memories with the near-duplicate filter over all scopes (applied once by Memories, see `presetCriteria`). */
 export const nearDuplicatesHref = '#memories?scope=*&near_duplicates=1';
+export const needsReviewHref = '#memories?scope=*&needs_review=1';
 
 const errorText = (error: ApiError | null) => error && `${error.code}: ${error.message}`;
 
@@ -39,23 +40,66 @@ function Totals({ stats, embeddings }: { stats: Stats; embeddings?: Embeddings }
   </p>;
 }
 
-function Attention({ stats, embeddings }: { stats: Stats; embeddings?: Embeddings }) {
+function Attention({ embeddings }: { embeddings?: Embeddings }) {
   const near = useRead<MemoryList>('list', { scopes: ['*'], has_near_duplicates: true, limit: NEAR_DUPLICATE_LIMIT });
+  const review = useRead<MemoryList>('list', { scopes: ['*'], needs_review: true, limit: REVIEW_LIMIT });
   const none = <span className="muted">None</span>;
-  const count = (value: number) => (value ? <Count value={value} /> : none);
+  const loading = (read: { error?: string } | undefined) => read?.error ? <span className="bad-text">Could not load: {read.error}</span> : <span className="muted">Loading</span>;
+  const reviewSummary = review?.data && reviewText(review.data);
   return <section aria-labelledby="attention">
     <h2 id="attention" className="section-label">Needs attention</h2>
     <dl className="fields attention">
-      <div><dt>Unconsolidated</dt><dd>{count(stats.unconsolidated)}</dd></div>
+      <div><dt>Insights to review</dt><dd>{review?.data
+        ? review.data.memories.length ? <span className="with-link"><span className="count" title={review.data.next_cursor ? 'More than the bounded read returned' : undefined}>
+          {reviewSummary!.total}{reviewSummary!.detail && <span className="muted"> ({reviewSummary!.detail})</span>}</span><a href={needsReviewHref}>Show in Memories</a></span> : none
+        : loading(review)}</dd></div>
       <div><dt>With near-duplicates</dt><dd>{near?.data
         ? near.data.memories.length ? <span className="with-link"><span className="count" title={near.data.next_cursor ? 'More than the bounded read returned' : undefined}>
           {nearDuplicateText(near.data)}</span><a href={nearDuplicatesHref}>Show in Memories</a></span> : none
-        : near?.error ? <span className="bad-text">Could not load: {near.error}</span> : <span className="muted">Loading</span>}</dd></div>
+        : loading(near)}</dd></div>
       <div><dt>Failed embeddings</dt><dd>{embeddings
         ? embeddings.failed ? <><Status tone="bad"><Count value={embeddings.failed} /></Status>
           {embeddings.last_error && <span className="last-error" title="Last embedding error">{errorText(embeddings.last_error)}</span>}</> : none
         : <span className="muted">Loading</span>}</dd></div>
     </dl>
+  </section>;
+}
+
+/**
+ * Recent replacements: the newest live records, within a bounded sample, that supersede an earlier one. The reason
+ * is what the recorder reported when replacing; it is not a finding that the new statement is true.
+ */
+function Replacements({ selected, open }: { selected?: string; open: (link: HTMLAnchorElement) => void }) {
+  const sample = useRead<MemoryList>('list', { scopes: ['*'], order: 'newest', limit: REPLACEMENT_SAMPLE });
+  const shown = sample?.data ? replacements(sample.data.memories) : undefined;
+  const current = useRead<MemoryGet>('get', shown?.length ? { ids: shown.map((item) => item.id) } : null);
+  const earlier = (record: MemoryDetails) => [...new Set(record.links.outgoing.filter((link) => link.relation === 'supersedes').map((link) => link.to))];
+  const earlierIds = current?.data ? [...new Set(current.data.memories.flatMap(earlier))].sort() : [];
+  const names = useRead<MemoryGet>('get', earlierIds.length ? { ids: earlierIds, include_forgotten: true } : null);
+  const summaries = new Map(names?.data?.memories.map((memory) => [memory.id, memory.summary]));
+  const details = new Map(current?.data?.memories.map((memory) => [memory.id, memory]));
+  return <section aria-labelledby="replacements">
+    <h2 id="replacements" className="section-label">Recent replacements</h2>
+    {sample?.data ? shown!.length ? <div className="table-scroll" role="region" aria-label="Recent replacement list" tabIndex={0}>
+      <table className="memory-table replacement-table" aria-label="Recent replacements">
+        <thead><tr><th scope="col">Reported reason</th><th scope="col">Replacement</th><th scope="col">Replaces</th></tr></thead>
+        <tbody>{shown!.map((memory) => {
+          const record = details.get(memory.id);
+          const reason = record?.change_reason ?? memory.change_reason;
+          return <tr key={memory.id} data-selected={memory.id === selected || undefined} data-reason={reason ?? 'none'}>
+            <td className={reason ? undefined : 'muted'}>{reasonLabel(reason)}</td>
+            <th scope="row"><a href={memoryHref(memory.id)} aria-current={memory.id === selected ? 'true' : undefined}
+              onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) open(event.currentTarget); }}>
+              <span className="clamp">{memory.summary || memory.id}</span></a></th>
+            <td>{record ? earlier(record).map((id) => <a key={id} className="earlier" href={memoryHref(id)} title={id}
+              onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) open(event.currentTarget); }}>
+              <span className="clamp">{summaries.get(id) ?? id}</span></a>) : <span className="muted">Loading</span>}</td>
+          </tr>;
+        })}</tbody>
+      </table>
+    </div> : <p className="notice">No replacements among the newest live memories</p> : <LoadState subject="replacements" error={sample?.error} />}
+    {sample?.data && <p className="legend">Searched the newest {Math.min(REPLACEMENT_SAMPLE, sample.data.memories.length)} live memories{sample.data.next_cursor ? '; older replacements are not listed' : ''}.
+      A reason is what the recorder reported, not a finding that the new statement is true.</p>}
   </section>;
 }
 
@@ -210,8 +254,9 @@ export function Overview({ id }: { id?: string }) {
     <Toolbar>{stats?.data ? <Totals stats={stats.data} embeddings={embeddings?.data} /> : <LoadState subject="counts" error={stats?.error} />}</Toolbar>
     <section className="overview" aria-label="Overview">
       {stats?.data && <div className="overview-top">
-        <Attention stats={stats.data} embeddings={embeddings?.data} />
+        <Attention embeddings={embeddings?.data} />
         <Newest selected={id} open={(link) => { opened.current = link; }} />
+        <Replacements selected={id} open={(link) => { opened.current = link; }} />
       </div>}
       {stats?.data && <Scopes stats={stats.data} />}
       {embeddings?.error && <LoadState subject="embedding status" error={embeddings.error} />}

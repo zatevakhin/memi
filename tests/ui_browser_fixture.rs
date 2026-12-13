@@ -1250,6 +1250,8 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
 
 /// Runs one command written by the browser tests into `<lease dir>/commands/<n>.cmd`.
 /// `embedder down|slow|up` changes the fake endpoint; `remember <scope> <text>` makes one change;
+/// `replacements` adds a correction, a change and a standalone fact to `project:memi` and returns their IDs;
+/// `review` adds an unsupported and a changed-source insight to `project:memi` and returns their IDs;
 /// `briefing` seeds scope `brief:demo` for the Context preview and returns its IDs;
 /// `churn <n>` toggles the pin on one memory n times (n changes). The result goes to `<n>.done`.
 fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
@@ -1275,6 +1277,8 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
             remember(server, scope, "note", text, &[])
         }
         "briefing" => briefing(server),
+        "review" => review(server),
+        "replacements" => replacements(server),
         "churn" => {
             let count: usize = rest.parse().unwrap();
             assert!(
@@ -1355,6 +1359,83 @@ fn briefing(server: &TestServer) -> String {
         "scope": BRIEF, "first": first, "second": second, "oversized": oversized, "source": source, "insight": insight,
     })
     .to_string()
+}
+
+/// Three new records in `project:memi` for the Overview's replacements: a correction, a changed statement
+/// and a standalone fact. Returns their IDs, and those they replace, as JSON.
+fn replacements(server: &TestServer) -> String {
+    const SCOPE: &str = "project:memi";
+    let first = remember(
+        server,
+        SCOPE,
+        "fact",
+        "The staging gateway listens on port 8080",
+        &[],
+    );
+    let corrected = id(&server.ok(&[
+        "supersede",
+        &first,
+        "The staging gateway listens on port 8443",
+        "--change-reason",
+        "correction",
+    ]));
+    let second = remember(
+        server,
+        SCOPE,
+        "fact",
+        "Nightly builds run at two in the morning",
+        &[],
+    );
+    let changed = id(&server.ok(&[
+        "supersede",
+        &second,
+        "Nightly builds run at four in the morning",
+        "--change-reason",
+        "changed",
+    ]));
+    let standalone = remember(
+        server,
+        SCOPE,
+        "fact",
+        "Release notes are published on Fridays",
+        &[],
+    );
+    serde_json::json!({
+        "corrected": corrected, "corrected_from": first, "changed": changed, "changed_from": second, "standalone": standalone,
+    })
+    .to_string()
+}
+
+/// Two insights in `project:memi` for the Overview's review row: one whose sources were both invalidated
+/// (unsupported) and one whose source changed after the insight was derived. Returns their IDs as JSON.
+fn review(server: &TestServer) -> String {
+    const SCOPE: &str = "project:memi";
+    let mut insight = |label: &str| {
+        let one = remember(server, SCOPE, "fact", &format!("{label} source one"), &[]);
+        let two = remember(server, SCOPE, "fact", &format!("{label} source two"), &[]);
+        let derived = id(&server.ok(&[
+            "consolidate",
+            "--source",
+            &one,
+            "--source",
+            &two,
+            "--summary",
+            &format!("{label} insight"),
+            "--insight",
+            &format!("The {label} sources agree."),
+        ]));
+        (derived, one, two)
+    };
+    let (unsupported, one, two) = insight("Unsupported");
+    server.ok(&["invalidate", &one, &two, "--reason", "retired"]);
+    let (changed, source, _) = insight("Changed");
+    server.ok(&[
+        "update",
+        &source,
+        "--text",
+        "Changed source one, now edited",
+    ]);
+    serde_json::json!({"unsupported": unsupported, "changed": changed}).to_string()
 }
 
 fn serve(server: &TestServer, fake: &FakeEmbedder, lease: &std::path::Path) {
