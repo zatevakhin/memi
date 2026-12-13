@@ -18,8 +18,8 @@ pub mod transfer;
 pub mod vocab;
 pub mod wait;
 use changes::{
-    HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest, RestoreRequest,
-    SupersedeRequest, UpdateRequest,
+    DescribeScopeRequest, HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest,
+    RestoreRequest, SupersedeRequest, UpdateRequest,
 };
 use read::{GetRequest, ListRequest, ScopesRequest, UsedRequest};
 use records::{ConsolidateRequest, RememberRequest};
@@ -109,6 +109,7 @@ catalog!(
     embeddings::ReindexRequest,
     embeddings::StatusRequest,
     ScopesRequest,
+    DescribeScopeRequest,
     RememberRequest,
     GetRequest,
     UsedRequest,
@@ -205,6 +206,9 @@ pub async fn dispatch(
         }
         method if method == ScopesRequest::META.method => {
             encode(read::scopes(server, decode(params)?).await?)
+        }
+        method if method == DescribeScopeRequest::META.method => {
+            encode(changes::describe_scope(server, decode(params)?).await?)
         }
         method if method == RememberRequest::META.method => {
             let result = records::remember(server, decode(params)?).await?;

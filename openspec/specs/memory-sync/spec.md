@@ -113,19 +113,19 @@ A document that cannot be read or parsed, that has neither body nor `content`, o
 
 ### Requirement: Export writes portable JSONL
 
-`export` SHALL write NDJSON: a header with format `memi-export`, format version 2, export time and schema version, then one record per vocabulary, binding, scope, curated entity, memory, version and relation of the selected scopes. Records SHALL keep IDs, timestamps, lifecycle fields and managed-source keys. It SHALL include forgotten memories only with `include_forgotten`, and vectors only with `include_vectors`, with the embedding configuration that made them.
+`export` SHALL write NDJSON with a `memi-export` header, format version 3, export time and schema 3, then vocabulary, binding, scope, curated entity, memory, version and relation records of the selected scopes. Preserve IDs, timestamps, lifecycle fields, managed keys, descriptions, attribution, change reasons, attachments and derivation baselines. Include forgotten memories only with `include_forgotten` and vectors with their embedding configuration only with `include_vectors`.
 
 #### Scenario: Export round-trips through import
-- **WHEN** a scope is exported, a new store imports the file, and both stores are exported again
-- **THEN** the two exports are equal apart from their header time
+- **WHEN** a scope with a description, an attributed fact, historical and current attachments, and an insight with an edited source is exported, imported into a fresh store and exported again
+- **THEN** both exports are equal apart from header time and the restored insight still needs review
 
 #### Scenario: Export to standard output or a file
-- **WHEN** `memi export --scope s > a.jsonl` runs, then `memi export --scope s --out b.jsonl`
-- **THEN** both are streamed from the server and written by the CLI, and the two files are equal apart from their header time
+- **WHEN** `memi export --scope s > a.jsonl` and `memi export --scope s --out b.jsonl` run
+- **THEN** both streams are equal apart from header time
 
 #### Scenario: Export holds vocabularies, entities and relations
 - **WHEN** `software` is bound to `project:*`, `host:node1` is curated with an alias, a memory in `project:a` mentions it and has an `about` relation to it, and `memi export --scope project:a` runs
-- **THEN** the file has header version 2 and schema 2, `vocabulary` and `binding` records for `software`, an `entity` record for `host:node1` with its alias, a `relation` record naming the entity by key, and no `link` record
+- **THEN** the header has version 3 and schema 3, there are vocabulary and binding records for `software`, an entity record with the alias, a relation naming the entity by key and no link record
 
 ### Requirement: Import restores an export
 

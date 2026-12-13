@@ -8,6 +8,209 @@ use support::server::{TestHome, TestServer, fault, ok};
 mod fake_embedder;
 
 #[test]
+fn provenance_edits_keep_history_and_corrections_start_fresh() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let observed = "2025-01-02T03:04:05.123456+01:00";
+    let result = server.ok(&[
+        "remember",
+        "--source",
+        " user interview ",
+        "--recorded-by",
+        "agent:a",
+        "--origin",
+        "user",
+        "--observed-at",
+        observed,
+        "--references",
+        r#"[{"locator":"archive://ports"}]"#,
+        "The service uses port 9000",
+    ]);
+    let id = result["memory"]["id"].as_str().unwrap();
+    let embedded = server.wait_embedding(id, "embedded");
+    let updated = server.ok(&[
+        "update",
+        id,
+        "--recorded-by",
+        "agent:b",
+        "--expected-version",
+        "1",
+    ]);
+    let memory = &updated["memory"];
+    assert_eq!(memory["recorded_by"], "agent:b");
+    assert_eq!(memory["origin"], "user");
+    assert_eq!(memory["observed_at"], observed);
+    assert_eq!(memory["references"][0]["locator"], "archive://ports");
+    assert_eq!(memory["embedding"], embedded);
+    assert_eq!(memory["version"], 2);
+    let history = server.ok(&["history", id]);
+    let prior = &history["versions"][0]["snapshot"];
+    assert_eq!(prior["recorded_by"], "agent:a");
+    assert_eq!(prior["observed_at"], observed);
+    let replacement = server.ok(&[
+        "supersede",
+        id,
+        "--change-reason",
+        "correction",
+        "The service uses port 9001",
+    ]);
+    let new = &replacement["memory"];
+    assert_eq!(new["change_reason"], "correction");
+    assert_eq!(new["source"], " user interview ");
+    assert!(new.get("references").is_none());
+    for key in ["recorded_by", "origin", "observed_at"] {
+        assert!(new[key].is_null());
+    }
+    let new_id = new["id"].as_str().unwrap();
+    let get = server.ok(&["get", "--no-touch", id, new_id]);
+    assert_eq!(get["memories"][0]["state"], "superseded");
+    assert_eq!(get["memories"][0]["recorded_by"], "agent:b");
+    assert_eq!(
+        get["memories"][0]["references"][0]["locator"],
+        "archive://ports"
+    );
+    assert_eq!(get["memories"][1]["links"]["outgoing"][0]["to"], id);
+    let text = server.run(&["get", "--text", "--no-touch", new_id]);
+    assert!(text.status.success());
+    assert!(String::from_utf8_lossy(&text.stdout).contains("change_reason: correction"));
+
+    let insight = server.ok(&[
+        "consolidate",
+        "--source",
+        new_id,
+        "--summary",
+        "Service configuration",
+        "--insight",
+        "Current port is 9001",
+        "--recorded-by",
+        "agent:c",
+        "--origin",
+        "inferred",
+        "--observed-at",
+        observed,
+        "--references",
+        r#"[{"locator":"archive://deployment"}]"#,
+    ]);
+    assert_eq!(
+        insight["memory"]["references"][0]["locator"],
+        "archive://deployment"
+    );
+    assert_eq!(insight["memory"]["recorded_by"], "agent:c");
+    assert_eq!(insight["memory"]["origin"], "inferred");
+    assert_eq!(insight["memory"]["observed_at"], observed);
+}
+
+#[test]
+fn references_are_scope_local_and_match_exactly() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let add = |scope: &str, description: &str| {
+        let attachment =
+            serde_json::json!([{"locator":"notes/manual.md","description": description}]);
+        server.ok(&[
+            "remember",
+            "--scope",
+            scope,
+            "--references",
+            &attachment.to_string(),
+            description,
+        ])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let first = add("a", "First manual");
+    let second = add("a", "Second manual");
+    let other = add("b", "Hidden manual");
+    let list = |scope: &str, locator: &str| {
+        server.ok(&[
+            "list",
+            "--scope",
+            scope,
+            "--reference",
+            locator,
+            "--order",
+            "oldest",
+        ])
+    };
+    assert!(
+        list("a", "Notes/manual.md")["memories"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let rows = list("a", "notes/manual.md");
+    assert_eq!(rows["memories"].as_array().unwrap().len(), 2);
+    for (n, id, description) in [(0, &first, "First manual"), (1, &second, "Second manual")] {
+        assert_eq!(rows["memories"][n]["id"], *id);
+        assert_eq!(
+            rows["memories"][n]["references"][0]["description"],
+            description
+        );
+    }
+    let page = server.ok(&[
+        "list",
+        "--scope",
+        "a",
+        "--reference",
+        "notes/manual.md",
+        "--order",
+        "oldest",
+        "--limit",
+        "1",
+    ]);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let next = server.ok(&[
+        "list",
+        "--scope",
+        "a",
+        "--reference",
+        "notes/manual.md",
+        "--order",
+        "oldest",
+        "--limit",
+        "1",
+        "--cursor",
+        cursor,
+    ]);
+    assert_eq!(next["memories"][0]["id"], second);
+    server.ok(&["forget", &first]);
+    server.ok(&["purge", "--yes", &first]);
+    assert_eq!(list("a", "notes/manual.md")["memories"][0]["id"], second);
+    assert_eq!(list("b", "notes/manual.md")["memories"][0]["id"], other);
+    assert!(server.stop().success());
+    let restricted = TestServer::start(home, &["--allow-scope", "a"], &[]);
+    let rows = restricted.ok(&["list", "--scope", "*", "--reference", "notes/manual.md"]);
+    assert_eq!(rows["memories"].as_array().unwrap().len(), 1);
+    assert_eq!(rows["memories"][0]["id"], second);
+}
+
+#[test]
+fn invalid_provenance_does_not_change_records_versions_or_events() {
+    let server = TestServer::new();
+    let result = server.ok(&["remember", "The workshop has a pump"]);
+    let id = result["memory"]["id"].as_str().unwrap();
+    let before = server.ok(&["events", "--since", "0"]);
+    let original = server.ok(&["get", "--no-touch", id]);
+    for args in [
+        &["update", id, "--origin", "third_party"][..],
+        &["update", id, "--observed-at", "yesterday"],
+        &["update", id, "--recorded-by", ""],
+        &["supersede", id, "--change-reason", "unknown", "Replacement"],
+    ] {
+        fault(&server.run(args), 1, "invalid_argument");
+    }
+    assert_eq!(server.ok(&["get", "--no-touch", id]), original);
+    assert_eq!(
+        server.ok(&["history", id])["versions"],
+        serde_json::json!([])
+    );
+    assert_eq!(server.ok(&["events", "--since", "0"]), before);
+}
+
+#[test]
 fn text_change_requires_re_embedding() {
     let home = TestHome::new();
     let fake = fake_embedder::FakeEmbedder::start();
@@ -330,8 +533,8 @@ fn imported_submicrosecond_boundary() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let header = serde_json::json!({"type":"header", "format":"memi-export", "version":2,
-        "schema":2, "exported_at":short});
+    let header = serde_json::json!({"type":"header", "format":"memi-export", "version":3,
+        "schema":3, "exported_at":short});
     std::fs::write(&path, format!("{header}\n{fixture}")).unwrap();
     assert_eq!(
         server.ok(&["import", "--in", path.to_str().unwrap()])["imported"],
@@ -1363,6 +1566,124 @@ fn empty_default_scopes_warn() {
         "{text}"
     );
     assert_eq!(lines.len(), 2, "{text}");
+}
+
+#[test]
+fn review_pages_only_affected_insights_without_recording_usage() {
+    let server = TestServer::new();
+    let source = server.ok(&["remember", "--scope", "s", "Port number 9000"]);
+    let id = source["memory"]["id"].as_str().unwrap();
+    let make = |label| {
+        server.ok(&[
+            "consolidate",
+            "--source",
+            id,
+            "--summary",
+            label,
+            "--insight",
+            label,
+        ])
+    };
+    let old = make("First insight");
+    server.ok(&["update", id, "--recorded-by", "agent:a"]);
+    let stable = server.ok(&["remember", "--scope", "s", "Weather today"]);
+    let stable = stable["memory"]["id"].as_str().unwrap();
+    server.ok(&[
+        "consolidate",
+        "--source",
+        stable,
+        "--summary",
+        "Third",
+        "--insight",
+        "Weather conclusion",
+    ]);
+    let second = make("Second insight");
+    server.ok(&[
+        "update",
+        id,
+        "--references",
+        r#"[{"locator":"notes/new-evidence"}]"#,
+    ]);
+    let old_id = old["memory"]["id"].as_str().unwrap();
+    let second_id = second["memory"]["id"].as_str().unwrap();
+    let opts = [
+        "list",
+        "--scope",
+        "s",
+        "--needs-review",
+        "--order",
+        "oldest",
+        "--limit",
+        "1",
+    ];
+    let before = server.ok(&["get", "--no-touch", old_id, second_id]);
+    let page = server.ok(&opts);
+    assert_eq!(page["memories"][0]["id"], old_id);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let page = server.ok(&[&opts[..], &["--cursor", cursor]].concat());
+    assert_eq!(page["memories"][0]["id"], second_id);
+    assert_eq!(page["memories"][0]["support"], "needs_review");
+    assert!(page["next_cursor"].is_null());
+    let text = server.run(&[&opts[..], &["--text"]].concat());
+    assert!(text.status.success());
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains(old_id) && text.contains("needs_review"));
+    assert_eq!(server.ok(&["get", "--no-touch", old_id, second_id]), before);
+}
+
+#[test]
+fn descriptions_do_not_create_scopes_or_change_scope_selection() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &["--allow-scope", "docs:*"], &[]);
+    for (name, code) in [
+        ("docs:unknown", "not_found"),
+        ("other", "permission_denied"),
+    ] {
+        fault(
+            &server.run(&["describe-scope", name, "--description", "Nope"]),
+            3,
+            code,
+        );
+    }
+    let db = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM scopes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    drop(db);
+    let memory = server.ok(&[
+        "remember",
+        "--scope",
+        "docs:manuals",
+        "Maintenance procedures",
+    ]);
+    server.ok(&[
+        "describe-scope",
+        "docs:manuals",
+        "--description",
+        "Service manuals",
+    ]);
+    let rows = server.ok(&["scopes"]);
+    assert_eq!(rows["scopes"][0]["description"], "Service manuals");
+    assert_eq!(rows["scopes"][0]["live"], 1);
+    let id = memory["memory"]["id"].as_str().unwrap();
+    server.ok(&["invalidate", id]);
+    assert_eq!(server.ok(&["scopes"])["scopes"], serde_json::json!([]));
+    assert_eq!(
+        server.ok(&["scopes", "--all"])["scopes"][0]["description"],
+        "Service manuals"
+    );
+    assert!(server.stop().success());
+    let readonly = TestServer::start(home, &["--read-only"], &[]);
+    fault(
+        &readonly.run(&["describe-scope", "docs:manuals", "--description", ""]),
+        3,
+        "read_only",
+    );
+    assert_eq!(
+        readonly.ok(&["scopes", "--all"])["scopes"][0]["description"],
+        "Service manuals"
+    );
 }
 
 #[test]

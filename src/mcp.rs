@@ -694,6 +694,9 @@ fn tool_description(name: &str) -> &'static str {
         "memory_context" => {
             "Build a passive Markdown briefing for a task query, or standing knowledge without one."
         }
+        "memory_describe_scope" => {
+            "Set the description of an existing scope. Use an empty description to clear it."
+        }
         "memory_doctor" => "Check store, embedding endpoint, and worker health.",
         "memory_embeddings" => {
             "Inspect embedding coverage, retry failed embeddings, or re-embed all memories."

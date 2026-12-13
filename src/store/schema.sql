@@ -1,3 +1,5 @@
+-- Base schema for fresh creation through schema 2; schema_v3.sql adds the same DDL on
+-- fresh and upgraded stores.
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE scopes (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
                      created_at TEXT NOT NULL, updated_at TEXT NOT NULL);

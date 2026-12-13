@@ -294,8 +294,8 @@ async fn context(server: &Server, scope: &str, named: bool) -> Result<String, Er
 /// A prompt argument or resource URI names its scope, read through `default_scope` only to keep
 /// it literal, so the `default_scopes_empty` warning does not apply (design V0.3).
 fn named_scope(mut value: Value, named: bool) -> Value {
-    if named {
-        value["warnings"] = json!([]);
+    if named && let Some(warnings) = value["warnings"].as_array_mut() {
+        warnings.retain(|warning| warning["code"] != "default_scopes_empty");
     }
     value
 }

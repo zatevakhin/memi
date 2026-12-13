@@ -144,16 +144,72 @@ pub struct RecallMatch {
     pub parts: Parts,
     /// Visible relations in both directions (design D14).
     pub neighbours: crate::ops::graph::Neighbours,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub derived_from: Option<Vec<Source>>,
+    #[serde(flatten)]
+    pub insight: Option<InsightSupport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explain: Option<Explanation>,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct InsightSupport {
+    pub support: SupportStatus,
+    pub derived_from: Vec<Source>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportStatus {
+    Supported,
+    NeedsReview,
+    Unsupported,
+}
+
+impl SupportStatus {
+    pub(crate) fn affected(self) -> bool {
+        self != Self::Supported
+    }
+
+    fn warning(self, id: &str, excluded: bool) -> Warning {
+        let status = match self {
+            Self::Supported => "supported",
+            Self::NeedsReview => "needs_review",
+            Self::Unsupported => "unsupported",
+        };
+        let prefix = if excluded {
+            "excluded insight"
+        } else {
+            "insight"
+        };
+        Warning {
+            code: if excluded {
+                "insight_excluded"
+            } else {
+                "insight_support"
+            }
+            .into(),
+            message: format!("{prefix} {id}: {status}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     pub id: String,
     pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub captured_version: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<SupportReason>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportReason {
+    Unavailable,
+    UnknownBaseline,
+    EvidenceEdited,
+    AffectedInsight,
+    Cycle,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -528,7 +584,8 @@ async fn search_in_scopes(
     let (page, reembedding, searched_scopes, warnings) = server.store.read(move |conn| {
         let tx = conn.unchecked_transaction()?;
         let scope_names = selection.resolve(&tx)?;
-        let warnings = scope_warnings(&tx, &selection, &scope_names, &now)?;
+        let mut warnings = scope_warnings(&tx, &selection, &scope_names, &now)?;
+        let mut support = SupportReader::new(&tx, &policy, &now);
         let mut conditions = conditions;
         add_scopes(&mut conditions, &scope_names);
         let (limit, lexical_ceiling) = match purpose {
@@ -678,10 +735,36 @@ async fn search_in_scopes(
                 }
             };
             let score = parts.sum();
-            ranked.push((memory, signals, score, relevance, activation, parts));
+            let insight = support.read(&memory)?;
+            if matches!(purpose, SearchFor::Briefing(_))
+                && let Some(details) = &insight && details.support.affected()
+            {
+                warnings.push(details.support.warning(&memory.id, true));
+                continue;
+            }
+            ranked.push((memory, signals, score, relevance, activation, parts, insight));
         }
         if !recent {
-            ranked.sort_by(|a, b| b.2.total_cmp(&a.2).then_with(|| recency(&a.0, &b.0)));
+            let affected = |evidence: &Option<InsightSupport>| evidence.as_ref().is_some_and(|s| s.support.affected());
+            // Make an affected insight rank below every equally relevant sound candidate,
+            // without replacing the evidence score shown in the response.
+            let mut sound = HashMap::<u64, f64>::new();
+            for (_, _, score, relevance, _, _, evidence) in &ranked {
+                if !affected(evidence) {
+                    sound.entry(relevance.to_bits()).and_modify(|min| *min = min.min(*score)).or_insert(*score);
+                }
+            }
+            ranked.sort_by(|a, b| {
+                let a_affected = affected(&a.6);
+                let b_affected = affected(&b.6);
+                let key = |score: f64, relevance: f64, affected: bool| {
+                    if affected { score.min(*sound.get(&relevance.to_bits()).unwrap_or(&score)) } else { score }
+                };
+                key(b.2, b.3, b_affected).total_cmp(&key(a.2, a.3, a_affected))
+                    .then_with(|| a_affected.cmp(&b_affected))
+                    .then_with(|| b.2.total_cmp(&a.2))
+                    .then_with(|| recency(&a.0, &b.0))
+            });
         }
         if let SearchFor::Briefing(budget) = purpose {
             let result = ContextResult::from_ranked(ranked.into_iter().map(|item| item.0), budget);
@@ -690,7 +773,7 @@ async fn search_in_scopes(
         ranked.truncate(limit);
         let page = ranked.iter().map(|item| item.0.id.as_str()).collect::<Vec<_>>();
         let mut neighbours = crate::ops::graph::neighbours(&tx, &policy, &now, &page)?;
-        ranked.into_iter().map(|(mut memory, signals, score, relevance, mut activation, parts)| {
+        ranked.into_iter().map(|(mut memory, signals, score, relevance, mut activation, parts, insight)| {
             let mut matched_by = Vec::new();
             if signals.keyword.is_some() { matched_by.push("keyword".into()); }
             if signals.semantic.is_some() { matched_by.push("semantic".into()); }
@@ -708,7 +791,9 @@ async fn search_in_scopes(
                     .parts.get(hit.chunk).copied().unwrap_or(&memory.text)
             } else { &memory.text };
             let snippet = snippet(snippet_text, &fts_terms);
-            let derived_from = if memory.kind == Kind::Insight { Some(sources(&tx, &memory.id, &now)?) } else { None };
+            if let Some(details) = &insight && details.support.affected() {
+                warnings.push(details.support.warning(&memory.id, false));
+            }
             if !request.include_text { memory.text.clear(); }
             activation.contribution = parts.activation;
             let explain = request.explain.then(|| Explanation {
@@ -721,7 +806,7 @@ async fn search_in_scopes(
                 activation, pinned: parts.pinned, weights,
             });
             let neighbours = neighbours.remove(&memory.id).unwrap_or_default();
-            Ok(RecallMatch { memory, snippet, score, matched_by, parts, neighbours, derived_from, explain })
+            Ok(RecallMatch { memory, snippet, score, matched_by, parts, neighbours, insight, explain })
         }).collect::<Result<Vec<_>>>().map(|results| (SearchPage::Recall(results), reembedding, scope_names, warnings))
     }).await?;
     if reembedding {
@@ -851,24 +936,161 @@ fn snippet(text: &str, terms: &BTreeSet<String>) -> String {
         .collect()
 }
 
-pub(crate) fn sources(conn: &Connection, id: &str, now: &str) -> Result<Vec<Source>> {
-    let mut stmt = conn.prepare_cached("SELECT l.to_id, m.status, m.expires_at FROM relations l LEFT JOIN memories m ON m.public_id=l.to_id
-        WHERE l.from_kind='memory' AND l.from_id=?1 AND l.to_kind='memory' AND l.relation='derived_from' ORDER BY l.to_id")?;
-    let entries = stmt
-        .query_map([id], |r| {
-            let state: Option<String> = r.get(1)?;
-            let expires_at: Option<String> = r.get(2)?;
-            Ok(Source {
-                id: r.get(0)?,
-                state: model::effective_state(
-                    state.as_deref().unwrap_or("purged"),
-                    expires_at.as_deref(),
-                    now,
-                ),
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    Ok(entries)
+pub(crate) struct SupportReader<'a> {
+    conn: &'a Connection,
+    policy: &'a ScopePolicy,
+    now: &'a str,
+    memo: HashMap<String, InsightSupport>,
+}
+
+struct SupportFrame {
+    id: String,
+    sources: Vec<(Source, bool)>,
+    next: usize,
+}
+
+impl<'a> SupportReader<'a> {
+    pub(crate) fn new(conn: &'a Connection, policy: &'a ScopePolicy, now: &'a str) -> Self {
+        Self {
+            conn,
+            policy,
+            now,
+            memo: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn read(&mut self, memory: &Memory) -> Result<Option<InsightSupport>> {
+        if memory.kind != Kind::Insight {
+            return Ok(None);
+        }
+        if let Some(record) = self.memo.get(&memory.id) {
+            return Ok(Some(record.clone()));
+        }
+        // Use an explicit DFS stack: imported lineage can be deep or cyclic.
+        let mut visiting = HashSet::from([memory.id.clone()]);
+        let mut stack = vec![self.frame(memory.id.clone())?];
+        while let Some(frame) = stack.last_mut() {
+            if let Some((source, is_insight)) = frame.sources.get_mut(frame.next) {
+                if *is_insight && source.reason.is_none() {
+                    if let Some(result) = self.memo.get(&source.id) {
+                        if result.support != SupportStatus::Supported {
+                            source.reason = Some(SupportReason::AffectedInsight);
+                        }
+                    } else if visiting.insert(source.id.clone()) {
+                        let child = self.frame(source.id.clone())?;
+                        stack.push(child);
+                        continue;
+                    } else {
+                        source.reason = Some(SupportReason::Cycle);
+                    }
+                }
+                frame.next += 1;
+                continue;
+            }
+            let frame = stack.pop().expect("visited frame");
+            let derived_from = frame
+                .sources
+                .into_iter()
+                .map(|(source, _)| source)
+                .collect::<Vec<_>>();
+            let support = if !derived_from.iter().any(|source| source.state == "live") {
+                SupportStatus::Unsupported
+            } else if derived_from.iter().any(|source| source.reason.is_some()) {
+                SupportStatus::NeedsReview
+            } else {
+                SupportStatus::Supported
+            };
+            visiting.remove(&frame.id);
+            self.memo.insert(
+                frame.id,
+                InsightSupport {
+                    support,
+                    derived_from,
+                },
+            );
+        }
+        Ok(self.memo.get(&memory.id).cloned())
+    }
+
+    fn frame(&self, id: String) -> Result<SupportFrame> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT l.to_id,l.source_version,s.name FROM relations l JOIN scopes s ON s.id=l.scope_id
+             WHERE l.from_kind='memory' AND l.from_id=?1 AND l.to_kind='memory'
+             AND l.relation='derived_from' ORDER BY l.to_id,l.id",
+        )?;
+        let edges = stmt
+            .query_map([&id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut sources = Vec::new();
+        for (id, captured_version, edge_scope) in edges {
+            if !self.policy.allows(&edge_scope) {
+                continue;
+            }
+            let source = crate::store::records::by_id(self.conn, &id, self.now)?.map(|s| s.memory);
+            if source
+                .as_ref()
+                .is_some_and(|memory| !self.policy.allows(&memory.scope))
+            {
+                continue;
+            }
+            let state = source
+                .as_ref()
+                .map_or_else(|| "purged".into(), |m| m.state.clone());
+            let is_insight = source.as_ref().is_some_and(|m| m.kind == Kind::Insight);
+            let reason = match (source.as_ref(), captured_version) {
+                (Some(memory), Some(version)) if memory.state == "live" => {
+                    self.compare(memory, version)?
+                }
+                (Some(memory), None) if memory.state == "live" => {
+                    Some(SupportReason::UnknownBaseline)
+                }
+                _ => Some(SupportReason::Unavailable),
+            };
+            sources.push((
+                Source {
+                    id,
+                    state,
+                    captured_version,
+                    reason,
+                },
+                is_insight,
+            ));
+        }
+        Ok(SupportFrame {
+            id,
+            sources,
+            next: 0,
+        })
+    }
+
+    fn compare(&self, memory: &Memory, version: i64) -> Result<Option<SupportReason>> {
+        if version == memory.version {
+            return Ok(None);
+        }
+        use rusqlite::OptionalExtension;
+        let snapshot: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT v.snapshot_json FROM memory_versions v JOIN memories m ON m.id=v.memory_id
+             WHERE m.public_id=?1 AND v.version=?2",
+                (&memory.id, version),
+                |row| row.get(0),
+            )
+            .optional()?;
+        let Some(old) = snapshot
+            .as_ref()
+            .and_then(|json| serde_json::from_str::<Memory>(json).ok())
+        else {
+            return Ok(Some(SupportReason::UnknownBaseline));
+        };
+        Ok((!old.same_evidence(memory)).then_some(SupportReason::EvidenceEdited))
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -955,10 +1177,14 @@ pub(crate) async fn context_in_scopes(
     let cutoff = model::timestamp(instant - chrono::Duration::days(30));
     let count_recall = server.recall_counts_as_use;
     let conditions = conditions(&RecallRequest::default(), &now, &[])?;
+    let policy = server.policy.clone();
     let (briefing, searched_scopes, warnings) = server.store.read(move |conn| {
         let mut conditions = conditions;
+        let tx = conn.unchecked_transaction()?;
+        let conn = &*tx;
         let searched_scopes = selection.resolve(conn)?;
-        let warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
+        let mut warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
+        let mut support = SupportReader::new(conn, &policy, &now);
         add_scopes(&mut conditions, &searched_scopes);
         let mut stmt = conn.prepare(&format!("{SELECT_MEMORY} WHERE {} AND (m.pinned OR m.kind='insight' OR (m.created_at>=? AND m.importance>=0.7)) ORDER BY m.created_at DESC,m.public_id DESC", conditions.where_sql()))?;
         let mut pinned = Vec::new();
@@ -966,6 +1192,10 @@ pub(crate) async fn context_in_scopes(
         let mut recent = Vec::new();
         for row in stmt.query_map(params_from_iter(conditions.values.into_iter().chain([Sql::Text(cutoff)])), |r| Ok(Stored::from_row(r, &now)?.memory))? {
             let memory = row?;
+            if let Some(details) = support.read(&memory)? && details.support.affected() {
+                warnings.push(details.support.warning(&memory.id, true));
+                continue;
+            }
             if memory.pinned { pinned.push(memory); }
             else if memory.kind == Kind::Insight {
                 let score = 0.6 * memory.importance + 0.4 * activation(&memory, instant, count_recall).value;

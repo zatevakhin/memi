@@ -11,7 +11,7 @@ use events::{Event, Outbox};
 
 use crate::error::{Error, Result};
 
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 const READERS: usize = 4;
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -38,13 +38,14 @@ impl Store {
                 format!("store schema {version} is newer than supported schema {SCHEMA}"),
             ));
         }
-        writer.pragma_update(None, "journal_mode", "WAL")?;
         setup(&writer)?;
         if version == 0 {
             migrate::create(&mut writer)?;
         } else if version < SCHEMA {
             migrate::upgrade(&mut writer, path, version)?;
         }
+        // Do not change the on-disk journal mode if migration fails.
+        writer.pragma_update(None, "journal_mode", "WAL")?;
         let (return_reader, readers) = mpsc::unbounded_channel();
         for _ in 0..READERS {
             let reader = Connection::open_with_flags(

@@ -114,6 +114,9 @@ pub struct ImportResult {
     pub ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_ids: Vec<String>,
+    /// Premise snapshots that collided with different local evidence; carried to later batches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) conflicting_versions: Vec<(String, i64)>,
     /// Records refused by the vocabularies; the CLI exits 3 when this is not empty.
     #[serde(default)]
     pub rejected: Vec<Rejected>,
@@ -130,6 +133,7 @@ impl ImportResult {
         self.committed += other.committed;
         self.ids.extend(other.ids);
         self.skipped_ids.extend(other.skipped_ids);
+        self.conflicting_versions.extend(other.conflicting_versions);
         self.rejected.extend(other.rejected);
         for name in other.vocabularies_differ {
             if !self.vocabularies_differ.contains(&name) {
@@ -147,10 +151,13 @@ impl ImportResult {
             .collect()
     }
 
-    /// Drops the version and vector records of memories skipped or refused by earlier batches.
+    /// Excludes dependent records and baselines that earlier import batches could not restore.
     pub(crate) fn exclude_skipped(&self, records: &mut Vec<Value>) {
         let rejected = self.rejected_memories();
-        if self.skipped_ids.is_empty() && rejected.is_empty() {
+        if self.skipped_ids.is_empty()
+            && rejected.is_empty()
+            && self.conflicting_versions.is_empty()
+        {
             return;
         }
         let skipped = self
@@ -159,7 +166,23 @@ impl ImportResult {
             .chain(&rejected)
             .map(String::as_str)
             .collect::<HashSet<_>>();
-        records.retain(|record| {
+        let conflicting = self
+            .conflicting_versions
+            .iter()
+            .map(|(id, version)| (id.as_str(), *version))
+            .collect::<HashSet<_>>();
+        records.retain_mut(|record| {
+            if record["relation"] == "derived_from"
+                && record["to"]["memory"].as_str().is_some_and(|id| {
+                    skipped.contains(id)
+                        || record["source_version"]
+                            .as_i64()
+                            .is_some_and(|version| conflicting.contains(&(id, version)))
+                })
+                && let Some(record) = record.as_object_mut()
+            {
+                record.remove("source_version");
+            }
             !matches!(record["type"].as_str(), Some("version" | "vectors"))
                 || record["id"].as_str().is_none_or(|id| !skipped.contains(id))
         });
@@ -179,6 +202,7 @@ impl Operation for ImportRequest {
 enum Record {
     Scope {
         name: String,
+        description: Option<String>,
         created_at: String,
         updated_at: Option<String>,
     },
@@ -269,6 +293,7 @@ struct PortableRelation {
     evidence: Option<String>,
     scope: Option<String>,
     created_at: String,
+    source_version: Option<i64>,
 }
 
 fn decode_record(mut value: Value) -> Result<Record> {
@@ -339,6 +364,7 @@ pub(crate) async fn inline(server: &Server, input: InlineImport) -> Result<Impor
     }
     total.ids.clear();
     total.skipped_ids.clear();
+    total.conflicting_versions.clear();
     Ok(total)
 }
 
@@ -441,6 +467,7 @@ impl Batch<'_, '_> {
             Record::Relation(relation) => return self.relation(*relation),
             Record::Scope {
                 name,
+                description,
                 created_at,
                 updated_at,
             } => {
@@ -449,7 +476,28 @@ impl Batch<'_, '_> {
                 let updated_at = updated_at.as_deref().unwrap_or(&created_at);
                 model::parse_timestamp(&created_at)?;
                 model::parse_timestamp(updated_at)?;
-                tx.execute("INSERT INTO scopes(name,created_at,updated_at) VALUES (?1,?2,?3) ON CONFLICT(name) DO NOTHING", params![name, created_at, updated_at])?;
+                tx.execute("INSERT INTO scopes(name,created_at,updated_at,description) VALUES (?1,?2,?3,?4)
+                    ON CONFLICT(name) DO NOTHING", params![name, created_at, updated_at, description])?;
+                if self.conflict == Conflict::Replace {
+                    let changed = tx
+                        .query_row(
+                            "UPDATE scopes SET description=?2,updated_at=?3
+                        WHERE name=?1 AND description IS NOT ?2 RETURNING id",
+                            params![name, description, updated_at],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .optional()?;
+                    if let Some(id) = changed {
+                        self.outbox.append(
+                            tx,
+                            self.now,
+                            "scope.updated",
+                            Some(id),
+                            vec![],
+                            json!({}),
+                        )?;
+                    }
+                }
             }
             Record::Memory(portable) => {
                 self.memory(*portable)?;
@@ -466,14 +514,28 @@ impl Batch<'_, '_> {
                 }
                 let (rowid, _) = self.require_id(&id)?;
                 self.policy.check(&snapshot.scope)?;
+                snapshot.attribution.validate()?;
+                model::validate_references(&snapshot.references)?;
                 if snapshot.id != id || snapshot.version != version || version < 1 {
                     return Err(Error::usage(
                         "version snapshot must match its memory ID and version",
                     ));
                 }
                 model::parse_timestamp(&replaced_at)?;
-                tx.execute("INSERT INTO memory_versions(memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)
+                let inserted = tx.execute("INSERT INTO memory_versions(memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)
                     ON CONFLICT(memory_id,version) DO NOTHING", params![rowid, version, json!(snapshot).to_string(), replaced_at])?;
+                if inserted == 0 {
+                    let local: String = tx.query_row(
+                        "SELECT snapshot_json FROM memory_versions WHERE memory_id=?1 AND version=?2",
+                        params![rowid, version],
+                        |row| row.get(0),
+                    )?;
+                    if !serde_json::from_str::<Memory>(&local)
+                        .is_ok_and(|prior| prior.same_evidence(&snapshot))
+                    {
+                        self.result.conflicting_versions.push((id, version));
+                    }
+                }
             }
             Record::Vectors {
                 id,
@@ -602,23 +664,16 @@ impl Batch<'_, '_> {
             }
         }
         let existing = self.lookup_id(&memory.id)?;
-        if let Some((rowid, _)) = existing
-            && self.conflict == Conflict::Skip
-        {
+        if existing.is_some() && self.conflict == Conflict::Skip {
             self.result.skipped += 1;
             // D11: a rerun after an interruption must restore what the interrupted run
             // left out. A memory committed unchanged by an earlier batch keeps its version
             // and vector records, which may follow in a later batch; both are idempotent.
-            let unchanged: bool = tx.query_row(
-                "SELECT version=?2 AND updated_at=?3 AND text_hash=?4 FROM memories WHERE id=?1",
-                params![
-                    rowid,
-                    memory.version,
-                    memory.updated_at,
-                    model::text_hash(&memory.text)
-                ],
-                |row| row.get(0),
-            )?;
+            let unchanged = records::by_id(tx, &memory.id, self.now)?.is_some_and(|stored| {
+                stored.memory.version == memory.version
+                    && stored.memory.updated_at == memory.updated_at
+                    && stored.memory.same_evidence(memory)
+            });
             if !unchanged {
                 self.skipped.insert(memory.id.clone());
                 self.result.skipped_ids.push(memory.id.clone());
@@ -626,6 +681,8 @@ impl Batch<'_, '_> {
             return Ok(());
         }
         model::validate_text(&memory.text, self.max_text_bytes)?;
+        memory.attribution.validate()?;
+        model::validate_references(&memory.references)?;
         if !memory.importance.is_finite()
             || !(0.0..=1.0).contains(&memory.importance)
             || !memory.metadata.is_object()
@@ -662,6 +719,24 @@ impl Batch<'_, '_> {
             model::parse_timestamp(time)?;
         }
         if let Some((old, _)) = existing {
+            // Replacing a record discards its old revision history. Keep a local baseline only
+            // when it refers to the same current version and evidence in both copies. Relations
+            // included in this import bring their own baselines back later.
+            let retained_version = records::by_id(tx, &memory.id, self.now)?
+                .filter(|stored| {
+                    stored.memory.version == memory.version && stored.memory.same_evidence(memory)
+                })
+                .map(|stored| stored.memory.version);
+            tx.execute(
+                "UPDATE relations SET source_version=NULL WHERE to_kind='memory' AND to_id=?1
+                 AND relation='derived_from' AND (?2 IS NULL OR source_version<>?2)",
+                params![memory.id, retained_version],
+            )?;
+            let old_scope =
+                tx.query_row("SELECT scope_id FROM memories WHERE id=?1", [old], |r| {
+                    r.get(0)
+                })?;
+            records::replace_references(tx, old, old_scope, &[])?;
             queue::delete_vectors(tx, old)?;
             tx.execute(
                 "DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1",
@@ -689,14 +764,18 @@ impl Batch<'_, '_> {
         tx.execute("INSERT INTO memories(public_id,scope_id,kind,summary,summary_defaulted,text,text_hash,source,
             entities_json,topics_json,connections_json,metadata_json,importance,pinned,status,status_reason,status_before_forget,version,
             idempotency_key,managed_source,managed_layer,managed_key,managed_fingerprint,created_at,updated_at,consolidated_at,expires_at,
-            invalidated_at,forgotten_at,access_count,last_accessed_at,use_count,last_used_at,recall_count,last_recalled_at)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35)",
+            invalidated_at,forgotten_at,access_count,last_accessed_at,use_count,last_used_at,recall_count,last_recalled_at,
+            recorded_by,origin,observed_at,change_reason)
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39)",
             params![memory.id, scope_id, memory.kind.as_str(), memory.summary, portable.summary_defaulted, memory.text, model::text_hash(&memory.text), memory.source,
             json!(memory.entities).to_string(),json!(memory.topics).to_string(),json!(memory.connections).to_string(),memory.metadata.to_string(),memory.importance,
             memory.pinned,status,memory.status_reason,portable.status_before_forget,memory.version,portable.idempotency_key,source,layer,key,portable.managed_fingerprint,
             memory.created_at,memory.updated_at,memory.consolidated_at,memory.expires_at,memory.invalidated_at,memory.forgotten_at,
-            memory.usage.access_count,memory.usage.last_accessed_at,memory.usage.use_count,memory.usage.last_used_at,memory.usage.recall_count,memory.usage.last_recalled_at])?;
+            memory.usage.access_count,memory.usage.last_accessed_at,memory.usage.use_count,memory.usage.last_used_at,memory.usage.recall_count,memory.usage.last_recalled_at,
+            memory.attribution.recorded_by, memory.attribution.origin.map(model::Origin::as_str), memory.attribution.observed_at,
+            memory.change_reason.map(model::ChangeReason::as_str)])?;
         let rowid = tx.last_insert_rowid();
+        records::insert_references(tx, rowid, scope_id, &memory.references)?;
         records::write_index(tx, rowid, memory)?;
         if memory.state == "live" {
             if let Some(embed) = self.embed {
@@ -1055,7 +1134,13 @@ impl Batch<'_, '_> {
             evidence,
             scope,
             created_at,
+            source_version,
         } = relation;
+        if source_version.is_some_and(|version| version < 1 || name != "derived_from") {
+            return Err(Error::usage(
+                "source_version must be positive and belongs only to derived_from",
+            ));
+        }
         model::parse_timestamp(&created_at)?;
         crate::ops::changes::validate_relation(&name)?;
         let role = role.unwrap_or_default();
@@ -1076,6 +1161,15 @@ impl Batch<'_, '_> {
         {
             return Err(Error::usage("since must not be after until"));
         }
+        // A retained local premise is not necessarily the revision the export cited.
+        let source_version = source_version.filter(|version| {
+            !self.skipped.contains(to.label())
+                && !self
+                    .result
+                    .conflicting_versions
+                    .iter()
+                    .any(|(id, conflict)| id == to.label() && conflict == version)
+        });
         let label = from.label().to_owned();
         // D12, DEV-19: `mentions` and `near_duplicate` are derived, never stored as records.
         if matches!(name.as_str(), "mentions" | "near_duplicate") {
@@ -1203,10 +1297,10 @@ impl Batch<'_, '_> {
         tx.execute(
             &format!(
                 "{verb} INTO relations (from_kind,from_id,to_kind,to_id,relation,role,scope_id,since,until,
-                evidence_id,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)"
+                evidence_id,created_at,source_version) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)"
             ),
             params![ends[0].0, ends[0].1, ends[1].0, ends[1].1, name, role, scope_id, since, until,
-                evidence, created_at],
+                evidence, created_at, source_version],
         )?;
         self.result.committed += 1;
         Ok(())

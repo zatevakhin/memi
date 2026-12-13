@@ -144,13 +144,30 @@ fn purge_by_age() {
 fn vacuumed_purge() {
     let server = TestServer::new();
     let text = "zebra-canary-42";
-    let id = remember(&server, text, &[]);
-    server.ok(&["update", &id, "--text", "edited"]);
+    let locator = "notes/purge-reference-canary";
+    let references = serde_json::json!([{"locator":locator}]).to_string();
+    let id = remember(&server, text, &["--references", &references]);
+    server.ok(&["update", &id, "--text", "edited", "--references", "[]"]);
+    let conn = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    let count = |table| {
+        conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count("scope_references"), 0);
+    assert_eq!(count("memory_attachments"), 0);
+    // Attach it again so the purge exercises current attachments as well as history.
+    server.ok(&["update", &id, "--references", &references]);
+    assert_eq!(count("scope_references"), 1);
     server.ok(&["forget", &id]);
     assert_eq!(
         server.ok(&["purge", &id, "--yes", "--vacuum"])["vacuumed"],
         true
     );
+    assert_eq!(count("scope_references"), 0);
+    assert_eq!(count("memory_attachments"), 0);
+    assert_eq!(count("memory_versions"), 0);
     for name in ["memi.db", "memi.db-wal"] {
         let data = match std::fs::read(server.home.path().join(name)) {
             Ok(data) => data,
@@ -159,7 +176,9 @@ fn vacuumed_purge() {
             }
             Err(e) => panic!("read {name}: {e}"),
         };
-        assert!(!data.windows(text.len()).any(|s| s == text.as_bytes()));
+        for secret in [text, locator] {
+            assert!(!data.windows(secret.len()).any(|s| s == secret.as_bytes()));
+        }
     }
 }
 
@@ -199,7 +218,8 @@ fn purged_source_remains_cited() {
     let id = i["memory"]["id"].as_str().unwrap();
     server.ok(&["forget", &a]);
     server.ok(&["purge", &a, "--yes"]);
-    let expected = json!([{"id":a,"state":"purged"}, {"id":b,"state":"live"}]);
+    let expected = json!([{"id":a,"state":"purged","captured_version":1,"reason":"unavailable"},
+                          {"id":b,"state":"live","captured_version":1}]);
     assert_eq!(
         server.ok(&["get", id])["memories"][0]["derived_from"],
         expected

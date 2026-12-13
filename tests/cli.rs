@@ -654,7 +654,7 @@ fn interrupted_import_keeps_committed_batches() {
 
     let server = TestServer::new();
     let file = server.home.path().join("big.jsonl");
-    let header = json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2025-01-01T00:00:00Z"});
+    let header = json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2025-01-01T00:00:00Z"});
     let mut jsonl = format!("{header}\n");
     for i in 0..5000 {
         let record = json!({"type":"memory","id":format!("01940000-0000-7000-8000-{i:012x}"),"scope":"s","text":"x","created_at":"2025-01-01T00:00:00Z"});

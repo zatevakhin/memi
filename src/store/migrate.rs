@@ -24,11 +24,12 @@ pub(crate) struct Report {
 type Step = fn(&Transaction<'_>, &mut Report) -> Result<()>;
 
 /// Steps by the version they produce. Later bumps append a step.
-const STEPS: &[(u32, Step)] = &[(2, to_2)];
+const STEPS: &[(u32, Step)] = &[(2, to_2), (3, to_3)];
 
 pub(crate) fn create(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(include_str!("schema.sql"))?;
+    to_3(&tx, &mut Report::default())?;
     tx.execute(
         "INSERT INTO meta (key,value) VALUES ('store_id',?1), ('creator_version',?2)",
         (uuid::Uuid::now_v7().to_string(), crate::VERSION),
@@ -124,6 +125,10 @@ fn backup(conn: &Connection, path: &Path, from: u32) -> Result<PathBuf> {
             ),
         )
     };
+    #[cfg(feature = "test-hooks")]
+    if std::env::var("MEMI_TEST_FAULT").as_deref() == Ok("fail_migration_backup") {
+        return Err(failed(&"injected backup fault"));
+    }
     conn.execute("VACUUM INTO ?1", [text])
         .map_err(|error| failed(&error))?;
     // The backup must be on disk before the migration commits: sync the file and its directory.
@@ -173,6 +178,12 @@ fn to_2(tx: &Transaction<'_>, report: &mut Report) -> Result<()> {
     Ok(())
 }
 
+/// Schema 2 -> 3: leave the old values in place and add nullable evidence fields.
+fn to_3(tx: &Transaction<'_>, _: &mut Report) -> Result<()> {
+    tx.execute_batch(include_str!("schema_v3.sql"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -204,19 +215,24 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut fresh = Connection::open(home.path().join("fresh.db")).unwrap();
         create(&mut fresh).unwrap();
-        let path = home.path().join("old.db");
-        let mut old = Connection::open(&path).unwrap();
-        old.execute_batch(include_str!("../../tests/support/schema_v1.sql"))
-            .unwrap();
-        old.pragma_update(None, "user_version", 1).unwrap();
-        let (backup, report) = upgrade(&mut old, &path, 1).unwrap();
-        assert!(backup.exists());
-        assert_eq!(report, Report::default());
-        assert_eq!(objects(&old), objects(&fresh));
-        let version: u32 = old
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .unwrap();
-        assert_eq!(version, SCHEMA);
+        let schemas = [
+            include_str!("../../tests/support/schema_v1.sql"),
+            include_str!("schema.sql"),
+        ];
+        for (from, schema) in (1..=2).zip(schemas) {
+            let path = home.path().join(format!("old-{from}.db"));
+            let mut old = Connection::open(&path).unwrap();
+            old.execute_batch(schema).unwrap();
+            old.pragma_update(None, "user_version", from).unwrap();
+            let (backup, report) = upgrade(&mut old, &path, from).unwrap();
+            assert!(backup.exists());
+            assert_eq!(report, Report::default());
+            assert_eq!(objects(&old), objects(&fresh));
+            let version: u32 = old
+                .pragma_query_value(None, "user_version", |r| r.get(0))
+                .unwrap();
+            assert_eq!(version, SCHEMA);
+        }
     }
 
     /// A larger schema 1 store (10 000 memories with FTS rows, entity terms, vectors and

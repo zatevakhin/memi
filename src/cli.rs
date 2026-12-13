@@ -17,12 +17,12 @@ use crate::{
     config::{self, Config, Overrides, parse_duration},
     error::{Error, Result},
     lifecycle,
-    model::{Fields, Importance, Kind},
+    model::{Attribution, ChangeReason, Fields, Importance, Kind, Reference},
     ops::{
         self, Operation, StatsRequest,
         changes::{
-            HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest, LinkRequest,
-            RestoreRequest, SupersedeRequest, UpdateRequest,
+            DescribeScopeRequest, HistoryRequest, InvalidateRequest, LinkAddRequest,
+            LinkRemoveRequest, LinkRequest, RestoreRequest, SupersedeRequest, UpdateRequest,
         },
         doctor::{Check, DoctorRequest, DoctorResult},
         embeddings::{ReindexRequest, RetryRequest, StatusRequest},
@@ -146,6 +146,12 @@ enum Cmd {
         #[arg(long)]
         all: bool,
     },
+    /// Set an existing scope's description, or clear it with an empty string.
+    DescribeScope {
+        name: String,
+        #[arg(long)]
+        description: String,
+    },
     /// Store a memory. Requires a running memi server.
     Remember(Box<RememberArgs>),
     /// Consolidate source memories into an insight.
@@ -171,7 +177,7 @@ enum Cmd {
     Update(Box<UpdateArgs>),
     /// Read previous memory versions. Requires a running memi server.
     History { id: String },
-    /// Replace a memory with a correction. Requires a running memi server.
+    /// Replace a memory with a new assertion. Requires a running memi server.
     Supersede(Box<SupersedeArgs>),
     /// Mark memories as no longer true. Requires a running memi server.
     Invalidate {
@@ -385,6 +391,11 @@ struct ConsolidateArgs {
     summary: String,
     #[arg(long)]
     insight: String,
+    #[command(flatten)]
+    attribution: Attribution,
+    /// A JSON array of references with locator and optional description.
+    #[arg(long, value_parser = parse_references)]
+    references: Option<ReferenceList>,
     #[arg(long = "topic")]
     topics: Vec<String>,
     #[arg(long = "entity")]
@@ -605,6 +616,12 @@ struct ListArgs {
     /// Match a literal substring of the summary or text (ASCII case-insensitive).
     #[arg(long)]
     text_contains: Option<String>,
+    /// Match an exact attached locator.
+    #[arg(long)]
+    reference: Option<String>,
+    /// Show only insights with questionable or unavailable evidence.
+    #[arg(long)]
+    needs_review: bool,
     #[arg(long)]
     has_near_duplicates: bool,
     #[arg(long, value_enum, default_value = "newest")]
@@ -658,6 +675,9 @@ struct SupersedeArgs {
     id: String,
     #[arg(value_name = "TEXT")]
     replacement: Option<String>,
+    /// Whether the assertion changed, corrects a mistake, or refines the original.
+    #[arg(long, value_enum)]
+    change_reason: Option<ChangeReason>,
     #[arg(long)]
     force: bool,
     #[command(flatten)]
@@ -670,6 +690,11 @@ struct FieldsArgs {
     summary: Option<String>,
     #[arg(long)]
     source: Option<String>,
+    #[command(flatten)]
+    attribution: Attribution,
+    /// A JSON array of references with locator and optional description.
+    #[arg(long, value_parser = parse_references)]
+    references: Option<ReferenceList>,
     #[arg(long, value_parser = parse_kind)]
     kind: Option<Kind>,
     #[arg(long = "entity")]
@@ -696,6 +721,17 @@ struct FieldsArgs {
 fn parse_metadata(input: &str) -> Result<Value> {
     serde_json::from_str(input)
         .map_err(|error| Error::usage(format!("metadata must be valid JSON: {error}")))
+}
+
+// One JSON array per option, rather than clap's repeatable Vec argument.
+type ReferenceList = Vec<Reference>;
+
+fn parse_references(input: &str) -> Result<ReferenceList> {
+    serde_json::from_str(input).map_err(|error| {
+        Error::usage(format!(
+            "references must be a JSON array of attachments: {error}"
+        ))
+    })
 }
 
 fn parse_kind(input: &str) -> Result<Kind> {
@@ -731,6 +767,8 @@ impl From<FieldsArgs> for Fields {
         Fields {
             summary: args.summary,
             source: args.source,
+            attribution: args.attribution,
+            references: args.references,
             kind: args.kind,
             entities: (!args.entities.is_empty()).then_some(args.entities),
             topics: (!args.topics.is_empty()).then_some(args.topics),
@@ -1247,6 +1285,17 @@ impl Cli {
                 )
                 .await?,
             ),
+            Cmd::DescribeScope { name, description } => (
+                DescribeScopeRequest::META.method,
+                self.operation(
+                    &config,
+                    DescribeScopeRequest {
+                        name: name.clone(),
+                        description: description.clone(),
+                    },
+                )
+                .await?,
+            ),
             Cmd::Remember(args) => {
                 let mut text = args.text.clone();
                 let mut fields = args.fields.clone();
@@ -1283,6 +1332,8 @@ impl Cli {
                             idempotency_key: args.idempotency_key,
                             summary: args.summary,
                             insight: args.insight,
+                            attribution: args.attribution,
+                            references: args.references,
                             topics: args.topics,
                             entities: args.entities,
                             connections: args.connections,
@@ -1333,6 +1384,8 @@ impl Cli {
                         source: args.source.clone(),
                         managed_source: args.managed_source.clone(),
                         text_contains: args.text_contains.clone(),
+                        reference: args.reference.clone(),
+                        needs_review: args.needs_review,
                         has_near_duplicates: args.has_near_duplicates,
                         unconsolidated: args
                             .unconsolidated
@@ -1397,6 +1450,7 @@ impl Cli {
                             scope,
                             text,
                             fields: fields.into(),
+                            change_reason: args.change_reason,
                         },
                     )
                     .await?,
@@ -2077,6 +2131,7 @@ impl Cli {
         }
         total.ids.clear();
         total.skipped_ids.clear();
+        total.conflicting_versions.clear();
         let refused = !total.rejected.is_empty();
         let mut result = ops::encode(total)?;
         if wait.is_some() {

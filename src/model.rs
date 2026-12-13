@@ -94,12 +94,126 @@ impl Importance {
     }
 }
 
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    User,
+    Observed,
+    Inferred,
+    Imported,
+}
+
+impl Origin {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Observed => "observed",
+            Self::Inferred => "inferred",
+            Self::Imported => "imported",
+        }
+    }
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeReason {
+    Changed,
+    Correction,
+    Refinement,
+}
+
+impl ChangeReason {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Changed => "changed",
+            Self::Correction => "correction",
+            Self::Refinement => "refinement",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, clap::Args)]
+pub struct Attribution {
+    /// Opaque recorder of the assertion (not an authenticated identity).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recorded_by: Option<String>,
+    /// How the assertion was obtained.
+    #[arg(long, value_enum)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
+    /// When this was observed, in RFC 3339 (not when it was stored).
+    #[arg(long)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<String>,
+}
+
+impl Attribution {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.recorded_by.as_deref() == Some("") {
+            return Err(Error::usage("recorded_by must not be empty"));
+        }
+        if self
+            .observed_at
+            .as_ref()
+            .is_some_and(|s| DateTime::parse_from_rfc3339(s).is_err())
+        {
+            return Err(Error::usage("observed_at must be an RFC 3339 timestamp"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.recorded_by.is_none() && self.origin.is_none() && self.observed_at.is_none()
+    }
+
+    pub(crate) fn apply(&mut self, update: Self) {
+        if update.recorded_by.is_some() {
+            self.recorded_by = update.recorded_by;
+        }
+        if update.origin.is_some() {
+            self.origin = update.origin;
+        }
+        if update.observed_at.is_some() {
+            self.observed_at = update.observed_at;
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Reference {
+    /// Exact, opaque locator. Memi does not resolve or fetch it.
+    pub locator: String,
+    /// Description of this attachment, not of the shared locator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+pub(crate) fn validate_references(references: &[Reference]) -> Result<()> {
+    if references
+        .iter()
+        .any(|reference| reference.locator.trim().is_empty())
+    {
+        return Err(Error::usage("reference locator must not be blank"));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Fields {
     /// Short display summary; derived from text on creation if omitted.
     pub summary: Option<String>,
     /// Free-form provenance label.
     pub source: Option<String>,
+    #[serde(flatten)]
+    pub attribution: Attribution,
+    /// Ordered attachments; on update an empty array clears them.
+    pub references: Option<Vec<Reference>>,
     /// Memory category; insight is reserved for consolidation.
     pub kind: Option<Kind>,
     /// Named entities for filtering; up to 32 entries.
@@ -129,6 +243,12 @@ pub struct Memory {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
     pub source: String,
+    #[serde(flatten)]
+    pub attribution: Attribution,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub change_reason: Option<ChangeReason>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub references: Vec<Reference>,
     pub entities: Vec<String>,
     pub topics: Vec<String>,
     pub connections: Vec<String>,
@@ -147,6 +267,17 @@ pub struct Memory {
     pub expires_at: Option<String>,
     pub invalidated_at: Option<String>,
     pub forgotten_at: Option<String>,
+}
+
+impl Memory {
+    pub(crate) fn same_evidence(&self, other: &Self) -> bool {
+        self.text == other.text
+            && self.summary == other.summary
+            && self.source == other.source
+            && self.attribution == other.attribution
+            && self.change_reason == other.change_reason
+            && self.references == other.references
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -187,6 +318,10 @@ pub struct Usage {
 
 impl Fields {
     pub fn validate(&self) -> Result<()> {
+        self.attribution.validate()?;
+        if let Some(references) = &self.references {
+            validate_references(references)?;
+        }
         self.importance
             .as_ref()
             .map(Importance::score)
@@ -232,15 +367,20 @@ impl Fields {
     pub fn differences(&self, prepared: &Memory, stored: &Memory) -> Value {
         let mut fields = serde_json::Map::new();
         macro_rules! field {
-            ($name:ident) => {
-                if self.$name.is_some() && prepared.$name != stored.$name {
-                    fields.insert(stringify!($name).to_owned(), json!({"stored":stored.$name,"requested":prepared.$name}));
+            ($($path:ident).+) => {
+                if self.$($path).+.is_some() && prepared.$($path).+ != stored.$($path).+ {
+                    let key = stringify!($($path).+).rsplit('.').next().unwrap();
+                    fields.insert(key.to_owned(), json!({"stored":stored.$($path).+,"requested":prepared.$($path).+}));
                 }
             };
         }
         field!(summary);
         field!(kind);
         field!(source);
+        field!(attribution.recorded_by);
+        field!(attribution.origin);
+        field!(attribution.observed_at);
+        field!(references);
         field!(topics);
         field!(entities);
         field!(connections);

@@ -118,7 +118,7 @@ fn catalog_protocol_and_cli_parity() {
     let memory_id = remembered["memory"]["id"].as_str().unwrap();
     let source = server.home.path().join("parity-notes");
     std::fs::create_dir(&source).unwrap();
-    let header = serde_json::json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2025-01-01T00:00:00Z"});
+    let header = serde_json::json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2025-01-01T00:00:00Z"});
     std::fs::write(
         server.home.path().join("parity-import.jsonl"),
         format!("{header}\n"),
@@ -163,6 +163,19 @@ fn catalog_protocol_and_cli_parity() {
                 serde_json::json!({"id":memory_id}),
             ),
             "scopes" => (vec!["scopes"], serde_json::json!({})),
+            "scope.describe" => {
+                let args = vec![
+                    "describe-scope",
+                    "global",
+                    "--description",
+                    "Parity fixture",
+                ];
+                server.ok(&args); // Replay an already applied description on both surfaces.
+                (
+                    args,
+                    serde_json::json!({"name":"global", "description":"Parity fixture"}),
+                )
+            }
             "list" => (vec!["list"], serde_json::json!({})),
             "recall" => (
                 vec!["recall", "unmatched-query"],

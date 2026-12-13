@@ -78,6 +78,9 @@ pub(crate) fn prepare_memory(
         summary,
         text,
         source: fields.source.clone().unwrap_or_else(|| "cli".into()),
+        attribution: fields.attribution.clone(),
+        change_reason: None,
+        references: fields.references.clone().unwrap_or_default(),
         entities: fields.entities.clone().unwrap_or_default(),
         topics: fields.topics.clone().unwrap_or_default(),
         connections: fields.connections.clone().unwrap_or_default(),
@@ -163,6 +166,10 @@ pub struct ConsolidateRequest {
     pub summary: String,
     /// Full text of the synthesized insight.
     pub insight: String,
+    #[serde(flatten)]
+    pub attribution: model::Attribution,
+    /// Ordered attachments to external resources.
+    pub references: Option<Vec<model::Reference>>,
     /// Topic labels for filtering; up to 32 entries.
     #[serde(default)]
     pub topics: Vec<String>,
@@ -196,6 +203,10 @@ pub(crate) async fn consolidate(
     request: ConsolidateRequest,
 ) -> Result<ConsolidateResult> {
     super::read::validate_ids(&request.source_ids)?;
+    request.attribution.validate()?;
+    if let Some(references) = &request.references {
+        model::validate_references(references)?;
+    }
     if let Some(scope) = &request.scope {
         model::validate_scope(scope)?;
         server.policy.check(scope)?;
@@ -240,14 +251,18 @@ pub(crate) async fn consolidate(
         let fields = Fields {
             summary: Some(request.summary), topics: Some(request.topics), entities: Some(insight_entities),
             connections: Some(request.connections), importance: request.importance, pinned: Some(request.pinned),
+            attribution: request.attribution, references: request.references,
             ..Default::default()
         };
         let mut memory = prepare_memory(request.insight, &fields, scope, Kind::Insight, instant, max_text_bytes)?;
         let scope_id = records::insert(tx, &mut memory, false, request.idempotency_key.as_deref(), embed.as_deref())?;
-        let ids = sources.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
-        for id in &ids {
-            records::add_link(tx, &memory.id, id, "derived_from", scope_id, &now)?;
+        let mut ids = Vec::with_capacity(sources.len());
+        for (id, source) in sources {
+            let version = source.expect("validated live source").version;
+            tx.execute("INSERT INTO relations(from_kind,from_id,to_kind,to_id,relation,scope_id,created_at,source_version)
+                VALUES ('memory',?1,'memory',?2,'derived_from',?3,?4,?5)", params![memory.id, id, scope_id, now, version])?;
             tx.execute("UPDATE memories SET consolidated_at=?1 WHERE public_id=?2 AND consolidated_at IS NULL", params![now, id])?;
+            ids.push(id);
         }
         outbox.append(tx, &now, "insight.created", Some(scope_id), vec![memory.id.clone()], json!({"derived_from": ids}))?;
         Ok(ConsolidateResult { created: true, memory })

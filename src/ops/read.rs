@@ -6,7 +6,7 @@ use super::{Metadata, Operation, Toolset};
 use crate::{
     error::{Error, Result},
     model::{self, Kind, Memory},
-    retrieval::{ScopeSelection, add_scopes},
+    retrieval::{InsightSupport, ScopeSelection, SupportReader, add_scopes},
     server::{ScopePolicy, Server},
     store::records::{self, SELECT_MEMORY, Stored},
     text::normalize_term,
@@ -41,8 +41,8 @@ pub struct MemoryWithLinks {
     pub relations: super::relation::ThingRelations,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub near_duplicates: Vec<NearDuplicate>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub derived_from: Option<Vec<crate::retrieval::Source>>,
+    #[serde(flatten)]
+    pub insight: Option<InsightSupport>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -178,6 +178,9 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
     let result = server
         .store
         .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let conn = &*tx;
+            let mut support = SupportReader::new(conn, &policy, &now);
             let mut result = GetResult {
                 memories: Vec::new(),
                 missing: Vec::new(),
@@ -201,11 +204,7 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
                             &policy,
                         )?,
                         near_duplicates: near_duplicates(conn, &id, &now)?,
-                        derived_from: if record.memory.kind == Kind::Insight {
-                            Some(crate::retrieval::sources(conn, &id, &now)?)
-                        } else {
-                            None
-                        },
+                        insight: support.read(&record.memory)?,
                         memory: record.memory,
                     });
                 } else if single {
@@ -343,6 +342,11 @@ pub struct ListRequest {
     pub managed_source: Option<String>,
     /// Literal substring of summary or text, matching ASCII letters case-insensitively.
     pub text_contains: Option<String>,
+    /// Match an exact attached locator.
+    pub reference: Option<String>,
+    /// Page only insights whose evidence needs review or is unsupported.
+    #[serde(default)]
+    pub needs_review: bool,
     /// Restrict to memories with a live near-duplicate.
     #[serde(default)]
     pub has_near_duplicates: bool,
@@ -373,6 +377,8 @@ pub struct ListItem {
     #[serde(flatten)]
     pub memory: Memory,
     pub neighbours: super::graph::Neighbours,
+    #[serde(flatten)]
+    pub insight: Option<InsightSupport>,
 }
 
 /// A field that is `Some` whenever its key is present, even with a `null` value.
@@ -588,6 +594,16 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
             [needle.clone().into(), needle.into()],
         );
     }
+    if let Some(locator) = request.reference {
+        conditions.add(
+            "EXISTS(SELECT 1 FROM scope_references r JOIN memory_attachments a ON a.reference_id=r.id
+             WHERE r.scope_id=m.scope_id AND r.locator=? AND a.memory_id=m.id)",
+            [locator.into()],
+        );
+    }
+    if request.needs_review {
+        conditions.add("m.kind='insight'", []);
+    }
     if request.has_near_duplicates {
         conditions.add(
             "EXISTS(SELECT 1 FROM near_duplicates d JOIN memories other
@@ -651,23 +667,38 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
     server
         .store
         .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let conn = &*tx;
             let searched_scopes = selection.resolve(conn)?;
             let warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
             add_scopes(&mut conditions, &searched_scopes);
-            let sql = format!(
-                "{SELECT_MEMORY} WHERE {} ORDER BY {order_by} {direction},m.public_id {direction} LIMIT ?",
+            let mut sql = format!(
+                "{SELECT_MEMORY} WHERE {} ORDER BY {order_by} {direction},m.public_id {direction}",
                 conditions.where_sql()
             );
-            conditions.values.push(i64::from(limit + 1).into());
+            if !request.needs_review {
+                sql.push_str(" LIMIT ?");
+                conditions.values.push(i64::from(limit + 1).into());
+            }
             let mut statement = conn.prepare(&sql)?;
-            let mut memories = statement
-                .query_map(params_from_iter(conditions.values), |row| {
-                    Ok(Stored::from_row(row, &now)?.memory)
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut support = SupportReader::new(conn, &policy, &now);
+            let mut memories = Vec::new();
+            for row in statement.query_map(params_from_iter(conditions.values), |row| {
+                Ok(Stored::from_row(row, &now)?.memory)
+            })? {
+                let memory = row?;
+                let insight = support.read(&memory)?;
+                if request.needs_review && !insight.as_ref().is_some_and(|s| s.support.affected()) {
+                    continue;
+                }
+                memories.push((memory, insight));
+                if memories.len() > limit as usize {
+                    break;
+                }
+            }
             let next_cursor = if memories.len() > limit as usize {
                 memories.pop();
-                let last = memories.last().expect("nonempty result page");
+                let (last, _) = memories.last().expect("nonempty result page");
                 let mut time = last.created_at.as_str();
                 if matches!(request.order, Order::LastUsed) {
                     time = [
@@ -688,12 +719,16 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
             } else {
                 None
             };
-            let ids = memories.iter().map(|m| m.id.as_str()).collect::<Vec<_>>();
+            let ids = memories
+                .iter()
+                .map(|(m, _)| m.id.as_str())
+                .collect::<Vec<_>>();
             let mut neighbours = super::graph::neighbours(conn, &policy, &now, &ids)?;
             let memories = memories
                 .into_iter()
-                .map(|memory| ListItem {
+                .map(|(memory, insight)| ListItem {
                     neighbours: neighbours.remove(&memory.id).unwrap_or_default(),
+                    insight,
                     memory,
                 })
                 .collect();
@@ -871,6 +906,7 @@ pub struct ScopesRequest {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ScopeInfo {
     pub scope: String,
+    pub description: Option<String>,
     pub live: i64,
     pub updated_at: String,
 }
@@ -889,13 +925,13 @@ pub(crate) async fn scopes(server: &Server, request: ScopesRequest) -> Result<Sc
     let policy = server.policy.clone();
     let now = model::timestamp(model::now());
     server.store.read(move |conn| {
-        let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at FROM scopes s
+        let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at, s.description FROM scopes s
             LEFT JOIN memories m ON m.scope_id=s.id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1)
             WHERE (?2 IS NULL OR instr(s.name,?2)=1)
               AND EXISTS(SELECT 1 FROM memories f WHERE f.scope_id=s.id AND f.status<>'forgotten')
             GROUP BY s.id ORDER BY s.name")?;
         let mut scopes = stmt.query_map(rusqlite::params![now, request.prefix], |r| Ok(ScopeInfo {
-            scope:r.get(0)?, live:r.get(1)?, updated_at:r.get(2)?,
+            scope:r.get(0)?, live:r.get(1)?, updated_at:r.get(2)?, description:r.get(3)?,
         }))?.collect::<rusqlite::Result<Vec<_>>>()?;
         // V0.6: scopes without a live memory are listed only with `all`.
         scopes.retain(|row| policy.allows(&row.scope) && (request.all || row.live > 0));

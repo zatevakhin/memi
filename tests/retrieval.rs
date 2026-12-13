@@ -300,7 +300,7 @@ fn semantic_filters_apply_after_the_knn() {
         .find(|record| record["type"] == "vectors")
         .unwrap()["embedding"]
         .clone();
-    let mut jsonl = json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
+    let mut jsonl = json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
     let mut record = |id: String, kind: &str, text: &str, created_at: &str| {
         // The server truncates the endpoint's 768-d vectors to 256 and normalizes them (D10).
         let mut vector = fake_embedder::vector(text, 768);
@@ -627,7 +627,221 @@ fn insight_result_lists_sources() {
     assert_eq!(ids(&results), [&insight]);
     assert_eq!(
         results[0]["derived_from"],
-        json!([{"id":a,"state":"invalidated"},{"id":b,"state":"live"}])
+        json!([{"id":a,"state":"invalidated","captured_version":1,"reason":"unavailable"},
+               {"id":b,"state":"live","captured_version":1}])
+    );
+}
+
+#[test]
+fn affected_insights_stay_searchable_but_are_excluded_from_briefings() {
+    let server = TestServer::new();
+    let staging = remember(&server, "Staging runs version 15", &[]);
+    let old = server.ok(&[
+        "consolidate",
+        "--source",
+        &staging,
+        "--summary",
+        "Staging version",
+        "--insight",
+        "Staging version",
+        "--pin",
+    ]);
+    let insight = old["memory"]["id"].as_str().unwrap();
+    server.ok(&["supersede", &staging, "Staging version is 16"]);
+    let matching = remember(&server, "Staging version", &["--allow-duplicate"]);
+    let recalled = server.ok(&["recall", "--mode", "keyword", "Staging version"]);
+    let rows = recalled["results"].as_array().unwrap();
+    let rank = |id| rows.iter().position(|row| row["id"] == id).unwrap();
+    assert!(rank(matching.as_str()) < rank(insight), "{recalled}");
+    assert!(recalled["warnings"].to_string().contains(insight));
+    assert!(recalled["warnings"].to_string().contains("unsupported"));
+    for query in [&["--query", "Staging version"][..], &[]] {
+        let mut args = vec!["context"];
+        args.extend_from_slice(query);
+        let result = server.ok(&args);
+        let warnings = result["warnings"].to_string();
+        assert!(
+            warnings.contains(insight) && warnings.contains("unsupported"),
+            "{result}"
+        );
+        assert!(!result["items"].to_string().contains(insight));
+        assert!(!result["text"].as_str().unwrap().contains(insight));
+        if !query.is_empty() {
+            assert!(
+                result["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Staging version is 16")
+            );
+        }
+        let text = server.run(&[args, vec!["--text"]].concat());
+        let output = String::from_utf8_lossy(&text.stdout);
+        assert!(
+            text.status.success() && output.contains(&format!("{insight}: unsupported")),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
+fn superseding_one_premise_leaves_the_other_cited() {
+    let server = TestServer::new();
+    let (insight, staging, production) = insight(&server, "servers");
+    let before = server.ok(&["get", "--no-touch", &insight]);
+    assert_eq!(before["memories"][0]["support"], "supported");
+    let replacement = server.ok(&[
+        "supersede",
+        &staging,
+        "--change-reason",
+        "changed",
+        "Staging runs version 16",
+    ]);
+    let after = server.ok(&["get", "--no-touch", &insight]);
+    let current = &after["memories"][0];
+    assert_eq!(current["support"], "needs_review");
+    assert_eq!(
+        current["derived_from"],
+        json!([
+            {"id":staging,"state":"superseded","captured_version":1,"reason":"unavailable"},
+            {"id":production,"state":"live","captured_version":1}
+        ])
+    );
+    assert!(
+        !current["derived_from"]
+            .to_string()
+            .contains(replacement["memory"]["id"].as_str().unwrap())
+    );
+    for key in ["version", "text", "updated_at", "usage"] {
+        assert_eq!(before["memories"][0][key], current[key]);
+    }
+}
+
+#[test]
+fn evidence_changes_propagate_but_pins_do_not() {
+    let server = TestServer::new();
+    let premise = remember(&server, "Verified service port 9000", &[]);
+    server.ok(&["update", &premise, "--recorded-by", "agent:a"]);
+    let make = |source: &str, text: &str| {
+        server.ok(&[
+            "consolidate",
+            "--source",
+            source,
+            "--summary",
+            text,
+            "--insight",
+            text,
+        ])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let a = make(&premise, "Port overview");
+    let b = make(&a, "Deployment overview");
+    let get = || server.ok(&["get", "--no-touch", &a, &b]);
+    assert_eq!(
+        get()["memories"][0]["derived_from"][0]["captured_version"],
+        2
+    );
+    server.ok(&["update", &premise, "--pin"]);
+    let pinned = get();
+    assert_eq!(pinned["memories"][0]["support"], "supported");
+    assert_eq!(pinned["memories"][1]["support"], "supported");
+    server.ok(&["update", &premise, "--text", "Verified service port 9001"]);
+    let edited = get();
+    assert_eq!(edited["memories"][0]["support"], "needs_review");
+    assert_eq!(
+        edited["memories"][0]["derived_from"][0]["reason"],
+        "evidence_edited"
+    );
+    assert_eq!(edited["memories"][1]["support"], "needs_review");
+    assert_eq!(
+        edited["memories"][1]["derived_from"][0]["reason"],
+        "affected_insight"
+    );
+    server.ok(&["forget", &premise]);
+    server.ok(&["purge", "--yes", &premise]);
+    let purged = get();
+    assert_eq!(purged["memories"][0]["support"], "unsupported");
+    assert_eq!(purged["memories"][0]["derived_from"][0]["state"], "purged");
+    assert!(!purged.to_string().contains("Verified service port"));
+}
+
+#[test]
+fn cyclic_lineage_cannot_confirm_support() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let (a, _, _) = insight(&server, "global");
+    let b = server.ok(&[
+        "consolidate",
+        "--source",
+        &a,
+        "--summary",
+        "cycle probe",
+        "--insight",
+        "cycle probe",
+    ])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(server.stop().success());
+    let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    conn.execute("INSERT INTO relations(from_kind,from_id,to_kind,to_id,relation,scope_id,created_at,source_version)
+        SELECT 'memory',?1,'memory',public_id,'derived_from',scope_id,created_at,version FROM memories WHERE public_id=?2", [&a, &b]).unwrap();
+    drop(conn);
+    let server = TestServer::start(home, &[], &[]);
+    let got = server.ok(&["get", "--no-touch", &a, &b]);
+    let rows = got["memories"].as_array().unwrap();
+    assert!(rows.iter().all(|m| m["support"] == "needs_review"));
+    assert!(
+        rows.iter()
+            .flat_map(|m| m["derived_from"].as_array().unwrap())
+            .any(|s| s["reason"] == "cycle")
+    );
+}
+
+#[test]
+fn migrated_insight_has_an_unknown_baseline() {
+    use support::schema_v1::{self, V1Link, V1Memory};
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let source = "01900000-0000-7000-8000-000000000001";
+    let insight = "01900000-0000-7000-8000-000000000002";
+    schema_v1::build(
+        &db,
+        &[
+            V1Memory {
+                id: source,
+                scope: "s",
+                text: "legacy source",
+                entities: &[],
+            },
+            V1Memory {
+                id: insight,
+                scope: "s",
+                text: "legacy synthesis",
+                entities: &[],
+            },
+        ],
+        &[V1Link {
+            from: insight,
+            to: source,
+            relation: "derived_from",
+            created_at: schema_v1::CREATED,
+        }],
+    );
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute(
+            "UPDATE memories SET kind='insight' WHERE public_id=?1",
+            [insight],
+        )
+        .unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let got = server.ok(&["get", "--no-touch", insight]);
+    assert_eq!(got["memories"][0]["support"], "needs_review");
+    assert_eq!(
+        got["memories"][0]["derived_from"],
+        json!([{"id":source,"state":"live","reason":"unknown_baseline"}])
     );
 }
 
@@ -1059,7 +1273,7 @@ fn task_briefing_can_fit_a_semantic_match_beyond_the_candidate_cut() {
         .find(|record| record["type"] == "vectors")
         .unwrap()["embedding"]
         .clone();
-    let mut jsonl = json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
+    let mut jsonl = json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
     for i in 0..=400 {
         let id = format!("01940000-0000-7000-8000-{i:012x}");
         let (text, vector) = if i < 400 {

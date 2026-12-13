@@ -616,10 +616,19 @@ fn replace_document(
     memory.pinned = doc.pinned.unwrap_or(previous.pinned);
     tx.execute("INSERT INTO memory_versions(memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)",
         params![old.rowid, previous.version, json!(previous).to_string(), now])?;
+    if !previous.references.is_empty() {
+        let scope_id = tx.query_row(
+            "SELECT scope_id FROM memories WHERE id=?1",
+            [old.rowid],
+            |r| r.get(0),
+        )?;
+        records::replace_references(tx, old.rowid, scope_id, &[])?;
+    }
     tx.execute("UPDATE memories SET kind=?2,summary=?3,summary_defaulted=?4,text=?5,text_hash=?6,source=?7,
         entities_json=?8,topics_json=?9,connections_json=?10,metadata_json=?11,importance=?12,pinned=?13,status='live',
         status_reason=NULL,status_before_forget=NULL,version=?14,managed_fingerprint=?15,updated_at=?16,
-        consolidated_at=NULL,expires_at=NULL,invalidated_at=NULL,forgotten_at=NULL WHERE id=?1",
+        consolidated_at=NULL,expires_at=NULL,invalidated_at=NULL,forgotten_at=NULL,
+        recorded_by=NULL,origin=NULL,observed_at=NULL WHERE id=?1",
         params![old.rowid, memory.kind.as_str(), memory.summary, doc.summary_defaulted, memory.text, model::text_hash(&memory.text), memory.source,
         json!(memory.entities).to_string(), json!(memory.topics).to_string(), json!(memory.connections).to_string(), memory.metadata.to_string(),
         memory.importance, memory.pinned, memory.version, doc.fingerprint, now])?;

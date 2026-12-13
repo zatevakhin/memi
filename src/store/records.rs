@@ -3,7 +3,9 @@ use serde::de::DeserializeOwned;
 
 use crate::{
     error::Result,
-    model::{self, Embedding, Kind, Managed, Memory, Usage},
+    model::{
+        self, Attribution, ChangeReason, Embedding, Kind, Managed, Memory, Origin, Reference, Usage,
+    },
     text::{extract_keywords, normalize_entity, normalize_term, stem_keywords},
 };
 
@@ -15,7 +17,11 @@ pub(crate) const SELECT_MEMORY: &str =
     m.invalidated_at, m.forgotten_at, m.access_count, m.last_accessed_at, m.use_count,
     m.last_used_at, m.recall_count, m.last_recalled_at,
     e.chunks, CASE WHEN e.chunks IS NOT NULL THEN e.truncated END,
-    e.attempts, e.error_code, e.error_message
+    e.attempts, e.error_code, e.error_message,
+    m.recorded_by, m.origin, m.observed_at, m.change_reason,
+    (SELECT json_group_array(json_object('locator', r.locator, 'description', a.description) ORDER BY a.position)
+        FROM memory_attachments a JOIN scope_references r ON r.id=a.reference_id AND r.scope_id=m.scope_id
+        WHERE a.memory_id=m.id) AS references_json
     FROM memories m JOIN scopes s ON s.id=m.scope_id
     LEFT JOIN memory_embeddings e ON e.memory_id=m.id
         AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'";
@@ -53,6 +59,13 @@ impl Stored {
                 summary: row.get(4)?,
                 text: row.get(5)?,
                 source: row.get(6)?,
+                attribution: Attribution {
+                    recorded_by: row.get("recorded_by")?,
+                    origin: enum_column(row, "origin")?,
+                    observed_at: row.get("observed_at")?,
+                },
+                change_reason: enum_column(row, "change_reason")?,
+                references: json_column(row, row.as_ref().column_index("references_json")?)?,
                 entities: json_column(row, 7)?,
                 topics: json_column(row, 8)?,
                 connections: json_column(row, 9)?,
@@ -101,6 +114,17 @@ fn json_column<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Re
     })
 }
 
+fn enum_column<T: DeserializeOwned>(row: &Row<'_>, name: &str) -> rusqlite::Result<Option<T>> {
+    let index = row.as_ref().column_index(name)?;
+    row.get::<_, Option<String>>(index)?
+        .map(|value| {
+            serde_json::from_value(serde_json::Value::String(value)).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(error))
+            })
+        })
+        .transpose()
+}
+
 pub(crate) fn find(
     conn: &Connection,
     now: &str,
@@ -133,18 +157,70 @@ pub(crate) fn insert(
         |row| row.get(0),
     )?;
     tx.execute("INSERT INTO memories (public_id,scope_id,kind,summary,summary_defaulted,text,text_hash,source,
-        entities_json,topics_json,connections_json,metadata_json,importance,pinned,idempotency_key,created_at,updated_at,expires_at)
-        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16,?17)", params![
+        entities_json,topics_json,connections_json,metadata_json,importance,pinned,idempotency_key,created_at,updated_at,expires_at,
+        recorded_by,origin,observed_at,change_reason)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?16,?17,?18,?19,?20,?21)", params![
         memory.id, scope_id, memory.kind.as_str(), memory.summary, summary_defaulted, memory.text, model::text_hash(&memory.text), memory.source,
         serde_json::json!(memory.entities).to_string(), serde_json::json!(memory.topics).to_string(),
         serde_json::json!(memory.connections).to_string(), memory.metadata.to_string(), memory.importance, memory.pinned,
-        key, now, memory.expires_at])?;
+        key, now, memory.expires_at, memory.attribution.recorded_by, memory.attribution.origin.map(Origin::as_str),
+        memory.attribution.observed_at, memory.change_reason.map(ChangeReason::as_str)])?;
     let rowid = tx.last_insert_rowid();
+    insert_references(tx, rowid, scope_id, &memory.references)?;
     write_index(tx, rowid, memory)?;
     if let Some(embed) = embed {
         crate::embed::queue::enqueue(tx, rowid, memory, summary_defaulted, &embed.settings)?;
     }
     Ok(scope_id)
+}
+
+pub(crate) fn insert_references(
+    tx: &Transaction<'_>,
+    rowid: i64,
+    scope_id: i64,
+    references: &[Reference],
+) -> Result<()> {
+    for (position, reference) in references.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO scope_references(scope_id,locator) VALUES (?1,?2) ON CONFLICT DO NOTHING",
+            params![scope_id, reference.locator],
+        )?;
+        tx.execute(
+            "INSERT INTO memory_attachments(memory_id,position,reference_id,description)
+             SELECT ?1,?2,id,?3 FROM scope_references WHERE scope_id=?4 AND locator=?5",
+            params![
+                rowid,
+                position as i64,
+                reference.description,
+                scope_id,
+                reference.locator
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn replace_references(
+    tx: &Transaction<'_>,
+    rowid: i64,
+    scope_id: i64,
+    references: &[Reference],
+) -> Result<()> {
+    let removed = tx.execute("DELETE FROM memory_attachments WHERE memory_id=?1", [rowid])?;
+    insert_references(tx, rowid, scope_id, references)?;
+    if removed > 0 {
+        prune_references(tx, scope_id)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn prune_references(tx: &Transaction<'_>, scope_id: i64) -> Result<()> {
+    tx.execute(
+        "DELETE FROM scope_references WHERE scope_id=?1 AND NOT EXISTS
+         (SELECT 1 FROM memory_attachments WHERE reference_id=scope_references.id)",
+        [scope_id],
+    )?;
+    Ok(())
 }
 
 pub(crate) fn write_index(tx: &Transaction<'_>, rowid: i64, memory: &Memory) -> Result<()> {

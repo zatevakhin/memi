@@ -44,6 +44,43 @@ fn remember_emits_one_event() {
 }
 
 #[test]
+fn scope_and_evidence_events_only_carry_identifiers() {
+    let server = TestServer::new();
+    let id = remember(&server, "source fact");
+    let result = consolidate(&server, &[&id]);
+    let insight = result["memory"]["id"].as_str().unwrap();
+    let since = server.ok(&["events"])["next_since"].to_string();
+    let describe = [
+        "describe-scope",
+        "global",
+        "--description",
+        "Private description",
+    ];
+    server.ok(&describe);
+    assert_eq!(server.ok(&describe)["changed"], false);
+    server.ok(&[
+        "update",
+        &id,
+        "--recorded-by",
+        "agent:evidence",
+        "--references",
+        r#"[{"locator":"notes/evidence"}]"#,
+    ]);
+    let read = server.ok(&["get", "--no-touch", insight]);
+    assert_eq!(read["memories"][0]["support"], "needs_review");
+    let result = server.ok(&["events", "--since", &since]);
+    let events = result["events"].as_array().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["kind"], "scope.updated");
+    assert_eq!(events[0]["scope"], "global");
+    assert_eq!(events[0]["ids"], json!([]));
+    assert_eq!(events[0]["data"], json!({}));
+    assert_eq!(events[1]["kind"], "memory.updated");
+    assert_eq!(events[1]["ids"], json!([id]));
+    assert_eq!(events[1]["data"], json!({"version":2}));
+}
+
+#[test]
 fn consolidation_event() {
     let server = TestServer::new();
     let a = remember(&server, "first");

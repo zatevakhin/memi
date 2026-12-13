@@ -7,7 +7,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
-use support::server::{TestHome, TestServer, value};
+use support::server::{TestHome, TestServer, fault, value};
 
 #[path = "support/fake_embedder.rs"]
 mod fake_embedder;
@@ -524,6 +524,279 @@ fn export_round_trips_through_import() {
 }
 
 #[test]
+fn provenance_and_support_round_trip() {
+    let from = TestServer::new();
+    let to = TestServer::new();
+    let source = from.ok(&[
+        "remember",
+        "--scope",
+        "myapp",
+        "--recorded-by",
+        "agent:a",
+        "--origin",
+        "user",
+        "--observed-at",
+        "2025-01-01T04:05:06Z",
+        "--references",
+        r#"[{"locator":"notes/older.md","description":"First evidence"}]"#,
+        "The service runs on port 9000",
+    ]);
+    let id = source["memory"]["id"].as_str().unwrap();
+    from.ok(&[
+        "describe-scope",
+        "myapp",
+        "--description",
+        "Service configuration",
+    ]);
+    let insight = from.ok(&[
+        "consolidate",
+        "--source",
+        id,
+        "--summary",
+        "The setup",
+        "--insight",
+        "Port 9000 is configured",
+    ]);
+    let insight = insight["memory"]["id"].as_str().unwrap();
+    from.ok(&[
+        "update",
+        id,
+        "--references",
+        r#"[{"locator":"notes/new.md"},{"locator":"notes/more.md"}]"#,
+    ]);
+    let old = from.ok(&["remember", "--scope", "myapp", "Old location"]);
+    let old = old["memory"]["id"].as_str().unwrap();
+    let new = from.ok(&[
+        "supersede",
+        old,
+        "--change-reason",
+        "changed",
+        "New location",
+    ]);
+    let new = new["memory"]["id"].as_str().unwrap();
+    let file = export_file(&from, &to, &[]);
+    to.ok(&["import", "--in", file.to_str().unwrap()]);
+    let normalize = |mut rows: Vec<Value>| {
+        rows[0].as_object_mut().unwrap().remove("exported_at");
+        rows
+    };
+    assert_eq!(
+        normalize(export_records(&from, &[])),
+        normalize(export_records(&to, &[]))
+    );
+    let got = to.ok(&["get", "--no-touch", id, insight, new]);
+    assert_eq!(
+        got["memories"][0]["references"][0]["locator"],
+        "notes/new.md"
+    );
+    assert_eq!(got["memories"][0]["recorded_by"], "agent:a");
+    assert_eq!(got["memories"][1]["support"], "needs_review");
+    assert_eq!(got["memories"][1]["derived_from"][0]["captured_version"], 1);
+    assert_eq!(got["memories"][2]["change_reason"], "changed");
+    assert_eq!(
+        to.ok(&["history", id])["versions"][0]["snapshot"]["references"][0]["locator"],
+        "notes/older.md"
+    );
+    assert_eq!(
+        to.ok(&["scopes"])["scopes"][0]["description"],
+        "Service configuration"
+    );
+}
+
+#[test]
+fn conflicting_import_does_not_confirm_a_different_premise() {
+    let from = TestServer::new();
+    let source = from.ok(&[
+        "remember",
+        "The service runs on port 9000",
+        "--scope",
+        "myapp",
+        "--references",
+        r#"[{"locator":"notes/original.md"}]"#,
+    ]);
+    let id = source["memory"]["id"].as_str().unwrap();
+    let insight = from.ok(&[
+        "consolidate",
+        "--source",
+        id,
+        "--summary",
+        "The setup",
+        "--insight",
+        "Port 9000 is configured",
+    ]);
+    let insight = insight["memory"]["id"].as_str().unwrap();
+    let original = export_records(&from, &[]);
+    let mut different = original.iter().find(|r| r["id"] == id).unwrap().clone();
+    // Same ID, time, text and version, but not the evidence cited in the export.
+    different["references"][0]["locator"] = json!("notes/other.md");
+    let get = |server: &TestServer| server.ok(&["--no-touch", "get", insight]);
+    for split_batch in [false, true] {
+        let to = TestServer::new();
+        let file = write_jsonl(&to, "premise.jsonl", &[header(), different.clone()]);
+        to.ok(&["import", "--in", file.to_str().unwrap()]);
+        let mut records = original.clone();
+        if split_batch {
+            let scope = original.iter().find(|r| r["type"] == "scope").unwrap();
+            // Force the CLI to send the relation in a later batch than the premise.
+            let index = records
+                .iter()
+                .position(|r| r["type"] == "relation")
+                .unwrap();
+            records.splice(index..index, std::iter::repeat_n(scope.clone(), 1000));
+        }
+        let file = write_jsonl(&to, "whole.jsonl", &records);
+        to.ok(&["import", "--in", file.to_str().unwrap()]);
+        let got = get(&to);
+        assert_eq!(got["memories"][0]["support"], "needs_review");
+        assert_eq!(
+            got["memories"][0]["derived_from"][0]["reason"],
+            "unknown_baseline"
+        );
+    }
+
+    let file = write_jsonl(&from, "replacement.jsonl", &[header(), different]);
+    assert_eq!(get(&from)["memories"][0]["support"], "supported");
+    from.ok(&[
+        "import",
+        "--on-conflict",
+        "replace",
+        "--in",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(get(&from)["memories"][0]["support"], "needs_review");
+    let file = write_jsonl(&from, "whole.jsonl", &original);
+    from.ok(&[
+        "import",
+        "--on-conflict",
+        "replace",
+        "--in",
+        file.to_str().unwrap(),
+    ]);
+    assert_eq!(get(&from)["memories"][0]["support"], "supported");
+}
+
+#[test]
+fn conflicting_history_does_not_confirm_a_different_premise() {
+    let from = TestServer::new();
+    let source = from.ok(&["remember", "--scope", "myapp", "Original premise"]);
+    let id = source["memory"]["id"].as_str().unwrap();
+    let insight = from.ok(&[
+        "consolidate",
+        "--source",
+        id,
+        "--summary",
+        "Conclusion",
+        "--insight",
+        "Conclusion text",
+    ]);
+    let insight = insight["memory"]["id"].as_str().unwrap();
+    from.ok(&["update", id, "--text", "Corrected premise"]);
+    let original = export_records(&from, &[]);
+    let source_row = original
+        .iter()
+        .find(|r| r["type"] == "memory" && r["id"] == id)
+        .unwrap();
+    let mut different = original
+        .iter()
+        .find(|r| r["type"] == "version" && r["id"] == id)
+        .unwrap()
+        .clone();
+    // The local current premise is identical, but its version 1 records different evidence.
+    different["snapshot"]["text"] = source_row["text"].clone();
+    different["snapshot"]["summary"] = source_row["summary"].clone();
+    for split_batch in [false, true] {
+        let to = TestServer::new();
+        let file = write_jsonl(
+            &to,
+            "premise.jsonl",
+            &[header(), source_row.clone(), different.clone()],
+        );
+        to.ok(&["import", "--in", file.to_str().unwrap()]);
+        let mut records = original.clone();
+        if split_batch {
+            let scope = original.iter().find(|r| r["type"] == "scope").unwrap();
+            let index = records
+                .iter()
+                .position(|r| r["type"] == "relation")
+                .unwrap();
+            records.splice(index..index, std::iter::repeat_n(scope.clone(), 1000));
+        }
+        let file = write_jsonl(&to, "whole.jsonl", &records);
+        to.ok(&["import", "--in", file.to_str().unwrap()]);
+        let got = to.ok(&["--no-touch", "get", insight]);
+        assert_eq!(got["memories"][0]["support"], "needs_review");
+        assert_eq!(
+            got["memories"][0]["derived_from"][0]["reason"],
+            "unknown_baseline"
+        );
+        assert_eq!(
+            to.ok(&["history", id])["versions"][0]["snapshot"]["text"],
+            "Corrected premise"
+        );
+    }
+}
+
+#[test]
+fn export_preserves_vector_metadata_without_an_embedder() {
+    let embedder = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&embedder.url, "dims = 768");
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    server.ok(&[
+        "remember",
+        "Evidence with stored vectors",
+        "--scope",
+        "myapp",
+        "--wait",
+        "10s",
+    ]);
+    assert!(server.stop().success());
+    let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    assert_eq!(
+        conn.execute("UPDATE memory_embeddings SET truncated=1", [])
+            .unwrap(),
+        1
+    );
+    drop(conn);
+    fs::remove_file(home.path().join("config.toml")).unwrap();
+    let before = embedder.requests().len();
+    let server = TestServer::start(home, &[], &[]);
+    let rows = export_records(&server, &["--include-vectors"]);
+    let vectors = rows.iter().find(|r| r["type"] == "vectors").unwrap();
+    assert_eq!(vectors["truncated"], true);
+    assert_eq!(vectors["embedding"]["dims"], 768);
+    assert_eq!(embedder.requests().len(), before);
+}
+
+#[test]
+fn schema_2_jsonl_is_refused_before_any_write() {
+    let server = TestServer::new();
+    let mut previous = header();
+    previous["version"] = json!(2);
+    previous["schema"] = json!(2);
+    let file = write_jsonl(
+        &server,
+        "previous.jsonl",
+        &[
+            previous,
+            json!({
+                "type":"scope", "name":"must-not-write", "created_at":"2025-01-01T00:00:00Z"
+            }),
+        ],
+    );
+    fault(
+        &server.run(&["import", "--in", file.to_str().unwrap()]),
+        1,
+        "invalid_argument",
+    );
+    assert!(
+        !export_all(&server, &[])
+            .iter()
+            .any(|r| r["name"] == "must-not-write")
+    );
+}
+
+#[test]
 fn re_import_skips_existing_memories() {
     let from = TestServer::new();
     let to = TestServer::new();
@@ -778,7 +1051,7 @@ fn write_jsonl(server: &TestServer, name: &str, records: &[Value]) -> PathBuf {
 }
 
 fn header() -> Value {
-    json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2026-01-01T00:00:00Z"})
+    json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2026-01-01T00:00:00Z"})
 }
 
 /// The spec's store: `software` bound to `project:*`, a curated `host:node1` with an alias, and
@@ -807,8 +1080,8 @@ fn export_holds_vocabularies_entities_and_relations() {
     let id = software_store(&server);
     let records = export_all(&server, &["--scope", "project:a"]);
     assert_eq!(records[0]["type"], "header");
-    assert_eq!(records[0]["version"], 2);
-    assert_eq!(records[0]["schema"], 2);
+    assert_eq!(records[0]["version"], 3);
+    assert_eq!(records[0]["schema"], 3);
     let of = |kind: &str| {
         records
             .iter()
