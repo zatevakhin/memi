@@ -1,9 +1,11 @@
 # Retrieval
 
 Use `memi recall` when you have a question or phrase. Use `memi list` to browse
-without ranking by a query. By default recall searches the configured default
-scope and `global`, skipping implicit scopes disallowed by policy. Repeat
-`--scope` to choose the exact scopes to search. An explicitly disallowed scope
+without ranking by a query. Without selected scopes or a supplied default,
+recall and context discover across all allowed scopes. With a supplied default
+(even `global`), recall searches that scope and `global`, skipping disallowed
+implicit scopes, and context searches the default alone. Catalog reads and
+writes keep their existing defaults. Repeat `--scope` to choose scopes. An explicitly disallowed scope
 makes the request fail. A `--scope` value of `*` or ending in `*` is a pattern
 (quote it in a shell): `memi recall --scope 'fleet:*' backup` searches every
 allowed scope starting with `fleet:`, and no default scope or `global` unless

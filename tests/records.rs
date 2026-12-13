@@ -39,6 +39,7 @@ fn importance_change_keeps_the_embedding() {
 #[test]
 fn default_scope_is_used_when_none_is_given() {
     let server = TestServer::new();
+    server.ok(&["remember", "--scope", "project:demo", "Uses tokio"]);
     assert_eq!(
         server.ok(&["remember", "Prefers dark mode"])["memory"]["scope"],
         "global"

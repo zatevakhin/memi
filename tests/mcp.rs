@@ -388,7 +388,7 @@ async fn configured_profile() {
 #[tokio::test]
 async fn profile_cannot_widen_the_policy() {
     let server = with_config(
-        "[policy]\nallowed_scopes = ['work:*']\n[mcp.profiles.notes]\nscopes = ['*']\n",
+        "default_scope = 'global'\n[policy]\nallowed_scopes = ['work:*']\n[mcp.profiles.notes]\nscopes = ['*']\n",
     );
     let client = unix(&server.home, "/mcp/notes").await;
     for args in [
@@ -1392,6 +1392,105 @@ fn sorted_ids(rows: &Value) -> Vec<String> {
 fn text_block(result: &CallToolResult) -> String {
     assert_eq!(result.content.len(), 1);
     result.content[0].as_text().unwrap().text.clone()
+}
+
+#[tokio::test]
+async fn discover_without_knowing_a_scope() {
+    let server = with_config("[mcp.profiles.notes]\nscopes = [\"a\"]");
+    let a = remember_in(&server, "a", "staging marker", &[]);
+    remember_in(&server, "b", "staging marker", &[]);
+    let client = unix(&server.home, "/mcp/notes").await;
+    assert!(
+        client
+            .peer_info()
+            .unwrap()
+            .instructions
+            .as_deref()
+            .unwrap()
+            .contains("discover across allowed scopes")
+    );
+    for (tool, field) in [("memory_recall", "results"), ("memory_context", "items")] {
+        let value = call(&client, tool, json!({"query":"marker"}))
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(value["searched_scopes"], json!(["a"]));
+        assert_eq!(value["warnings"], json!([]));
+        assert_eq!(sorted_ids(&value[field]), [a.as_str()]);
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn supplied_defaults_and_explicit_scopes_over_mcp() {
+    let server = with_config(concat!(
+        "default_scope = \"project:/a\"\n",
+        "[mcp.profiles.project]\nscopes = [\"project:*\"]\n",
+        "[mcp.profiles.denied]\nscopes = [\"project:*\"]\ndefault_scope = \"global\"\n",
+    ));
+    let global = remember_in(&server, "global", "marker", &[]);
+    let a = remember_in(&server, "project:/a", "marker", &[]);
+    let b = remember_in(&server, "project:/b", "marker", &[]);
+    let client = unix(&server.home, "/mcp").await;
+    for (scopes, searched, mut expected) in [
+        (
+            json!([]),
+            json!(["global", "project:/a"]),
+            vec![global, a.clone()],
+        ),
+        (
+            json!(["project:/b"]),
+            json!(["project:/b"]),
+            vec![b.clone()],
+        ),
+        (json!(["project:/b*"]), json!(["project:/b"]), vec![b]),
+        (json!(["missing:*"]), json!([]), vec![]),
+    ] {
+        expected.sort();
+        let value = call(
+            &client,
+            "memory_recall",
+            json!({"query":"marker", "scopes": scopes}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(value["searched_scopes"], searched);
+        assert_eq!(sorted_ids(&value["results"]), expected);
+    }
+    let context = call(&client, "memory_context", json!({"query":"marker"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(context["searched_scopes"], json!(["project:/a"]));
+    assert_eq!(sorted_ids(&context["items"]), [a.as_str()]);
+    cancel(client).await;
+
+    let client = unix(&server.home, "/mcp/project").await;
+    let value = call(&client, "memory_recall", json!({"query":"marker"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(value["searched_scopes"], json!(["project:/a"]));
+    assert_eq!(sorted_ids(&value["results"]), [a.as_str()]);
+    cancel(client).await;
+
+    let client = unix(&server.home, "/mcp/denied").await;
+    tool_fault(
+        &client,
+        "memory_recall",
+        json!({"query":"marker"}),
+        "permission_denied",
+    )
+    .await;
+    tool_fault(
+        &client,
+        "memory_context",
+        json!({"query":"marker"}),
+        "permission_denied",
+    )
+    .await;
+    cancel(client).await;
 }
 
 #[tokio::test]

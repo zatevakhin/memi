@@ -410,9 +410,14 @@ impl ServerHandler for Session {
         info.server_info = Implementation::new("memi", crate::VERSION);
         if let Ok(server) = self.scoped() {
             let mut instructions = format!(
-                "Profile: {}. Default scope: {}. Read-only: {}. ",
+                "Profile: {}. Write default scope: {}. Read-only: {}. ",
                 self.name, server.default_scope, server.read_only
             );
+            instructions.push_str(if server.default_scope_supplied {
+                "Without selected scopes, recall searches the default and global within policy; context searches the default alone. "
+            } else {
+                "Without selected scopes, recall and context discover across allowed scopes. "
+            });
             if server.policy.restricted() {
                 instructions.push_str(&format!("Allowed scopes: {:?}. ", server.policy.patterns()));
             }

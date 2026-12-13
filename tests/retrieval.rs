@@ -424,6 +424,22 @@ fn blank_query() {
 }
 
 #[test]
+fn discover_without_knowing_a_scope() {
+    let mut server = TestServer::new();
+    let a = remember(&server, "marker", &["--scope", "a"]);
+    remember(&server, "marker", &["--scope", "b"]);
+    server.stop();
+    let server = TestServer::start(server.home.clone(), &["--allow-scope", "a"], &[]);
+    let recall = server.ok(&["recall", "--mode", "keyword", "marker"]);
+    let context = server.ok(&["context", "--query", "marker"]);
+    for (response, field) in [(&recall, "results"), (&context, "items")] {
+        assert_eq!(response["searched_scopes"], json!(["a"]));
+        assert_eq!(response["warnings"], json!([]));
+        assert_eq!(ids(&response[field]), [&a]);
+    }
+}
+
+#[test]
 fn default_recall_includes_global() {
     let server = TestServer::start(TestHome::new(), &["--scope", "project:/a"], &[]);
     let a = remember(&server, "marker", &["--scope", "project:/a"]);
@@ -431,6 +447,9 @@ fn default_recall_includes_global() {
     remember(&server, "marker", &["--scope", "project:/b"]);
     let results = recall(&server, "marker", &[]);
     assert_eq!(ids(&results), [&global, &a]);
+    let context = server.ok(&["context", "--query", "marker"]);
+    assert_eq!(context["searched_scopes"], json!(["project:/a"]));
+    assert_eq!(ids(&context["items"]), [&a]);
 }
 
 #[test]
@@ -468,7 +487,12 @@ fn default_recall_skips_disallowed_defaults() {
 
 #[test]
 fn no_allowed_default_scope() {
-    let server = TestServer::start(TestHome::new(), &["--allow-scope", "project:*"], &[]);
+    let server = TestServer::start(
+        TestHome::new(),
+        &["--scope", "global", "--allow-scope", "project:*"],
+        &[],
+    );
+    remember(&server, "marker", &["--scope", "project:/a"]);
     fault(&server.run(&["recall", "marker"]), 3, "permission_denied");
     fault(&server.run(&["context"]), 3, "permission_denied");
 }
@@ -896,6 +920,10 @@ fn pattern_scopes_skip_the_defaults() {
         ids(&recall(&server, "marker", &["--scope", "project:/b*"])),
         [&b]
     );
+    let empty = server.ok(&["recall", "--scope", "missing:*", "marker"]);
+    assert_eq!(empty["results"], json!([]));
+    assert_eq!(empty["searched_scopes"], json!([]));
+    assert_eq!(empty["warnings"], json!([]));
 }
 
 fn assert_parts_sum(result: &Value) {

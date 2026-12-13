@@ -75,7 +75,7 @@ pub enum Mode {
 pub struct RecallRequest {
     /// Search text; empty returns recent memories.
     pub query: String,
-    /// Scopes or patterns (`*`, `prefix*`) to search; empty uses the default scope and global.
+    /// Scopes or patterns (`*`, `prefix*`) to search. Empty discovers across allowed scopes unless a default was supplied, in which case search it and global within policy.
     #[serde(default)]
     pub scopes: Vec<String>,
     #[serde(default, flatten)]
@@ -256,6 +256,24 @@ impl ScopeSelection {
         })
     }
 
+    /// Only recall and context discover across allowed scopes when no default was supplied.
+    fn for_retrieval(
+        server: &Server,
+        requested: &[String],
+        default_scope: Option<&str>,
+        include_global: bool,
+    ) -> Result<Self> {
+        if requested.is_empty() && default_scope.is_none() && !server.default_scope_supplied {
+            return Ok(Self {
+                literals: Vec::new(),
+                patterns: vec!["*".into()],
+                policy: server.policy.clone(),
+                defaulted: true,
+            });
+        }
+        Self::new(server, requested, default_scope, include_global)
+    }
+
     /// One literal scope, checked against the policy; never a pattern, even with a trailing `*`.
     pub(crate) fn literal(server: &Server, scope: &str) -> Result<Self> {
         model::validate_scope(scope)?;
@@ -369,7 +387,7 @@ pub(crate) async fn recall(
     request: RecallRequest,
     no_touch: bool,
 ) -> Result<RecallResult> {
-    let selection = ScopeSelection::new(
+    let selection = ScopeSelection::for_retrieval(
         server,
         &request.scopes,
         request.default_scope.as_deref(),
@@ -791,7 +809,7 @@ pub(crate) fn sources(conn: &Connection, id: &str, now: &str) -> Result<Vec<Sour
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ContextRequest {
-    /// Scopes or patterns (`*`, `prefix*`) to brief; empty uses the default scope only.
+    /// Scopes or patterns (`*`, `prefix*`) to brief. Empty uses a supplied default alone, or discovers across allowed scopes if no default was supplied.
     #[serde(default)]
     pub scopes: Vec<String>,
     /// Append relevant recall hits after the briefing.
@@ -828,7 +846,7 @@ impl Operation for ContextRequest {
 }
 
 pub(crate) async fn context(server: &Server, request: ContextRequest) -> Result<ContextResult> {
-    let selection = ScopeSelection::new(
+    let selection = ScopeSelection::for_retrieval(
         server,
         &request.scopes,
         request.default_scope.as_deref(),
@@ -849,11 +867,10 @@ pub(crate) async fn context_in_scopes(
     let cutoff = model::timestamp(instant - chrono::Duration::days(30));
     let count_recall = server.recall_counts_as_use;
     let conditions = conditions(&RecallRequest::default(), &now, &[])?;
-    let briefing_selection = selection.clone();
     let (mut briefing, searched_scopes, warnings) = server.store.read(move |conn| {
         let mut conditions = conditions;
-        let searched_scopes = briefing_selection.resolve(conn)?;
-        let warnings = scope_warnings(conn, &briefing_selection, &searched_scopes, &now)?;
+        let searched_scopes = selection.resolve(conn)?;
+        let warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
         add_scopes(&mut conditions, &searched_scopes);
         let mut stmt = conn.prepare(&format!("{SELECT_MEMORY} WHERE {} AND (m.pinned OR m.kind='insight' OR (m.created_at>=? AND m.importance>=0.7)) ORDER BY m.created_at DESC,m.public_id DESC", conditions.where_sql()))?;
         let mut pinned = Vec::new();
@@ -878,7 +895,12 @@ pub(crate) async fn context_in_scopes(
                 ..Default::default()
             },
             true,
-            selection,
+            ScopeSelection {
+                literals: searched_scopes.clone(),
+                patterns: Vec::new(),
+                policy: server.policy.clone(),
+                defaulted: false,
+            },
         )
         .await?;
         briefing.extend(
