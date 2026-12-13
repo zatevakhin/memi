@@ -2131,6 +2131,7 @@ impl Cli {
         }
         total.ids.clear();
         total.skipped_ids.clear();
+        total.conflicting_versions.clear();
         let refused = !total.rejected.is_empty();
         let mut result = ops::encode(total)?;
         if wait.is_some() {

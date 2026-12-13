@@ -114,6 +114,9 @@ pub struct ImportResult {
     pub ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_ids: Vec<String>,
+    /// Premise snapshots that collided with different local evidence; carried to later batches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) conflicting_versions: Vec<(String, i64)>,
     /// Records refused by the vocabularies; the CLI exits 3 when this is not empty.
     #[serde(default)]
     pub rejected: Vec<Rejected>,
@@ -130,6 +133,7 @@ impl ImportResult {
         self.committed += other.committed;
         self.ids.extend(other.ids);
         self.skipped_ids.extend(other.skipped_ids);
+        self.conflicting_versions.extend(other.conflicting_versions);
         self.rejected.extend(other.rejected);
         for name in other.vocabularies_differ {
             if !self.vocabularies_differ.contains(&name) {
@@ -147,10 +151,13 @@ impl ImportResult {
             .collect()
     }
 
-    /// Drops the version and vector records of memories skipped or refused by earlier batches.
+    /// Excludes dependent records and baselines that earlier import batches could not restore.
     pub(crate) fn exclude_skipped(&self, records: &mut Vec<Value>) {
         let rejected = self.rejected_memories();
-        if self.skipped_ids.is_empty() && rejected.is_empty() {
+        if self.skipped_ids.is_empty()
+            && rejected.is_empty()
+            && self.conflicting_versions.is_empty()
+        {
             return;
         }
         let skipped = self
@@ -159,11 +166,19 @@ impl ImportResult {
             .chain(&rejected)
             .map(String::as_str)
             .collect::<HashSet<_>>();
+        let conflicting = self
+            .conflicting_versions
+            .iter()
+            .map(|(id, version)| (id.as_str(), *version))
+            .collect::<HashSet<_>>();
         records.retain_mut(|record| {
             if record["relation"] == "derived_from"
-                && record["to"]["memory"]
-                    .as_str()
-                    .is_some_and(|id| skipped.contains(id))
+                && record["to"]["memory"].as_str().is_some_and(|id| {
+                    skipped.contains(id)
+                        || record["source_version"]
+                            .as_i64()
+                            .is_some_and(|version| conflicting.contains(&(id, version)))
+                })
                 && let Some(record) = record.as_object_mut()
             {
                 record.remove("source_version");
@@ -349,6 +364,7 @@ pub(crate) async fn inline(server: &Server, input: InlineImport) -> Result<Impor
     }
     total.ids.clear();
     total.skipped_ids.clear();
+    total.conflicting_versions.clear();
     Ok(total)
 }
 
@@ -506,8 +522,20 @@ impl Batch<'_, '_> {
                     ));
                 }
                 model::parse_timestamp(&replaced_at)?;
-                tx.execute("INSERT INTO memory_versions(memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)
+                let inserted = tx.execute("INSERT INTO memory_versions(memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)
                     ON CONFLICT(memory_id,version) DO NOTHING", params![rowid, version, json!(snapshot).to_string(), replaced_at])?;
+                if inserted == 0 {
+                    let local: String = tx.query_row(
+                        "SELECT snapshot_json FROM memory_versions WHERE memory_id=?1 AND version=?2",
+                        params![rowid, version],
+                        |row| row.get(0),
+                    )?;
+                    if !serde_json::from_str::<Memory>(&local)
+                        .is_ok_and(|prior| prior.same_evidence(&snapshot))
+                    {
+                        self.result.conflicting_versions.push((id, version));
+                    }
+                }
             }
             Record::Vectors {
                 id,
@@ -1134,7 +1162,14 @@ impl Batch<'_, '_> {
             return Err(Error::usage("since must not be after until"));
         }
         // A retained local premise is not necessarily the revision the export cited.
-        let source_version = source_version.filter(|_| !self.skipped.contains(to.label()));
+        let source_version = source_version.filter(|version| {
+            !self.skipped.contains(to.label())
+                && !self
+                    .result
+                    .conflicting_versions
+                    .iter()
+                    .any(|(id, conflict)| id == to.label() && conflict == version)
+        });
         let label = from.label().to_owned();
         // D12, DEV-19: `mentions` and `near_duplicate` are derived, never stored as records.
         if matches!(name.as_str(), "mentions" | "near_duplicate") {
