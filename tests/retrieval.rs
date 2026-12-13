@@ -65,7 +65,7 @@ fn keyword_mode_does_not_call_the_embedding_endpoint() {
     assert_eq!(fake.requests().len(), before);
     let results = server.ok(&["recall", "the a an"]);
     assert_eq!(fake.requests().len(), before + 1);
-    assert_eq!(results["results"][0]["matched_by"], json!(["semantic"]));
+    assert_eq!(results["results"], json!([]));
 }
 
 #[test]
@@ -643,6 +643,65 @@ fn insights_excluded() {
 }
 
 #[test]
+fn answer_beats_a_shared_word() {
+    let (server, fake) = semantic_fixture();
+    let fact_text = "Staging database runs Postgres 16";
+    let pin_text = "Staging deploys require approval";
+    let query = "Which Postgres version runs on staging?";
+    fake.configure(|b| {
+        let mut vector = vec![0.0; 768];
+        vector[0] = 1.0;
+        for input in [
+            format!("title: none | text: {fact_text}"),
+            format!("title: none | text: {pin_text}"),
+            format!("task: search result | query: {query}"),
+        ] {
+            b.vectors.insert(input, vector.clone());
+        }
+    });
+    let fact = remember(&server, fact_text, &[]);
+    let pin = remember(&server, pin_text, &["--pin", "--importance", "critical"]);
+    for id in [&fact, &pin] {
+        server.wait_embedding(id, "embedded");
+    }
+    let assert_rank = |server: &TestServer, fact: &str, mode: &str, degraded: bool| {
+        for limit in ["1", "10"] {
+            let response = server.ok(&[
+                "recall",
+                "--mode",
+                mode,
+                "--limit",
+                limit,
+                "--explain",
+                query,
+            ]);
+            let rows = response["results"].as_array().unwrap();
+            assert_eq!(rows[0]["id"], fact, "{response}");
+            assert_eq!(response.get("degraded").is_some(), degraded, "{response}");
+            for row in rows {
+                assert_parts_sum(row);
+                assert_eq!(row["parts"]["importance"], row["explain"]["importance"]);
+                assert_eq!(
+                    row["parts"]["activation"],
+                    row["explain"]["activation"]["contribution"]
+                );
+                assert_eq!(row["parts"]["pinned"], row["explain"]["pinned"]);
+            }
+            if limit == "10" && mode == "hybrid" && !degraded {
+                assert_eq!(rows[0]["parts"]["semantic"], rows[1]["parts"]["semantic"]);
+                assert!(rows[0]["parts"]["semantic"].as_f64().unwrap() > 0.0);
+            }
+        }
+    };
+    assert_rank(&server, &fact, "keyword", false);
+    assert_rank(&server, &fact, "hybrid", false);
+    let offline = TestServer::new();
+    let fact = remember(&offline, fact_text, &[]);
+    remember(&offline, pin_text, &["--pin", "--importance", "critical"]);
+    assert_rank(&offline, &fact, "hybrid", true);
+}
+
+#[test]
 fn importance_breaks_a_relevance_tie() {
     let server = TestServer::new();
     let high = remember(&server, "marker", &["--importance", "0.9"]);
@@ -659,7 +718,36 @@ fn irrelevant_important_memory_is_not_recalled() {
     let server = TestServer::new();
     let relevant = remember(&server, "marker", &[]);
     remember(&server, "unrelated", &["--importance", "1.0", "--pin"]);
-    assert_eq!(ids(&recall(&server, "marker", &[])), [&relevant]);
+    assert_eq!(
+        ids(&server.ok(&["recall", "marker"])["results"]),
+        [&relevant]
+    );
+
+    let (server, fake) = semantic_fixture();
+    fake.configure(|b| {
+        for (input, x, y) in [
+            ("task: search result | query: marker", 1.0, 0.0),
+            ("title: none | text: marker", 1.0, 0.0),
+            ("title: none | text: unrelated", 0.0, 1.0),
+            ("title: none | text: orthogonal", -1.0, 0.0),
+        ] {
+            let mut vector = vec![0.0; 768];
+            vector[0] = x;
+            vector[1] = y;
+            b.vectors.insert(input.into(), vector);
+        }
+    });
+    let relevant = remember(&server, "marker", &[]);
+    let zero = remember(&server, "unrelated", &["--importance", "1.0", "--pin"]);
+    let negative = remember(&server, "orthogonal", &["--importance", "1.0", "--pin"]);
+    for id in [&relevant, &zero, &negative] {
+        server.wait_embedding(id, "embedded");
+    }
+    let hybrid = server.ok(&["recall", "marker"]);
+    assert!(hybrid.get("degraded").is_none(), "{hybrid}");
+    assert_eq!(ids(&hybrid["results"]), [&relevant]);
+    let semantic = server.ok(&["recall", "--mode", "semantic", "marker"]);
+    assert_eq!(ids(&semantic["results"]), [&relevant, &zero, &negative]);
 }
 
 #[cfg(feature = "test-hooks")]
@@ -802,13 +890,27 @@ fn probes_leave_no_trace() {
 
 #[test]
 fn repeated_recall_is_stable() {
-    let server = TestServer::new();
-    for _ in 0..4 {
-        remember(&server, "marker", &["--allow-duplicate"]);
-    }
+    let server = TestServer::start(
+        TestHome::new(),
+        &[],
+        &[("MEMI_TEST_NOW", "2026-05-01T00:00:00Z")],
+    );
+    let mut expected = (0..4)
+        .map(|_| remember(&server, "marker", &["--allow-duplicate"]))
+        .collect::<Vec<_>>();
+    expected.sort_by(|a, b| b.cmp(a));
     let a = recall(&server, "marker", &["--no-touch"]);
     let b = recall(&server, "marker", &["--no-touch"]);
+    assert_eq!(ids(&a), expected);
     assert_eq!(ids(&a), ids(&b));
+    if cfg!(feature = "test-hooks") {
+        assert!(
+            a.as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["score"] == a[0]["score"])
+        );
+    }
 }
 
 #[test]

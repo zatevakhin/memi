@@ -35,18 +35,20 @@ memory important does not make an otherwise unrelated memory appear.
 
 ## Ranking and usage
 
-Hybrid ranking uses Reciprocal Rank Fusion (RRF): a result at rank `r` adds
-`1 / (60 + r)` for the keyword list, `similarity / (60 + r)` for the semantic
-list (the cosine similarity of its best chunk, at least 0), and `0.5 / (60 + r)`
-for topic/entity matches. Ranks start at 1. The fused value is divided by the
-most the signals that ran can reach, `(1 + 1 + 0.5) / 61` in hybrid mode, not by
-the best candidate's, so an unrelated query scores clearly lower than a related
-one. The same calculation applies in keyword mode without the semantic term,
-and a signal that could not run (an unavailable endpoint, a query of stop words
-only) is left out of the maximum. The default `[retrieval].weights` are
-`relevance = 0.70`, `importance = 0.15`, `activation = 0.10`, `pinned = 0.05`.
-The final score is the weighted sum of those four values. Equal scores break
-by newest creation time, then descending public ID.
+Keyword and hybrid ranking score the strength of the evidence, not the
+position relative to the best candidate. Keyword evidence is squared query-term
+coverage; word and stem variants count once, and exact literal identifiers get
+extra weight. Exact topic and entity matches add evidence up to the remaining
+lexical share. When vectors are available, hybrid reserves 30% of relevance for
+the squared positive cosine similarity of the best chunk. A nonpositive cosine
+alone does not qualify a hybrid result. Without vectors, the lexical signals
+can use the full relevance share.
+
+The default `[retrieval].weights` are `relevance = 0.70`, `importance = 0.15`,
+`activation = 0.10`, `pinned = 0.05`. For nonblank keyword/hybrid queries,
+importance, activation and pinning are scaled by relevance, so they cannot
+turn weak evidence into a high score. Equal scores break by newest creation
+time, then descending public ID.
 
 Every result carries `parts`, also without `--explain`: the `keyword`,
 `semantic`, `structured`, `importance`, `activation` and `pinned`
