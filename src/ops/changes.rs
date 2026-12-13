@@ -49,6 +49,73 @@ pub(crate) const fn write_meta(
     }
 }
 
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct DescribeScopeRequest {
+    /// Existing literal scope name.
+    pub name: String,
+    /// Scope description. An empty string clears it.
+    pub description: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct DescribeScopeResult {
+    pub scope: String,
+    pub description: Option<String>,
+    pub changed: bool,
+}
+
+impl Operation for DescribeScopeRequest {
+    type Output = DescribeScopeResult;
+    const META: Metadata = Metadata {
+        toolset: Toolset::Admin,
+        ..write_meta(
+            "scope.describe",
+            &["describe-scope"],
+            "memory_describe_scope",
+            true,
+        )
+    };
+}
+
+pub(crate) async fn describe_scope(
+    server: &Server,
+    request: DescribeScopeRequest,
+) -> Result<DescribeScopeResult> {
+    use rusqlite::OptionalExtension;
+
+    let scope = request.name;
+    model::validate_scope(&scope)?;
+    server.policy.check(&scope)?;
+    let description = (!request.description.is_empty()).then_some(request.description);
+    let now = model::timestamp(model::now());
+    server
+        .store
+        .write(move |tx, outbox| {
+            let (id, current): (i64, Option<String>) = tx
+                .query_row(
+                    "SELECT id,description FROM scopes WHERE name=?1",
+                    [&scope],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?
+                .ok_or_else(|| Error::new("not_found", "scope not found"))?;
+            let changed = description != current;
+            if changed {
+                tx.execute(
+                    "UPDATE scopes SET description=?2, updated_at=?3 WHERE id=?1",
+                    params![id, description, now],
+                )?;
+                outbox.append(tx, &now, "scope.updated", Some(id), vec![], json!({}))?;
+            }
+            Ok(DescribeScopeResult {
+                scope,
+                description,
+                changed,
+            })
+        })
+        .await
+}
+
 impl Operation for UpdateRequest {
     type Output = MemoryResult;
     const META: Metadata = write_meta("update", &["update"], "memory_update", false);

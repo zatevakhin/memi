@@ -21,8 +21,8 @@ use crate::{
     ops::{
         self, Operation, StatsRequest,
         changes::{
-            HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest, LinkRequest,
-            RestoreRequest, SupersedeRequest, UpdateRequest,
+            DescribeScopeRequest, HistoryRequest, InvalidateRequest, LinkAddRequest,
+            LinkRemoveRequest, LinkRequest, RestoreRequest, SupersedeRequest, UpdateRequest,
         },
         doctor::{Check, DoctorRequest, DoctorResult},
         embeddings::{ReindexRequest, RetryRequest, StatusRequest},
@@ -145,6 +145,12 @@ enum Cmd {
         /// Also list scopes whose memories are all superseded, invalidated, expired or inactive.
         #[arg(long)]
         all: bool,
+    },
+    /// Set an existing scope's description, or clear it with an empty string.
+    DescribeScope {
+        name: String,
+        #[arg(long)]
+        description: String,
     },
     /// Store a memory. Requires a running memi server.
     Remember(Box<RememberArgs>),
@@ -1272,6 +1278,17 @@ impl Cli {
                     ScopesRequest {
                         prefix: prefix.clone(),
                         all: *all,
+                    },
+                )
+                .await?,
+            ),
+            Cmd::DescribeScope { name, description } => (
+                DescribeScopeRequest::META.method,
+                self.operation(
+                    &config,
+                    DescribeScopeRequest {
+                        name: name.clone(),
+                        description: description.clone(),
                     },
                 )
                 .await?,

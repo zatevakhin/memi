@@ -895,6 +895,67 @@ async fn all_tools() {
 }
 
 #[tokio::test]
+async fn admin_can_set_and_clear_a_visible_scope_description() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    remember_in(&server, "docs", "pump manual", &[]);
+    let admin = unix(&server.home, "/mcp/admin").await;
+    assert!(
+        tools(&admin)
+            .await
+            .iter()
+            .any(|t| t.name == "memory_describe_scope")
+    );
+    let reader = unix(&server.home, "/mcp/default").await;
+    assert!(
+        !tools(&reader)
+            .await
+            .iter()
+            .any(|t| t.name == "memory_describe_scope")
+    );
+    for (given, expected) in [
+        ("Service manuals", json!("Service manuals")),
+        ("", Value::Null),
+    ] {
+        let updated = call(
+            &admin,
+            "memory_describe_scope",
+            json!({"name":"docs","description":given}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(updated["changed"], true);
+        let repeated = call(
+            &admin,
+            "memory_describe_scope",
+            json!({"name":"docs","description":given}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(repeated["changed"], false);
+        let listed = call(&reader, "memory_scopes", json!({}))
+            .await
+            .structured_content
+            .unwrap();
+        let rows = listed["scopes"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["scope"], "docs");
+        assert_eq!(rows[0]["description"], expected);
+        assert_eq!(rows[0]["live"], 1);
+    }
+    tool_fault(
+        &admin,
+        "memory_describe_scope",
+        json!({"name":"unknown","description":"New"}),
+        "not_found",
+    )
+    .await;
+    cancel(reader).await;
+    cancel(admin).await;
+}
+
+#[tokio::test]
 async fn vocabulary_and_entity_changes_are_admin_tools() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     for (path, admin) in [("/mcp/default", false), ("/mcp/admin", true)] {

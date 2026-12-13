@@ -7,7 +7,7 @@
 
 - [x] 2.1 Extend the shared record model, CLI and MCP schemas and text. Cover An agent records a user's statement, Invalid provenance writes nothing, A correction does not invent an author and A move is not a correction in `tests/records.rs` and `tests/mcp.rs`.
 - [x] 2.2 Implement attachment writes, snapshots, exact lookup and cleanup. Test Bookmark without another object type, Edits retain historical evidence, Invalid attachment rejects a whole batch of attachments, Shared and relative references, Ignored fields are reported and A second agent offers new evidence in `tests/records.rs`, `tests/retention.rs` and `tests/mcp.rs`.
-- [ ] 2.3 Implement description management and events. Test Discover what a scope contains, Scope description is not a scope creator and Activity identifies the change without copying evidence in `tests/records.rs`, `tests/mcp.rs` and `tests/events.rs`.
+- [x] 2.3 Implement description management and events. Test Discover what a scope contains, Scope description is not a scope creator and Activity identifies the change without copying evidence in `tests/records.rs`, `tests/mcp.rs` and `tests/events.rs`.
 
 ## 3. Detect stale conclusions and verify transfer
 

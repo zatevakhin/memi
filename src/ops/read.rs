@@ -880,6 +880,7 @@ pub struct ScopesRequest {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ScopeInfo {
     pub scope: String,
+    pub description: Option<String>,
     pub live: i64,
     pub updated_at: String,
 }
@@ -898,13 +899,13 @@ pub(crate) async fn scopes(server: &Server, request: ScopesRequest) -> Result<Sc
     let policy = server.policy.clone();
     let now = model::timestamp(model::now());
     server.store.read(move |conn| {
-        let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at FROM scopes s
+        let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at, s.description FROM scopes s
             LEFT JOIN memories m ON m.scope_id=s.id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1)
             WHERE (?2 IS NULL OR instr(s.name,?2)=1)
               AND EXISTS(SELECT 1 FROM memories f WHERE f.scope_id=s.id AND f.status<>'forgotten')
             GROUP BY s.id ORDER BY s.name")?;
         let mut scopes = stmt.query_map(rusqlite::params![now, request.prefix], |r| Ok(ScopeInfo {
-            scope:r.get(0)?, live:r.get(1)?, updated_at:r.get(2)?,
+            scope:r.get(0)?, live:r.get(1)?, updated_at:r.get(2)?, description:r.get(3)?,
         }))?.collect::<rusqlite::Result<Vec<_>>>()?;
         // V0.6: scopes without a live memory are listed only with `all`.
         scopes.retain(|row| policy.allows(&row.scope) && (request.all || row.live > 0));

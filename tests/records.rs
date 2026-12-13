@@ -1569,6 +1569,61 @@ fn empty_default_scopes_warn() {
 }
 
 #[test]
+fn descriptions_do_not_create_scopes_or_change_scope_selection() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &["--allow-scope", "docs:*"], &[]);
+    for (name, code) in [
+        ("docs:unknown", "not_found"),
+        ("other", "permission_denied"),
+    ] {
+        fault(
+            &server.run(&["describe-scope", name, "--description", "Nope"]),
+            3,
+            code,
+        );
+    }
+    let db = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM scopes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    drop(db);
+    let memory = server.ok(&[
+        "remember",
+        "--scope",
+        "docs:manuals",
+        "Maintenance procedures",
+    ]);
+    server.ok(&[
+        "describe-scope",
+        "docs:manuals",
+        "--description",
+        "Service manuals",
+    ]);
+    let rows = server.ok(&["scopes"]);
+    assert_eq!(rows["scopes"][0]["description"], "Service manuals");
+    assert_eq!(rows["scopes"][0]["live"], 1);
+    let id = memory["memory"]["id"].as_str().unwrap();
+    server.ok(&["invalidate", id]);
+    assert_eq!(server.ok(&["scopes"])["scopes"], serde_json::json!([]));
+    assert_eq!(
+        server.ok(&["scopes", "--all"])["scopes"][0]["description"],
+        "Service manuals"
+    );
+    assert!(server.stop().success());
+    let readonly = TestServer::start(home, &["--read-only"], &[]);
+    fault(
+        &readonly.run(&["describe-scope", "docs:manuals", "--description", ""]),
+        3,
+        "read_only",
+    );
+    assert_eq!(
+        readonly.ok(&["scopes", "--all"])["scopes"][0]["description"],
+        "Service manuals"
+    );
+}
+
+#[test]
 fn scope_without_live_memories_is_hidden() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let [kept, _] = seed(|args| server.ok(args), &["kept", "s"])
