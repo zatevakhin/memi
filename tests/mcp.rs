@@ -2030,6 +2030,152 @@ async fn prompts_show_the_same_rows() {
 }
 
 #[tokio::test]
+async fn related_recall_is_opt_in_and_distinct_in_text() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let flags = ["--entity", "host:node1"];
+    let manual = remember_in(&server, "ops", "Service manual", &flags);
+    let event = remember_in(&server, "maintenance", "Replaced PSU", &flags);
+    let client = unix(&server.home, "/mcp").await;
+    let mut args = json!({"query":"service manual","mode":"keyword","limit":1,"no_touch":true});
+    let direct = call(&client, "memory_recall", args.clone()).await;
+    let before = direct.structured_content.unwrap();
+    assert!(before["results"][0].get("leads").is_none());
+    args["related"] = json!(true);
+    let related = call(&client, "memory_recall", args).await;
+    assert!(text_block(&related).contains(&format!(
+        "lead: {event} (maintenance; shared entity host:node1)"
+    )));
+    let after = related.structured_content.unwrap();
+    assert_eq!(after["results"].as_array().unwrap().len(), 1);
+    assert_eq!(after["results"][0]["id"], manual);
+    assert_eq!(after["results"][0]["leads"][0]["id"], event);
+    assert_eq!(after["results"][0]["score"], before["results"][0]["score"]);
+    assert_eq!(
+        after["results"][0]["neighbours"],
+        before["results"][0]["neighbours"]
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn contradiction_survives_a_tight_budget() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let a = remember_in(
+        &server,
+        "global",
+        "Pump status is green",
+        &["--kind", "fact"],
+    );
+    let b = remember_in(
+        &server,
+        "global",
+        "Control panel shows a red warning",
+        &["--kind", "fact"],
+    );
+    for i in 0..6 {
+        server.ok(&[
+            "link",
+            "add",
+            &a,
+            &format!("host:node{i}"),
+            "--relation",
+            "about",
+        ]);
+    }
+    server.ok(&["link", "add", &b, &a, "--relation", "contradicts"]);
+    let client = unix(&server.home, "/mcp").await;
+    let warning_text = format!("{b} contradicts {a}");
+    for query in ["pump status", "control panel"] {
+        let res = call(
+            &client,
+            "memory_recall",
+            json!({"query":query,"mode":"keyword","no_touch":true}),
+        )
+        .await;
+        assert!(text_block(&res).contains(&warning_text));
+        let value = res.structured_content.unwrap();
+        if query == "pump status" {
+            assert_eq!(value["results"][0]["neighbours"]["total"], 7);
+            let first = value["results"][0]["neighbours"]["first"]
+                .as_array()
+                .unwrap();
+            assert!(first.iter().all(|link| link["relation"] == "about"));
+        }
+        assert_eq!(value["warnings"][0]["relation"], "contradicts");
+        assert_eq!(value["results"][0]["state"], "live");
+    }
+    let res = call(
+        &client,
+        "memory_context",
+        json!({"query":"pump status","budget":70}),
+    )
+    .await;
+    assert!(text_block(&res).contains(&warning_text));
+    let value = res.structured_content.unwrap();
+    assert_eq!(value["items"].as_array().unwrap().len(), 1);
+    assert_eq!(value["items"][0]["id"], a);
+    assert_eq!(value["truncated"], true);
+    assert_eq!(value["warnings"][0]["from"], b);
+    assert_eq!(value["warnings"][0]["to"], a);
+    let cli = server.run(&[
+        "--text",
+        "context",
+        "--query",
+        "pump status",
+        "--budget",
+        "70",
+    ]);
+    let text = String::from_utf8(cli.stdout).unwrap();
+    assert!(
+        text.contains(&warning_text) && text.contains("truncated"),
+        "{text}"
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn an_exception_is_not_full_supersession() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let rule = remember_in(
+        &server,
+        "global",
+        "Release procedure requires two reviewers",
+        &[],
+    );
+    let exception = remember_in(&server, "global", "Weekend hotfixes need one approver", &[]);
+    server.ok(&["link", "add", &exception, &rule, "--relation", "elaborates"]);
+    let client = unix(&server.home, "/mcp").await;
+    let res = call(
+        &client,
+        "memory_context",
+        json!({"query":"release procedure"}),
+    )
+    .await;
+    let text = text_block(&res);
+    assert!(
+        text.contains(&format!("{exception} elaborates {rule}")),
+        "{text}"
+    );
+    assert!(text.contains("not a replacement"), "{text}");
+    let value = res.structured_content.unwrap();
+    let items = value["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], rule);
+    assert_eq!(items[1]["id"], exception);
+    assert_eq!(items[1]["section"], "qualification");
+    assert_eq!(value["truncated"], false);
+    let briefing = value["text"].as_str().unwrap();
+    for id in [&rule, &exception] {
+        assert_eq!(briefing.matches(id.as_str()).count(), 1, "{briefing}");
+        assert_eq!(
+            server.ok(&["get", "--no-touch", id])["memories"][0]["state"],
+            "live"
+        );
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn text_only_clients_can_investigate_unsupported_insights() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let source = remember_in(&server, "global", "Workshop temperature record", &[]);
@@ -2365,6 +2511,70 @@ async fn get_text_lists_missing_ids() {
     assert_eq!(
         text.lines().last(),
         Some(format!("missing: {unknown}").as_str())
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn vocabulary_width_errors_explain_the_pattern_without_rewriting() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let file = server.home.path().join("width.json");
+    let fixed = "^[0-9]{4}$";
+    let ambiguous = "^([0-9]{3}|[0-9]{5})$";
+    std::fs::write(
+        &file,
+        json!({"name":"workspace","description":"Workspace decisions","types":[
+            {"name":"decision","description":"Decision ID","pattern":fixed},
+            {"name":"ticket","description":"Ticket ID","pattern":ambiguous}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["vocab", "bind", "workspace", "*"]);
+    let client = unix(&server.home, "/mcp").await;
+    for (key, pattern, suggestion) in [
+        ("decision:101", fixed, Some("decision:0101")),
+        ("ticket:12", ambiguous, None),
+    ] {
+        let result = call(
+            &client,
+            "memory_remember",
+            json!({"text":"Check the release","entities":["project:demo",key]}),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true));
+        let text = text_block(&result);
+        assert!(text.contains(pattern), "{text}");
+        if let Some(form) = suggestion {
+            assert!(text.contains(form), "{text}");
+        }
+        let value = result.structured_content.unwrap();
+        assert_eq!(value["error"]["code"], "invalid_argument");
+        assert_eq!(
+            value["error"]["details"]["violations"][0]["rule"],
+            "entity_key_invalid"
+        );
+        assert_eq!(
+            value["error"]["details"]["violations"][0]["suggestion"],
+            json!(suggestion)
+        );
+        assert_eq!(
+            value["error"]["recovery"]["suggestions"][key],
+            json!(suggestion)
+        );
+    }
+    assert_eq!(server.ok(&["list"])["memories"], json!([]));
+    assert_eq!(server.ok(&["entity", "list"])["entities"], json!([]));
+    let created = call(
+        &client,
+        "memory_remember",
+        json!({"text":"Check the release","entities":["decision:0101"]}),
+    )
+    .await;
+    assert_eq!(
+        created.structured_content.unwrap()["memory"]["entities"],
+        json!(["decision:0101"])
     );
     cancel(client).await;
 }

@@ -592,6 +592,89 @@ fn result_without_relations_has_empty_neighbours() {
 }
 
 #[test]
+fn no_automatic_expansion() {
+    let server = TestServer::new();
+    let flags = ["--no-touch"];
+    let entity = ["--entity", "project:demo"];
+    let hit = remember(&server, "Inventory is signed", &entity);
+    let before = recall(&server, "inventory signed", &flags);
+    for i in 0..7 {
+        remember(&server, &format!("Unrelated milestone {i}"), &entity);
+    }
+    let after = recall(&server, "inventory signed", &flags);
+    assert_eq!(ids(&after), [&hit]);
+    assert_eq!(before[0]["neighbours"], after[0]["neighbours"]);
+    assert!(after[0].get("leads").is_none());
+    assert!(after[0].get("leads_truncated").is_none());
+}
+
+#[test]
+fn an_exception_is_not_full_supersession() {
+    let server = TestServer::new();
+    let rule = remember(
+        &server,
+        "Release procedure requires two reviewers",
+        &["--scope", "demo"],
+    );
+    let exception = remember(
+        &server,
+        "Weekend hotfixes need one approver",
+        &["--scope", "shared"],
+    );
+    server.ok(&["link", "add", &exception, &rule, "--relation", "elaborates"]);
+    let args = [
+        "context",
+        "--scope",
+        "demo",
+        "--scope",
+        "shared",
+        "--query",
+        "release procedure",
+    ];
+    let briefing = server.ok(&args);
+    assert_eq!(ids(&briefing["items"]), [&rule, &exception]);
+    assert_eq!(briefing["items"][1]["section"], "qualification");
+    assert_eq!(briefing["truncated"], false);
+    let text = briefing["text"].as_str().unwrap();
+    assert!(text.contains("Weekend hotfixes need one approver"));
+    for id in [&rule, &exception] {
+        assert_eq!(text.matches(id).count(), 1);
+        assert_eq!(
+            server.ok(&["get", "--no-touch", id])["memories"][0]["state"],
+            "live"
+        );
+    }
+    let warning = &briefing["warnings"][0];
+    assert_eq!(warning["from"], exception);
+    assert_eq!(warning["to"], rule);
+    assert_eq!(warning["relation"], "elaborates");
+    let cli = server.run(&[args.as_slice(), &["--text"]].concat());
+    let text = String::from_utf8(cli.stdout).unwrap();
+    assert!(
+        text.contains(&format!("{exception} elaborates {rule}")),
+        "{text}"
+    );
+    assert!(text.contains("not a replacement"), "{text}");
+    let both = server.ok(&[
+        "context",
+        "--scope",
+        "demo",
+        "--scope",
+        "shared",
+        "--query",
+        "release hotfixes",
+    ]);
+    assert_eq!(both["items"].as_array().unwrap().len(), 2);
+    assert!(
+        both["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["section"] == "recall")
+    );
+}
+
+#[test]
 fn limit_out_of_range() {
     let server = TestServer::new();
     fault(

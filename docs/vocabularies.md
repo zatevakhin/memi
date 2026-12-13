@@ -38,10 +38,16 @@ Every write that sets entities checks them against the rules in effect for its s
 A violation fails the whole write with `invalid_argument` and writes nothing; the check runs before the idempotency and duplicate lookups. The message names the first violation, its rule, type and vocabulary, and the closest valid form when there is one:
 
 ```text
-entity `mr:WebApp !61` breaks `entity_key_invalid` of type `mr` (vocabulary `software`): closest valid form `mr:webapp!61`
+entity `decision:101` breaks `entity_key_invalid` of type `decision` (vocabulary `workspace`); expected key pattern `^[0-9]{4}$`; closest valid form `decision:0101`
 ```
 
 `details.violations` lists every violation with `field`, `index`, `value`, `rule`, the type and vocabulary, and its `suggestion`, or the type's `examples` when there is none. `recovery.suggestions` maps each value to its closest valid form, and `recovery.vocabulary` names the `memi vocab show --scope` command for the scope. The closest valid form is computed from the rules and from entities the session may see: an untyped `Node1` suggests the visible entity whose key or alias without its type equals it ignoring case (`host:node1`; several matches are listed as `candidates`), an unknown type suggests a type in effect within two edits, and an invalid key suggests the key cased and without whitespace when that passes. An entity known only from scopes outside the session's policy is never suggested. Sources sync skips a document whose entities break the rules with an error diagnostic naming the file and the rule; its memory keeps its previous version, and the sync exits 3.
+
+For `entity_key_invalid`, the message shows the active pattern even if there is
+no suggestion. A literal fixed width such as `^[0-9]{4}$` can suggest padding a
+short digit-only key with zeros. An alternative such as `^([0-9]{3}|[0-9]{5})$`
+does not choose a width. Inspect the suggestion and retry explicitly; memi does
+not apply the correction or store any part of the rejected write.
 
 ## Entities
 
@@ -69,13 +75,23 @@ The `--entity` filter of `list` and `recall` matches memories whose stored strin
 A relation is a typed, directed edge between two memories, a memory and a thing (an entity), or two things. `memi link add <from> <to> --relation R` (the MCP tool `memory_link`, action `add`) takes at each end a memory ID or an entity: a `type:key`, an alias, or an entity ID. Options:
 
 - `--role ROLE`: one of R's declared roles. Roles are a closed list per relation; the documented software vocabulary gives `worked_on` the roles `operator`, `worker` and `reviewer`, so "reviewed" is `worked_on` with role `reviewer`, not a separate relation.
-- `--since` and `--until`: validity, each an RFC 3339 time or a `YYYY-MM-DD` date, stored as given; `since` may not be after `until`. Reads return them and do not filter by them.
+- `--since` and `--until`: validity, each an RFC 3339 time or a `YYYY-MM-DD` date, stored as given; `since` may not be after `until`. Graph and neighbour reads do not filter by them; retrieval leads and qualifications require a link to be current.
 - `--evidence ID`: a memory that is not forgotten, in a scope the session may read, that supports the relation.
 - `--scope S` (or `MEMI_SCOPE`): the relation's scope when both ends are entities.
 
 A relation lives in the scope of its `from` memory, else of its `to` memory, else in the request's scope, like any write. Its name must be a relation in effect for that scope, each end's kind (`memory`) or type must be listed in the relation's `from` and `to` (`entity` allows any type), and its role must be declared. A violation fails with `invalid_argument` and writes nothing; `details.violations[0].rule` is `relation_unknown`, `relation_end_not_allowed` or `relation_role_not_allowed`, with the relation's vocabulary and the ends' kinds, and `recovery.vocabulary` names `memi vocab show --scope`. An entity end is resolved in the relation's scope like an entity of a memory (its type must be in effect there) and is created by the write that first names it. `supersedes` and `derived_from` are written only by supersede, consolidate and import, and `mentions` and `near_duplicate` are derived edges that no vocabulary may define.
 
 A relation is identified by its ends, relation, role and scope. A relation with a memory end always has that memory's scope, so only a relation between two things can exist once per scope; `link add` and `link remove` act on the relation in the request's scope only, and their result never depends on relations in other scopes. Adding it again with the same `since`, `until` and `evidence` returns `changed` false; with other values it fails with `conflict` and `details` holding the stored `scope`, `since`, `until` and (when visible) `evidence`, and nothing changes. To change a relation, remove it and add it again. `memi link remove <from> <to> --relation R [--role ROLE]` needs no vocabulary, so a relation that no vocabulary defines any more (such as a migrated `split_from` link) can always be removed.
+
+Use matching entities to record a shared mention, not to assert a link. Use
+`elaborates` from a live exception to the general rule it qualifies; use
+`contradicts` for conflicting claims that need review. Use `supersede` for a
+complete replacement. The exception does not revoke the rule:
+
+```sh
+memi link add "$exception" "$rule" --relation elaborates
+memi --no-touch context --scope demo --scope shared --query 'release procedure'
+```
 
 Work history, with the [software vocabulary](vocabularies/software.json) bound to `project:*`:
 
@@ -96,7 +112,7 @@ A relation is visible when its scope and the scope of every memory end that stil
 
 The start node comes first. A memory node has `kind` `memory`, `id`, `scope`, `memory_kind`, `state` and `summary`; an entity node has `kind` `entity`, `id`, `key` and `name`, and the start entity also has `aliases`, `description`, `metadata` and the `memories` and `relations` counts of `entity show`. An edge has `from`, `to` and `relation`, a typed relation's `scope`, and `role`, `since`, `until`, `evidence` and `similarity` when set. Only visible nodes and edges are returned; an entity the session may not see is `not_found` like an unknown key, and a memory ID fails like `memi get` with that ID. The graph records no usage. Its text rendering has one `node` line per node and one `edge` line per edge.
 
-Every `recall` result and `list` item carries `neighbours`, a summary of its visible relations in both directions: `total`, `counts.out` and `counts.in` per relation, and `first`, at most five entries (outgoing first, then by relation name, then newest), each with `relation`, `direction` (`out` or `in`), `role` and the other end as a node shaped as above. Mentions and near-duplicates are not counted, nor relations to forgotten memories or to memories and relation scopes the session may not read. A memory without relations has `{"total":0,"counts":{"out":{},"in":{}},"first":[]}`. The text rows of `recall` and `list` are unchanged; use `memi graph` or `memi get` to read the relations as text.
+Every `recall` result and `list` item carries `neighbours`, a summary of its visible relations in both directions: `total`, `counts.out` and `counts.in` per relation, and `first`, at most five entries (outgoing first, then by relation name, then newest), each with `relation`, `direction` (`out` or `in`), `role` and the other end as a node shaped as above. Mentions and near-duplicates are not counted, nor relations to forgotten memories or to memories and relation scopes the session may not read. A memory without relations has `{"total":0,"counts":{"out":{},"in":{}},"first":[]}`. Use `memi graph` or `memi get` to inspect these relations, including historical links. See [relationship follow-ups](retrieval.md#relationship-follow-ups) for recall leads and qualification warnings.
 
 ## Check
 

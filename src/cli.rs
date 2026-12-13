@@ -374,6 +374,9 @@ struct RecallArgs {
     no_insights: bool,
     #[arg(long)]
     include_text: bool,
+    /// Preview related memory IDs without expanding the ranked results.
+    #[arg(long)]
+    related: bool,
     #[arg(long)]
     explain: bool,
 }
@@ -1593,6 +1596,7 @@ impl Cli {
                             limit: args.limit,
                             include_insights: args.no_insights.then_some(false),
                             include_text: args.include_text,
+                            related: args.related,
                             explain: args.explain,
                             mode: args.mode,
                         },

@@ -357,6 +357,269 @@ fn recall(server: &TestServer, args: &[&str]) -> Value {
 }
 
 #[test]
+fn an_entity_bridges_different_wording() {
+    let server = TestServer::new();
+    let manual = remember(
+        &server,
+        &["--scope", "ops", "--entity", "host:node1", "Service manual"],
+    );
+    server.ok(&["entity", "alias", "host:node1", "host:node1.local"]);
+    let event = remember(
+        &server,
+        &[
+            "--scope",
+            "maintenance",
+            "--entity",
+            "host:node1.local",
+            "Replaced PSU",
+        ],
+    );
+    assert_eq!(event["entities"], json!(["host:node1"]));
+    let direct = recall(
+        &server,
+        &[
+            "--scope",
+            "ops",
+            "--scope",
+            "maintenance",
+            "--no-touch",
+            "--mode",
+            "keyword",
+            "--limit",
+            "1",
+            "service manual",
+        ],
+    );
+    assert_eq!(ids(&direct, "results"), [manual["id"].as_str().unwrap()]);
+    assert_eq!(direct["results"][0]["neighbours"]["total"], 0);
+    let follow_up = recall(&server, &["--mode", "keyword", "host:node1"]);
+    assert!(has_entity_match(&follow_up, &event["id"], 2));
+    let mut related = recall(
+        &server,
+        &[
+            "--scope",
+            "ops",
+            "--scope",
+            "maintenance",
+            "--no-touch",
+            "--mode",
+            "keyword",
+            "--limit",
+            "1",
+            "--related",
+            "service manual",
+        ],
+    );
+    let row = related["results"][0].as_object_mut().unwrap();
+    assert_eq!(
+        row.remove("leads").unwrap(),
+        json!([{"id":event["id"], "scope":"maintenance", "via":"entity", "entity":"host:node1"}])
+    );
+    assert_eq!(row.remove("leads_truncated").unwrap(), false);
+    assert_eq!(direct, related);
+}
+
+#[test]
+fn many_paths_do_not_flood_the_answer() {
+    let server = TestServer::new();
+    let entities = ["--entity", "host:node1", "--entity", "project:demo"];
+    let seed = |text: &str| {
+        remember(
+            &server,
+            &entities.into_iter().chain([text]).collect::<Vec<_>>(),
+        )["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let hit = seed("Service manual");
+    let linked = seed("Replacement power supply");
+    server.ok(&["link", "add", &hit, &linked, "--relation", "depends_on"]);
+    let others = (0..6)
+        .map(|i| seed(&format!("Unrelated milestone {i}")))
+        .collect::<Vec<_>>();
+    let result = recall(
+        &server,
+        &[
+            "--mode",
+            "keyword",
+            "--limit",
+            "1",
+            "--related",
+            "service manual",
+        ],
+    );
+    let row = &result["results"][0];
+    assert_eq!(row["id"], hit);
+    assert_eq!(
+        row["leads"][0],
+        json!({"id":linked,"scope":"global","via":"relation","relation":"depends_on","direction":"out"})
+    );
+    let ids = row["leads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|lead| lead["id"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, others.iter().rev().take(4).collect::<Vec<_>>());
+    assert_eq!(row["leads_truncated"], true);
+}
+
+#[test]
+fn hidden_or_expired_evidence_cannot_influence_a_suggestion() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let seed = |scope, text| {
+        remember(&server, &["--scope", scope, text])["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let hit = seed("work:a", "Service manual");
+    let hidden = seed("home:a", "Private note");
+    let excluded = seed("work:b", "Other project note");
+    let forgotten = seed("work:a", "Discarded note");
+    let ended = seed("work:a", "Old note");
+    let future = seed("work:a", "Upcoming note");
+    let supported = seed("work:a", "Public note");
+    let source = seed("work:a", "Original experiment");
+    let insight = server.ok(&[
+        "consolidate",
+        "--source",
+        &source,
+        "--summary",
+        "Generalization",
+        "--insight",
+        "Generalization",
+    ]);
+    let insight = insight["memory"]["id"].as_str().unwrap();
+    let probe = |server: &TestServer| {
+        let result = recall(
+            server,
+            &[
+                "--scope",
+                "work:a",
+                "--no-touch",
+                "--mode",
+                "keyword",
+                "--related",
+                "service manual",
+            ],
+        );
+        let row = &result["results"][0];
+        assert_eq!(row["id"], hit);
+        (
+            row["leads"].clone(),
+            row["leads_truncated"].clone(),
+            result["warnings"].clone(),
+        )
+    };
+    let before = probe(&server);
+    for (from, to, suffix) in [
+        (&*hit, &*hidden, vec![]),
+        (&*hit, &*excluded, vec![]),
+        (&*hit, &*forgotten, vec![]),
+        (&*hit, &*ended, vec!["--until", "2000-01-01"]),
+        (&*future, &*hit, vec!["--since", "2999-01-01"]),
+        (insight, &*hit, vec![]),
+        (&*hit, &*supported, vec!["--evidence", &*hidden]),
+    ] {
+        let mut args = vec!["link", "add", from, to, "--relation", "contradicts"];
+        args.extend(suffix);
+        server.ok(&args);
+    }
+    server.ok(&["forget", &forgotten]);
+    server.ok(&["invalidate", &source]);
+    assert_eq!(before, probe(&server));
+    assert!(server.stop().success());
+    restricted(&home);
+    let server = TestServer::start(home, &[], &[]);
+    assert_eq!(before, probe(&server));
+}
+
+#[test]
+fn recall_warns_on_incoming_amendments_within_its_filters() {
+    let server = TestServer::new();
+    let rule = remember(&server, &["--kind", "procedure", "Release procedure"]);
+    let exception = remember(&server, &["--kind", "fact", "Weekend hotfix"]);
+    let rule_id = rule["id"].as_str().unwrap();
+    let exception_id = exception["id"].as_str().unwrap();
+    server.ok(&[
+        "link",
+        "add",
+        exception_id,
+        rule_id,
+        "--relation",
+        "elaborates",
+    ]);
+    let result = recall(&server, &["--mode", "keyword", "release procedure"]);
+    assert_eq!(result["warnings"][0]["from"], exception_id);
+    assert_eq!(result["warnings"][0]["to"], rule_id);
+    assert_eq!(result["warnings"][0]["relation"], "elaborates");
+    assert!(result["results"][0].get("leads").is_none());
+    let filtered = recall(
+        &server,
+        &[
+            "--mode",
+            "keyword",
+            "--kind",
+            "procedure",
+            "--related",
+            "release procedure",
+        ],
+    );
+    assert_eq!(filtered["warnings"], json!([]));
+    assert_eq!(filtered["results"][0]["leads"], json!([]));
+    let outgoing = recall(&server, &["--mode", "keyword", "weekend hotfix"]);
+    assert_eq!(outgoing["warnings"], json!([]));
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn relationship_validity_compares_instants_not_offset_spellings() {
+    let server = TestServer::start(
+        TestHome::new(),
+        &[],
+        &[("MEMI_TEST_NOW", "2026-12-13T10:00:00Z")],
+    );
+    let hit = remember(&server, &["Service manual"]);
+    let hit = hit["id"].as_str().unwrap();
+    let mut active = None;
+    for (text, flag, bound) in [
+        ("Active exception", "--since", "2026-12-13T10:30:00+01:00"),
+        ("Future exception", "--since", "2026-12-13T09:30:00-01:00"),
+        ("Ended exception", "--until", "2026-12-13T10:30:00+01:00"),
+        ("Just ended exception", "--until", "2026-12-13T10:00:00Z"),
+    ] {
+        let other = remember(&server, &[text]);
+        let id = other["id"].as_str().unwrap();
+        server.ok(&[
+            "link",
+            "add",
+            id,
+            hit,
+            "--relation",
+            "elaborates",
+            flag,
+            bound,
+        ]);
+        if text == "Active exception" {
+            active = Some(other["id"].clone());
+        }
+    }
+    let active = active.unwrap();
+    let result = recall(
+        &server,
+        &["--mode", "keyword", "--related", "service manual"],
+    );
+    assert_eq!(result["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(result["warnings"][0]["from"], active);
+    assert_eq!(result["results"][0]["leads"].as_array().unwrap().len(), 1);
+    assert_eq!(result["results"][0]["leads"][0]["id"], active);
+}
+
+#[test]
 fn short_id_filter_matches_through_an_alias() {
     let server = TestServer::new();
     apply_and_bind(&server, &software(), "*");

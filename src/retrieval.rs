@@ -13,10 +13,12 @@ use crate::{
     model::{self, Kind, Memory},
     ops::{
         Metadata, Operation,
-        read::{Conditions, Filters, Warning, placeholders, read_meta, scope_warnings},
+        read::{
+            Conditions, Filters, Qualification, Warning, placeholders, read_meta, scope_warnings,
+        },
     },
     server::{ScopePolicy, Server},
-    store::records::{SELECT_MEMORY, Stored},
+    store::records::{SELECT_MEMORY, Stored, enum_column},
     text::{extract_keywords, normalize_entity, normalize_term, stem_keywords},
     usage::Signal,
 };
@@ -92,6 +94,9 @@ pub struct RecallRequest {
     /// Return full memory text as well as snippets.
     #[serde(default)]
     pub include_text: bool,
+    /// Preview related memory IDs without expanding the ranked results.
+    #[serde(default)]
+    pub related: bool,
     /// Include the score breakdown without recording recall usage.
     #[serde(default)]
     pub explain: bool,
@@ -144,10 +149,29 @@ pub struct RecallMatch {
     pub parts: Parts,
     /// Visible relations in both directions (design D14).
     pub neighbours: crate::ops::graph::Neighbours,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leads: Option<Vec<Lead>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leads_truncated: Option<bool>,
     #[serde(flatten)]
     pub insight: Option<InsightSupport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explain: Option<Explanation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Lead {
+    pub id: String,
+    pub scope: String,
+    #[serde(flatten)]
+    pub reason: LeadReason,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "via", rename_all = "snake_case")]
+pub enum LeadReason {
+    Relation { relation: String, direction: String },
+    Entity { entity: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -188,6 +212,7 @@ impl SupportStatus {
             }
             .into(),
             message: format!("{prefix} {id}: {status}"),
+            qualification: None,
         }
     }
 }
@@ -697,7 +722,7 @@ async fn search_in_scopes(
         } else { false };
         let (sql, args) = if recent {
             let sql = format!("{SELECT_MEMORY} WHERE {base} ORDER BY m.created_at DESC, m.public_id DESC LIMIT ?");
-            (sql, conditions.values.into_iter().chain([Sql::Integer(limit as i64)]).collect::<Vec<_>>())
+            (sql, conditions.values.iter().cloned().chain([Sql::Integer(limit as i64)]).collect::<Vec<_>>())
         } else {
             // A briefing can consider more candidates than SQLite permits bound parameters.
             let ids = serde_json::json!(candidates.keys().copied().collect::<Vec<_>>()).to_string();
@@ -767,12 +792,21 @@ async fn search_in_scopes(
             });
         }
         if let SearchFor::Briefing(budget) = purpose {
-            let result = ContextResult::from_ranked(ranked.into_iter().map(|item| item.0), budget);
+            let mut result = ContextResult::from_ranked(ranked.into_iter().map(|item| item.0), budget);
+            let hits = result.items.iter().map(|item| item.id.clone()).collect::<Vec<_>>();
+            let hits = hits.iter().map(String::as_str).collect::<Vec<_>>();
+            qualifications(&mut support, &conditions, &scope_names, &hits, &mut warnings, Some((&mut result, budget)))?;
             return Ok((SearchPage::Briefing(result), reembedding, scope_names, warnings));
         }
         ranked.truncate(limit);
         let page = ranked.iter().map(|item| item.0.id.as_str()).collect::<Vec<_>>();
         let mut neighbours = crate::ops::graph::neighbours(&tx, &policy, &now, &page)?;
+        let eligible_hits = ranked.iter().filter(|item| item.0.state == "live"
+            && !item.6.as_ref().is_some_and(|s| s.support.affected())).map(|item| item.0.id.as_str()).collect::<Vec<_>>();
+        qualifications(&mut support, &conditions, &scope_names, &eligible_hits, &mut warnings, None)?;
+        let mut leads = if request.related {
+            related_leads(&mut support, &conditions, &scope_names, &eligible_hits)?
+        } else { HashMap::new() };
         ranked.into_iter().map(|(mut memory, signals, score, relevance, mut activation, parts, insight)| {
             let mut matched_by = Vec::new();
             if signals.keyword.is_some() { matched_by.push("keyword".into()); }
@@ -806,7 +840,9 @@ async fn search_in_scopes(
                 activation, pinned: parts.pinned, weights,
             });
             let neighbours = neighbours.remove(&memory.id).unwrap_or_default();
-            Ok(RecallMatch { memory, snippet, score, matched_by, parts, neighbours, insight, explain })
+            let (preview, truncated) = leads.remove(&memory.id).unwrap_or_default();
+            Ok(RecallMatch { memory, snippet, score, matched_by, parts, neighbours, insight, explain,
+                leads: request.related.then_some(preview), leads_truncated: request.related.then_some(truncated) })
         }).collect::<Result<Vec<_>>>().map(|results| (SearchPage::Recall(results), reembedding, scope_names, warnings))
     }).await?;
     if reembedding {
@@ -818,6 +854,214 @@ async fn search_in_scopes(
         });
     }
     Ok((page, degraded, searched_scopes, warnings))
+}
+
+type LeadPreviews = HashMap<String, (Vec<Lead>, bool)>;
+
+fn related_leads(
+    support: &mut SupportReader<'_>,
+    conditions: &Conditions,
+    scopes: &[String],
+    hits: &[&str],
+) -> Result<LeadPreviews> {
+    let mut previews = LeadPreviews::new();
+    visit_relationships(support, conditions, scopes, hits, true, |row, support| {
+        let hit: String = row.get(0)?;
+        let id: String = row.get(1)?;
+        let (leads, truncated) = previews.entry(hit).or_default();
+        if *truncated
+            || leads.iter().any(|lead| lead.id == id)
+            || !relationship_supported(row, support, &id)?
+        {
+            return Ok(());
+        }
+        if leads.len() == crate::ops::graph::FIRST_NEIGHBOURS {
+            *truncated = true;
+            return Ok(());
+        }
+        let reason = if let Some(relation) = row.get(4)? {
+            LeadReason::Relation {
+                relation,
+                direction: row.get(5)?,
+            }
+        } else {
+            LeadReason::Entity {
+                entity: row.get(6)?,
+            }
+        };
+        leads.push(Lead {
+            id,
+            scope: row.get(2)?,
+            reason,
+        });
+        Ok(())
+    })?;
+    Ok(previews)
+}
+
+fn qualifications(
+    support: &mut SupportReader<'_>,
+    conditions: &Conditions,
+    scopes: &[String],
+    hits: &[&str],
+    warnings: &mut Vec<Warning>,
+    mut briefing: Option<(&mut ContextResult, usize)>,
+) -> Result<()> {
+    let mut seen = HashSet::new();
+    let mut cited = hits
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect::<HashSet<_>>();
+    visit_relationships(support, conditions, scopes, hits, false, |row, support| {
+        let hit: String = row.get(0)?;
+        let id: String = row.get(1)?;
+        if !relationship_supported(row, support, &id)? {
+            return Ok(());
+        }
+        let relation: String = row.get(4)?;
+        let (from, to) = if row.get::<_, String>(5)? == "out" {
+            (hit, id.clone())
+        } else {
+            (id.clone(), hit)
+        };
+        let qualification = Qualification { from, to, relation };
+        if seen.insert(qualification.clone()) {
+            let Qualification { from, to, relation } = &qualification;
+            let explanation = if relation == "elaborates" {
+                "partial qualification, not a replacement"
+            } else {
+                "review both claims"
+            };
+            warnings.push(Warning {
+                code: "relationship_qualification".into(),
+                message: format!("{from} {relation} {to} ({explanation})"),
+                qualification: Some(qualification),
+            });
+        }
+        if let Some((result, budget)) = &mut briefing
+            && cited.insert(id.clone())
+        {
+            result.append_item(
+                ContextItem {
+                    section: "qualification".into(),
+                    id,
+                    scope: row.get(2)?,
+                    kind: enum_column(row, "kind")?.expect("memory kind is not null"),
+                    summary: row.get("summary")?,
+                },
+                *budget,
+            );
+        }
+        Ok(())
+    })
+}
+
+fn visit_relationships(
+    support: &mut SupportReader<'_>,
+    conditions: &Conditions,
+    scopes: &[String],
+    hits: &[&str],
+    include_mentions: bool,
+    mut visit: impl FnMut(&rusqlite::Row<'_>, &mut SupportReader<'_>) -> Result<()>,
+) -> Result<()> {
+    if hits.is_empty() {
+        return Ok(());
+    }
+    let edge = |near: &str, far: &str, direction: &str| {
+        let filter = if include_mentions {
+            ""
+        } else if direction == "out" {
+            "WHERE r.relation='contradicts'"
+        } else {
+            "WHERE r.relation IN ('elaborates','contradicts')"
+        };
+        format!(
+            "SELECT h.public_id, target.id, r.relation, '{direction}', NULL, r.evidence_id, r.since, r.until
+            FROM hits h JOIN relations r ON r.{near}_kind='memory' AND r.{near}_id=h.public_id
+            JOIN selected ON selected.id=r.scope_id
+            JOIN memories target ON target.public_id=r.{far}_id AND r.{far}_kind='memory'
+            {filter}"
+        )
+    };
+    let mentions = if include_mentions {
+        "UNION ALL
+            SELECT h.public_id, other.memory_id, NULL, NULL, e.type || ':' || e.key, NULL, NULL, NULL
+            FROM hits h JOIN memory_entities own ON own.memory_id=h.id
+            JOIN memory_entities other ON other.entity_id=own.entity_id
+            JOIN entities e ON e.id=own.entity_id"
+    } else {
+        ""
+    };
+    let summary = if include_mentions {
+        "NULL"
+    } else {
+        "m.summary"
+    };
+    // Stream candidates in preview order, leaving the ordinary neighbour summary untouched.
+    let sql = format!(
+        "WITH hits AS (
+            SELECT id, public_id FROM memories WHERE public_id IN (SELECT value FROM json_each(?1))
+        ), selected AS (
+            SELECT id FROM scopes WHERE name IN (SELECT value FROM json_each(?2))
+        ), paths(hit, target, relation, direction, entity, evidence, since, until) AS (
+            {} UNION ALL {} {mentions}
+        )
+        SELECT p.hit, m.public_id, s.name, m.kind='insight', p.relation, p.direction, p.entity,
+            evidence.public_id, evidence.kind='insight', m.kind, {summary} AS summary, p.since, p.until
+        FROM paths p JOIN memories m ON m.id=p.target JOIN scopes s ON s.id=m.scope_id
+        LEFT JOIN memories evidence ON evidence.public_id=p.evidence
+        WHERE p.hit<>m.public_id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?3)
+          AND (p.evidence IS NULL OR (evidence.scope_id IN (SELECT id FROM selected)
+            AND evidence.status='live' AND (evidence.expires_at IS NULL OR evidence.expires_at>?3)))
+          AND {}
+        ORDER BY p.hit, p.relation IS NULL, m.created_at DESC, m.public_id DESC,
+            p.relation, p.direction DESC, p.entity, p.evidence",
+        edge("from", "to", "out"),
+        edge("to", "from", "in"),
+        conditions.where_sql()
+    );
+    let mut stmt = support.conn.prepare(&sql)?;
+    let args = [
+        serde_json::json!(hits).to_string(),
+        serde_json::json!(scopes).to_string(),
+        support.now.into(),
+    ];
+    let mut rows = stmt.query(params_from_iter(
+        args.into_iter()
+            .map(Sql::Text)
+            .chain(conditions.values.iter().cloned()),
+    ))?;
+    // Relation timestamps preserve the author's spelling (date or RFC 3339 with
+    // an offset); compare instants, not stored strings.
+    let now = DateTime::parse_from_rfc3339(support.now).expect("valid evaluation timestamp");
+    let bound = |row: &rusqlite::Row<'_>, name| {
+        row.get::<_, Option<String>>(name)?
+            .map(|value| crate::ops::relation::validity(&value, name))
+            .transpose()
+    };
+    while let Some(row) = rows.next()? {
+        if bound(row, "since")?.is_none_or(|since| since <= now)
+            && bound(row, "until")?.is_none_or(|until| now < until)
+        {
+            visit(row, support)?;
+        }
+    }
+    Ok(())
+}
+
+fn relationship_supported(
+    row: &rusqlite::Row<'_>,
+    support: &mut SupportReader<'_>,
+    id: &str,
+) -> Result<bool> {
+    if row.get::<_, bool>(3)? && support.insight(id)?.support.affected() {
+        return Ok(false);
+    }
+    Ok(row.get::<_, Option<bool>>(8)? != Some(true)
+        || !support
+            .insight(&row.get::<_, String>(7)?)?
+            .support
+            .affected())
 }
 
 /// The query's literal tokens (design V0.5): whitespace-separated, stripped of surrounding
@@ -963,12 +1207,16 @@ impl<'a> SupportReader<'a> {
         if memory.kind != Kind::Insight {
             return Ok(None);
         }
-        if let Some(record) = self.memo.get(&memory.id) {
-            return Ok(Some(record.clone()));
+        self.insight(&memory.id).map(Some)
+    }
+
+    fn insight(&mut self, id: &str) -> Result<InsightSupport> {
+        if let Some(record) = self.memo.get(id) {
+            return Ok(record.clone());
         }
         // Use an explicit DFS stack: imported lineage can be deep or cyclic.
-        let mut visiting = HashSet::from([memory.id.clone()]);
-        let mut stack = vec![self.frame(memory.id.clone())?];
+        let mut visiting = HashSet::from([id.to_owned()]);
+        let mut stack = vec![self.frame(id.to_owned())?];
         while let Some(frame) = stack.last_mut() {
             if let Some((source, is_insight)) = frame.sources.get_mut(frame.next) {
                 if *is_insight && source.reason.is_none() {
@@ -1009,7 +1257,7 @@ impl<'a> SupportReader<'a> {
                 },
             );
         }
-        Ok(self.memo.get(&memory.id).cloned())
+        Ok(self.memo[id].clone())
     }
 
     fn frame(&self, id: String) -> Result<SupportFrame> {
@@ -1243,12 +1491,25 @@ impl ContextResult {
     }
 
     fn append(&mut self, section: &str, memory: Memory, budget: usize) -> bool {
-        let summary = memory
+        self.append_item(
+            ContextItem {
+                section: section.into(),
+                id: memory.id,
+                scope: memory.scope,
+                kind: memory.kind,
+                summary: memory.summary,
+            },
+            budget,
+        )
+    }
+
+    fn append_item(&mut self, item: ContextItem, budget: usize) -> bool {
+        let summary = item
             .summary
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let line = format!("- [{}] {} ({})\n", memory.kind.as_str(), summary, memory.id);
+        let line = format!("- [{}] {} ({})\n", item.kind.as_str(), summary, item.id);
         let len = line.chars().count();
         if len > budget - self.used_chars {
             self.truncated = true;
@@ -1256,13 +1517,7 @@ impl ContextResult {
         }
         self.used_chars += len;
         self.text.push_str(&line);
-        self.items.push(ContextItem {
-            section: section.into(),
-            id: memory.id,
-            scope: memory.scope,
-            kind: memory.kind,
-            summary: memory.summary,
-        });
+        self.items.push(item);
         true
     }
 }

@@ -393,6 +393,15 @@ fn present<'de, D: serde::Deserializer<'de>>(
 pub struct Warning {
     pub code: String,
     pub message: String,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub qualification: Option<Qualification>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub struct Qualification {
+    pub from: String,
+    pub to: String,
+    pub relation: String,
 }
 
 /// The `default_scopes_empty` warning when no scope was named and no searched scope holds a
@@ -430,6 +439,7 @@ pub(crate) fn scope_warnings(
     } else {
         vec![Warning {
             code: "default_scopes_empty".into(),
+            qualification: None,
             message: format!(
                 "no scope was named and the default scopes ({}) hold no live memory; name scopes, or run scopes to list them",
                 searched.join(", ")

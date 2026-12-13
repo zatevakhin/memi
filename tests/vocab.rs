@@ -770,6 +770,55 @@ fn old_data_does_not_block_other_changes() {
 }
 
 #[test]
+fn numeric_width_suggestions_are_deterministic_and_writes_stay_atomic() {
+    let server = TestServer::new();
+    let fixed = "^[0-9]{4}$";
+    let ambiguous = "^([0-9]{3}|[0-9]{5})$";
+    apply(
+        &server,
+        &json!({"name":"workspace","description":"Workspace decisions","types":[
+            {"name":"decision","description":"Decision ID","pattern":fixed},
+            {"name":"ticket","description":"Ticket ID","pattern":ambiguous}
+        ]}),
+    );
+    server.ok(&["vocab", "bind", "workspace", "*"]);
+    for (key, pattern, suggestion) in [
+        ("decision:101", fixed, Some("decision:0101")),
+        ("ticket:12", ambiguous, None),
+        ("decision:01x", fixed, None),
+    ] {
+        let error = fault(
+            &server.run(&[
+                "remember",
+                "--entity",
+                "project:demo",
+                "--entity",
+                key,
+                "Check the release",
+            ]),
+            1,
+            "invalid_argument",
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains(pattern) && message.contains("entity_key_invalid"),
+            "{message}"
+        );
+        let item = &error["details"]["violations"][0];
+        assert_eq!(item["pattern"], pattern);
+        assert_eq!(item["suggestion"], json!(suggestion));
+        assert_eq!(error["recovery"]["suggestions"][key], json!(suggestion));
+        if let Some(suggestion) = suggestion {
+            assert!(message.contains(suggestion), "{message}");
+        }
+        assert_eq!(server.ok(&["list"])["memories"], json!([]));
+        assert_eq!(server.ok(&["entity", "list"])["entities"], json!([]));
+    }
+    let created = server.ok(&["remember", "--entity", "decision:0101", "Check the release"]);
+    assert_eq!(created["memory"]["entities"], json!(["decision:0101"]));
+}
+
+#[test]
 fn the_closest_valid_form_is_suggested() {
     let server = bound_server("*");
     let error = fault(

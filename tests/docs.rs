@@ -101,7 +101,7 @@ fn retrieval_documented_examples() {
     let mut script =
         String::from("set -o pipefail\nmemi() { \"$MEMI_BIN\" --deadline 2s \"$@\"; }\n");
     let (examples, _) = include_str!("../docs/retrieval.md")
-        .split_once("## Compare two builds")
+        .split_once("## Relationship follow-ups")
         .unwrap();
     for block in examples.split("```sh\n").skip(1) {
         script.push_str(block.split_once("```").expect("unterminated example").0);
@@ -138,6 +138,65 @@ fn duplicate_check_selectors_are_documented() {
     ] {
         assert!(skill.contains(selector), "missing selector {selector}");
     }
+}
+
+#[test]
+fn documented_relationship_follow_ups_do_not_replace_direct_results() {
+    let server = TestServer::new();
+    let remember = |scope, text, entity| {
+        let mut args = vec!["remember", "--scope", scope, text];
+        if let Some(entity) = entity {
+            args.extend(["--entity", entity]);
+        }
+        server.ok(&args)["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let manual = remember("demo", "Service manual", Some("host:node1"));
+    let event = remember("shared", "Replaced PSU", Some("host:node1"));
+    let rule = remember("demo", "Release procedure requires two reviewers", None);
+    let exception = remember("shared", "Weekend hotfixes need one approver", None);
+    let block = |doc: &'static str, section| {
+        doc.split_once(section)
+            .unwrap()
+            .1
+            .split_once("```sh\n")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0
+    };
+    let probes = block(
+        include_str!("../docs/retrieval.md"),
+        "## Relationship follow-ups",
+    );
+    let qualification = block(
+        include_str!("../docs/vocabularies.md"),
+        "The exception does not revoke the rule:",
+    );
+    let output = server.home.run_script(&format!(
+        "set -e\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\nrule={rule}\nexception={exception}\n{probes}\n{qualification}"
+    ));
+    assert!(output.status.success(), "{output:?}");
+    let results = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(results.len(), 4);
+    let direct = &results[0]["results"][0];
+    let related = &results[1]["results"][0];
+    assert_eq!(direct["id"], manual);
+    assert!(direct.get("leads").is_none());
+    assert_eq!(related["id"], manual);
+    assert_eq!(related["score"], direct["score"]);
+    assert_eq!(related["leads"][0]["id"], event);
+    let briefing = &results[3];
+    assert_eq!(briefing["items"][0]["id"], rule);
+    assert_eq!(briefing["items"][1]["id"], exception);
+    assert_eq!(briefing["warnings"][0]["relation"], "elaborates");
 }
 
 #[test]
@@ -597,9 +656,9 @@ fn work_history_documented_example() {
         .as_str()
         .unwrap()
         .to_owned();
-    // The "Relations" block of docs/vocabularies.md, run as written.
+    // The work history block of docs/vocabularies.md, run as written.
     let doc = include_str!("../docs/vocabularies.md");
-    let (_, section) = doc.split_once("## Relations\n").unwrap();
+    let (_, section) = doc.split_once("Work history, with the").unwrap();
     let (_, block) = section.split_once("```sh\n").unwrap();
     let (commands, _) = block.split_once("```").unwrap();
     let script = format!(
