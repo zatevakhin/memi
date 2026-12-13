@@ -1494,6 +1494,55 @@ async fn supplied_defaults_and_explicit_scopes_over_mcp() {
 }
 
 #[tokio::test]
+async fn imported_submicrosecond_boundary() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let long = "2025-01-01T00:00:00.123456789Z";
+    let short = "2025-01-01T00:00:00.1234567Z";
+    let id = |i| format!("01940000-0000-7000-8000-{i:012x}");
+    let jsonl = [long, long, short]
+        .into_iter()
+        .enumerate()
+        .map(|(i, time)| {
+            json!({"type":"memory", "scope":"cursor", "text":format!("row {i}"),
+            "id":id(i), "created_at":time})
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let header = json!({"type":"header", "format":"memi-export", "version":2,
+        "schema":2,"exported_at":short});
+    let jsonl = format!("{header}\n{jsonl}");
+    let imported = call(&client, "memory_import", json!({"jsonl":jsonl}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(imported["imported"], 3, "{imported}");
+    for (order, expected) in [
+        ("newest", [2, 1, 0]),
+        ("oldest", [0, 1, 2]),
+        ("last_used", [2, 1, 0]),
+    ] {
+        let mut args = json!({"scopes":["cursor"], "order":order, "limit":1});
+        for (index, row) in expected.into_iter().enumerate() {
+            let page = call(&client, "memory_list", args.clone())
+                .await
+                .structured_content
+                .unwrap();
+            assert_eq!(page["memories"].as_array().unwrap().len(), 1, "{order}");
+            assert_eq!(page["memories"][0]["id"], id(row), "{order}");
+            if index == 2 {
+                assert!(page.get("next_cursor").is_none(), "{order}");
+            } else {
+                assert!(page["next_cursor"].is_string(), "{order}");
+                args["cursor"] = page["next_cursor"].clone();
+            }
+        }
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn patterns_work_over_mcp() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     for scope in ["fleet", "fleet:a", "fleet:b", "project:x"] {

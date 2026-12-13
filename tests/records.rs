@@ -315,6 +315,62 @@ fn cursor_pages_through_results() {
 }
 
 #[test]
+fn imported_submicrosecond_boundary() {
+    let server = TestServer::new();
+    let path = server.home.path().join("cursor.jsonl");
+    let short = "2025-01-01T00:00:00.1234567Z";
+    let long = "2025-01-01T00:00:00.123456789Z";
+    let fixture = [long, long, short]
+        .into_iter()
+        .enumerate()
+        .map(|(i, time)| {
+            serde_json::json!({"type":"memory", "scope":"cursor", "text":format!("row {i}"),
+            "id":format!("01940000-0000-7000-8000-{i:012x}"), "created_at":time})
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let header = serde_json::json!({"type":"header", "format":"memi-export", "version":2,
+        "schema":2, "exported_at":short});
+    std::fs::write(&path, format!("{header}\n{fixture}")).unwrap();
+    assert_eq!(
+        server.ok(&["import", "--in", path.to_str().unwrap()])["imported"],
+        3
+    );
+
+    for order in ["newest", "oldest", "last_used"] {
+        let base = ["list", "--scope", "cursor", "--order", order];
+        let unpaged = server.ok(&base);
+        let expected = unpaged["memories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(expected.len(), 3);
+        assert_eq!(
+            expected
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            3
+        );
+        let args = [&base[..], &["--limit", "1"]].concat();
+        let mut page = server.ok(&args);
+        for (i, id) in expected.iter().enumerate() {
+            assert_eq!(page["memories"].as_array().unwrap().len(), 1, "{order}");
+            assert_eq!(&page["memories"][0]["id"], id, "{order}");
+            if i == 2 {
+                assert!(page.get("next_cursor").is_none(), "{order}");
+            } else {
+                let cursor = page["next_cursor"].as_str().unwrap();
+                page = server.ok(&[&args[..], &["--cursor", cursor]].concat());
+            }
+        }
+    }
+}
+
+#[test]
 fn inflected_filter_matches() {
     let server = TestServer::new();
     server.ok(&["remember", "build", "--topic", "Configuration"]);

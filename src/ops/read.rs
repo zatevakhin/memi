@@ -635,13 +635,14 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
         let (time, id) = cursor
             .split_once('|')
             .ok_or_else(|| Error::usage("invalid list cursor"))?;
-        let time = model::parse_timestamp(time).map_err(|_| Error::usage("invalid list cursor"))?;
-        if uuid::Uuid::parse_str(id).is_err() {
+        // SQLite compares the stored timestamp text, which import preserves verbatim.
+        if chrono::DateTime::parse_from_rfc3339(time).is_err() || uuid::Uuid::parse_str(id).is_err()
+        {
             return Err(Error::usage("invalid list cursor"));
         }
         conditions.add(
             &format!("({order_by},m.public_id) {operator} (?,?)"),
-            [time.into(), id.to_owned().into()],
+            [time.to_owned().into(), id.to_owned().into()],
         );
     }
     let order_by = order_by.to_owned();
