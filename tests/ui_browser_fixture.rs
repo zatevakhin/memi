@@ -56,6 +56,13 @@ fn seed(server: &TestServer, fake: &FakeEmbedder, spread: bool) {
     let mut vector = vec![0.0; 768];
     vector[0] = 1.0;
     fake.configure(|behavior| {
+        if !spread {
+            // The Recall playground needs a genuinely positive semantic match.
+            behavior.vectors.insert(
+                "task: search result | query: replica switchover".into(),
+                vector.clone(),
+            );
+        }
         for (n, text) in tests.iter().enumerate() {
             let mut vector = vector.clone();
             if spread {

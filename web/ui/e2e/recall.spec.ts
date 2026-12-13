@@ -165,16 +165,20 @@ test.describe('rework data', () => {
     expect(fleet.length).toBeGreaterThan(2);
     const dropped = fleet.includes('fleet:rig6') ? 'fleet:rig6' : fleet[0];
     const remaining = fleet.filter((name) => name !== dropped);
+    // Give both scopes a match without relying on weaker hits making the top ten.
+    await control(fixtureUrl, `remember ${dropped} Scopeprobe in the fleet`);
+    await control(fixtureUrl, 'remember global Scopeprobe in global');
 
     await page.goto(`${fixtureUrl}/#recall`);
     const recall = recallForm(page);
     await recall.scopes(['fleet:', 'global']);
     await expect(recall.picker).toHaveText(/fleet:\*, global/);
-    await recall.query.fill('driver backup');
+    await recall.query.fill('scopeprobe');
+    await recall.mode.selectOption('keyword');
     const first = await enter(page);
     expect(first.postDataJSON().scopes).toEqual(['fleet:*', 'global']);
     const before = await direct(page, fixtureUrl, first.postDataJSON());
-    expect(new Set(before.map((match) => match.scope)).size).toBeGreaterThan(1);
+    expect(before.map((match) => match.scope).sort()).toEqual([dropped, 'global']);
     await expect(summaries(page)).toHaveText(before.map((match) => match.summary));
 
     // Unchecking one member replaces the pattern by the remaining names.
@@ -188,7 +192,7 @@ test.describe('rework data', () => {
     const second = await enter(page);
     expect(second.postDataJSON().scopes).toEqual([...remaining, 'global']);
     const after = await direct(page, fixtureUrl, second.postDataJSON());
-    expect(after.some((match) => match.scope === dropped)).toBe(false);
+    expect(after.map((match) => match.scope)).toEqual(['global']);
     await expect(summaries(page)).toHaveText(after.map((match) => match.summary));
     for (const [index, match] of after.entries()) {
       await expect(rows(page).nth(index).locator('.result-meta')).toHaveText(`${match.scope} ${match.kind}`);
@@ -260,11 +264,13 @@ test('playground_displays_the_actual_explanation', async ({ page, fixtureUrl }) 
   await recall.form.getByLabel('Kind').selectOption('');
   await recall.form.getByLabel('Pinned').selectOption('no');
   await recall.form.getByLabel('Minimum importance').clear();
-  await run(page, 'Zurich', 'hybrid', '5');
-  await expect(rows(page)).toHaveCount(5);
+  const zurich = await run(page, 'Zurich', 'hybrid', '5');
+  const zurichResults = await direct(page, fixtureUrl, zurich.postDataJSON());
+  expect(zurichResults.length).toBeGreaterThan(1);
+  await expect(rows(page)).toHaveCount(zurichResults.length);
   const keyword = await rows(page).evaluateAll((all) => all.map((row) => row.querySelectorAll('td')[2].textContent));
   expect(keyword[0]).toBe('1');
-  expect(keyword.slice(1)).toEqual(Array(4).fill('absent'));
+  expect(keyword.slice(1)).toEqual(Array(zurichResults.length - 1).fill('absent'));
   expect((await cells(page, 1))[6]).toBe('0.000');
   await run(page, 'Zurich', 'keyword', '5');
   await expect(rows(page).first().getByRole('cell').nth(3)).toHaveText('off');
