@@ -357,6 +357,45 @@ fn recall(server: &TestServer, args: &[&str]) -> Value {
 }
 
 #[test]
+fn an_entity_bridges_different_wording() {
+    let server = TestServer::new();
+    let manual = remember(
+        &server,
+        &["--scope", "ops", "--entity", "host:node1", "Service manual"],
+    );
+    server.ok(&["entity", "alias", "host:node1", "host:node1.local"]);
+    let event = remember(
+        &server,
+        &[
+            "--scope",
+            "maintenance",
+            "--entity",
+            "host:node1.local",
+            "Replaced PSU",
+        ],
+    );
+    assert_eq!(event["entities"], json!(["host:node1"]));
+    let direct = recall(
+        &server,
+        &[
+            "--scope",
+            "ops",
+            "--scope",
+            "maintenance",
+            "--mode",
+            "keyword",
+            "--limit",
+            "1",
+            "service manual",
+        ],
+    );
+    assert_eq!(ids(&direct, "results"), [manual["id"].as_str().unwrap()]);
+    assert_eq!(direct["results"][0]["neighbours"]["total"], 0);
+    let follow_up = recall(&server, &["--mode", "keyword", "host:node1"]);
+    assert!(has_entity_match(&follow_up, &event["id"], 2));
+}
+
+#[test]
 fn short_id_filter_matches_through_an_alias() {
     let server = TestServer::new();
     apply_and_bind(&server, &software(), "*");

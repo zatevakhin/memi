@@ -592,6 +592,23 @@ fn result_without_relations_has_empty_neighbours() {
 }
 
 #[test]
+fn no_automatic_expansion() {
+    let server = TestServer::new();
+    let flags = ["--no-touch"];
+    let entity = ["--entity", "project:demo"];
+    let hit = remember(&server, "Inventory is signed", &entity);
+    let before = recall(&server, "inventory signed", &flags);
+    for i in 0..7 {
+        remember(&server, &format!("Unrelated milestone {i}"), &entity);
+    }
+    let after = recall(&server, "inventory signed", &flags);
+    assert_eq!(ids(&after), [&hit]);
+    assert_eq!(before[0]["neighbours"], after[0]["neighbours"]);
+    assert!(after[0].get("leads").is_none());
+    assert!(after[0].get("leads_truncated").is_none());
+}
+
+#[test]
 fn limit_out_of_range() {
     let server = TestServer::new();
     fault(
