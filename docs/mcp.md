@@ -43,7 +43,13 @@ Successful calls return `structuredContent` and a text block, for clients that s
 
 ## Profiles
 
-`/mcp` and `/mcp/default` select the `default` profile (the 19 `agent` tools). `/mcp/admin` selects all tools; it does not bypass server policy. A custom profile is selected by `/mcp/<name>` or `memi mcp --profile <name>`:
+`/mcp` and `/mcp/default` select the `default` profile (the 19 `agent` tools).
+`/mcp/admin` selects all tools. `/mcp/reader` offers recall, context, get, scopes
+and list, and records no usage even through resources and prompts.
+`/mcp/contributor` adds remember, supersede, update and vocabulary reads with
+ordinary usage tracking. All profiles respect server policy. A configured
+profile replaces a built-in profile of the same name. Select it with
+`/mcp/<name>` or `memi mcp --profile <name>`:
 
 ```toml
 [mcp.profiles.notes]

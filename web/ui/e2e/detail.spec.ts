@@ -134,12 +134,12 @@ test('detail_stays_visible_at_both_widths', async ({ page, fixtureUrl }) => {
     await expect.poll(() => rows.count()).toBeGreaterThan(20);
     const last = rows.last().getByRole('link');
     await last.scrollIntoViewIfNeeded();
-    const scrolled = await page.evaluate(() => window.scrollY);
-    expect(scrolled).toBeGreaterThan(0);
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
     await last.click();
     await expect(panel(page).locator('.memory-text').first()).toBeVisible();
     await inView(page);
-    expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+    // The side column can rewrap the ranked results and shift the scroll anchor.
+    await expect(last).toBeInViewport({ ratio: 1 });
     // Focus moves to the detail heading on open.
     await expect(panel(page).getByRole('heading', { name: 'Memory detail' })).toBeFocused();
     if (width < 1200) {

@@ -14,15 +14,35 @@ pub fn error(error: &Error) -> Value {
 /// The concise text rendering of a result, shared by `--text`, MCP tool text blocks and prompts.
 pub fn text(method: &str, result: &Value) -> String {
     let body = body(method, result);
-    // Design V0.3: list, recall and context end with the searched scopes and any warnings.
-    let Some(searched) = result["searched_scopes"].as_array() else {
-        return body;
-    };
     let mut lines = Vec::new();
     let body = body.trim_end_matches('\n');
     if !body.is_empty() {
         lines.push(body.to_owned());
     }
+    if method == "remember" && result["created"] == false {
+        let id = result["memory"]["id"].as_str().unwrap_or_default();
+        let reason = result["reason"].as_str().unwrap_or("idempotency_key");
+        let mut outcome = format!("reused: {id} ({reason})");
+        if result["content_matches"] == false {
+            outcome.push_str("; content_matches:false (requested text was not applied)");
+        }
+        if let Some(fields) = result["differences"]
+            .as_object()
+            .filter(|fields| !fields.is_empty())
+        {
+            let fields = fields.keys().map(|name| one_line(name)).collect::<Vec<_>>();
+            outcome.push_str(&format!("; not applied: {}", fields.join(", ")));
+        }
+        lines.push(outcome);
+    }
+    lines.extend(degradation(result));
+    if method == "context" && result["truncated"] == true {
+        lines.push("truncated: eligible lines did not fit the context budget".into());
+    }
+    // List, recall and context end with the searched scopes and any warnings.
+    let Some(searched) = result["searched_scopes"].as_array() else {
+        return lines.join("\n");
+    };
     let names = searched
         .iter()
         .filter_map(Value::as_str)
@@ -43,7 +63,34 @@ pub fn text(method: &str, result: &Value) -> String {
     lines.join("\n")
 }
 
+pub(crate) fn degradation(result: &Value) -> impl Iterator<Item = String> + '_ {
+    result["degraded"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|diagnostic| {
+            let signal = one_line(diagnostic["signal"].as_str().unwrap_or_default());
+            let reason = one_line(diagnostic["reason"].as_str().unwrap_or_default());
+            let mut line = format!("degraded: {signal}: {reason}");
+            if let Some(message) = diagnostic["message"].as_str() {
+                line.push_str(&format!("; {}", one_line(message)));
+            }
+            if let Some(delay) = diagnostic["retry_after_ms"].as_u64() {
+                line.push_str(&format!("; another query can try again in {delay} ms"));
+            }
+            line
+        })
+}
+
 fn body(method: &str, result: &Value) -> String {
+    if method == "remember"
+        && let (Some(id), Some(summary)) = (
+            result["memory"]["id"].as_str(),
+            result["memory"]["summary"].as_str(),
+        )
+    {
+        return format!("{id}\t{}", one_line(summary));
+    }
     if let Some(text) = result["text"].as_str() {
         return text.to_owned();
     }

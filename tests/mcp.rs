@@ -356,6 +356,128 @@ async fn tool_fault(client: &Client, name: &str, args: Value, code: &str) {
 }
 
 #[tokio::test]
+async fn reader_is_passive() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &["--mcp"], &[]);
+    let id = remember_in(&server, "global", "reader marker", &[]);
+    let client = unix(&server.home, "/mcp/reader").await;
+    let names = tools(&client)
+        .await
+        .into_iter()
+        .map(|tool| tool.name.into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "memory_context",
+            "memory_get",
+            "memory_list",
+            "memory_recall",
+            "memory_scopes"
+        ]
+    );
+    for (name, args) in [
+        ("memory_remember", json!({"text":"no"})),
+        ("memory_used", json!({"ids":[&id]})),
+    ] {
+        let error = client
+            .call_tool(
+                CallToolRequestParams::new(name).with_arguments(args.as_object().unwrap().clone()),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("unknown tool"));
+    }
+    let recall = call(
+        &client,
+        "memory_recall",
+        json!({"query":"marker","no_touch":false}),
+    )
+    .await;
+    assert_eq!(recall.structured_content.unwrap()["results"][0]["id"], id);
+    let get = call(&client, "memory_get", json!({"ids":[&id],"no_touch":false})).await;
+    assert_eq!(get.structured_content.unwrap()["memories"][0]["id"], id);
+    let (resource, _) = read_resource(&client, &format!("memi://memories/{id}")).await;
+    assert!(resource.contains(&id));
+    let prompt = prompt(&client, "recall_answer", json!({"question":"marker"})).await;
+    assert!(prompt.contains(&id));
+    assert!(!prompt.contains("memory_used"));
+    cancel(client).await;
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &[], &[]);
+    let usage = &server.ok(&["--no-touch", "get", &id])["memories"][0]["usage"];
+    for field in ["access_count", "use_count", "recall_count"] {
+        assert_eq!(usage[field], 0);
+    }
+}
+
+#[tokio::test]
+async fn reader_guidance_matches_the_available_tools() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/reader").await;
+    let info = client.peer_info().unwrap();
+    let instructions = info.instructions.as_deref().unwrap();
+    for text in [
+        "Profile: reader",
+        "Write default scope: global",
+        "Read-only: true",
+        "discover across allowed scopes",
+        "memory_context for a task briefing",
+        "memory_recall for lookup",
+        "Cite the memory IDs",
+    ] {
+        assert!(instructions.contains(text), "{instructions}");
+    }
+    for text in [
+        "store durable facts",
+        "memory_remember",
+        "memory_used",
+        "consolidat",
+    ] {
+        assert!(!instructions.contains(text), "{instructions}");
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn contributor_can_correct_but_not_administer() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let id = remember_in(&server, "global", "old fact", &[]);
+    let client = unix(&server.home, "/mcp/contributor").await;
+    let names = tools(&client)
+        .await
+        .into_iter()
+        .map(|tool| tool.name.into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            "memory_context",
+            "memory_get",
+            "memory_list",
+            "memory_recall",
+            "memory_remember",
+            "memory_scopes",
+            "memory_supersede",
+            "memory_update",
+            "memory_vocab"
+        ]
+    );
+    let result = call(
+        &client,
+        "memory_supersede",
+        json!({"id":id,"text":"new fact"}),
+    )
+    .await;
+    assert_eq!(result.structured_content.unwrap()["ok"], true);
+    assert_eq!(
+        server.ok(&["--no-touch", "get", &id])["memories"][0]["state"],
+        "superseded"
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn configured_profile() {
     let server = with_config(
         "[mcp.profiles.notes]\nread_only = true\nscopes = ['notes:*']\ndefault_scope = 'notes:inbox'\n",
@@ -388,7 +510,7 @@ async fn configured_profile() {
 #[tokio::test]
 async fn profile_cannot_widen_the_policy() {
     let server = with_config(
-        "[policy]\nallowed_scopes = ['work:*']\n[mcp.profiles.notes]\nscopes = ['*']\n",
+        "default_scope = 'global'\n[policy]\nallowed_scopes = ['work:*']\n[mcp.profiles.notes]\nscopes = ['*']\n",
     );
     let client = unix(&server.home, "/mcp/notes").await;
     for args in [
@@ -1395,6 +1517,175 @@ fn text_block(result: &CallToolResult) -> String {
 }
 
 #[tokio::test]
+async fn no_task_evidence() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    remember_in(
+        &server,
+        "demo",
+        "Always check the deployment log",
+        &["--pin"],
+    );
+    let client = unix(&server.home, "/mcp").await;
+    let value = call(&client, "memory_context", json!({"query": "pizza topping"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(value["items"], json!([]));
+    assert_eq!(value["text"], "");
+    assert_eq!(value["used_chars"], 0);
+    assert_eq!(value["truncated"], false);
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn discover_without_knowing_a_scope() {
+    let server = with_config("[mcp.profiles.notes]\nscopes = [\"a\"]");
+    let a = remember_in(&server, "a", "staging marker", &[]);
+    remember_in(&server, "b", "staging marker", &[]);
+    let client = unix(&server.home, "/mcp/notes").await;
+    assert!(
+        client
+            .peer_info()
+            .unwrap()
+            .instructions
+            .as_deref()
+            .unwrap()
+            .contains("discover across allowed scopes")
+    );
+    for (tool, field) in [("memory_recall", "results"), ("memory_context", "items")] {
+        let value = call(&client, tool, json!({"query":"marker"}))
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(value["searched_scopes"], json!(["a"]));
+        assert_eq!(value["warnings"], json!([]));
+        assert_eq!(sorted_ids(&value[field]), [a.as_str()]);
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn supplied_defaults_and_explicit_scopes_over_mcp() {
+    let server = with_config(concat!(
+        "default_scope = \"project:/a\"\n",
+        "[mcp.profiles.project]\nscopes = [\"project:*\"]\n",
+        "[mcp.profiles.denied]\nscopes = [\"project:*\"]\ndefault_scope = \"global\"\n",
+    ));
+    let global = remember_in(&server, "global", "marker", &[]);
+    let a = remember_in(&server, "project:/a", "marker", &[]);
+    let b = remember_in(&server, "project:/b", "marker", &[]);
+    let client = unix(&server.home, "/mcp").await;
+    for (scopes, searched, mut expected) in [
+        (
+            json!([]),
+            json!(["global", "project:/a"]),
+            vec![global, a.clone()],
+        ),
+        (
+            json!(["project:/b"]),
+            json!(["project:/b"]),
+            vec![b.clone()],
+        ),
+        (json!(["project:/b*"]), json!(["project:/b"]), vec![b]),
+        (json!(["missing:*"]), json!([]), vec![]),
+    ] {
+        expected.sort();
+        let value = call(
+            &client,
+            "memory_recall",
+            json!({"query":"marker", "scopes": scopes}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(value["searched_scopes"], searched);
+        assert_eq!(sorted_ids(&value["results"]), expected);
+    }
+    let context = call(&client, "memory_context", json!({"query":"marker"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(context["searched_scopes"], json!(["project:/a"]));
+    assert_eq!(sorted_ids(&context["items"]), [a.as_str()]);
+    cancel(client).await;
+
+    let client = unix(&server.home, "/mcp/project").await;
+    let value = call(&client, "memory_recall", json!({"query":"marker"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(value["searched_scopes"], json!(["project:/a"]));
+    assert_eq!(sorted_ids(&value["results"]), [a.as_str()]);
+    cancel(client).await;
+
+    let client = unix(&server.home, "/mcp/denied").await;
+    tool_fault(
+        &client,
+        "memory_recall",
+        json!({"query":"marker"}),
+        "permission_denied",
+    )
+    .await;
+    tool_fault(
+        &client,
+        "memory_context",
+        json!({"query":"marker"}),
+        "permission_denied",
+    )
+    .await;
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn imported_submicrosecond_boundary() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let long = "2025-01-01T00:00:00.123456789Z";
+    let short = "2025-01-01T00:00:00.1234567Z";
+    let id = |i| format!("01940000-0000-7000-8000-{i:012x}");
+    let jsonl = [long, long, short]
+        .into_iter()
+        .enumerate()
+        .map(|(i, time)| {
+            json!({"type":"memory", "scope":"cursor", "text":format!("row {i}"),
+            "id":id(i), "created_at":time})
+            .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let header = json!({"type":"header", "format":"memi-export", "version":2,
+        "schema":2,"exported_at":short});
+    let jsonl = format!("{header}\n{jsonl}");
+    let imported = call(&client, "memory_import", json!({"jsonl":jsonl}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(imported["imported"], 3, "{imported}");
+    for (order, expected) in [
+        ("newest", [2, 1, 0]),
+        ("oldest", [0, 1, 2]),
+        ("last_used", [2, 1, 0]),
+    ] {
+        let mut args = json!({"scopes":["cursor"], "order":order, "limit":1});
+        for (index, row) in expected.into_iter().enumerate() {
+            let page = call(&client, "memory_list", args.clone())
+                .await
+                .structured_content
+                .unwrap();
+            assert_eq!(page["memories"].as_array().unwrap().len(), 1, "{order}");
+            assert_eq!(page["memories"][0]["id"], id(row), "{order}");
+            if index == 2 {
+                assert!(page.get("next_cursor").is_none(), "{order}");
+            } else {
+                assert!(page["next_cursor"].is_string(), "{order}");
+                args["cursor"] = page["next_cursor"].clone();
+            }
+        }
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn patterns_work_over_mcp() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     for scope in ["fleet", "fleet:a", "fleet:b", "project:x"] {
@@ -1490,6 +1781,10 @@ async fn recall_rows_carry_scope_and_kind() {
         .map(str::to_owned)
         .collect::<Vec<_>>();
     assert_eq!(lines.pop().as_deref(), Some("searched: a, b"));
+    assert_eq!(
+        lines.pop().as_deref(),
+        Some("degraded: semantic: not_configured")
+    );
     lines.sort_unstable();
     let mut expected = vec![
         format!("{fact}\ta\tfact\tTide fact"),
@@ -1503,6 +1798,136 @@ async fn recall_rows_carry_scope_and_kind() {
         format!("{fact}\ta\tfact\tTide fact\nsearched: a")
     );
     cancel(client).await;
+}
+
+#[tokio::test]
+async fn pin_request_was_not_applied() {
+    for enabled in [false, true] {
+        let server = with_config(&format!("[mcp]\noutput_schema = {enabled}"));
+        let id = remember_in(&server, "global", "durable fact", &[]);
+        let client = unix(&server.home, "/mcp").await;
+        let result = call(
+            &client,
+            "memory_remember",
+            json!({"text":"durable fact", "pinned":true}),
+        )
+        .await;
+        let text = text_block(&result);
+        assert!(text.starts_with(&format!("{id}\tdurable fact\n")), "{text}");
+        assert!(
+            text.contains(&format!(
+                "reused: {id} (exact_duplicate); not applied: pinned"
+            )),
+            "{text}"
+        );
+        let value = result.structured_content.unwrap();
+        assert_eq!(value["created"], false);
+        assert_eq!(
+            value["differences"]["pinned"],
+            json!({"stored":false,"requested":true})
+        );
+        assert_eq!(
+            server.ok(&["--no-touch", "get", &id])["memories"][0]["pinned"],
+            false
+        );
+        cancel(client).await;
+    }
+}
+
+#[tokio::test]
+async fn duplicate_checks_read_the_same_path_across_modes() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(
+        &fake.url,
+        "circuit_failures = 1\ncircuit_cooldown_secs = 12",
+    );
+    let server = TestServer::start(home, &["--mcp"], &[]);
+    let id = remember_in(&server, "global", "Postgres 16", &[]);
+    server.wait_embedding(&id, "embedded");
+    let client = unix(&server.home, "/mcp").await;
+    for (mode, query) in [
+        ("keyword", "postgres"),
+        ("semantic", "postgres"),
+        ("hybrid", "postgres"),
+        ("hybrid", "postgres 16"),
+    ] {
+        if query == "postgres 16" {
+            fake.configure(|b| b.errors.push_back((400, "unavailable".into())));
+        }
+        let result = call(
+            &client,
+            "memory_recall",
+            json!({"mode":mode,"query":query,"no_touch":true}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(
+            result.get("degraded").is_some(),
+            query == "postgres 16",
+            "{result}"
+        );
+        let row = &result["results"][0];
+        assert_eq!(row["id"], id);
+        assert_eq!(row["summary"], "Postgres 16");
+        assert!(row.get("memory").is_none());
+    }
+    let fallback = call(
+        &client,
+        "memory_recall",
+        json!({"query":"manual","no_touch":true}),
+    )
+    .await;
+    let text = text_block(&fallback);
+    let result = fallback.structured_content.unwrap();
+    assert_eq!(result["results"], json!([]));
+    let outcome = &result["degraded"][0];
+    assert_eq!(outcome["reason"], "circuit_open");
+    let delay = outcome["retry_after_ms"].as_u64().unwrap();
+    assert!((11_000..=12_000).contains(&delay), "{outcome}");
+    assert!(
+        text.contains(&format!(
+            "semantic: circuit_open; another query can try again in {delay} ms"
+        )),
+        "{text}"
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn empty_text_still_explains_omissions() {
+    for enabled in [false, true] {
+        let home = TestHome::new();
+        let fake = fake_embedder::FakeEmbedder::start();
+        home.embedding_config(
+            &fake.url,
+            &format!("\n[retrieval]\nsemantic_budget_ms = 25\n[mcp]\noutput_schema = {enabled}"),
+        );
+        let server = TestServer::start(home, &["--mcp"], &[]);
+        let id = remember_in(&server, "global", "long keyword marker", &[]);
+        server.wait_embedding(&id, "embedded");
+        fake.configure(|b| b.latency = Duration::from_secs(1));
+        let client = unix(&server.home, "/mcp").await;
+        let result = call(
+            &client,
+            "memory_context",
+            json!({"query": "keyword", "budget": 1}),
+        )
+        .await;
+        let text = text_block(&result);
+        assert!(
+            text.starts_with("degraded: semantic: endpoint_timeout"),
+            "{text}"
+        );
+        assert!(text.contains("\ntruncated:"), "{text}");
+        assert!(text.ends_with("\nsearched: global"), "{text}");
+        let value = result.structured_content.unwrap();
+        assert_eq!(value["text"], "");
+        assert_eq!(value["truncated"], true);
+        assert_eq!(value["degraded"][0]["reason"], "endpoint_timeout");
+        cancel(client).await;
+    }
 }
 
 #[tokio::test]

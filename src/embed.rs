@@ -258,8 +258,13 @@ pub(crate) struct Health {
 
 impl Health {
     pub fn circuit_open(&self) -> bool {
+        self.circuit_remaining().is_some()
+    }
+
+    pub(crate) fn circuit_remaining(&self) -> Option<Duration> {
         self.open_until
-            .is_some_and(|until| until > std::time::Instant::now())
+            .and_then(|until| until.checked_duration_since(std::time::Instant::now()))
+            .filter(|remaining| !remaining.is_zero())
     }
 }
 

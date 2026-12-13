@@ -56,12 +56,10 @@ pub(crate) async fn query(server: &Server, text: &str) -> Result<EmbedResult<Que
             false,
         )));
     };
-    if embed.health().circuit_open() {
-        return Ok(Err(Failure::new(
-            "circuit_open",
-            "embedding endpoint circuit is open",
-            true,
-        )));
+    if let Some(remaining) = embed.health().circuit_remaining() {
+        let mut failure = Failure::new("circuit_open", "embedding endpoint circuit is open", true);
+        failure.retry_after = Some(remaining);
+        return Ok(Err(failure));
     }
     let (generation, dims) = server
         .store
@@ -95,7 +93,10 @@ pub(crate) async fn query(server: &Server, text: &str) -> Result<EmbedResult<Que
     .unwrap_or_else(|_| {
         Err(Failure::new(
             "endpoint_timeout",
-            "semantic embedding budget expired",
+            format!(
+                "semantic query budget expired ({} ms)",
+                server.semantic_budget.as_millis()
+            ),
             true,
         ))
     });
@@ -137,9 +138,36 @@ pub(super) fn nearest(
     conditions: &Conditions,
     limit: usize,
 ) -> Result<Vec<Hit>> {
-    if meta(conn, "embedding.generation")? != query.generation
-        || !crate::embed::queue::table_exists(conn)?
-    {
+    let mut results = nearest_by_scope(conn, query, scopes, conditions, limit)?;
+    results.truncate(limit);
+    Ok(results)
+}
+
+/// Briefing fit is checked after ranking, so it needs every positive semantic candidate.
+pub(super) fn briefing_hits(
+    conn: &Connection,
+    query: &Query,
+    conditions: &Conditions,
+) -> Result<Vec<Hit>> {
+    if !vectors_current(conn, query)? {
+        return Ok(Vec::new());
+    }
+    scan(conn, query, conditions, None)
+}
+
+fn vectors_current(conn: &Connection, query: &Query) -> Result<bool> {
+    Ok(meta(conn, "embedding.generation")? == query.generation
+        && crate::embed::queue::table_exists(conn)?)
+}
+
+fn nearest_by_scope(
+    conn: &Connection,
+    query: &Query,
+    scopes: &[String],
+    conditions: &Conditions,
+    limit: usize,
+) -> Result<Vec<Hit>> {
+    if !vectors_current(conn, query)? {
         return Ok(Vec::new());
     }
     let mut results = Vec::new();
@@ -195,30 +223,50 @@ pub(super) fn nearest(
             }
             if k == 4096 {
                 // vec0 caps k. A scope full of multi-chunk memories can need more chunks.
-                let sql = format!("SELECT m.id,vec_distance_cosine(v.embedding,?) AS distance,v.chunk,m.created_at,m.public_id
-                    FROM memory_vectors v JOIN memories m ON m.id=v.memory_id JOIN scopes s ON s.id=m.scope_id
-                    WHERE v.scope_id=? AND {filter} ORDER BY distance,m.created_at DESC,m.public_id DESC,v.chunk");
-                let mut stmt = conn.prepare(&sql)?;
-                let args = [Sql::Blob(query.vector.clone()), Sql::Integer(scope_id)]
-                    .into_iter()
-                    .chain(conditions.values.iter().cloned());
-                let mut seen = HashSet::new();
-                for row in stmt.query_map(params_from_iter(args), hit)? {
-                    let row = row?;
-                    if seen.insert(row.id) {
-                        results.push(row);
-                    }
-                    if seen.len() == limit {
-                        break;
-                    }
-                }
+                results.extend(scan(conn, query, conditions, Some((scope_id, limit)))?);
                 break;
             }
             k = (k * 2).min(4096);
         }
     }
     results.sort_by(Hit::order);
-    results.truncate(limit);
+    Ok(results)
+}
+
+fn scan(
+    conn: &Connection,
+    query: &Query,
+    conditions: &Conditions,
+    bounded: Option<(i64, usize)>,
+) -> Result<Vec<Hit>> {
+    let scope_filter = if bounded.is_some() {
+        "v.scope_id=? AND "
+    } else {
+        ""
+    };
+    let filter = conditions.where_sql();
+    let sql = format!("SELECT m.id,vec_distance_cosine(v.embedding,?) AS distance,v.chunk,m.created_at,m.public_id
+        FROM memory_vectors v JOIN memories m ON m.id=v.memory_id JOIN scopes s ON s.id=m.scope_id
+        WHERE {scope_filter}{filter} ORDER BY distance,m.created_at DESC,m.public_id DESC,v.chunk");
+    let mut stmt = conn.prepare(&sql)?;
+    let args = [Sql::Blob(query.vector.clone())]
+        .into_iter()
+        .chain(bounded.map(|(scope, _)| Sql::Integer(scope)))
+        .chain(conditions.values.iter().cloned());
+    let mut seen = HashSet::new();
+    let mut results = Vec::new();
+    for row in stmt.query_map(params_from_iter(args), hit)? {
+        let row = row?;
+        if bounded.is_none() && row.similarity <= 0.0 {
+            break;
+        }
+        if seen.insert(row.id) {
+            results.push(row);
+        }
+        if bounded.is_some_and(|(_, limit)| results.len() == limit) {
+            break;
+        }
+    }
     Ok(results)
 }
 

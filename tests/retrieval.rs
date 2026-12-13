@@ -65,7 +65,7 @@ fn keyword_mode_does_not_call_the_embedding_endpoint() {
     assert_eq!(fake.requests().len(), before);
     let results = server.ok(&["recall", "the a an"]);
     assert_eq!(fake.requests().len(), before + 1);
-    assert_eq!(results["results"][0]["matched_by"], json!(["semantic"]));
+    assert_eq!(results["results"], json!([]));
 }
 
 #[test]
@@ -141,7 +141,7 @@ fn endpoint_slower_than_the_budget() {
     assert_eq!(response["results"][0]["id"], id);
     assert_eq!(
         response["degraded"],
-        json!([{"signal":"semantic","reason":"endpoint_timeout"}])
+        json!([{"signal":"semantic","reason":"endpoint_timeout","message":"semantic query budget expired (1500 ms)"}])
     );
 }
 
@@ -424,6 +424,22 @@ fn blank_query() {
 }
 
 #[test]
+fn discover_without_knowing_a_scope() {
+    let mut server = TestServer::new();
+    let a = remember(&server, "marker", &["--scope", "a"]);
+    remember(&server, "marker", &["--scope", "b"]);
+    server.stop();
+    let server = TestServer::start(server.home.clone(), &["--allow-scope", "a"], &[]);
+    let recall = server.ok(&["recall", "--mode", "keyword", "marker"]);
+    let context = server.ok(&["context", "--query", "marker"]);
+    for (response, field) in [(&recall, "results"), (&context, "items")] {
+        assert_eq!(response["searched_scopes"], json!(["a"]));
+        assert_eq!(response["warnings"], json!([]));
+        assert_eq!(ids(&response[field]), [&a]);
+    }
+}
+
+#[test]
 fn default_recall_includes_global() {
     let server = TestServer::start(TestHome::new(), &["--scope", "project:/a"], &[]);
     let a = remember(&server, "marker", &["--scope", "project:/a"]);
@@ -431,6 +447,9 @@ fn default_recall_includes_global() {
     remember(&server, "marker", &["--scope", "project:/b"]);
     let results = recall(&server, "marker", &[]);
     assert_eq!(ids(&results), [&global, &a]);
+    let context = server.ok(&["context", "--query", "marker"]);
+    assert_eq!(context["searched_scopes"], json!(["project:/a"]));
+    assert_eq!(ids(&context["items"]), [&a]);
 }
 
 #[test]
@@ -468,7 +487,12 @@ fn default_recall_skips_disallowed_defaults() {
 
 #[test]
 fn no_allowed_default_scope() {
-    let server = TestServer::start(TestHome::new(), &["--allow-scope", "project:*"], &[]);
+    let server = TestServer::start(
+        TestHome::new(),
+        &["--scope", "global", "--allow-scope", "project:*"],
+        &[],
+    );
+    remember(&server, "marker", &["--scope", "project:/a"]);
     fault(&server.run(&["recall", "marker"]), 3, "permission_denied");
     fault(&server.run(&["context"]), 3, "permission_denied");
 }
@@ -619,6 +643,65 @@ fn insights_excluded() {
 }
 
 #[test]
+fn answer_beats_a_shared_word() {
+    let (server, fake) = semantic_fixture();
+    let fact_text = "Staging database runs Postgres 16";
+    let pin_text = "Staging deploys require approval";
+    let query = "Which Postgres version runs on staging?";
+    fake.configure(|b| {
+        let mut vector = vec![0.0; 768];
+        vector[0] = 1.0;
+        for input in [
+            format!("title: none | text: {fact_text}"),
+            format!("title: none | text: {pin_text}"),
+            format!("task: search result | query: {query}"),
+        ] {
+            b.vectors.insert(input, vector.clone());
+        }
+    });
+    let fact = remember(&server, fact_text, &[]);
+    let pin = remember(&server, pin_text, &["--pin", "--importance", "critical"]);
+    for id in [&fact, &pin] {
+        server.wait_embedding(id, "embedded");
+    }
+    let assert_rank = |server: &TestServer, fact: &str, mode: &str, degraded: bool| {
+        for limit in ["1", "10"] {
+            let response = server.ok(&[
+                "recall",
+                "--mode",
+                mode,
+                "--limit",
+                limit,
+                "--explain",
+                query,
+            ]);
+            let rows = response["results"].as_array().unwrap();
+            assert_eq!(rows[0]["id"], fact, "{response}");
+            assert_eq!(response.get("degraded").is_some(), degraded, "{response}");
+            for row in rows {
+                assert_parts_sum(row);
+                assert_eq!(row["parts"]["importance"], row["explain"]["importance"]);
+                assert_eq!(
+                    row["parts"]["activation"],
+                    row["explain"]["activation"]["contribution"]
+                );
+                assert_eq!(row["parts"]["pinned"], row["explain"]["pinned"]);
+            }
+            if limit == "10" && mode == "hybrid" && !degraded {
+                assert_eq!(rows[0]["parts"]["semantic"], rows[1]["parts"]["semantic"]);
+                assert!(rows[0]["parts"]["semantic"].as_f64().unwrap() > 0.0);
+            }
+        }
+    };
+    assert_rank(&server, &fact, "keyword", false);
+    assert_rank(&server, &fact, "hybrid", false);
+    let offline = TestServer::new();
+    let fact = remember(&offline, fact_text, &[]);
+    remember(&offline, pin_text, &["--pin", "--importance", "critical"]);
+    assert_rank(&offline, &fact, "hybrid", true);
+}
+
+#[test]
 fn importance_breaks_a_relevance_tie() {
     let server = TestServer::new();
     let high = remember(&server, "marker", &["--importance", "0.9"]);
@@ -635,7 +718,36 @@ fn irrelevant_important_memory_is_not_recalled() {
     let server = TestServer::new();
     let relevant = remember(&server, "marker", &[]);
     remember(&server, "unrelated", &["--importance", "1.0", "--pin"]);
-    assert_eq!(ids(&recall(&server, "marker", &[])), [&relevant]);
+    assert_eq!(
+        ids(&server.ok(&["recall", "marker"])["results"]),
+        [&relevant]
+    );
+
+    let (server, fake) = semantic_fixture();
+    fake.configure(|b| {
+        for (input, x, y) in [
+            ("task: search result | query: marker", 1.0, 0.0),
+            ("title: none | text: marker", 1.0, 0.0),
+            ("title: none | text: unrelated", 0.0, 1.0),
+            ("title: none | text: orthogonal", -1.0, 0.0),
+        ] {
+            let mut vector = vec![0.0; 768];
+            vector[0] = x;
+            vector[1] = y;
+            b.vectors.insert(input.into(), vector);
+        }
+    });
+    let relevant = remember(&server, "marker", &[]);
+    let zero = remember(&server, "unrelated", &["--importance", "1.0", "--pin"]);
+    let negative = remember(&server, "orthogonal", &["--importance", "1.0", "--pin"]);
+    for id in [&relevant, &zero, &negative] {
+        server.wait_embedding(id, "embedded");
+    }
+    let hybrid = server.ok(&["recall", "marker"]);
+    assert!(hybrid.get("degraded").is_none(), "{hybrid}");
+    assert_eq!(ids(&hybrid["results"]), [&relevant]);
+    let semantic = server.ok(&["recall", "--mode", "semantic", "marker"]);
+    assert_eq!(ids(&semantic["results"]), [&relevant, &zero, &negative]);
 }
 
 #[cfg(feature = "test-hooks")]
@@ -694,7 +806,7 @@ fn an_old_memory_used_again_recovers() {
     let new = remember(&past, "marker", &["--allow-duplicate"]);
     past.stop();
     let mut today = at(&db, "2026-05-01T00:00:00Z");
-    today.ok(&["get", &old]);
+    today.ok(&["used", &old]);
     today.stop();
     let server = at(&db, "2026-05-01T00:00:00Z");
     assert_eq!(ids(&recall(&server, "marker", &[])), [&old, &new]);
@@ -778,13 +890,27 @@ fn probes_leave_no_trace() {
 
 #[test]
 fn repeated_recall_is_stable() {
-    let server = TestServer::new();
-    for _ in 0..4 {
-        remember(&server, "marker", &["--allow-duplicate"]);
-    }
+    let server = TestServer::start(
+        TestHome::new(),
+        &[],
+        &[("MEMI_TEST_NOW", "2026-05-01T00:00:00Z")],
+    );
+    let mut expected = (0..4)
+        .map(|_| remember(&server, "marker", &["--allow-duplicate"]))
+        .collect::<Vec<_>>();
+    expected.sort_by(|a, b| b.cmp(a));
     let a = recall(&server, "marker", &["--no-touch"]);
     let b = recall(&server, "marker", &["--no-touch"]);
+    assert_eq!(ids(&a), expected);
     assert_eq!(ids(&a), ids(&b));
+    if cfg!(feature = "test-hooks") {
+        assert!(
+            a.as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["score"] == a[0]["score"])
+        );
+    }
 }
 
 #[test]
@@ -797,7 +923,8 @@ fn pinned_memories_come_first() {
         "recent marker",
         &["--scope", "s", "--importance", "high"],
     );
-    let result = server.ok(&["context", "--scope", "s", "--query", "marker"]);
+    let result = server.ok(&["context", "--scope", "s", "--query", "   "]);
+    assert_eq!(result, server.ok(&["context", "--scope", "s"]));
     let items = &result["items"];
     assert_eq!(ids(items), [&pinned, &insight, &recent]);
     assert_eq!(items[0]["section"], "pinned");
@@ -818,7 +945,171 @@ fn budget_is_respected() {
     let result = server.ok(&["context", "--scope", "s", "--budget", "500"]);
     let text = result["text"].as_str().unwrap();
     assert!(text.chars().count() <= 500 && !text.is_empty());
+    assert_eq!(result["used_chars"], text.chars().count());
     assert_eq!(result["truncated"], true);
+}
+
+#[test]
+fn an_oversized_line_does_not_end_selection() {
+    let server = TestServer::new();
+    let small = remember(&server, "small caf\u{e9} marker", &["--pin"]);
+    let large = format!("marker {}", "large ".repeat(60));
+    remember(&server, &large, &["--pin"]);
+    let result = server.ok(&["context", "--budget", "70"]);
+    let text = result["text"].as_str().unwrap();
+    assert_eq!(ids(&result["items"]), [&small]);
+    assert!(text.contains(&small));
+    assert_eq!(result["used_chars"], text.chars().count());
+    assert_eq!(result["truncated"], true);
+    let empty = server.ok(&["context", "--budget", "1"]);
+    assert_eq!(empty["text"], "");
+    assert_eq!(empty["used_chars"], 0);
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["truncated"], true);
+}
+
+#[test]
+fn project_requirements_survive_a_full_playbook() {
+    let server = TestServer::new();
+    let first = remember(
+        &server,
+        "Release procedure uses a signed tag",
+        &["--scope", "demo", "--importance", "high"],
+    );
+    let second = remember(
+        &server,
+        "Release procedure posts a changelog",
+        &["--scope", "demo"],
+    );
+    let shared = remember(
+        &server,
+        "Keep a release checklist",
+        &["--scope", "shared", "--pin"],
+    );
+    for i in 0..5 {
+        remember(
+            &server,
+            &format!("Rule {i}: {}", "expense approval ".repeat(20)),
+            &["--scope", "shared", "--pin"],
+        );
+    }
+    let briefing = |budget| {
+        server.ok(&[
+            "context",
+            "--scope",
+            "shared",
+            "--scope",
+            "demo",
+            "--query",
+            "release procedure",
+            "--budget",
+            budget,
+        ])
+    };
+    let fitting = briefing("170");
+    assert_eq!(ids(&fitting["items"]), [&first, &shared]);
+    assert_eq!(fitting["degraded"][0]["reason"], "not_configured");
+    assert_eq!(fitting["truncated"], true);
+    let all = briefing("4000");
+    assert_eq!(ids(&all["items"]), [&first, &shared, &second]);
+    assert_eq!(all["truncated"], false);
+}
+
+#[test]
+fn task_briefing_can_fit_a_match_beyond_the_recall_page() {
+    let server = TestServer::new();
+    let clutter = "large ".repeat(45);
+    for i in 0..101 {
+        remember(
+            &server,
+            &format!("release procedure {i} {clutter}"),
+            &["--scope", "demo"],
+        );
+    }
+    let shared = remember(&server, "release checklist", &["--scope", "shared"]);
+    let args = ["--scope", "demo", "--scope", "shared", "--limit", "100"];
+    assert!(!ids(&recall(&server, "release procedure", &args)).contains(&shared.as_str()));
+
+    let result = server.ok(&["context", "--query", "release procedure", "--budget", "80"]);
+    assert_eq!(ids(&result["items"]), [&shared]);
+    assert_eq!(result["truncated"], true);
+}
+
+#[test]
+fn task_briefing_can_fit_a_semantic_match_beyond_the_candidate_cut() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| {
+        b.dimensions = Some(2);
+        b.vectors.insert(
+            "task: search result | query: automobile".into(),
+            vec![1.0, 0.0],
+        );
+    });
+    home.embedding_config(&fake.url, "dims = 2");
+    let server = TestServer::start(home, &[], &[]);
+    let seed = remember(&server, "configuration probe", &["--scope", "seed"]);
+    server.wait_embedding(&seed, "embedded");
+    let export = server.run(&["export", "--scope", "seed", "--include-vectors"]);
+    assert!(export.status.success(), "{export:?}");
+    let identity = String::from_utf8(export.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["type"] == "vectors")
+        .unwrap()["embedding"]
+        .clone();
+    let mut jsonl = json!({"type":"header","format":"memi-export","version":2,"schema":2,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
+    for i in 0..=400 {
+        let id = format!("01940000-0000-7000-8000-{i:012x}");
+        let (text, vector) = if i < 400 {
+            (format!("Vehicle {i}: {}", "large ".repeat(45)), [1.0, 0.0])
+        } else {
+            ("Car keys".to_owned(), [0.8, 0.6])
+        };
+        jsonl.push_str(&format!(
+            "\n{}\n{}",
+            json!({"type":"memory","id":id,"scope":"demo","kind":"note","text":text,"created_at":"2025-01-01T00:00:00Z"}),
+            json!({"type":"vectors","id":id,"embedding":identity,"chunks":[vector]})
+        ));
+    }
+    std::fs::write(server.home.path().join("briefing.jsonl"), jsonl + "\n").unwrap();
+    assert_eq!(
+        server.ok(&["import", "--in", "briefing.jsonl"])["imported"],
+        401
+    );
+    let result = server.ok(&[
+        "context",
+        "--scope",
+        "demo",
+        "--query",
+        "automobile",
+        "--budget",
+        "80",
+    ]);
+    assert!(result.get("degraded").is_none(), "{result}");
+    assert_eq!(
+        ids(&result["items"]),
+        ["01940000-0000-7000-8000-000000000190"]
+    );
+    assert_eq!(result["truncated"], true);
+}
+
+#[test]
+fn keyword_coverage_survives_the_candidate_cut() {
+    let server = TestServer::new();
+    for term in ["quartz", "topaz"] {
+        for i in 0..41 {
+            remember(&server, &format!("{term} {term} {i}"), &[]);
+        }
+    }
+    let answer = remember(
+        &server,
+        &format!("{} quartz topaz", "padding ".repeat(75)),
+        &["--summary", "Gemstone comparison"],
+    );
+    let results = recall(&server, "quartz topaz", &["--limit", "1"]);
+    assert_eq!(ids(&results), [&answer]);
 }
 
 /// Scopes `fleet`, `fleet:a`, `fleet:b` and `project:x`, each with one pinned memory matching
@@ -896,6 +1187,10 @@ fn pattern_scopes_skip_the_defaults() {
         ids(&recall(&server, "marker", &["--scope", "project:/b*"])),
         [&b]
     );
+    let empty = server.ok(&["recall", "--scope", "missing:*", "marker"]);
+    assert_eq!(empty["results"], json!([]));
+    assert_eq!(empty["searched_scopes"], json!([]));
+    assert_eq!(empty["warnings"], json!([]));
 }
 
 fn assert_parts_sum(result: &Value) {

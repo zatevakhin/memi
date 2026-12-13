@@ -2,11 +2,7 @@
 
 ### Requirement: Sessions use profiles
 
-Each MCP session SHALL use one profile selected by URL path or, for `memi mcp`, by `--profile`, then `MEMI_MCP_PROFILE`, then `default`. Profiles set tools, read-only mode, allowed scopes and default scope, never widening server policy. Absent explicit profiles with these names, the server SHALL provide:
-
-- `default`: the `agent` toolset; `admin`: all tools.
-- `reader`: only `memory_recall`, `memory_context`, `memory_get`, `memory_scopes`, `memory_list`, read-only and forcing `no_touch` on every read including prompts and resources.
-- `contributor`: the reader tools plus `memory_remember`, `memory_supersede`, `memory_update` and `memory_vocab`, with ordinary usage tracking and server restrictions.
+Each session SHALL select one profile by URL path or, for `memi mcp`, by `--profile`, then `MEMI_MCP_PROFILE`, then `default`. Profiles set tools, read-only mode, allowed scopes and default scope within server policy. Unless explicitly configured, the server SHALL provide `default` (agent tools), `admin` (all tools), `reader` (passive reads) and `contributor` (reads with usage tracking and limited writes), as defined below.
 
 #### Scenario: Configured profile
 - **WHEN** configured profile `notes` has `read_only = true` and `scopes = ["notes:*"]` and a client uses `/mcp/notes`
@@ -48,7 +44,23 @@ Initialization `instructions` SHALL describe the effective profile, read-only st
 - **WHEN** the built-in reader initializes without configured scope defaults
 - **THEN** instructions explain discovery across allowed scopes without asking it to store, mark used or consolidate records
 
+### Requirement: Read-only sessions hide mutating tools
+
+A session SHALL be read-only when its profile or server is read-only. It SHALL list only tools with `readOnlyHint` true and refuse calls to mutating tools with `read_only` when otherwise available in its profile. Usage recording SHALL continue unless the read is passive, including all reads by the built-in `reader`. Read-only sessions SHALL NOT stop server background work.
+
+#### Scenario: Read-only listing
+- **WHEN** a configured profile selects all tools and `read_only = true`, and a session with it lists tools and calls `memory_remember`
+- **THEN** `tools/list` contains no tool with `readOnlyHint` false, and the call fails with `read_only`
+
 ## ADDED Requirements
+
+### Requirement: Built-in compact profiles have fixed tool lists
+
+The built-in `reader` SHALL offer only `memory_recall`, `memory_context`, `memory_get`, `memory_scopes` and `memory_list`. It SHALL be read-only and force `no_touch` on all reads, including prompts and resources. `contributor` SHALL add only `memory_remember`, `memory_supersede`, `memory_update` and `memory_vocab` to that list, with ordinary usage tracking and server restrictions.
+
+#### Scenario: Reader stays passive across surfaces
+- **WHEN** a caller explicitly requests touching a record through the reader profile
+- **THEN** it remains a passive read
 
 ### Requirement: Text distinguishes partial outcomes from success
 

@@ -268,6 +268,9 @@ enum Cmd {
         stop_on_error: bool,
     },
     /// Find relevant memories. Requires a running memi server.
+    ///
+    /// With no --scope, search all allowed scopes unless a default was supplied;
+    /// a supplied default searches that literal scope and global within policy.
     Recall(Box<RecallArgs>),
     /// Find memories closest to a stored memory or text.
     Similar {
@@ -281,6 +284,8 @@ enum Cmd {
         min_similarity: Option<f64>,
     },
     /// Build a context briefing.
+    ///
+    /// With no --scope, discover across allowed scopes or use a supplied default alone.
     Context {
         #[arg(long)]
         query: Option<String>,
@@ -2256,7 +2261,10 @@ impl Cli {
                 Ok(outcome) => {
                     succeeded += 1;
                     let value = match outcome {
-                        Outcome::Result(_, result) => result,
+                        Outcome::Result(_, result) => {
+                            warn_degraded(&result, self.quiet || cli.quiet);
+                            result
+                        }
                         Outcome::Version => json!({"version":crate::VERSION,"build":crate::BUILD}),
                         _ => unreachable!("streaming and server commands rejected up front"),
                     };
@@ -2521,6 +2529,7 @@ pub async fn main() -> ExitCode {
             if cli.text {
                 println!("{}", render::text(method, &result));
             } else {
+                warn_degraded(&result, cli.quiet);
                 print_json(&render::ok(result), cli.pretty, io::stdout().lock());
             }
             ExitCode::SUCCESS
@@ -2538,6 +2547,14 @@ pub async fn main() -> ExitCode {
             cli.pretty,
             serving || matches!(cli.command, Cmd::Mcp { .. }),
         ),
+    }
+}
+
+fn warn_degraded(result: &Value, quiet: bool) {
+    if !quiet {
+        for diagnostic in render::degradation(result) {
+            eprintln!("warning: {diagnostic}");
+        }
     }
 }
 

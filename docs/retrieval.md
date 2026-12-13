@@ -1,9 +1,11 @@
 # Retrieval
 
 Use `memi recall` when you have a question or phrase. Use `memi list` to browse
-without ranking by a query. By default recall searches the configured default
-scope and `global`, skipping implicit scopes disallowed by policy. Repeat
-`--scope` to choose the exact scopes to search. An explicitly disallowed scope
+without ranking by a query. Without selected scopes or a supplied default,
+recall and context discover across all allowed scopes. With a supplied default
+(even `global`), recall searches that scope and `global`, skipping disallowed
+implicit scopes, and context searches the default alone. Catalog reads and
+writes keep their existing defaults. Repeat `--scope` to choose scopes. An explicitly disallowed scope
 makes the request fail. A `--scope` value of `*` or ending in `*` is a pattern
 (quote it in a shell): `memi recall --scope 'fleet:*' backup` searches every
 allowed scope starting with `fleet:`, and no default scope or `global` unless
@@ -33,18 +35,20 @@ memory important does not make an otherwise unrelated memory appear.
 
 ## Ranking and usage
 
-Hybrid ranking uses Reciprocal Rank Fusion (RRF): a result at rank `r` adds
-`1 / (60 + r)` for the keyword list, `similarity / (60 + r)` for the semantic
-list (the cosine similarity of its best chunk, at least 0), and `0.5 / (60 + r)`
-for topic/entity matches. Ranks start at 1. The fused value is divided by the
-most the signals that ran can reach, `(1 + 1 + 0.5) / 61` in hybrid mode, not by
-the best candidate's, so an unrelated query scores clearly lower than a related
-one. The same calculation applies in keyword mode without the semantic term,
-and a signal that could not run (an unavailable endpoint, a query of stop words
-only) is left out of the maximum. The default `[retrieval].weights` are
-`relevance = 0.70`, `importance = 0.15`, `activation = 0.10`, `pinned = 0.05`.
-The final score is the weighted sum of those four values. Equal scores break
-by newest creation time, then descending public ID.
+Keyword and hybrid ranking score the strength of the evidence, not the
+position relative to the best candidate. Keyword evidence is squared query-term
+coverage; word and stem variants count once, and literal identifiers get
+extra weight. Exact topic and entity matches add evidence up to the remaining
+lexical share. When vectors are available, hybrid reserves 30% of relevance for
+the squared positive cosine similarity of the best chunk. A nonpositive cosine
+alone does not qualify a hybrid result. Without vectors, the lexical signals
+can use the full relevance share.
+
+The default `[retrieval].weights` are `relevance = 0.70`, `importance = 0.15`,
+`activation = 0.10`, `pinned = 0.05`. For nonblank keyword/hybrid queries,
+importance, activation and pinning are scaled by relevance, so they cannot
+turn weak evidence into a high score. Equal scores break by newest creation
+time, then descending public ID.
 
 Every result carries `parts`, also without `--explain`: the `keyword`,
 `semantic`, `structured`, `importance`, `activation` and `pinned`
@@ -53,31 +57,44 @@ contributes 0. In semantic mode `score` and `parts.semantic` are the
 similarity. Every result also carries `neighbours`, the summary of its
 relations described in [vocabularies](vocabularies.md#graph).
 
-The keyword list holds the memories the full-text index finds, ordered first by
-how many of the query's literal tokens they contain, then by BM25. A literal
+The keyword candidate cut uses the same weighted coverage as scoring, so a
+strong match cannot be displaced by BM25 alone. The reported keyword rank
+orders those candidates by literal token count, then by BM25. A literal
 token is a whitespace-separated query word, stripped of surrounding `,;?()"'`
 and a trailing `.`, that holds a letter or digit and an inner `.`, `#`, `!`,
 `@`, `/` or `:`, or starts with `-`: `--version`, `0.1.0`, `a@b` or `x/y`. It is
 matched as a substring of the summary or text, ignoring ASCII case. The
-full-text tokenizer still splits such words, so this changes only the order of
-the keyword candidates.
+full-text tokenizer still splits such words; the literal bonus supplements, but
+does not replace, full-text matching.
 
 `list`, `recall` and `context` also report `searched_scopes` and `warnings`;
 see [Records](records.md).
 
-Activation rises with creation, updates, `get` accesses and explicit `used`
-marks, then fades with time since use. It only changes ranking; memi does not
+Activation decays from creation and is reinforced by explicit `used` marks.
+Edits and `get` accesses do not reinforce it. It only changes ranking; memi does not
 expire or delete a memory because it was not used. Recall records appearances,
 but they do not count toward activation unless `[retrieval].recall_counts_as_use`
 is enabled. Use `memi used <id>` after a memory actually helped. `--no-touch`
 suppresses usage recording, and `recall --explain` records no usage either.
 
 The `explain` field on a result shows its keyword rank and score; semantic
-rank, similarity and best chunk; matched topics and entities; fused relevance (divided by the most the signals can reach)
-score; ranking weights; and the contributions of importance, activation and
-pinning. Activation includes its unweighted value, use count and last-use time.
+rank, similarity and best chunk; matched topics and entities; fused relevance;
+ranking weights; and the contributions of importance, activation and pinning.
+Activation includes its unweighted value, the number of counted uses (creation,
+explicit uses and opt-in recall appearances), and the last of those timestamps.
 A missing signal's rank is `null`. `matched_by` names the contributing signals
 on a result even without `--explain`.
+
+## Standing and task briefings
+
+Use `context` without a query for standing knowledge: pins, then insights,
+then important recent memories. With a task query, it uses passive recall
+instead. The best fitting match comes first, different matching scopes get a
+turn before repeats, and an unrelated pin does not get a place just for being
+pinned. Only the cited lines in `text` spend the character budget. An oversized
+line is skipped, not cut; `used_chars` counts the returned text and `truncated`
+reports any lines omitted for budget. The recall page limit does not apply to
+briefings. Briefings do not record usage.
 
 ## Degradation and re-embedding
 
@@ -89,6 +106,10 @@ Hybrid recall gives query embedding up to `[retrieval].semantic_budget_ms`
 (default 1500 ms). It still answers from keyword and structured signals when
 semantic search cannot run. Inspect `degraded` for the semantic reason:
 `not_configured`, `endpoint_unavailable`, `endpoint_timeout` or `circuit_open`.
+The JSON CLI also warns on stderr unless `--quiet`; piping stdout to a JSON
+reader does not hide a fallback. A query budget expiry reports its budget in
+`degraded[].message`. For `circuit_open`, `degraded[].retry_after_ms` says when
+another query can try again, not that any retry is scheduled.
 Semantic mode instead returns `embedding_unavailable` when it cannot obtain a
 query embedding; it does not silently switch modes.
 
@@ -105,3 +126,54 @@ memi wait --pending --scope retrieval-demo --timeout 5s
 memi embeddings status
 memi doctor
 ```
+
+## Compare two builds
+
+1. Make a private, disposable `MEMI_HOME` outside the repository. Run only a
+   test-owned server, with no inherited `MEMI_*` overrides or real service
+   endpoints. Seed a small synthetic sample once; keep its IDs and reuse the
+   unchanged store for both builds. Include facts, competing pins or shared
+   words, and a superseded fact with its live replacement. Stop the first server
+   before starting the second. Use each build's binary for both server and CLI.
+2. Before searching, write down the expected and forbidden IDs per question,
+   including stale IDs and a question with no answer. Include a task that needs
+   facts from more than one scope and a task where the budget cannot fit all the
+   relevant lines. Record the scope policy, default and explicit selectors,
+   ranking weights, retrieval mode, limits and context budget. Hold these fixed.
+   Use the same evaluation time with a test clock, or record both run times and
+   keep them close enough that decay and expiry do not confound the comparison.
+3. Run passive probes. For example, seed `demo` with a current staging Postgres
+   fact and `shared` with a staging deployment rule. Leave `global` empty to
+   check discovery, and choose a no-answer question absent from your sample:
+
+```sh
+memi --no-touch recall --mode keyword --limit 3 'Which Postgres version runs on staging?'
+memi --no-touch recall --scope demo --scope shared --mode keyword --limit 3 'Which Postgres version runs on staging?'
+memi --no-touch recall --scope demo --scope shared --limit 3 'favourite pizza topping'
+memi --no-touch context --scope demo --scope shared --query 'staging' --budget 160
+```
+
+4. Repeat with the same model, dimensions, and embedded coverage if testing
+   semantic search. Wait for the sample's embeddings before taking results.
+   If there is no endpoint, compare keyword runs separately from degraded
+   hybrid runs. Check `degraded` and any error before treating an empty result
+   as a miss. Keep timeouts, disabled signals and truncation separate from
+   ranking failures. Use `--explain` to inspect unexpected scores, without
+   touching usage, and compare `searched_scopes` before attributing a miss to
+   ranking.
+
+Use a report like this; keep one row per case and build. List the actual IDs in
+rank or briefing order, and mark whether the first hit and the top three contain
+an expected answer. Record `n/a` for measurements that do not apply.
+
+```text
+Build / evaluation time:
+Store schema / fixture / allowed scopes / default:
+Weights / model and embedded coverage / mode / limit / context budget:
+Case | expected IDs | forbidden IDs | first hit | top three | stale hits | no-answer outcome | briefing IDs / expected coverage | truncated / used_chars | degraded reason / error
+Regressions and explanations:
+```
+
+Read `text` and `items` together to check which cited lines fit. A no-answer
+case should not claim a match merely because some memory ranked first. Keep the
+reports and sample outside the repository.

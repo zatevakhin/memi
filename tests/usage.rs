@@ -73,6 +73,81 @@ fn usage_does_not_version_a_memory() {
     assert_eq!(events, 1);
 }
 
+#[cfg(feature = "test-hooks")]
+#[test]
+fn inspection_and_maintenance_are_not_reinforcement() {
+    let home = TestHome::new();
+    let mut initial = TestServer::start(
+        home.clone(),
+        &[],
+        &[("MEMI_TEST_NOW", "2025-07-05T00:00:00Z")],
+    );
+    let edited = initial.ok(&["remember", "marker"])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    initial.ok(&["remember", "--allow-duplicate", "marker"]);
+    assert!(initial.stop().success());
+    let server = TestServer::start(
+        home,
+        &[],
+        &[
+            ("MEMI_TEST_NOW", "2026-05-01T00:00:00Z"),
+            ("MEMI_TEST_SCALE", "0.01"),
+        ],
+    );
+    server.ok(&["update", &edited, "--metadata", "{\"audited\":true}"]);
+    server.ok(&["get", &edited]);
+    wait_count(&server, &edited, "access_count", 1);
+    let response = server.ok(&["recall", "--mode", "keyword", "--explain", "marker"]);
+    let rows = response["results"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let changed = rows.iter().find(|row| row["id"] == edited).unwrap();
+    let unchanged = rows.iter().find(|row| row["id"] != edited).unwrap();
+    assert_eq!(changed["version"], 2);
+    assert_ne!(changed["updated_at"], unchanged["updated_at"]);
+    assert_eq!(changed["usage"]["access_count"], 1);
+    assert_eq!(unchanged["usage"]["access_count"], 0);
+    assert_eq!(
+        changed["explain"]["activation"],
+        unchanged["explain"]["activation"]
+    );
+    assert_eq!(
+        changed["explain"]["activation"]["last_use"],
+        changed["created_at"]
+    );
+}
+
+#[test]
+fn task_briefing_records_no_usage() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let ids = ["demo", "shared"].map(|scope| {
+        server.ok(&["remember", "--scope", scope, "Release procedure"])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let result = server.ok(&[
+        "context",
+        "--scope",
+        "demo",
+        "--scope",
+        "shared",
+        "--query",
+        "release procedure",
+    ]);
+    assert_eq!(result["items"].as_array().unwrap().len(), 2);
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &[], &[]);
+    for id in &ids {
+        let usage = &get(&server, id)["usage"];
+        for field in ["access_count", "use_count", "recall_count"] {
+            assert_eq!(usage[field], 0);
+        }
+    }
+}
+
 #[test]
 fn listing_records_nothing() {
     let server = TestServer::start(TestHome::new(), &[], &[("MEMI_TEST_SCALE", "0.01")]);

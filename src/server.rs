@@ -31,6 +31,7 @@ pub const CONNECTION_LIMIT: usize = 256;
 pub struct Server {
     pub read_only: bool,
     pub default_scope: String,
+    pub(crate) default_scope_supplied: bool,
     pub(crate) policy: ScopePolicy,
     shared: Arc<Shared>,
 }
@@ -155,6 +156,7 @@ impl Server {
         Self {
             read_only: self.read_only || read_only,
             default_scope: default_scope.unwrap_or(&self.default_scope).to_owned(),
+            default_scope_supplied: default_scope.is_some() || self.default_scope_supplied,
             policy: self.policy.narrow(scopes),
             shared: self.shared.clone(),
         }
@@ -262,6 +264,7 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
         .transpose()?;
     let paths = config.paths.clone();
     let default_scope = config.default_scope.value.clone();
+    let default_scope_supplied = config.default_scope.source != "default";
     let read_only = config.read_only.value;
     let max_text_bytes = config.max_text_bytes.value;
     let recall_counts_as_use = config.recall_counts_as_use.value;
@@ -314,6 +317,7 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     let server = Arc::new(Server {
         read_only,
         default_scope,
+        default_scope_supplied,
         policy,
         shared: Arc::new(Shared {
             store,
