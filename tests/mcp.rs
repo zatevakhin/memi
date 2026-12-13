@@ -2474,6 +2474,70 @@ async fn get_text_lists_missing_ids() {
 }
 
 #[tokio::test]
+async fn vocabulary_width_errors_explain_the_pattern_without_rewriting() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let file = server.home.path().join("width.json");
+    let fixed = "^[0-9]{4}$";
+    let ambiguous = "^([0-9]{3}|[0-9]{5})$";
+    std::fs::write(
+        &file,
+        json!({"name":"workspace","description":"Workspace decisions","types":[
+            {"name":"decision","description":"Decision ID","pattern":fixed},
+            {"name":"ticket","description":"Ticket ID","pattern":ambiguous}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["vocab", "bind", "workspace", "*"]);
+    let client = unix(&server.home, "/mcp").await;
+    for (key, pattern, suggestion) in [
+        ("decision:101", fixed, Some("decision:0101")),
+        ("ticket:12", ambiguous, None),
+    ] {
+        let result = call(
+            &client,
+            "memory_remember",
+            json!({"text":"Check the release","entities":["project:demo",key]}),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true));
+        let text = text_block(&result);
+        assert!(text.contains(pattern), "{text}");
+        if let Some(form) = suggestion {
+            assert!(text.contains(form), "{text}");
+        }
+        let value = result.structured_content.unwrap();
+        assert_eq!(value["error"]["code"], "invalid_argument");
+        assert_eq!(
+            value["error"]["details"]["violations"][0]["rule"],
+            "entity_key_invalid"
+        );
+        assert_eq!(
+            value["error"]["details"]["violations"][0]["suggestion"],
+            json!(suggestion)
+        );
+        assert_eq!(
+            value["error"]["recovery"]["suggestions"][key],
+            json!(suggestion)
+        );
+    }
+    assert_eq!(server.ok(&["list"])["memories"], json!([]));
+    assert_eq!(server.ok(&["entity", "list"])["entities"], json!([]));
+    let created = call(
+        &client,
+        "memory_remember",
+        json!({"text":"Check the release","entities":["decision:0101"]}),
+    )
+    .await;
+    assert_eq!(
+        created.structured_content.unwrap()["memory"]["entities"],
+        json!(["decision:0101"])
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn agents_cannot_extend_a_vocabulary() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let before = server.ok(&["vocab", "list"]);

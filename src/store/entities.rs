@@ -609,8 +609,11 @@ fn violation_error(
     if let Some(vocabulary) = &first.vocabulary {
         message.push_str(&format!(" (vocabulary `{vocabulary}`)"));
     }
+    if let Some(pattern) = &first.pattern {
+        message.push_str(&format!("; expected key pattern `{pattern}`"));
+    }
     match &first.suggestion {
-        Some(form) => message.push_str(&format!(": closest valid form `{form}`")),
+        Some(form) => message.push_str(&format!("; closest valid form `{form}`")),
         None => message.push_str(&format!(
             "; see `memi vocab show --scope {scope}` for the types in effect"
         )),

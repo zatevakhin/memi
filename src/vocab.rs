@@ -698,13 +698,35 @@ impl TypeRule {
                 .collect::<String>(),
         );
         let total = self.def.name.chars().count() + 1 + repaired.chars().count();
-        (!repaired.is_empty()
+        if !repaired.is_empty()
             && total <= MAX_ENTITY
             && self
                 .regex
                 .as_ref()
-                .is_none_or(|regex| regex.is_match(&repaired)))
-        .then(|| format!("{}:{repaired}", self.def.name))
+                .is_none_or(|regex| regex.is_match(&repaired))
+        {
+            return Some(format!("{}:{repaired}", self.def.name));
+        }
+        // Recognize only a literal digit class with one exact width; never infer a
+        // width from alternatives, ranges, examples, or entities in the store.
+        let pattern = self.def.pattern.as_deref()?;
+        let width = pattern
+            .strip_prefix("^[0-9]{")
+            .or_else(|| pattern.strip_prefix(r"^\d{"))?
+            .strip_suffix("}$")?;
+        if !width.bytes().all(|b| b.is_ascii_digit()) || key.is_empty() {
+            return None;
+        }
+        let width = width.parse::<usize>().ok()?;
+        let length = key.chars().count();
+        if length >= width || width > MAX_ENTITY - self.def.name.chars().count() - 1 {
+            return None;
+        }
+        let padded = format!("{}{key}", "0".repeat(width - length));
+        self.regex
+            .as_ref()?
+            .is_match(&padded)
+            .then(|| format!("{}:{padded}", self.def.name))
     }
 }
 
