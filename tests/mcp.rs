@@ -2134,6 +2134,48 @@ async fn contradiction_survives_a_tight_budget() {
 }
 
 #[tokio::test]
+async fn an_exception_is_not_full_supersession() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let rule = remember_in(
+        &server,
+        "global",
+        "Release procedure requires two reviewers",
+        &[],
+    );
+    let exception = remember_in(&server, "global", "Weekend hotfixes need one approver", &[]);
+    server.ok(&["link", "add", &exception, &rule, "--relation", "elaborates"]);
+    let client = unix(&server.home, "/mcp").await;
+    let res = call(
+        &client,
+        "memory_context",
+        json!({"query":"release procedure"}),
+    )
+    .await;
+    let text = text_block(&res);
+    assert!(
+        text.contains(&format!("{exception} elaborates {rule}")),
+        "{text}"
+    );
+    assert!(text.contains("not a replacement"), "{text}");
+    let value = res.structured_content.unwrap();
+    let items = value["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], rule);
+    assert_eq!(items[1]["id"], exception);
+    assert_eq!(items[1]["section"], "qualification");
+    assert_eq!(value["truncated"], false);
+    let briefing = value["text"].as_str().unwrap();
+    for id in [&rule, &exception] {
+        assert_eq!(briefing.matches(id.as_str()).count(), 1, "{briefing}");
+        assert_eq!(
+            server.ok(&["get", "--no-touch", id])["memories"][0]["state"],
+            "live"
+        );
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn text_only_clients_can_investigate_unsupported_insights() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let source = remember_in(&server, "global", "Workshop temperature record", &[]);
