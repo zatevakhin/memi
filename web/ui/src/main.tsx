@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Activity } from './Activity';
+import { ContextView } from './Context';
 import { Graph } from './Graph';
 import { Overview } from './Overview';
 import { MapView } from './Map';
@@ -17,6 +18,7 @@ const views = [
   { name: 'overview', label: 'Overview' },
   { name: 'memories', label: 'Memories' },
   { name: 'recall', label: 'Recall' },
+  { name: 'context', label: 'Context' },
   { name: 'map', label: 'Map' },
   { name: 'graph', label: 'Graph' },
   { name: 'activity', label: 'Activity' },
@@ -28,7 +30,7 @@ const views = [
  * Only `graph` takes a second ID: `#graph/<centre>/<id>` is the graph centred on `<centre>` with the detail of `<id>`.
  */
 function route(hash: string) {
-  const match = hash.match(/^#(overview|memories|recall|map|graph|activity)(?:\/([^/?]+))?(?:\/([^/?]+))?(?:\?(.*))?$/);
+  const match = hash.match(/^#(overview|memories|recall|context|map|graph|activity)(?:\/([^/?]+))?(?:\/([^/?]+))?(?:\?(.*))?$/);
   if (!match || (match[3] && match[1] !== 'graph')) return { view: 'overview', id: undefined, second: undefined, query: undefined };
   const decode = (value: string | undefined) => {
     if (!value) return value;
@@ -49,6 +51,7 @@ function App() {
     </header>
     <main>
       {view === 'memories' ? <Memories id={id} query={query} /> : view === 'recall' ? <Recall id={id} />
+        : view === 'context' ? <ContextView id={id} />
         : view === 'map' ? <MapView id={id} />
         : view === 'graph' ? <Graph centre={id} id={second} />
         : view === 'activity' ? <Activity id={id} /> : <Overview id={id} />}

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { read, useRead, type ScopeList } from './api';
+import { shareInputs } from './context';
 import { MemoryDetail } from './MemoryDetail';
 import {
   contributions, editForm, filterSummary, fixed, includeStates, kinds, modes, rankCell, scoreShare, submitRecall, useRecall,
@@ -165,6 +166,8 @@ export function Recall({ id }: { id?: string }) {
           Recall failed: {state.error?.code && <span className="mono">{state.error.code}</span>} {state.error?.message}
         </p>}
         {state.status === 'done' && state.response && <Results response={state.response} mode={mode} selected={id} open={(link) => { opened.current = link; }} />}
+        <p className="legend"><a href="#context" onClick={() => shareInputs({ query: state.form.query, scopes: state.form.scopes })}>
+          Preview this query as a briefing</a> in Context.</p>
       </section>
       {id && <MemoryDetail id={id} href={memoryHref} closeHref={viewHref} />}
     </div>

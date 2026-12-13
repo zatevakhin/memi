@@ -1250,6 +1250,7 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
 
 /// Runs one command written by the browser tests into `<lease dir>/commands/<n>.cmd`.
 /// `embedder down|slow|up` changes the fake endpoint; `remember <scope> <text>` makes one change;
+/// `briefing` seeds scope `brief:demo` for the Context preview and returns its IDs;
 /// `churn <n>` toggles the pin on one memory n times (n changes). The result goes to `<n>.done`.
 fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
     let (name, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
@@ -1273,6 +1274,7 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
             let (scope, text) = rest.split_once(' ').unwrap();
             remember(server, scope, "note", text, &[])
         }
+        "briefing" => briefing(server),
         "churn" => {
             let count: usize = rest.parse().unwrap();
             assert!(
@@ -1292,6 +1294,67 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
         }
         other => panic!("unknown fixture command {other}"),
     }
+}
+
+/// Scope `brief:demo` for the Context preview: two short candidates, one oversized candidate and an insight
+/// whose source changed after it was derived. Returns their IDs as JSON.
+fn briefing(server: &TestServer) -> String {
+    const BRIEF: &str = "brief:demo";
+    let first = remember(
+        server,
+        BRIEF,
+        "fact",
+        "Canary rollout covers five percent of traffic",
+        &[],
+    );
+    let second = remember(
+        server,
+        BRIEF,
+        "fact",
+        "Canary rollback needs the previous image tag",
+        &[],
+    );
+    let oversized = remember(
+        server,
+        BRIEF,
+        "fact",
+        &format!(
+            "Canary checklist {}",
+            "with a long stretch of operational detail that no short budget can hold ".repeat(5)
+        ),
+        &[],
+    );
+    let source = remember(
+        server,
+        BRIEF,
+        "fact",
+        "Canary dashboards show the error rate",
+        &[],
+    );
+    let insight = id(&server.ok(&[
+        "consolidate",
+        "--source",
+        &source,
+        "--source",
+        &first,
+        "--summary",
+        "Canary releases pause when the error rate climbs",
+        "--insight",
+        "Pause every canary release while the error rate climbs.",
+    ]));
+    server.ok(&[
+        "update",
+        &source,
+        "--text",
+        "Canary dashboards show the error rate and latency",
+    ]);
+    for memory in [&first, &second, &oversized, &source, &insight] {
+        server.wait_embedding(memory, "embedded");
+    }
+    serde_json::json!({
+        "scope": BRIEF, "first": first, "second": second, "oversized": oversized, "source": source, "insight": insight,
+    })
+    .to_string()
 }
 
 fn serve(server: &TestServer, fake: &FakeEmbedder, lease: &std::path::Path) {

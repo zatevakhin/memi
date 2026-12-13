@@ -1,5 +1,5 @@
 import type { Page, Request } from '@playwright/test';
-import { control, expect, recallForm, screenshots, test } from './fixture';
+import { contextForm, control, expect, recallForm, screenshots, test } from './fixture';
 
 const scope = 'work:platform';
 
@@ -338,4 +338,157 @@ test('playground_discards_stale_results_on_a_slow_endpoint', async ({ page, fixt
   await nav(page, 'Recall').click();
   await expect(degraded).toContainText('endpoint_timeout');
   await expect(rows(page).first()).toBeVisible();
+});
+
+const briefingBody = (page: Page) => page.getByLabel('Briefing Markdown');
+const diagnostics = (page: Page) => page.getByRole('region', { name: 'Diagnostics' });
+const contextReply = (patch: object = {}) => ({
+  items: [], text: '', used_chars: 0, truncated: false, searched_scopes: ['work:platform'], warnings: [], ...patch,
+});
+
+test.describe('context preview', () => {
+  test('context_shows_a_partial_response_outside_the_copyable_text', async ({ page, fixtureUrl }) => {
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const ids = JSON.parse(await control(fixtureUrl, 'briefing')) as Record<string, string>;
+    // Keyword retrieval only, a small budget that skips the oversized record, and an insight whose source changed.
+    await control(fixtureUrl, 'embedder down');
+    await page.goto(`${fixtureUrl}/#context`);
+    const context = contextForm(page);
+    await expect(page.getByText('No preview yet')).toBeVisible();
+    await expect(page.getByRole('navigation').getByRole('link', { name: 'Context', exact: true })).toHaveAttribute('aria-current', 'page');
+    await context.query.fill('canary');
+    await context.scopes(['brief:demo']);
+    await context.budget.fill('230');
+    const sent = page.waitForRequest((request) => request.url().endsWith('/api/context'));
+    await context.preview.click();
+    expect((await sent).postDataJSON()).toEqual({ scopes: ['brief:demo'], query: 'canary', budget: 230 });
+    await expect(diagnostics(page)).toBeVisible();
+
+    // The Markdown is the operation's own text, verbatim.
+    const direct = await (await page.request.post(`${fixtureUrl}/api/context`, { data: { scopes: ['brief:demo'], query: 'canary', budget: 230 } })).json();
+    await expect(briefingBody(page)).toHaveText(direct.text);
+    expect(direct.truncated).toBe(true);
+    expect(direct.text).not.toContain(ids.oversized);
+    await expect(page.locator('.context-items > li')).toHaveCount(direct.items.length);
+    for (const [index, item] of direct.items.entries()) {
+      await expect(page.locator('.context-items > li').nth(index).getByRole('link')).toHaveAttribute('href', `#context/${item.id}`);
+    }
+
+    // All three diagnostics are visible and none of them is in the selectable briefing.
+    await expect(diagnostics(page).locator('[data-kind=truncated]')).toBeVisible();
+    await expect(diagnostics(page).locator('[data-kind=degraded]')).toContainText('semantic');
+    await expect(diagnostics(page).locator('[data-kind=warning]')).toContainText('insight_excluded');
+    const text = await briefingBody(page).innerText();
+    for (const word of ['Truncated', 'Degraded', 'insight_excluded', 'Warning']) expect(text).not.toContain(word);
+    await expect(diagnostics(page)).toContainText(`${direct.used_chars} of 230 characters used`);
+    await expect(diagnostics(page)).toContainText('brief:demo');
+    // The excluded insight is not in the briefing, but its record can be inspected from the warning.
+    expect(direct.items.map((item: { id: string }) => item.id)).not.toContain(ids.insight);
+    await screenshots(page, 'context-partial', { height: 'fit' });
+
+    // Inspect a cited record: the request and the displayed briefing survive opening and closing the detail.
+    const before = await briefingBody(page).innerText();
+    await diagnostics(page).getByRole('link', { name: ids.insight.slice(0, 8) }).click();
+    await expect(page.getByRole('complementary')).toContainText('Pause every canary release');
+    await expect(page).toHaveURL(new RegExp(`#context/${ids.insight}$`));
+    await expect(briefingBody(page)).toHaveText(before);
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('complementary')).toHaveCount(0);
+    await expect(context.query).toHaveValue('canary');
+    await expect(context.budget).toHaveValue('230');
+    await expect(context.picker).toHaveText(/brief:demo/);
+    await expect(briefingBody(page)).toHaveText(before);
+  });
+
+  test('context_empty_and_failed_responses_do_not_look_alike', async ({ page, fixtureUrl }) => {
+    test.setTimeout(150_000);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const held: { release?: () => void } = {};
+    const requests: string[] = [];
+    await page.route((url) => url.pathname === '/api/context', async (route) => {
+      const body = route.request().postDataJSON() as { query: string };
+      requests.push(body.query);
+      try {
+        if (body.query === 'slow') {
+          await new Promise<void>((done) => { held.release = done; });
+          await route.fulfill({ json: contextReply({
+            items: [{ section: 'recall', id: '01940000-0000-7000-8000-000000000001', scope: 'work:platform', kind: 'fact', summary: 'Late arrival' }],
+            text: '- [fact] Late arrival (x)\n', used_chars: 25,
+          }) });
+        } else if (body.query === 'nothing') {
+          await route.fulfill({ json: contextReply() });
+        } else if (body.query === 'tight') {
+          await route.fulfill({ json: contextReply({ truncated: true }) });
+        } else {
+          await route.fulfill({ status: 503, json: { error: { code: 'embedding_unavailable', message: 'endpoint down' } } });
+        }
+      } catch { /* The page abandoned this request. */ }
+    });
+    await page.goto(`${fixtureUrl}/#context`);
+    const context = contextForm(page);
+    const submit = async (query: string) => { await context.query.fill(query); await context.preview.click(); };
+
+    await submit('slow');
+    await expect(page.getByText('Building the briefing')).toBeVisible();
+    await submit('nothing');
+    await expect(page.locator('[data-state=no-match]')).toContainText('No memories match');
+    await expect(page.locator('[data-state=no-fit]')).toHaveCount(0);
+    await expect(page.locator('[data-state=error]')).toHaveCount(0);
+    await submit('tight');
+    await expect(page.locator('[data-state=no-fit]')).toContainText('none fits');
+    await expect(page.locator('[data-state=no-match]')).toHaveCount(0);
+    await submit('broken');
+    await expect(page.locator('[data-state=error]')).toContainText('embedding_unavailable');
+    await expect(page.locator('[data-state=no-fit]')).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Briefing text' })).toHaveCount(0);
+    await screenshots(page, 'context-failed');
+
+    // The first request completes last and changes nothing.
+    held.release?.();
+    await expect.poll(() => requests).toEqual(['slow', 'nothing', 'tight', 'broken']);
+    await page.waitForTimeout(300);
+    await expect(page.locator('[data-state=error]')).toContainText('endpoint down');
+    await expect(page.getByText('Late arrival')).toHaveCount(0);
+  });
+
+  test.describe('rework data', () => {
+    test.use({ reworkData: true });
+
+    test('context_and_recall_share_the_query_and_scopes', async ({ page, fixtureUrl }) => {
+      test.setTimeout(150_000);
+      await page.setViewportSize({ width: 1440, height: 1000 });
+      await page.goto(`${fixtureUrl}/#recall`);
+      const recall = recallForm(page);
+      await recall.query.fill('rig6 gpu driver');
+      await recall.scopes(['fleet:rig6']);
+      await recall.mode.selectOption('keyword');
+      await page.getByRole('link', { name: 'Preview this query as a briefing' }).click();
+      const context = contextForm(page);
+      await expect(context.query).toHaveValue('rig6 gpu driver');
+      await expect(context.picker).toHaveText(/fleet:rig6/);
+      const sent = page.waitForRequest((request) => request.url().endsWith('/api/context'));
+      await context.preview.click();
+      expect((await sent).postDataJSON()).toEqual({ scopes: ['fleet:rig6'], query: 'rig6 gpu driver', budget: 4000 });
+      await expect(briefingBody(page)).toBeVisible();
+      // A read-only preview: the same operation twice gives the same briefing.
+      const text = await briefingBody(page).innerText();
+      await context.query.fill('rig6 gpu driver again');
+      await page.getByRole('link', { name: 'Compare signals in Recall' }).click();
+      await expect(recall.query).toHaveValue('rig6 gpu driver again');
+      await expect(recall.picker).toHaveText(/fleet:rig6/);
+      await expect(recall.mode).toHaveValue('keyword');
+      await page.getByRole('link', { name: 'Preview this query as a briefing' }).click();
+      await expect(context.query).toHaveValue('rig6 gpu driver again');
+      // The earlier result still belongs to the earlier submission.
+      await expect(briefingBody(page)).toHaveText(text);
+      // A bad budget sends nothing.
+      let posts = 0;
+      page.on('request', (request) => { if (request.url().endsWith('/api/context')) posts += 1; });
+      await context.budget.fill('1.5');
+      await context.preview.click();
+      await expect(page.getByRole('alert')).toContainText('whole number');
+      expect(posts).toBe(0);
+    });
+  });
 });

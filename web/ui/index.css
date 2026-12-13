@@ -400,3 +400,25 @@ button.picker-fold:hover { color: var(--text); }
 /* Memories keeps its toolbar inside the grid, spanning both columns, so the detail keeps its place while scopes load. */
 .toolbar-grid { row-gap: 0; }
 .toolbar-grid > .toolbar { grid-column: 1 / -1; }
+
+/* Context preview: verbatim briefing beside the inspectable items; diagnostics stay outside the copyable text. */
+.inline-field { display: flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; }
+.context-budget { width: 88px; }
+.context-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; margin-top: 8px; align-items: start; }
+@media (min-width: 900px) { .memory-layout:not(.with-detail) .context-body { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); } }
+.context-body > section { min-width: 0; }
+.context-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; margin-top: 8px; padding: 8px 12px; max-height: 480px; overflow: auto; border: 1px solid var(--border); background: var(--surface); font-size: 13px; line-height: 20px; }
+.context-text:empty::before { content: 'Empty briefing'; color: var(--muted); }
+.context-items { list-style: none; margin: 8px 0 0; padding: 0; border: 1px solid var(--border); background: var(--surface); }
+.context-items li { padding: 6px 12px; border-top: 1px solid var(--border); counter-increment: item; }
+.context-items li:first-child { border-top: 0; }
+.context-items li[data-selected] { background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
+.context-items { counter-reset: item; }
+.context-items li > a::before { content: counter(item) '. '; color: var(--muted); font-family: var(--mono); }
+.context-diagnostics { margin-top: 16px; }
+.context-diagnostics .plain-rows > div { display: grid; grid-template-columns: 88px minmax(0, 1fr); padding: 2px 0; }
+.context-diagnostics .plain-rows dt { color: var(--muted); }
+.scope-chip { margin-right: 8px; }
+.notice.diagnostic { width: fit-content; max-width: 100%; border-left: 3px solid var(--warn); padding: 4px 8px; margin-top: 8px; background: var(--surface); }
+.notice.diagnostic .cited { margin-left: 8px; }
+.context-items li > a { display: flex; gap: 6px; }
