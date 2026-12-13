@@ -1087,10 +1087,12 @@ fn tool_error(error: &Error) -> CallToolResult {
 }
 
 fn render_tool(method: &str, value: &Value) -> String {
-    if let (Some(id), Some(summary)) = (
-        value["memory"]["id"].as_str(),
-        value["memory"]["summary"].as_str(),
-    ) {
+    if method != "remember"
+        && let (Some(id), Some(summary)) = (
+            value["memory"]["id"].as_str(),
+            value["memory"]["summary"].as_str(),
+        )
+    {
         return format!("{id}\t{}", crate::render::one_line(summary));
     }
     if method == "export" {

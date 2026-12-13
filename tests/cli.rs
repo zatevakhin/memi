@@ -442,6 +442,47 @@ fn not_found() {
 }
 
 #[test]
+fn a_retry_used_different_text() {
+    let server = TestServer::new();
+    let original = server.ok(&["remember", "--key", "k", "A"]);
+    let id = original["memory"]["id"].as_str().unwrap();
+    let output = server.run(&["--text", "remember", "--key", "k", "B"]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.starts_with(&format!("{id}\tA\n")), "{text}");
+    assert!(
+        text.contains(&format!("reused: {id} (idempotency_key)")),
+        "{text}"
+    );
+    assert!(text.contains("content_matches:false"), "{text}");
+}
+
+#[test]
+fn empty_text_still_explains_omissions() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "\n[retrieval]\nsemantic_budget_ms = 25");
+    let server = TestServer::start(home, &[], &[]);
+    let memory = server.ok(&["remember", "long keyword marker"]);
+    server.wait_embedding(memory["memory"]["id"].as_str().unwrap(), "embedded");
+    fake.configure(|b| b.latency = std::time::Duration::from_secs(1));
+    let args = ["context", "--query", "keyword", "--budget", "1"];
+    let result = server.ok(&args);
+    assert_eq!(result["text"], "");
+    assert_eq!(result["truncated"], true);
+    assert_eq!(result["degraded"][0]["reason"], "endpoint_timeout");
+    let output = server.run(&[&["--text"][..], &args].concat());
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        text.starts_with("degraded: semantic: endpoint_timeout"),
+        "{text}"
+    );
+    assert!(text.contains("\ntruncated:"), "{text}");
+    assert!(text.ends_with("\nsearched: global\n"), "{text}");
+}
+
+#[test]
 fn remember_parses_metadata_as_a_json_object() {
     let server = TestServer::new();
     let result = server.ok(&[

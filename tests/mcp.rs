@@ -1781,6 +1781,10 @@ async fn recall_rows_carry_scope_and_kind() {
         .map(str::to_owned)
         .collect::<Vec<_>>();
     assert_eq!(lines.pop().as_deref(), Some("searched: a, b"));
+    assert_eq!(
+        lines.pop().as_deref(),
+        Some("degraded: semantic: not_configured")
+    );
     lines.sort_unstable();
     let mut expected = vec![
         format!("{fact}\ta\tfact\tTide fact"),
@@ -1794,6 +1798,75 @@ async fn recall_rows_carry_scope_and_kind() {
         format!("{fact}\ta\tfact\tTide fact\nsearched: a")
     );
     cancel(client).await;
+}
+
+#[tokio::test]
+async fn pin_request_was_not_applied() {
+    for enabled in [false, true] {
+        let server = with_config(&format!("[mcp]\noutput_schema = {enabled}"));
+        let id = remember_in(&server, "global", "durable fact", &[]);
+        let client = unix(&server.home, "/mcp").await;
+        let result = call(
+            &client,
+            "memory_remember",
+            json!({"text":"durable fact", "pinned":true}),
+        )
+        .await;
+        let text = text_block(&result);
+        assert!(text.starts_with(&format!("{id}\tdurable fact\n")), "{text}");
+        assert!(
+            text.contains(&format!(
+                "reused: {id} (exact_duplicate); not applied: pinned"
+            )),
+            "{text}"
+        );
+        let value = result.structured_content.unwrap();
+        assert_eq!(value["created"], false);
+        assert_eq!(
+            value["differences"]["pinned"],
+            json!({"stored":false,"requested":true})
+        );
+        assert_eq!(
+            server.ok(&["--no-touch", "get", &id])["memories"][0]["pinned"],
+            false
+        );
+        cancel(client).await;
+    }
+}
+
+#[tokio::test]
+async fn empty_text_still_explains_omissions() {
+    for enabled in [false, true] {
+        let home = TestHome::new();
+        let fake = fake_embedder::FakeEmbedder::start();
+        home.embedding_config(
+            &fake.url,
+            &format!("\n[retrieval]\nsemantic_budget_ms = 25\n[mcp]\noutput_schema = {enabled}"),
+        );
+        let server = TestServer::start(home, &["--mcp"], &[]);
+        let id = remember_in(&server, "global", "long keyword marker", &[]);
+        server.wait_embedding(&id, "embedded");
+        fake.configure(|b| b.latency = Duration::from_secs(1));
+        let client = unix(&server.home, "/mcp").await;
+        let result = call(
+            &client,
+            "memory_context",
+            json!({"query": "keyword", "budget": 1}),
+        )
+        .await;
+        let text = text_block(&result);
+        assert!(
+            text.starts_with("degraded: semantic: endpoint_timeout"),
+            "{text}"
+        );
+        assert!(text.contains("\ntruncated:"), "{text}");
+        assert!(text.ends_with("\nsearched: global"), "{text}");
+        let value = result.structured_content.unwrap();
+        assert_eq!(value["text"], "");
+        assert_eq!(value["truncated"], true);
+        assert_eq!(value["degraded"][0]["reason"], "endpoint_timeout");
+        cancel(client).await;
+    }
 }
 
 #[tokio::test]
