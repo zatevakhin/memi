@@ -112,9 +112,9 @@ Adding is always allowed: a new type, relation, end, role or example, a changed 
 
 ## Schema 2 migration
 
-Vocabularies need store schema 2. When a newer `memi serve` starts on a schema 1 store, it first writes a consistent copy beside the store with `VACUUM INTO`, named `memi.db.schema1-<UTC time>.bak`, then migrates in one transaction: it creates the vocabulary, entity and relation tables, moves every link into the relation table (a link whose two ends are both unknown is unreachable and dropped), lowercases the entity filter index instead of stemming it, creates an entity for every stored string that resolves under `core`, and sets the schema to 2. The log reports the relations moved and dropped, the entities created and the strings left unresolved. Strings that do not resolve are kept as they are and listed by `memi vocab check`; applying or binding a vocabulary later re-resolves them. If the copy or the migration fails, the server exits and the store file is unchanged. A fresh store is created at schema 2 directly, and a store already at schema 2 is opened without a copy.
+Schema 2 introduced vocabularies. When the current `memi serve` upgrades a schema 1 store, the schema 2 conversion creates vocabulary, entity and relation tables, moves links into relations (a link whose two ends are both unknown is dropped), lowercases the entity filter index instead of stemming it and resolves stored strings under `core`. The log reports relations moved and dropped, entities created and strings left unresolved. Strings that do not resolve are kept and listed by `memi vocab check`; applying or binding a vocabulary later re-resolves them.
 
-The migration is a one-way door: an older memi refuses a schema 2 store with `schema_too_new`. To roll back, stop the server, put the `.bak` file back in place of the store, and run the older binary; writes made after the migration are lost unless re-entered.
+The conversion now runs within the transaction that finishes at schema 3. See [the upgrade guide](deploy.md#upgrade-to-store-schema-3) for backups, failure handling and recovery.
 
 ### Rehearsal on a copy
 
