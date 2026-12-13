@@ -101,7 +101,7 @@ pub fn backups(db: &Path) -> Vec<std::path::PathBuf> {
         .map(|entry| entry.unwrap().path())
         .filter(|path| {
             let file = path.file_name().unwrap().to_string_lossy();
-            file.starts_with(&format!("{name}.schema1-")) && file.ends_with(".bak")
+            file.starts_with(&format!("{name}.schema")) && file.ends_with(".bak")
         })
         .collect::<Vec<_>>();
     found.sort();

@@ -257,6 +257,7 @@ fn schema_1_store_is_migrated_with_a_backup() {
     let db = v1_store(&home);
     let original = fs::read(&db).unwrap();
     let mut server = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 3);
     assert_v1_data(&server);
     // D21: `person:Alex` resolves under core to one entity; `Node1` stays unresolved.
     let entity = server.ok(&["entity", "show", "person:alex"]);
@@ -270,7 +271,7 @@ fn schema_1_store_is_migrated_with_a_backup() {
     assert!(log.contains("entities_created=1"), "{log}");
     assert!(log.contains("strings_unresolved=1"), "{log}");
     assert!(server.stop().success());
-    assert_eq!(schema_v1::user_version(&db), 2);
+    assert_eq!(schema_v1::user_version(&db), 3);
     let backups = schema_v1::backups(&db);
     assert_eq!(backups.len(), 1, "{backups:?}");
     // The backup opens as the unchanged schema 1 store.
@@ -293,7 +294,7 @@ fn schema_1_store_is_migrated_with_a_backup() {
     assert_eq!(dump(&backup, memories), dump(&source, memories));
     assert_eq!(dump(&backup, links), dump(&source, links));
     assert_eq!(dump(&backup, links).len(), 2);
-    // Idempotence: a second start finds schema 2, migrates nothing and writes no backup.
+    // Idempotence: a second start finds schema 3, migrates nothing and writes no backup.
     let server = TestServer::start(home.clone(), &[], &[]);
     assert_v1_data(&server);
     assert!(!server.stderr().contains("store migrated"));
@@ -302,6 +303,184 @@ fn schema_1_store_is_migrated_with_a_backup() {
 }
 
 /// Stops every rehearsal server under `tmp` when the rehearsal test ends, also on failure.
+#[test]
+fn schema_2_store_is_migrated_once_without_rebuilding() {
+    use rusqlite::{Connection, OpenFlags, auto_extension, params};
+
+    let fake = fake_embedder::FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&fake.url, "dims = 4\n");
+    let db = home.path().join("memi.db");
+    // Register the same extension as the server so the fixture and its backup can be
+    // opened directly without another memi server.
+    unsafe {
+        let init = std::mem::transmute::<*const (), auto_extension::RawAutoExtension>(
+            sqlite_vec::sqlite3_vec_init as *const (),
+        );
+        auto_extension::register_auto_extension(init).unwrap();
+    }
+    let conn = Connection::open(&db).unwrap();
+    conn.execute_batch(include_str!("../src/store/schema.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version=2;
+         INSERT INTO meta VALUES ('store_id','00000000-0000-7000-8000-000000000001'),
+           ('creator_version','0.1.0'),('embedding.enabled','true'),('embedding.dims','4'),
+           ('embedding.generation','schema2-fixture');
+         INSERT INTO scopes VALUES (1,'s','2026-01-02T03:04:05.000Z','2026-01-02T03:04:06.000Z');
+         CREATE VIRTUAL TABLE memory_vectors USING vec0(scope_id INTEGER PARTITION KEY,
+           embedding FLOAT[4] distance_metric=cosine, +memory_id INTEGER, +chunk INTEGER);
+         INSERT INTO memory_vectors(scope_id,embedding,memory_id,chunk) VALUES (1,'[1,0,0,0]',1,0);
+         INSERT INTO sources VALUES ('docs','workspace',1,'/fixture','2026-01-02T03:04:05.000Z');
+         INSERT INTO vocabularies VALUES ('fixture','Schema 2 vocabulary',1,'t','t');
+         INSERT INTO vocab_bindings VALUES ('fixture','s','t');",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO events VALUES (17,?1,'memory.created',1,'[]','{}')",
+        [memi::model::timestamp(memi::model::now())],
+    )
+    .unwrap();
+    let config = memi::embed::Settings::resolve(&memi::config::EmbeddingConfig {
+        url: Some(fake.url.clone()),
+        preset: Some("embeddinggemma-2".into()),
+        dims: Some(4),
+        ..Default::default()
+    })
+    .unwrap();
+    let fingerprint = memi::embed::fingerprint(&[
+        config.model.clone(),
+        "4".into(),
+        config.query_template.clone(),
+        config.document_template.clone(),
+        "l2".into(),
+    ]);
+    conn.execute(
+        "INSERT INTO meta VALUES ('embedding.model',?1),('embedding.query_template',?2),
+         ('embedding.document_template',?3),('embedding.fingerprint',?4)",
+        params![
+            config.model,
+            config.query_template,
+            config.document_template,
+            fingerprint
+        ],
+    )
+    .unwrap();
+    let now = schema_v1::CREATED;
+    conn.execute(
+        "INSERT INTO memories(id,public_id,scope_id,kind,summary,text,text_hash,source,created_at,updated_at,
+         version,idempotency_key,access_count,use_count,recall_count,managed_source,managed_layer,
+         managed_key,managed_fingerprint,entities_json)
+         VALUES (1,?1,1,'note','alpha note','alpha note',?2,'legacy: source verbatim ',?3,?3,
+           2,'existing',7,3,11,'docs','workspace','docs:workspace:alpha','file-hash','[\"person:alex\"]'),
+           (2,?4,1,'insight','beta note','beta note',?5,'legacy',?3,?3,
+           1,NULL,0,0,0,NULL,NULL,NULL,NULL,'[]')",
+        params![V1_A, memi::model::text_hash("alpha note"), now, V1_B, memi::model::text_hash("beta note")],
+    ).unwrap();
+    conn.execute_batch(
+        "INSERT INTO memories_fts(rowid,summary,text,topics,entities,source)
+           VALUES (1,'alpha note','alpha note','','person:alex','legacy'),(2,'beta note','beta note','','','legacy');
+         INSERT INTO memory_embeddings(memory_id,state,input_fingerprint,chunk_chars,chunks,updated_at)
+           VALUES (1,'embedded','alpha-hash',1500,1,'2026-01-02T03:04:05.000Z'),
+                  (2,'failed','beta-hash',1500,0,'2026-01-02T03:04:05.000Z');
+         INSERT INTO memory_versions VALUES (1,1,'{\"text\":\"former text\"}','2026-01-02T03:04:05.000Z');",
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO entities(id,public_id,type,key,name,curated,created_at,updated_at)
+           VALUES (1,?1,'person','alex','Alex',1,?2,?2)",
+        params![V1_GONE, now],
+    )
+    .unwrap();
+    conn.execute_batch("INSERT INTO memory_entities VALUES (1,1); INSERT INTO entity_aliases VALUES (1,'person','alexander');").unwrap();
+    conn.execute(
+        "INSERT INTO relations(from_kind,from_id,to_kind,to_id,relation,scope_id,created_at)
+           VALUES ('memory',?1,'memory',?2,'derived_from',1,?3)",
+        params![V1_B, V1_A, now],
+    )
+    .unwrap();
+    let snapshots = |conn: &Connection| {
+        let snapshot = |sql: &str| {
+            let mut statement = conn.prepare(sql).unwrap();
+            let count = statement.column_count();
+            statement
+                .query_map([], |row| {
+                    (0..count)
+                        .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        [
+            "SELECT * FROM meta ORDER BY key",
+            "SELECT id,name,created_at,updated_at FROM scopes",
+            "SELECT id,public_id,scope_id,kind,summary,text,text_hash,source,version,created_at,updated_at,
+                    status,idempotency_key,access_count,use_count,recall_count,managed_key,managed_fingerprint
+                    FROM memories ORDER BY id",
+            "SELECT * FROM memory_versions", "SELECT * FROM vocabularies", "SELECT * FROM vocab_bindings",
+            "SELECT * FROM entities", "SELECT * FROM entity_aliases", "SELECT * FROM sources",
+            "SELECT from_id,to_id,relation,scope_id,created_at FROM relations",
+            "SELECT * FROM events", "SELECT * FROM sqlite_sequence", "SELECT * FROM memory_embeddings ORDER BY memory_id",
+            "SELECT rowid,embedding,memory_id,chunk FROM memory_vectors",
+        ].map(snapshot)
+    };
+    let expected = snapshots(&conn);
+    drop(conn);
+
+    for _ in 0..2 {
+        let mut server = TestServer::start(home.clone(), &[], &[]);
+        assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 3);
+        let got = server.ok(&["get", "--no-touch", V1_A, V1_B]);
+        assert_eq!(got["memories"][0]["source"], "legacy: source verbatim ");
+        assert_eq!(got["memories"][0]["version"], 2);
+        assert_eq!(got["memories"][0]["links"]["incoming"][0]["from"], V1_B);
+        assert_eq!(
+            server.ok(&["entity", "show", "person:alex"])["name"],
+            "Alex"
+        );
+        assert_eq!(
+            server.ok(&[
+                "remember",
+                "--scope",
+                "s",
+                "--key",
+                "existing",
+                "alpha note"
+            ])["memory"]["id"],
+            V1_A
+        );
+        assert!(!server.stderr().contains("embedding configuration changed"));
+        assert!(server.stop().success());
+    }
+    assert!(fake.requests().is_empty());
+    let backups = schema_v1::backups(&db);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let open = |path: &std::path::Path| {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+    };
+    let backup = open(&backups[0]);
+    assert_eq!(schema_v1::user_version(&backups[0]), 2);
+    assert_eq!(
+        backup
+            .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "ok"
+    );
+    assert_eq!(snapshots(&backup), expected);
+    let migrated = open(&db);
+    assert_eq!(snapshots(&migrated), expected);
+    let populated: i64 = migrated.query_row(
+        "SELECT (SELECT count(*) FROM memories WHERE recorded_by IS NOT NULL OR origin IS NOT NULL
+                  OR observed_at IS NOT NULL OR change_reason IS NOT NULL)
+                + (SELECT count(*) FROM scopes WHERE description IS NOT NULL)
+                + (SELECT count(*) FROM relations WHERE source_version IS NOT NULL)
+                + (SELECT count(*) FROM memory_attachments) + (SELECT count(*) FROM scope_references)",
+        [], |r| r.get(0),
+    ).unwrap();
+    assert_eq!(populated, 0);
+}
+
 struct Rehearsals(std::path::PathBuf);
 
 impl Drop for Rehearsals {
@@ -473,7 +652,7 @@ fn store_copy_rehearsal_documented_example() {
     assert!(!rehearsal.join("run/memi.sock").exists());
     // The copy was migrated, with a backup beside it holding the schema 1 copy.
     let copy = rehearsal.join("memi.db");
-    assert_eq!(schema_v1::user_version(&copy), 2);
+    assert_eq!(schema_v1::user_version(&copy), 3);
     let backups = schema_v1::backups(&copy);
     assert_eq!(backups.len(), 1, "{backups:?}");
     assert_eq!(schema_v1::user_version(&backups[0]), 1);
@@ -568,13 +747,43 @@ fn store_copy_rehearsal_documented_example() {
 
 #[cfg(feature = "test-hooks")]
 #[test]
-fn failed_migration_leaves_the_store_unchanged() {
+fn failed_migration_backup_does_not_open_a_listener_or_change_the_store() {
     let home = TestHome::new();
     let db = v1_store(&home);
     let original = fs::read(&db).unwrap();
     let mut command = home.command(&["serve"]);
+    let err = home.path().join("failed-backup.err");
+    let mut child = command
+        .env("MEMI_TEST_FAULT", "fail_migration_backup")
+        .stderr(fs::File::create(&err).unwrap())
+        .spawn()
+        .unwrap();
+    let status = support::server::wait_bounded(&mut child, std::time::Duration::from_secs(10))
+        .expect("serve did not exit");
+    let stderr = fs::read_to_string(err).unwrap();
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("store_unavailable"), "{stderr}");
+    assert!(stderr.contains("cannot write the backup"), "{stderr}");
+    assert!(!home.socket().exists());
+    assert_eq!(fs::read(&db).unwrap(), original);
+    assert_eq!(schema_v1::user_version(&db), 1);
+    assert!(schema_v1::backups(&db).is_empty());
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn failed_migration_leaves_the_store_unchanged() {
+    let home = TestHome::new();
+    let db = v1_store(&home);
+    // Exercise a non-WAL copy such as the operator could get from SQLite .backup.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .pragma_update(None, "journal_mode", "DELETE")
+        .unwrap();
+    let original = fs::read(&db).unwrap();
+    let mut command = home.command(&["serve"]);
     command
-        .env("MEMI_TEST_FAULT", "fail_migration:2")
+        .env("MEMI_TEST_FAULT", "fail_migration:3")
         .stdout(fs::File::create(home.path().join("failed.out")).unwrap())
         .stderr(fs::File::create(home.path().join("failed.err")).unwrap());
     let mut child = command.spawn().unwrap();
@@ -587,6 +796,15 @@ fn failed_migration_leaves_the_store_unchanged() {
     assert!(!home.socket().exists());
     assert_eq!(fs::read(&db).unwrap(), original);
     assert_eq!(schema_v1::user_version(&db), 1);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM links", [], |row| row.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert!(conn.prepare("SELECT * FROM relations").is_err());
+    assert!(conn.prepare("SELECT recorded_by FROM memories").is_err());
+    drop(conn);
     // The backup written before the failed migration is kept.
     let backups = schema_v1::backups(&db);
     assert_eq!(backups.len(), 1);
@@ -621,24 +839,25 @@ fn migrated_store_recalls_and_filters() {
 }
 
 #[test]
-fn fresh_store_starts_at_schema_2() {
+fn fresh_store_starts_at_schema_3() {
     let home = TestHome::new();
     let db = home.path().join("memi.db");
     let mut server = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 3);
     server.ok(&["remember", "x"]);
     assert!(server.stop().success());
-    assert_eq!(schema_v1::user_version(&db), 2);
+    assert_eq!(schema_v1::user_version(&db), 3);
     assert!(schema_v1::backups(&db).is_empty());
     let conn = rusqlite::Connection::open(&db).unwrap();
     let tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table'
-            AND name IN ('relations','vocabularies','entities','links')",
+            AND name IN ('relations','vocabularies','entities','links','scope_references','memory_attachments')",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(tables, 3);
+    assert_eq!(tables, 5);
 }
 
 #[test]

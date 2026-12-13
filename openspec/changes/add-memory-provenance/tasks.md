@@ -1,6 +1,6 @@
 ## 1. Upgrade safely
 
-- [ ] 1.1 Add fresh schema and ordered migration, fixtures and backup/failure checks. Exercise Upgrade a populated store once, One transaction from schema 1, A failed upgrade is recoverable and Fresh and migrated stores agree in `tests/server.rs` and `src/store/migrate.rs`.
+- [x] 1.1 Add fresh schema and ordered migration, fixtures and backup/failure checks. Exercise Upgrade a populated store once, One transaction from schema 1 and A failed upgrade is recoverable in `tests/server.rs`; check schema parity for Fresh and migrated stores agree in `src/store/migrate.rs`, with end-to-end coverage in 3.3 (DEV-1).
 - [ ] 1.2 Document isolated rehearsal, backup verification and stopped-server recovery; check A failed upgrade is recoverable in `tests/server.rs` and examples in `tests/docs.rs`. No tests on an operator's home.
 
 ## 2. Capture and preserve evidence

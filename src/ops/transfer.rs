@@ -14,10 +14,7 @@ use crate::{
     model,
     protocol::RequestContext,
     server::{ScopePolicy, Server},
-    store::{
-        SCHEMA,
-        records::{SELECT_MEMORY, Stored},
-    },
+    store::records::{SELECT_MEMORY, Stored},
     vocab::{CORE, Catalog},
 };
 
@@ -49,6 +46,8 @@ pub struct ExportResult {
 
 /// The export format version this memi writes and the only one it imports (design D18).
 pub(crate) const FORMAT_VERSION: u32 = 2;
+// The v2 transfer record layout is unchanged until the v3 transfer milestone.
+const FORMAT_SCHEMA: u32 = 2;
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct InlineExport {
@@ -298,7 +297,7 @@ fn write_export(
     let now = model::timestamp(model::now());
     let mut result = ExportResult::default();
     emit(
-        json!({"type":"header","format":"memi-export","version":FORMAT_VERSION,"schema":SCHEMA,"exported_at":now}),
+        json!({"type":"header","format":"memi-export","version":FORMAT_VERSION,"schema":FORMAT_SCHEMA,"exported_at":now}),
     )?;
     let visible = |scope: &str| {
         request

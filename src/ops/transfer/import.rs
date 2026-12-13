@@ -5,14 +5,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{EmbeddingIdentity, FORMAT_VERSION, INLINE_LIMIT, identity, inline_limit};
+use super::{
+    EmbeddingIdentity, FORMAT_SCHEMA, FORMAT_VERSION, INLINE_LIMIT, identity, inline_limit,
+};
 use crate::{
     embed::{EmbedClient, queue, worker::vector_blob},
     error::{Error, Result},
     model::{self, Memory},
     ops::{Metadata, Operation, Toolset, changes::write_meta},
     server::{ScopePolicy, Server},
-    store::{SCHEMA, entities, events::Outbox, records},
+    store::{entities, events::Outbox, records},
     vocab::{CORE, Catalog, Definition, MEMORY, RESERVED_RELATIONS, Violation},
 };
 
@@ -49,13 +51,13 @@ impl Header {
             return Err(Error::usage("expected a memi-export header"));
         }
         // D18, decision 5: only the current format imports; there is no older-format path.
-        if self.version != FORMAT_VERSION || self.schema != SCHEMA {
+        if self.version != FORMAT_VERSION || self.schema != FORMAT_SCHEMA {
             return Err(Error::usage(format!(
-                "memi-export version {} with schema {} is not supported; this memi imports only version {FORMAT_VERSION} with schema {SCHEMA}",
+                "memi-export version {} with schema {} is not supported; this memi imports only version {FORMAT_VERSION} with schema {FORMAT_SCHEMA}",
                 self.version, self.schema
             ))
             .with_details(json!({"version": self.version, "schema": self.schema,
-                "supported": {"version": FORMAT_VERSION, "schema": SCHEMA}})));
+                "supported": {"version": FORMAT_VERSION, "schema": FORMAT_SCHEMA}})));
         }
         model::parse_timestamp(&self.exported_at)?;
         Ok(())
