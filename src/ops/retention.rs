@@ -107,7 +107,7 @@ pub(crate) async fn purge(server: &Server, request: PurgeRequest) -> Result<Purg
     if !request.confirm {
         return Err(Error::new(
             "confirmation_required",
-            "purge requires confirmation",
+            "purge permanently deletes records and needs confirmation (CLI `--yes`, MCP `confirm: true`); nothing was removed",
         ));
     }
     let instant = model::now();

@@ -1092,3 +1092,44 @@ fn retired_mcp_tool_in_a_profile_is_refused_with_its_replacement() {
     assert!(message.contains("memory_remember"), "{message}");
     assert!(message.contains("memory_write"), "{message}");
 }
+
+#[test]
+fn catalog_and_package_check_read_without_changing_anything() {
+    let server = TestServer::new();
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    let id = server.ok(&["write", "--scope", "project:a", "A note"])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let usage = || server.ok(&["get", "--no-touch", &id])["memories"][0]["usage"].clone();
+    let before = usage();
+    // `package check` previews a binding: the result is under `check`, nothing is bound.
+    let checked = server.ok(&[
+        "package",
+        "check",
+        "--name",
+        "commitments",
+        "--scope",
+        "project:*",
+    ]);
+    assert_eq!(checked["check"]["total"], 0, "{checked}");
+    let listed = server.ok(&["catalog"]);
+    assert_eq!(listed["packages"][0]["bindings"], serde_json::json!([]));
+    // `catalog --scopes` lists scopes with live memories; `--prefix` narrows them.
+    let scopes = server.ok(&["catalog", "--scopes"]);
+    assert_eq!(scopes["scopes"][0]["scope"], "project:a");
+    let none = server.ok(&["catalog", "--scopes", "--prefix", "other"]);
+    assert!(none["scopes"].as_array().unwrap().is_empty());
+    assert_eq!(usage(), before, "discovery records no usage");
+    // The retired spellings are gone.
+    fault(
+        &server.run(&["package", "show", "commitments"]),
+        1,
+        "invalid_argument",
+    );
+    fault(&server.run(&["scopes"]), 1, "invalid_argument");
+}

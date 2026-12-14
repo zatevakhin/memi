@@ -1252,3 +1252,122 @@ fn names(items: &Value) -> Vec<&str> {
         .map(|item| item["name"].as_str().unwrap())
         .collect()
 }
+
+// ─── Discovery (change simplify-knowledge-access) ────────────────────────────
+
+fn commitments(server: &TestServer, pattern: &str) {
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", "commitments", pattern]);
+}
+
+#[test]
+fn an_unfamiliar_agent_discovers_a_useful_question() {
+    let server = TestServer::new();
+    commitments(&server, "*");
+    let found = server.ok(&["catalog", "--scope", "personal", "--search", "commitment"]);
+    let ty = &found["types"][0];
+    assert_eq!(ty["name"], "commitment");
+    assert_eq!(
+        ty["fields"]["status"]["values"],
+        json!(["open", "waiting", "done", "cancelled"])
+    );
+    assert_eq!(
+        ty["fields"]["beneficiary"]["accepts"],
+        json!(["person", "agent", "org"])
+    );
+    assert_eq!(ty["fields"]["beneficiary"]["required"], true);
+    let view = &found["views"][0];
+    assert_eq!(view["name"], "commitments.by-person");
+    assert!(
+        view["description"]
+            .as_str()
+            .unwrap()
+            .contains("Open promises")
+    );
+    assert_eq!(view["parameters"]["person"]["type"], "entity");
+    assert_eq!(view["revision"], 1);
+    // The search needs no embedding endpoint and no prior write, and matches only what it names.
+    let none = server.ok(&["catalog", "--scope", "personal", "--search", "zzz-nothing"]);
+    assert!(none["types"].as_array().is_none_or(|t| t.is_empty()));
+    assert!(none["views"].as_array().is_none_or(|t| t.is_empty()));
+    // The view's query is shown by name, enough to run it in one more call.
+    let shown = server.ok(&[
+        "catalog",
+        "--scope",
+        "personal",
+        "--view",
+        "commitments.by-person",
+    ]);
+    assert_eq!(shown["views"][0]["query"]["type"], "commitment");
+}
+
+#[test]
+fn discovery_discloses_nothing_outside_the_policy() {
+    let home = TestHome::new();
+    {
+        let server = TestServer::start(home.clone(), &[], &[]);
+        commitments(&server, "home:*");
+        server.ok(&["write", "--scope", "work:a", "--kind", "fact", "Visible"]);
+        server.ok(&["write", "--scope", "home:x", "--kind", "fact", "Hidden"]);
+        let file = server.home.path().join("view.json");
+        fs::write(
+            &file,
+            json!({"name":"local.private","description":"Hidden question","query":{"kind":"fact"}})
+                .to_string(),
+        )
+        .unwrap();
+        server.ok(&[
+            "view",
+            "save",
+            "--scope",
+            "home:x",
+            "--in",
+            file.to_str().unwrap(),
+        ]);
+    }
+    restricted(&home);
+    let server = TestServer::start(home, &[], &[]);
+    // The package is bound only outside the policy: no binding, view or type leaks.
+    let all = server.ok(&["catalog", "--search", "private"]).to_string();
+    assert!(
+        !all.contains("Hidden") && !all.contains("local.private"),
+        "{all}"
+    );
+    fault(
+        &server.run(&["catalog", "--package", "commitments"]),
+        3,
+        "not_found",
+    );
+    // Unknown or invisible definitions are not found; a forbidden scope is refused.
+    fault(
+        &server.run(&["catalog", "--view", "commitments.nothing"]),
+        3,
+        "not_found",
+    );
+    fault(
+        &server.run(&["catalog", "--view", "local.private", "--scope", "work:a"]),
+        3,
+        "not_found",
+    );
+    fault(
+        &server.run(&["catalog", "--scope", "home:x"]),
+        3,
+        "permission_denied",
+    );
+    // A pattern is not a literal scope for a lookup.
+    fault(
+        &server.run(&["catalog", "--scope", "work:*"]),
+        1,
+        "invalid_argument",
+    );
+    // Nor can the hidden view run.
+    fault(
+        &server.run(&["query", "--scope", "work:a", "--view", "local.private"]),
+        3,
+        "not_found",
+    );
+}

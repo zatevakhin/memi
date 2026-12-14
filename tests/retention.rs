@@ -56,11 +56,21 @@ fn purge_needs_confirmation() {
     let server = TestServer::new();
     let id = remember(&server, "purge me", &[]);
     server.ok(&["maintenance", "forget", &id]);
-    fault(
+    let error = fault(
         &server.run(&["maintenance", "purge", &id]),
         1,
         "confirmation_required",
     );
+    assert!(
+        error["message"].as_str().unwrap().contains("--yes"),
+        "{error}"
+    );
+    assert_eq!(
+        server.ok(&["get", "--include-forgotten", &id])["memories"][0]["id"],
+        id
+    );
+    // The retired top-level name neither purges nor skips the confirmation.
+    fault(&server.run(&["purge", "--yes", &id]), 1, "invalid_argument");
     assert_eq!(
         server.ok(&["get", "--include-forgotten", &id])["memories"][0]["id"],
         id
