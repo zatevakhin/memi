@@ -12,8 +12,9 @@ stores, indexes and retrieves. It is one binary with three faces:
 
 Everything lives in one SQLite file: memory records with usage counters, an FTS5 keyword index,
 sqlite-vec vectors, the embedding queue and the change feed. Recall ranks by relevance, importance,
-pinning and activation, a decay model where memories that get used stay strong and unused ones fade. Embeddings come from an external
-OpenAI-compatible endpoint, for example llama.cpp serving EmbeddingGemma 2. memi itself runs no model.
+pinning and activation, a decay model where memories that get used stay strong and unused ones fade.
+Embeddings come from an external [OpenAI-compatible endpoint](docs/embeddings.md), local or remote.
+memi itself runs no model.
 
 ## Install
 
