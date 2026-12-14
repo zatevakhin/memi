@@ -47,6 +47,7 @@ pub struct Condition {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OrderBy {
+    /// A field declared by the type.
     pub field: String,
     /// `asc` (default) or `desc`.
     #[serde(default = "asc")]
@@ -70,17 +71,22 @@ pub struct ViewQuery {
     /// Conditions that must all hold.
     #[serde(default, rename = "where", skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<Condition>,
+    /// One declared field and a direction; absent values sort last.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order_by: Option<OrderBy>,
     /// Memory category.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Topics the memory must carry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub topics: Vec<String>,
+    /// Entity keys the memory must reference.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entities: Vec<String>,
+    /// Only pinned or only unpinned memories.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<bool>,
+    /// Only memories not yet consolidated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unconsolidated: Option<bool>,
     /// Memory state; live by default.
@@ -97,6 +103,7 @@ pub struct ViewDef {
     /// Required typed parameters by name; each is used in a `where` value.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, FieldDef>,
+    /// The fixed query; `{"param":"name"}` stands for a parameter in a value position.
     pub query: ViewQuery,
     /// Declared field names to show; display metadata only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
