@@ -384,7 +384,8 @@ enum PackageAction {
         #[arg(long)]
         limit: Option<u32>,
     },
-    /// Apply a package definition file; the stored definition becomes the file's.
+    /// Apply a package definition file (`.json`, `.yaml`, `.yml` or `.toml`, by extension); the
+    /// stored definition becomes the file's.
     Apply {
         #[arg(long = "in")]
         input: PathBuf,
@@ -1979,14 +1980,10 @@ impl Cli {
                 )
             }
             PackageAction::Apply { input } => {
-                // memory-cli: the CLI reads the package file itself.
-                let text = std::fs::read_to_string(input).map_err(|error| {
-                    Error::usage(format!(
-                        "cannot read package file {}: {error}",
-                        input.display()
-                    ))
-                })?;
-                let definition = serde_json::from_str(&text).map_err(|error| {
+                // memory-cli: the CLI reads the package file itself (JSON, YAML or TOML by
+                // extension) and sends the definition as a JSON object.
+                let value = crate::package_file::load(input)?;
+                let definition = serde_json::from_value(value).map_err(|error| {
                     Error::usage(format!("invalid package file {}: {error}", input.display()))
                 })?;
                 (

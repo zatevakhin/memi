@@ -1028,7 +1028,7 @@ fn document_with_an_invalid_entity() {
 
 // ─── Export format 2 and import (tasks 13.1, 13.2) ───────────────────────────
 
-const SOFTWARE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
+const SOFTWARE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.toml");
 const SESSION: &str = "session:01abcdef-0000-4000-8000-000000000001";
 
 fn lines(text: &str) -> Vec<Value> {

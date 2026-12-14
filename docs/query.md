@@ -2,10 +2,10 @@
 
 `recall` ranks candidates by relevance and may leave records out. `query` answers an exact question: it returns every matching record, in a stable order, a page at a time. It needs no embedding endpoint and never reinforces anything. `catalog` shows what you can ask and `write` changes records; see the [migration guide](migration.md) if you are upgrading from the old command names.
 
-The examples below run against an empty store with the starter [`commitments` package](packages/commitments.json) bound to the `personal` scope. They are tested.
+The examples below run against an empty store with the starter [`commitments` package](packages/commitments.toml) bound to the `personal` scope. They are tested.
 
 ```sh
-memi package apply --in docs/packages/commitments.json
+memi package apply --in docs/packages/commitments.toml
 memi package bind commitments personal
 memi write --scope personal --type commitment --fields '{"responsible":"person:me","beneficiary":"person:alex","due":"2027-01-08"}' "Review the proposal"
 memi write --scope personal --type commitment --fields '{"responsible":"person:me","beneficiary":"person:alex","due":"2027-01-02","status":"waiting"}' "Send the notes"

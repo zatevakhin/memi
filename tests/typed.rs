@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use support::server::{TestServer, fault};
 
 fn docs(name: &str) -> String {
-    format!("{}/docs/packages/{name}.json", env!("CARGO_MANIFEST_DIR"))
+    format!("{}/docs/packages/{name}.toml", env!("CARGO_MANIFEST_DIR"))
 }
 
 fn apply_starters(server: &TestServer) {

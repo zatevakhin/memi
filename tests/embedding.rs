@@ -749,7 +749,7 @@ fn only_changed_typed_inputs_are_embedded_again() {
     home.embedding_config(&fake.url, "");
     let server = server::TestServer::start(home, &[], &[]);
     let package = format!(
-        "{}/docs/packages/infrastructure.json",
+        "{}/docs/packages/infrastructure.toml",
         env!("CARGO_MANIFEST_DIR")
     );
     server.ok(&["package", "apply", "--in", &package]);

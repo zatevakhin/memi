@@ -7,6 +7,7 @@ pub mod lifecycle;
 mod mcp;
 pub mod model;
 pub mod ops;
+pub mod package_file;
 pub mod paths;
 pub mod protocol;
 pub mod render;

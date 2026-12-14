@@ -1,0 +1,19 @@
+# The starter personal package: people and intentions in personal life.
+name = "personal"
+description = "People and intentions in personal life"
+
+[kinds.intention]
+description = "Something the person means to do or experience"
+
+[types.birthday]
+description = "One birthday per person in this scope; the year may be unknown"
+kind = "fact"
+behavior = "current"
+identity = ["person"]
+on_match = "patch"
+
+[types.birthday.fields]
+person = { type = "entity", accepts = ["person"], required = true }
+month = { type = "integer", required = true }
+day = { type = "integer", required = true }
+year = { type = "integer" }

@@ -84,7 +84,7 @@ The search box filters what the catalog returned by name and description. Descri
 Under `Equivalent memory_query request` the page shows the arguments an agent would send, without the cursor. The parameters are kept in the page only: not in the URL, the browser's storage or any other request, so a reload asks for them again. Run the same request as an agent to compare; every page has the same IDs, versions and order (the page's reads record no access, so usage stays unchanged):
 
 ```sh
-memi package apply --in docs/packages/commitments.json
+memi package apply --in docs/packages/commitments.toml
 memi package bind commitments personal
 memi write --scope personal --type commitment --fields '{"responsible":"person:me","beneficiary":"person:alex","due":"2027-01-08"}' "Review the proposal"
 memi write --scope personal --type commitment --fields '{"responsible":"person:me","beneficiary":"person:alex","due":"2027-01-02","status":"waiting"}' "Send the notes"
