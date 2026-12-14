@@ -7,7 +7,7 @@
 - Why: Cross-change policy: change 1 owns packages; change 2 owns the catalog and queries. A read surface is needed in between.
 - Contradicts a requirement or design decision: yes
 - Status: accepted
-- Ruling: accepted. The proposal (Impact) assigns public command replacement and the catalog to simplify-knowledge-access, and both changes ship together; the interim `memi package show
+- Ruling: accepted. The proposal (Impact) assigns public command replacement and the catalog to simplify-knowledge-access, and both changes ship together; the interim `memi package show|list|check` and `memory_catalog` read surface is replaced by `catalog` there.
 
 ## DEV-2: Typed writes go through `remember` and `update` until `write` lands in change 2
 - Ref: typed-memory spec (`memi write --in -`, `memory_write`); tasks 2.2, 2.3, 2.5
@@ -87,7 +87,8 @@
 - Implemented: Every export line already uses `type` as its record discriminator (`memory`, `version`, `relation`...), so a typed memory's own type is written as `memory_type` (null when untyped); the import reads it back into `type`. `fields`, `validation` (with its issues), `rendered_text`, `definition_revision`, `authority`, `authority_locator` and `explicit_entities` (the mentions that do not come from entity fields) keep their names. Version snapshots are full memory objects and keep `type`. `rendered_text`, the identity key, field mentions and projections are recomputed on import. `saved_view` records (`scope`, `name`, `definition`, `revision`, timestamps) are exported and imported; their management belongs to change 2.
 - Why: A flattened `type` key cannot hold both the record kind and the memory type.
 - Contradicts a requirement or design decision: no
-- Status: open
+- Status: accepted
+- Ruling: accepted. The memory-sync delta requires memory records to carry the type, fields, issues and definition revisions but fixes no key name, and every export line already uses `type` as its record discriminator; `docs/export-format.md` documents `memory_type`, and tasks.md 3.1 records it. Import now also resolves entity fields and `explicit_entities` under the rules of the scope (reviewer fix), so the file cannot carry mentions or field entities a write would refuse.
 
 ## DEV-11: Explicit same-key transfer is `supersede` with a typed replacement
 - Ref: typed-memory spec, Reactivation cannot claim a taken key (an explicit same-key replacement can transfer ownership atomically); tasks 2.3
@@ -95,7 +96,8 @@
 - Implemented: `supersede` (CLI `memi supersede ID TEXT --type T --fields JSON [--evidence ID]`, tool `memory_supersede`) accepts `type`, `fields` and `evidence`. The superseded record releases its key first and the typed replacement is written through the same code path as `remember`, in one transaction; a key held by any other live record still fails with `conflict` and nothing changes. Restore, reactivation, key completion, edit and import are refused with `conflict` when they would create a second live owner.
 - Why: Supersession is the existing explicit replacement operation; change 2 owns any `write` spelling.
 - Contradicts a requirement or design decision: no
-- Status: open
+- Status: accepted
+- Ruling: accepted. The typed-memory spec requires only that an explicit same-key replacement can transfer ownership atomically; `supersede` is the existing explicit replacement and the transfer runs in one store transaction (tasks.md 2.3 records it). Reviewer fix: a typed replacement now inherits the unset legacy fields (topics, connections, importance, pin, metadata, source, explicit mentions) like an untyped supersede, as `docs/records.md` promises for every supersede; `docs/packages.md` says so.
 
 ## DEV-12: Evidence support and derived relations are read through `get`, `list`, `recall` and `graph`
 - Ref: typed-memory spec, Evidence can be attached without consolidation (`get`, `query` and `recall`); tasks 2.4
@@ -103,7 +105,8 @@
 - Implemented: `query` is change 2's command, so support is exposed by `get`, `list` (including `--needs-review`) and `recall`, and in briefings (affected records are left out and warned about). A typed record that cites evidence is judged like a derivative (same state, version and ancestry checks) without becoming an insight; a source edit that changes its text, summary, references or typed fields needs review. `get` shows `derived_relations` with supporting IDs; `graph` adds derived edges between entities with `supported_by`, limited to live records in selected, allowed scopes. The scenario that forgetting one claim removes only its support is tested in `tests/graph.rs` rather than `tests/retention.rs`.
 - Why: Cross-change policy (see DEV-1, DEV-2); `query` completes in change 2.
 - Contradicts a requirement or design decision: no
-- Status: open
+- Status: accepted
+- Ruling: accepted. `query` is change 2's command (cross-change policy, as DEV-1 and DEV-2); the behavior is in the shared read layer and exercised through `get`, `list`, `recall` and `graph`. The test placement in `tests/graph.rs` is placement only. tasks.md 2.4 records the stand-ins.
 
 ## DEV-13: Field diagnostics are reported by `package check` but never refuse a change
 - Ref: memory-vocabularies spec, New requirements do not invent facts, Check lists stored violations; tasks 1.2
@@ -111,7 +114,8 @@
 - Implemented: Validation is judged against the active definition when a typed memory is read (`get`, `list`, `recall`) and on every write; stored rejected inputs are kept as issues. `package check` reports `kind: field` items (`missing_required`, `invalid_value`, `unresolved_entity`, and `type_inactive` for a record whose type is no longer active) in addition to entity and relation items. The narrowing check that refuses a definition change does not count field items, so adding a required field is allowed.
 - Why: Adding required fields must be allowed without rewriting records.
 - Contradicts a requirement or design decision: no
-- Status: open
+- Status: accepted
+- Ruling: accepted. The memory-vocabularies spec says adding required fields SHALL be allowed without rewriting records and validation SHALL use the active definition, and the removed check requirement asks to add field diagnostics; orphaning a type or field and in-use identity changes are still refused by the narrowing check. This follows the plan rather than departing from it; design decision 6 is unchanged.
 
 ## DEV-14: The formalization guide targets change 2's commands and is exercised through today's
 - Ref: design.md Stage 2; typed-memory spec, Generic agent migration instructions, Promote a note without rewriting history; tasks 3.2
@@ -119,4 +123,5 @@
 - Implemented: `docs/formalization.md` is written for `catalog`, `query` and `write` and ends with a table of stand-ins for this build (`package show`, `list`, `update --type` and `remember --in`). `tests/docs.rs::the_formalization_guide_works_on_two_unrelated_stores` follows the guide's steps on two unrelated disposable stores through the stand-ins (inventory over every cursor, version-guarded promotion with the original in history, a split with stable retry keys and a replay that creates nothing twice, and the report line). Promotion by ID is also covered in `tests/typed.rs` (DEV-8). The commands themselves (`--validation untyped` queries, `catalog --scopes`, `write`) can only be verified in change 2.
 - Why: Cross-change policy (DEV-1, DEV-2): public command cutover is change 2's.
 - Contradicts a requirement or design decision: no
-- Status: open
+- Status: accepted
+- Ruling: accepted. design.md Stage 2 states the guide uses the proposed interface from change 2, so writing it for `catalog`, `query` and `write` follows the design; the stand-in table and `tests/docs.rs` exercise the same steps on two disposable stores in this build, and tasks.md 3.2 records that the commands themselves are verified in change 2.
