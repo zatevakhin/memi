@@ -399,7 +399,7 @@ Read-only mode applies to the whole server when set by its configuration or `mem
 - **THEN** memi exits 3 with error code `read_only`, and nothing is stored
 
 #### Scenario: Vocabulary and entity changes in read-only mode
-- **WHEN** read-only mode is configured and `memi vocab bind software 'project:*'`, `memi entity set host:node1 --name Node1` and `memi vocab show` run
+- **WHEN** read-only mode is configured and `memi package bind software 'project:*'`, `memi entity set host:node1 --name Node1` and `memi catalog` run
 - **THEN** the first two exit 3 with error code `read_only` and change nothing, and the third exits 0
 
 ### Requirement: Reads accept scope patterns
@@ -468,7 +468,7 @@ Only the arguments named in "Reads accept scope patterns" SHALL be patterns. The
 
 ### Requirement: List can filter by literal text
 
-`memi query --text-contains <text>` and `memory_query` with `text_contains` SHALL match a literal substring of the summary or text, folding ASCII case. The `list` request SHALL accept the same `text_contains` field. The predicate SHALL combine with all other filters before sorting and cursor paging; omitting it SHALL leave results unchanged.
+`memi query --text-contains <text>` and `memory_query` with `text_contains` SHALL match a literal substring of the summary or text, folding ASCII case. The `query` request SHALL accept the same `text_contains` field. The predicate SHALL combine with all other filters before sorting and cursor paging; omitting it SHALL leave results unchanged.
 
 #### Scenario: Literal text narrows the ordered list before paging
 - **WHEN** a scope contains both matching and nonmatching records, and `memi query --text-contains 'a_b%' --limit 1` is paged with its cursor

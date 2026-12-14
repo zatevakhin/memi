@@ -41,7 +41,7 @@ The CLI SHALL connect to the socket given by `--socket`, else by `MEMI_SOCKET`, 
 
 ### Requirement: Local paths and files are handled by the CLI
 
-Before sending a request, the CLI SHALL resolve relative directory paths against its own working directory, so that the server receives only absolute paths. The CLI SHALL itself read import files and vocabulary files (`vocab apply --in`) and write export files, streaming their records through the connection. The CLI SHALL read `MEMI_*` environment variables, such as `MEMI_SCOPE`, from its own environment. Scopes SHALL be sent exactly as given.
+Before sending a request, the CLI SHALL resolve relative directory paths against its own working directory, so that the server receives only absolute paths. The CLI SHALL itself read import files and vocabulary files (`package apply --in`) and write export files, streaming their records through the connection. The CLI SHALL read `MEMI_*` environment variables, such as `MEMI_SCOPE`, from its own environment. Scopes SHALL be sent exactly as given.
 
 #### Scenario: Sync from another directory
 - **WHEN** the server was started in `/`, and `memi sources sync ./notes --source notes` runs in `/work/app`
@@ -52,7 +52,7 @@ Before sending a request, the CLI SHALL resolve relative directory paths against
 - **THEN** `/work/s.jsonl` is written by the `memi` process, and the server writes no file
 
 #### Scenario: Vocabulary file is read by the CLI
-- **WHEN** the server was started in `/`, and `memi vocab apply --in ./software.json` runs in `/work`
+- **WHEN** the server was started in `/`, and `memi package apply --in ./software.json` runs in `/work`
 - **THEN** the vocabulary in `/work/software.json` is applied, and memi exits 0
 
 ### Requirement: Results are JSON on stdout and diagnostics on stderr

@@ -339,7 +339,7 @@ The text rendering of `get` SHALL show each returned memory in full, as labelled
 
 ### Requirement: Built-in compact profiles have fixed tool lists
 
-The built-in `reader` SHALL offer only `memory_recall`, `memory_context`, `memory_get`, `memory_catalog` and `memory_query`. It SHALL be read-only and force `no_touch` on all reads, including prompts and resources. `contributor` SHALL add only `memory_write`, `memory_write`, `memory_write` and `memory_vocab` to that list, with ordinary usage tracking and server restrictions.
+The built-in `reader` SHALL offer only `memory_recall`, `memory_context`, `memory_get`, `memory_catalog` and `memory_query`. It SHALL be read-only and force `no_touch` on all reads, including prompts and resources. `contributor` SHALL add only `memory_write` and `memory_vocab` to that list, with ordinary usage tracking and server restrictions.
 
 #### Scenario: Reader stays passive across surfaces
 - **WHEN** a caller explicitly requests touching a record through the reader profile
