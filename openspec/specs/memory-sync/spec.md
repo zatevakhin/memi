@@ -113,19 +113,19 @@ A document that cannot be read or parsed, that has neither body nor `content`, o
 
 ### Requirement: Export writes portable JSONL
 
-`export` SHALL write NDJSON with a `memi-export` header, format version 3, export time and schema 3, then vocabulary, binding, scope, curated entity, memory, version and relation records of the selected scopes. Preserve IDs, timestamps, lifecycle fields, managed keys, descriptions, attribution, change reasons, attachments and derivation baselines. Include forgotten memories only with `include_forgotten` and vectors with their embedding configuration only with `include_vectors`.
+`memi export` SHALL stream `memi-export` NDJSON format 4, export time and schema 4, then package, binding, scope, saved view, curated entity, memory, version and explicit relation data for the selection. Preserve IDs, timestamps, lifecycle, management, provenance, references, evidence baselines, claims, fields, issues and definition revisions. Exclude built-in core and recomputable projections. Include forgotten records and configured vectors only by their existing flags.
 
 #### Scenario: Export round-trips through import
-- **WHEN** a scope with a description, an attributed fact, historical and current attachments, and an insight with an edited source is exported, imported into a fresh store and exported again
-- **THEN** both exports are equal apart from header time and the restored insight still needs review
+- **WHEN** an unrestricted store with a scope description, saved view, typed records, incomplete fields, old attachments and an insight with an edited source is exported, imported into a fresh store and exported again
+- **THEN** the exports agree apart from header time, projections appear once, the saved view runs and the restored insight still needs review
 
 #### Scenario: Export to standard output or a file
 - **WHEN** `memi export --scope s > a.jsonl` and `memi export --scope s --out b.jsonl` run
-- **THEN** both streams are equal apart from header time
+- **THEN** both streams are equal apart from header time and contain no data from disallowed scopes
 
 #### Scenario: Export holds vocabularies, entities and relations
-- **WHEN** `software` is bound to `project:*`, `host:node1` is curated with an alias, a memory in `project:a` mentions it and has an `about` relation to it, and `memi export --scope project:a` runs
-- **THEN** the header has version 3 and schema 3, there are vocabulary and binding records for `software`, an entity record with the alias, a relation naming the entity by key and no link record
+- **WHEN** software is bound to `project:*`, a memory in `project:a` mentions a curated host with an alias and explicitly links to it, and `memi export --scope project:a` runs
+- **THEN** the header has version 4 and schema 4, with software package and binding, the host and alias, a relation naming its key, and no legacy vocabulary or link record
 
 ### Requirement: Import restores an export
 
@@ -150,3 +150,15 @@ An import with vectors SHALL store them only when they were made by the same mod
 #### Scenario: Different model re-embeds
 - **WHEN** an export with `embeddinggemma-2` vectors at 768 dimensions is imported into a store configured for 256 dimensions
 - **THEN** the imported vectors are not stored, and the imported memories are `pending`
+
+### Requirement: Transfers and managed records keep their ownership boundaries
+
+Import SHALL accept only the current format and schema, apply definition checks before dependent writes, validate current identities and report rejected records without silently merging or replacing owners. Existing skip/replace policy by public ID SHALL remain. Ordinary Markdown sync SHALL NOT infer fields from prose or metadata. Direct formalization SHALL obey managed-source restrictions.
+
+#### Scenario: Restore does not reassign an identity
+- **WHEN** an imported record would claim an identity already held by a different live ID
+- **THEN** the item is rejected with a conflict even under replacement by ID and the existing owner stays unchanged
+
+#### Scenario: A synced document remains authoritative
+- **WHEN** a managed note contains apparent inventory data and an agent tries to type the note directly without the existing management override
+- **THEN** the write fails with `managed_by_source` and the agent can instead record an independent assertion citing the original
