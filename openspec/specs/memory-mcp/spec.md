@@ -20,7 +20,7 @@ resources (including server health), prompts and the memi skill.
 - **THEN** `memi mcp` exits 2 with error code `mcp_disabled` on stderr and writes nothing to stdout, and no `mcp.sock` exists
 
 #### Scenario: Shared store
-- **WHEN** an MCP client calls `memory_remember`, and `memi recall` then runs for the same text
+- **WHEN** an MCP client calls `memory_write`, and `memi recall` then runs for the same text
 - **THEN** the CLI finds the memory
 
 ### Requirement: MCP is served on a private Unix socket
@@ -40,7 +40,7 @@ With MCP enabled, the server SHALL serve MCP Streamable HTTP on `mcp.sock`, in t
 `memi mcp` SHALL relay one MCP session between its standard streams and the server, so that clients that launch a process get the same behaviour. Its stdout SHALL carry only MCP messages. It SHALL exit 0 when its standard input closes. It SHALL exit 2 when the server is unavailable or goes away, and report why on stderr.
 
 #### Scenario: Clean stdout
-- **WHEN** a client starts `memi mcp`, initializes, lists tools and calls `memory_remember`
+- **WHEN** a client starts `memi mcp`, initializes, lists tools and calls `memory_write`
 - **THEN** every line on stdout is a JSON-RPC message, and the call returns the new memory
 
 #### Scenario: Server goes away
@@ -109,7 +109,7 @@ Each session SHALL select one profile by URL path or, for `memi mcp`, by `--prof
 
 #### Scenario: Contributor can correct but not administer
 - **WHEN** a session uses `/mcp/contributor` on a writable server
-- **THEN** exactly nine tools are listed, `memory_supersede` works and `memory_vocab_admin` and `memory_forget` are unavailable
+- **THEN** exactly nine tools are listed, `memory_write` works and `memory_vocab_admin` and `memory_forget` are unavailable
 
 ### Requirement: Every CLI operation is an MCP tool
 
@@ -170,11 +170,11 @@ Tools SHALL declare an `outputSchema` only when `[mcp] output_schema` is enabled
 - **THEN** `structuredContent.results` holds both, and the text block lists both IDs with their summaries
 
 #### Scenario: Recall rows carry scope and kind
-- **WHEN** `memory_recall` with `{"scopes":["a","b"],"query":"x"}` returns a `fact` from `a` and a `note` from `b`, and `memory_list` with `{"scopes":["a"]}` returns the fact
+- **WHEN** `memory_recall` with `{"scopes":["a","b"],"query":"x"}` returns a `fact` from `a` and a `note` from `b`, and `memory_query` with `{"scopes":["a"]}` returns the fact
 - **THEN** each memory line is `<id>`, scope, kind and summary separated by tabs, such as `<id>\ta\tfact\t<summary>`, and the last lines are `searched: a, b` and `searched: a`
 
 #### Scenario: Write results keep their one-line text
-- **WHEN** `memory_remember` stores a memory
+- **WHEN** `memory_write` stores a memory
 - **THEN** the text block is the single line `<id>\t<summary>`
 
 #### Scenario: Prompts show the same rows
@@ -191,7 +191,7 @@ A failure of the operation itself, such as `not_found`, `conflict`, `invalid_arg
 
 ### Requirement: Tools carry accurate annotations
 
-A tool SHALL set `readOnlyHint` true exactly when it changes no memory, link, source or setting; updating usage counters does not count as a change. `destructiveHint` SHALL be true for `memory_forget`, `memory_purge`, `memory_invalidate`, `memory_supersede` and `memory_entity`. `idempotentHint` SHALL be true for read-only tools other than `memory_used`, and for `memory_link`, `memory_restore`, `memory_vocab_admin` and `memory_entity`. `openWorldHint` SHALL be false.
+A tool SHALL set `readOnlyHint` true exactly when it changes no memory, link, source or setting; updating usage counters does not count as a change. `destructiveHint` SHALL be true for `memory_forget`, `memory_purge`, `memory_invalidate`, `memory_write` and `memory_entity`. `idempotentHint` SHALL be true for read-only tools other than `memory_used`, and for `memory_link`, `memory_restore`, `memory_vocab_admin` and `memory_entity`. `openWorldHint` SHALL be false.
 
 #### Scenario: Read-only tools for plan modes
 - **WHEN** a client lists the `agent` tools
@@ -206,7 +206,7 @@ A tool SHALL set `readOnlyHint` true exactly when it changes no memory, link, so
 A session SHALL be read-only when its profile or server is read-only. It SHALL list only tools with `readOnlyHint` true and refuse calls to mutating tools with `read_only` when otherwise available in its profile. Usage recording SHALL continue unless the read is passive, including all reads by the built-in `reader`. Read-only sessions SHALL NOT stop server background work.
 
 #### Scenario: Read-only listing
-- **WHEN** a configured profile selects all tools and `read_only = true`, and a session with it lists tools and calls `memory_remember`
+- **WHEN** a configured profile selects all tools and `read_only = true`, and a session with it lists tools and calls `memory_write`
 - **THEN** `tools/list` contains no tool with `readOnlyHint` false, and the call fails with `read_only`
 
 ### Requirement: Transfers over MCP are inline
@@ -271,7 +271,7 @@ Each prompt SHALL name the memi tools that the model is asked to call next.
 
 #### Scenario: Capture prompt
 - **WHEN** the client gets prompt `capture` with a text
-- **THEN** the returned messages contain the text, ask for durable facts to be extracted from it, and name the tool `memory_remember`
+- **THEN** the returned messages contain the text, ask for durable facts to be extracted from it, and name the tool `memory_write`
 
 ### Requirement: memory_wait is bounded
 
@@ -339,7 +339,7 @@ The text rendering of `get` SHALL show each returned memory in full, as labelled
 
 ### Requirement: Built-in compact profiles have fixed tool lists
 
-The built-in `reader` SHALL offer only `memory_recall`, `memory_context`, `memory_get`, `memory_scopes` and `memory_list`. It SHALL be read-only and force `no_touch` on all reads, including prompts and resources. `contributor` SHALL add only `memory_remember`, `memory_supersede`, `memory_update` and `memory_vocab` to that list, with ordinary usage tracking and server restrictions.
+The built-in `reader` SHALL offer only `memory_recall`, `memory_context`, `memory_get`, `memory_catalog` and `memory_query`. It SHALL be read-only and force `no_touch` on all reads, including prompts and resources. `contributor` SHALL add only `memory_write`, `memory_write`, `memory_write` and `memory_vocab` to that list, with ordinary usage tracking and server restrictions.
 
 #### Scenario: Reader stays passive across surfaces
 - **WHEN** a caller explicitly requests touching a record through the reader profile
@@ -350,11 +350,11 @@ The built-in `reader` SHALL offer only `memory_recall`, `memory_context`, `memor
 MCP and CLI `--text` SHALL preserve rows. For `remember` with `created:false` they SHALL identify the reused ID, reason and differing field names or `content_matches:false`. Recall and context SHALL report degraded signals and reasons; context SHALL report budget truncation even when empty. Diagnostics SHALL precede the `searched:` and warning footer and stay outside budgeted Markdown.
 
 #### Scenario: Pin request was not applied
-- **WHEN** `memory_remember` folds a duplicate requesting `pinned:true` for an unpinned memory
+- **WHEN** `memory_write` folds a duplicate requesting `pinned:true` for an unpinned memory
 - **THEN** the text names the reused ID, `exact_duplicate` and `pinned` as not applied, structured differences remain available and no pin is set
 
 #### Scenario: A retry used different text
-- **WHEN** `memi remember --text --key k "B"` reuses a key bound to "A"
+- **WHEN** `memi write --text --key k "B"` reuses a key bound to "A"
 - **THEN** it reports the original ID and content mismatch rather than claiming to store "B"
 
 #### Scenario: Empty text still explains omissions

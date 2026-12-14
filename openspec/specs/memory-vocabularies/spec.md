@@ -52,11 +52,11 @@ Memi SHALL embed and version `core` in the same format as user packages, always 
 An entity SHALL be written as `<type>:<key>`. The type, lowercased, SHALL be in effect for the write's scope. The key SHALL be non-empty, without control characters or surrounding whitespace, cased by the type's rule, and SHALL match the type's pattern unless it is an alias. The stored and returned string SHALL be the canonical key.
 
 #### Scenario: Case is normalized by the type's rule
-- **WHEN** in a scope bound to `software`, `memi remember --entity MR:WebApp!61 --entity 'path:src/Main.rs' "x"` runs
+- **WHEN** in a scope bound to `software`, `memi write --entity MR:WebApp!61 --entity 'path:src/Main.rs' "x"` runs
 - **THEN** the memory's `entities` are `mr:webapp!61` and `path:src/Main.rs`
 
 #### Scenario: Untyped and broken entities are refused
-- **WHEN** in a scope bound to `software`, `memi remember --entity Node1 "x"` and `memi remember --entity 'mr:webapp 61' "y"` run
+- **WHEN** in a scope bound to `software`, `memi write --entity Node1 "x"` and `memi write --entity 'mr:webapp 61' "y"` run
 - **THEN** both exit 1 with error code `invalid_argument`, the first with rule `entity_untyped` and the second with `entity_key_invalid`, and nothing is stored
 
 ### Requirement: Relations follow their definitions
@@ -80,15 +80,15 @@ A relation write SHALL name a relation in effect for its scope, with ends whose 
 remember, update, supersede, consolidate and link add SHALL refuse a violation with `invalid_argument` and write nothing, through the CLI, the protocol and MCP alike. Import SHALL refuse the violating record and import the rest. Sources sync SHALL skip the violating document with an error diagnostic. A write SHALL check only the fields it sets.
 
 #### Scenario: Every write refuses an unknown type
-- **WHEN** an entity `thing:x` of no defined type is given to `memi update <id> --entity`, `memi supersede <id> --entity`, `memi consolidate --entity` and `memory_remember`
+- **WHEN** an entity `thing:x` of no defined type is given to `memi write --id <id> --entity`, `memi write --supersede <id> --entity`, `memi maintenance consolidate --entity` and `memory_write`
 - **THEN** each fails with error code `invalid_argument` and rule `entity_type_unknown`, and no memory, version or link changes
 
 #### Scenario: CLI and MCP report the same violation
-- **WHEN** `memi remember --entity 'mr:WebApp !61' "x"` and `memory_remember` with the same entity run in a scope bound to `software`
+- **WHEN** `memi write --entity 'mr:WebApp !61' "x"` and `memory_write` with the same entity run in a scope bound to `software`
 - **THEN** the CLI error and the tool's `structuredContent` have the same message and `details`
 
 #### Scenario: Old data does not block other changes
-- **WHEN** a migrated memory still has the entity `Node1`, and `memi update <id> --pin` and `memi update <id> --summary s` run
+- **WHEN** a migrated memory still has the entity `Node1`, and `memi write --id <id> --pin` and `memi write --id <id> --summary s` run
 - **THEN** both exit 0, and the memory still has the entity `Node1`
 
 ### Requirement: Violations name the rule and the closest valid form
@@ -96,15 +96,15 @@ remember, update, supersede, consolidate and link add SHALL refuse a violation w
 A violation error SHALL name the first violation's value, rule, type or relation, and vocabulary, and its closest valid form when one exists. `details.violations` SHALL list every violation with `field`, `index`, `value`, `rule` and `suggestion`; `recovery.suggestions` SHALL map each value to its form. Suggestions SHALL use only entities visible to the session.
 
 #### Scenario: The closest valid form is suggested
-- **WHEN** in a scope bound to `software`, `memi remember --entity 'mr:WebApp !61' "x"` runs
+- **WHEN** in a scope bound to `software`, `memi write --entity 'mr:WebApp !61' "x"` runs
 - **THEN** memi exits 1, the message names `entity_key_invalid`, type `mr` and `software`, and `recovery.suggestions` maps `mr:WebApp !61` to `mr:webapp!61`
 
 #### Scenario: An untyped key finds its entity
-- **WHEN** entity `host:node1` is mentioned in an allowed scope, and `memi remember --entity Node1 "x"` runs
+- **WHEN** entity `host:node1` is mentioned in an allowed scope, and `memi write --entity Node1 "x"` runs
 - **THEN** memi exits 1 with rule `entity_untyped`, and `recovery.suggestions` maps `Node1` to `host:node1`
 
 #### Scenario: Suggestions disclose no disallowed scope
-- **WHEN** the policy allows `work:*`, `host:node1` is mentioned only in `home:a`, and `memi remember --scope work:a --entity Node1 "x"` runs once with and once without that memory
+- **WHEN** the policy allows `work:*`, `host:node1` is mentioned only in `home:a`, and `memi write --scope work:a --entity Node1 "x"` runs once with and once without that memory
 - **THEN** both runs fail with the same error and no suggestion
 
 ### Requirement: Vocabularies change only through admin operations
@@ -144,7 +144,7 @@ A change breaking stored entity or relation rules, orphaning a kind, type, field
 For an active type requiring exactly N decimal digits, a shorter digit-only key SHALL receive a zero-padded suggestion if it is valid and unambiguous. CLI and MCP `entity_key_invalid` messages SHALL state the active key pattern when defined, even without a suggestion. Show any suggested form in text and existing structured recovery fields. The original write SHALL still fail with `invalid_argument`. Suggestions SHALL NOT depend on invisible entities.
 
 #### Scenario: Correctable width error
-- **WHEN** a bound `decision` type requires `^[0-9]{4}$` and an agent tries `memi remember --entity decision:101 "Check the release"` or equivalent `memory_remember`
+- **WHEN** a bound `decision` type requires `^[0-9]{4}$` and an agent tries `memi write --entity decision:101 "Check the release"` or equivalent `memory_write`
 - **THEN** `entity_key_invalid` shows `^[0-9]{4}$` in the message and `decision:0101` in the message, violation suggestion and `recovery.suggestions`, nothing is stored and an explicit corrected retry succeeds
 
 #### Scenario: Ambiguity is not silently repaired

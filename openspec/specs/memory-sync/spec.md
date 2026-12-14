@@ -80,11 +80,11 @@ Sync SHALL never create, change or deactivate a memory that is not managed by th
 `supersede`, `forget`, `invalidate`, and any `update` that changes more than `pinned`, SHALL fail with `managed_by_source` on a managed memory, naming its source key, unless the request sets `force`. A forced change SHALL be overwritten the next time the document's fingerprint changes. Pinning, linking and consolidating managed memories SHALL be allowed.
 
 #### Scenario: Direct edit is refused
-- **WHEN** `memi update <managed-id> --text "x"` runs
+- **WHEN** `memi write --id <managed-id> "x"` runs
 - **THEN** memi exits 3 with error code `managed_by_source`, and the memory is unchanged
 
 #### Scenario: Pinning is allowed
-- **WHEN** `memi update <managed-id> --pin` runs, and the document is later edited without a `pinned` key and synced
+- **WHEN** `memi write --id <managed-id> --pin` runs, and the document is later edited without a `pinned` key and synced
 - **THEN** the memory is pinned after both commands; only a `pinned` key in the frontmatter changes the pin
 
 ### Requirement: Invalid documents are reported without stopping the sync

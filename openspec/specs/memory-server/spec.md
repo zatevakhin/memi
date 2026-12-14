@@ -62,7 +62,7 @@ A server SHALL hold an exclusive lock on its store and on its control socket pat
 No `memi` command other than `memi serve` SHALL open the store. Every other command that reads or changes memories SHALL send a request to the server. When no server is reachable, the command SHALL exit 2 with `daemon_unavailable` and a hint naming `memi serve` and `memi server start`, and SHALL create no store and start no server.
 
 #### Scenario: No server running
-- **WHEN** no server runs and `memi remember "x"` runs in an empty `MEMI_HOME`
+- **WHEN** no server runs and `memi write "x"` runs in an empty `MEMI_HOME`
 - **THEN** memi exits 2 with error code `daemon_unavailable`, and no database file exists afterwards
 
 ### Requirement: Clients start a server only when asked
@@ -141,7 +141,7 @@ Streaming methods (`events.follow` and `export`) SHALL send their items, in orde
 When a request carries `_meta.timeout_ms`, the server SHALL stop working on it that many milliseconds after receiving it, and answer `timeout`. A `cancel` notification naming a request's ID, or the connection closing, SHALL stop that request's waiting or streaming. Cancelling SHALL never undo committed changes.
 
 #### Scenario: Client leaves during a wait
-- **WHEN** `memi remember --wait 60s "x"` is killed while waiting for the embedding
+- **WHEN** `memi write --wait 60s "x"` is killed while waiting for the embedding
 - **THEN** the memory stays stored, and the server embeds it afterwards
 
 ### Requirement: Many clients are served concurrently
@@ -149,11 +149,11 @@ When a request carries `_meta.timeout_ms`, the server SHALL stop working on it t
 The server SHALL serve requests from different connections concurrently. It SHALL apply writes one at a time, and reads SHALL not wait for writes. Background embedding SHALL commit in small batches, so that no request waits for it.
 
 #### Scenario: Parallel writers
-- **WHEN** 8 processes each run 50 `memi remember` commands with distinct texts at the same time
+- **WHEN** 8 processes each run 50 `memi write` commands with distinct texts at the same time
 - **THEN** all 400 commands exit 0, and the store holds exactly 400 new memories
 
 #### Scenario: Embedding does not block requests
-- **WHEN** 10,000 memories are pending against a slow embedding endpoint, and `memi remember "x"` and `memi recall --mode keyword "x"` run
+- **WHEN** 10,000 memories are pending against a slow embedding endpoint, and `memi write "x"` and `memi recall --mode keyword "x"` run
 - **THEN** each of the two commands returns within 1 second
 
 ### Requirement: Pending embeddings resume after a restart
@@ -182,7 +182,7 @@ It SHALL exit 0 in each case.
 
 #### Scenario: Endpoint down
 - **WHEN** the embedding endpoint is unreachable
-- **THEN** status reports `state` `degraded` with the `embedding` subsystem's error, and `memi remember` and keyword recall still succeed
+- **THEN** status reports `state` `degraded` with the `embedding` subsystem's error, and `memi write` and keyword recall still succeed
 
 #### Scenario: Status reports the live UI URL
 - **WHEN** `memi server status` runs for a server started with `--ui --ui-port 0` and for one started without `--ui`

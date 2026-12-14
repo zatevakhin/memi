@@ -12,7 +12,7 @@ explicit waits, command batches, configuration and `doctor` diagnostics.
 Every command except `serve`, `config`, `completions`, `help` and `version` SHALL work by sending requests to the server. Each invocation SHALL connect, send its request, print the result and exit. The help of every command that needs a running server SHALL say so.
 
 #### Scenario: Write returns before background work
-- **WHEN** `memi remember "x"` runs with a healthy endpoint and no `--wait`
+- **WHEN** `memi write "x"` runs with a healthy endpoint and no `--wait`
 - **THEN** the command exits as soon as the memory is committed, reporting `embedding.state` `pending`
 
 #### Scenario: Help without a server
@@ -109,16 +109,16 @@ memi SHALL exit with one of these codes:
 A failure SHALL print `{"ok":false,"error":{"code","message","retryable"}}`, with `details` when available. When a mutation's outcome is unknown or only partly done, the error SHALL carry `recovery`, with every ID known to be committed. Examples are a lost connection, a timed-out wait and an interruption. When the connection was lost before an answer, `recovery.outcome` SHALL be `unknown`.
 
 #### Scenario: Wait times out after a committed write
-- **WHEN** `memi remember --wait 2s "x"` runs while the endpoint is down
+- **WHEN** `memi write --wait 2s "x"` runs while the endpoint is down
 - **THEN** memi exits 4 with error code `timeout`, and `recovery` holds the new memory's ID, which `memi get` returns
 
 #### Scenario: Connection lost after sending
-- **WHEN** the server dies after receiving `memi remember --key k1 "x"` and before answering, and the same command runs again after a restart
+- **WHEN** the server dies after receiving `memi write --key k1 "x"` and before answering, and the same command runs again after a restart
 - **THEN** the first run exits 2 with error code `connection_lost` and `recovery.outcome` `unknown`, and the store holds exactly one memory with key `k1`
 
 #### Scenario: External lock on the store
 - **WHEN** another program holds an exclusive lock on the database for longer than the busy timeout
-- **THEN** `memi remember "x"` exits 2 with error code `store_busy` and `retryable` true
+- **THEN** `memi write "x"` exits 2 with error code `store_busy` and `retryable` true
 
 ### Requirement: Bulk operations commit in batches
 
@@ -141,7 +141,7 @@ Import, source sync and purge SHALL run within the request and return their resu
 The server SHALL do the waiting. A memory that ends `failed` SHALL make the command exit 3 with `embedding_failed`, with the committed memory in `recovery`.
 
 #### Scenario: Wait succeeds
-- **WHEN** `memi remember --wait 30s "x"` runs with a healthy endpoint
+- **WHEN** `memi write --wait 30s "x"` runs with a healthy endpoint
 - **THEN** memi exits 0, and the returned memory has `embedding.state` `embedded`
 
 ### Requirement: The wait command observes background embedding
@@ -153,7 +153,7 @@ The server SHALL do the waiting. A memory that ends `failed` SHALL make the comm
 It SHALL report the final states it observed. Waiting SHALL never change state.
 
 #### Scenario: Wait with embeddings disabled
-- **WHEN** no embedding endpoint is configured and `memi remember --wait 5s "x"` and then `memi wait --ids <id> --timeout 5s` run
+- **WHEN** no embedding endpoint is configured and `memi write --wait 5s "x"` and then `memi wait --ids <id> --timeout 5s` run
 - **THEN** both exit 0 immediately and report the memory's embedding state as `disabled`
 
 #### Scenario: Wait for all pending embeddings
@@ -165,7 +165,7 @@ It SHALL report the final states it observed. Waiting SHALL never change state.
 Every argument that takes memory text or an insight SHALL accept `-`, meaning that the value is read from standard input. At most one argument of an invocation SHALL be `-`.
 
 #### Scenario: Two stdin arguments
-- **WHEN** `memi consolidate --source <a> --summary - --insight -` runs
+- **WHEN** `memi maintenance consolidate --source <a> --summary - --insight -` runs
 - **THEN** memi exits 1 with error code `invalid_argument`
 
 ### Requirement: Batches run commands over one connection
@@ -212,7 +212,7 @@ Each setting SHALL come from, in order of precedence: command-line flags, `MEMI_
 When `MEMI_HOME` is set, the store, configuration, state, logs and sockets SHALL live under it. Otherwise they SHALL follow the platform's data, configuration, state and runtime directories: the XDG directories on Linux, and `~/Library/Application Support/memi` on macOS. For `memi serve`, `--db` or `MEMI_DB` SHALL override the store path. For every command, `--config` or `MEMI_CONFIG` SHALL override the configuration path.
 
 #### Scenario: MEMI_HOME isolates everything
-- **WHEN** `MEMI_HOME=/tmp/m` is set, `memi serve` starts, and `memi remember "x"` runs
+- **WHEN** `MEMI_HOME=/tmp/m` is set, `memi serve` starts, and `memi write "x"` runs
 - **THEN** the store is `/tmp/m/memi.db`, the socket is `/tmp/m/run/memi.sock`, and nothing is written outside `/tmp/m`
 
 ### Requirement: Interruption stops waiting and keeps the work
@@ -220,7 +220,7 @@ When `MEMI_HOME` is set, the store, configuration, state, logs and sockets SHALL
 On SIGINT or SIGTERM, a waiting command SHALL stop waiting and exit 4 with error code `interrupted`, with recovery data. The server SHALL keep every change it has committed.
 
 #### Scenario: Interrupted wait for an embedding
-- **WHEN** `memi remember --wait 60s "x"` receives SIGINT while waiting for its embedding
+- **WHEN** `memi write --wait 60s "x"` receives SIGINT while waiting for its embedding
 - **THEN** memi exits 4 with error code `interrupted`, and the memory exists
 
 ### Requirement: Doctor reports health

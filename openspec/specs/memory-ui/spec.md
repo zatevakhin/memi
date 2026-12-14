@@ -11,7 +11,7 @@ memory and its neighbours, up to two hops away.
 
 ### Requirement: The UI serves a read-only HTTP API
 
-The UI listener SHALL serve the application at `/` and its bundled assets. `POST /api/<operation>` SHALL serve only `stats`, `scopes`, `list`, `get`, `history`, `recall`, `context`, `graph`, `embeddings.status` and `server.status`. `POST /api/map` SHALL serve the map projection and `GET /api/events` the change feed. The UI SHALL require no credentials and SHALL NOT check Origin or Host. All reads SHALL honor server scope policy.
+The UI listener SHALL serve the application at `/` and its bundled assets. `POST /api/<operation>` SHALL serve only `stats`, `catalog`, `query`, `get`, `history`, `recall`, `context`, `graph`, `embeddings.status` and `server.status`. `POST /api/map` SHALL serve the map projection and `GET /api/events` the change feed. The UI SHALL require no credentials and SHALL NOT check Origin or Host. All reads SHALL honor server scope policy.
 
 #### Scenario: Embedded page and catalog reads
 - **WHEN** a client with no credentials requests `/`, a referenced asset and `POST /api/stats`, with Origin and Host headers different from the listen address
