@@ -30,7 +30,7 @@ Keyword search works without an embedder. To enable semantic search, configure a
 ```sh
 memi server start --mcp
 memi server status
-memi remember --scope myapp --kind preference 'Prefer focused commits'
+memi write --scope myapp --kind preference 'Prefer focused commits'
 memi recall --scope myapp --mode keyword 'focused commits'
 memi stats --scope myapp
 memi server stop

@@ -1,6 +1,6 @@
 # Retrieval
 
-Use `memi recall` when you have a question or phrase. Use `memi list` to browse
+Use `memi recall` when you have a question or phrase. Use `memi query` to browse
 without ranking by a query. Without selected scopes or a supplied default,
 recall and context discover across all allowed scopes. With a supplied default
 (even `global`), recall searches that scope and `global`, skipping disallowed
@@ -9,7 +9,7 @@ writes keep their existing defaults. Repeat `--scope` to choose scopes. An expli
 makes the request fail. A `--scope` value of `*` or ending in `*` is a pattern
 (quote it in a shell): `memi recall --scope 'fleet:*' backup` searches every
 allowed scope starting with `fleet:`, and no default scope or `global` unless
-named too. Patterns work the same in `context`, `similar`, `list` and `stats`;
+named too. Patterns work the same in `context`, `similar`, `query` and `stats`;
 see [Records](records.md).
 
 ## Choose a mode
@@ -23,7 +23,7 @@ see [Records](records.md).
 With a configured embedding endpoint and a running server, try:
 
 ```sh
-memi remember --scope retrieval-demo --wait 5s 'A car is parked in the garage.'
+memi write --scope retrieval-demo --wait 5s 'A car is parked in the garage.'
 memi recall --scope retrieval-demo --mode keyword 'car'
 memi recall --scope retrieval-demo --mode semantic 'automobile'
 memi recall --scope retrieval-demo --explain 'automobile'
@@ -67,14 +67,14 @@ matched as a substring of the summary or text, ignoring ASCII case. The
 full-text tokenizer still splits such words; the literal bonus supplements, but
 does not replace, full-text matching.
 
-`list`, `recall` and `context` also report `searched_scopes` and `warnings`;
+`query`, `recall` and `context` also report `searched_scopes` and `warnings`;
 see [Records](records.md).
 
 Activation decays from creation and is reinforced by explicit `used` marks.
 Edits and `get` accesses do not reinforce it. It only changes ranking; memi does not
 expire or delete a memory because it was not used. Recall records appearances,
 but they do not count toward activation unless `[retrieval].recall_counts_as_use`
-is enabled. Use `memi used <id>` after a memory actually helped. `--no-touch`
+is enabled. Use `memi maintenance used <id>` after a memory actually helped. `--no-touch`
 suppresses usage recording, and `recall --explain` records no usage either.
 
 The `explain` field on a result shows its keyword rank and score; semantic

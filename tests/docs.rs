@@ -599,7 +599,7 @@ fn software_vocabulary_documented_example() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let shown = server.ok(&["package", "show", "--name", "software"]);
+    let shown = server.ok(&["catalog", "--package", "software"]);
     // One apply; binding keeps the version.
     assert_eq!(shown["version"], 1);
     assert_eq!(shown["bindings"], serde_json::json!(["project:*"]));
@@ -631,7 +631,7 @@ fn software_vocabulary_documented_example() {
     }
     assert!(names(&shown, "entities").contains(&"ticket".to_owned()));
     assert!(names(&shown, "relations").contains(&"backports".to_owned()));
-    let effective = server.ok(&["package", "show", "--scope", "project:demo"]);
+    let effective = server.ok(&["catalog", "--scope", "project:demo"]);
     assert!(names(&effective, "entities").contains(&"mr".to_owned()));
     assert!(names(&effective, "entities").contains(&"person".to_owned()));
 }

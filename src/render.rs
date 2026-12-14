@@ -35,6 +35,18 @@ pub fn text(method: &str, result: &Value) -> String {
         }
         lines.push(outcome);
     }
+    if method == "query" {
+        if let Some(view) = result["view"]["name"].as_str() {
+            lines.push(format!(
+                "view: {} (revision {})",
+                one_line(view),
+                result["view"]["revision"].as_i64().unwrap_or_default()
+            ));
+        }
+        if let Some(cursor) = result["next_cursor"].as_str() {
+            lines.push(format!("continuation: {}", one_line(cursor)));
+        }
+    }
     lines.extend(degradation(result));
     if method == "context" && result["truncated"] == true {
         lines.push("truncated: eligible lines did not fit the context budget".into());
@@ -83,13 +95,17 @@ pub(crate) fn degradation(result: &Value) -> impl Iterator<Item = String> + '_ {
 }
 
 fn body(method: &str, result: &Value) -> String {
-    if method == "write"
-        && let (Some(id), Some(summary)) = (
-            result["memory"]["id"].as_str(),
-            result["memory"]["summary"].as_str(),
-        )
-    {
-        return format!("{id}\t{}", one_line(summary));
+    if method == "write" {
+        if let Some(items) = result["items"].as_array() {
+            return items
+                .iter()
+                .filter_map(write_rows)
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        if let Some(rows) = write_rows(result) {
+            return rows;
+        }
     }
     if let Some(text) = result["text"].as_str() {
         return text.to_owned();
@@ -130,6 +146,9 @@ fn body(method: &str, result: &Value) -> String {
                 } else {
                     format!("{id}\t{summary}")
                 };
+                if method == "query" {
+                    row.push_str(&query_details(record));
+                }
                 if method == "recall" {
                     for lead in record["leads"].as_array().into_iter().flatten() {
                         let id = one_line(lead["id"].as_str().unwrap_or_default());
@@ -155,6 +174,47 @@ fn body(method: &str, result: &Value) -> String {
             .join("\n");
     }
     format!("{method}: {result}")
+}
+
+/// One write outcome: `<id>\t<version>\t<result>\t<summary>`, then its validation issues.
+fn write_rows(result: &Value) -> Option<String> {
+    let memory = &result["memory"];
+    let id = memory["id"].as_str()?;
+    let summary = memory["summary"].as_str()?;
+    let version = memory["version"].as_i64().unwrap_or_default();
+    let outcome = result["result"].as_str().unwrap_or("created");
+    let mut row = format!("{id}\t{version}\t{outcome}\t{}", one_line(summary));
+    for issue in memory["validation"]["issues"].as_array().into_iter().flatten() {
+        row.push_str(&format!(
+            "\n  issue: {}: {}",
+            one_line(issue["field"].as_str().unwrap_or_default()),
+            one_line(issue["reason"].as_str().unwrap_or_default())
+        ));
+    }
+    Some(row)
+}
+
+/// What a text-only client needs to act on a query row: its version, typed values and issues.
+fn query_details(record: &Value) -> String {
+    let mut details = format!("\n  version: {}", record["version"].as_i64().unwrap_or_default());
+    if let Some(fields) = record["fields"].as_object().filter(|f| !f.is_empty()) {
+        let values = fields
+            .iter()
+            .map(|(name, value)| match value {
+                Value::String(text) => format!("{name}={}", one_line(text)),
+                value => format!("{name}={}", one_line(&value.to_string())),
+            })
+            .collect::<Vec<_>>();
+        details.push_str(&format!("\n  fields: {}", values.join(", ")));
+    }
+    for issue in record["validation"]["issues"].as_array().into_iter().flatten() {
+        details.push_str(&format!(
+            "\n  issue: {}: {}",
+            one_line(issue["field"].as_str().unwrap_or_default()),
+            one_line(issue["reason"].as_str().unwrap_or_default())
+        ));
+    }
+    details
 }
 
 /// A value for a one-line field: tabs, line breaks and other control characters become spaces,

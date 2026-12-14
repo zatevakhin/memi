@@ -1853,7 +1853,7 @@ async fn recall_rows_carry_scope_and_kind() {
     let list = call(&client, "memory_query", json!({"scopes":["a"]})).await;
     assert_eq!(
         text_block(&list),
-        format!("{fact}\ta\tfact\tTide fact\nsearched: a")
+        format!("{fact}\ta\tfact\tTide fact\n  version: 1\nsearched: a")
     );
     cancel(client).await;
 }
@@ -1871,7 +1871,7 @@ async fn pin_request_was_not_applied() {
         )
         .await;
         let text = text_block(&result);
-        assert!(text.starts_with(&format!("{id}\tdurable fact\n")), "{text}");
+        assert!(text.starts_with(&format!("{id}\t1\treused\tdurable fact\n")), "{text}");
         assert!(
             text.contains(&format!(
                 "reused: {id} (exact_duplicate); not applied: pinned"
@@ -2002,7 +2002,7 @@ async fn write_results_keep_their_one_line_text() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert_eq!(text_block(&result), format!("{id}\tKept line"));
+    assert_eq!(text_block(&result), format!("{id}\t1\tcreated\tKept line"));
     cancel(client).await;
 }
 

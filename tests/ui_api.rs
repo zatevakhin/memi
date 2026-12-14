@@ -192,7 +192,7 @@ async fn ui_serves_the_graph_read() {
     let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
     let state = || {
         [
-            server.ok(&["package", "list"]),
+            server.ok(&["catalog"]),
             server.ok(&["entity", "list"]),
             server.ok(&["get", "--no-touch", id]),
         ]
