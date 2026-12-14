@@ -1696,7 +1696,7 @@ fn a_synced_document_remains_authoritative_for_typed_writes() {
 #[test]
 fn saved_views_round_trip_with_their_scope() {
     let to = TestServer::new();
-    let view = json!({"type":"saved_view","scope":"inv","name":"open","definition":{"filter":"x"},
+    let view = json!({"type":"saved_view","scope":"inv","name":"open","definition":{"description":"Open items","query":{"state":"live"}},
         "revision":2,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z"});
     let file = write_jsonl(&to, "views.jsonl", &[header(), view.clone()]);
     let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
@@ -1710,6 +1710,23 @@ fn saved_views_round_trip_with_their_scope() {
     // A restricted scope sees none of it.
     let other = export_all(&to, &["--scope", "elsewhere"]);
     assert!(!other.iter().any(|r| r["type"] == "saved_view"));
+    // A saved view that is not a view definition, or has a bad short name, is rejected.
+    for (name, definition) in [
+        ("odd", json!({"filter":"x"})),
+        ("Bad Name", json!({"description":"d","query":{}})),
+        ("local.open", json!({"description":"d","query":{}})),
+    ] {
+        let mut bad = view.clone();
+        bad["name"] = name.into();
+        bad["definition"] = definition;
+        let file = write_jsonl(&to, "bad.jsonl", &[header(), bad]);
+        let error = fault(
+            &to.run(&["import", "--in", file.to_str().unwrap()]),
+            1,
+            "invalid_argument",
+        );
+        assert_eq!(error["recovery"]["committed"], 0, "{name}: {error}");
+    }
 }
 
 #[test]
