@@ -116,13 +116,26 @@ async fn ui_refuses_mutations() {
     let id = record["memory"]["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
     let before = server.ok(&["query"]);
+    let usage_before = server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
+    let catalog_before = server.ok(&["catalog"]);
     let url = server.ui_url();
     for (operation, args) in [
         ("write", json!({"text":"should not exist"})),
         ("maintenance.used", json!({"ids":[id]})),
         ("maintenance.purge", json!({"ids":[id]})),
-        ("view.save", json!({})),
-        ("package.apply", json!({})),
+        (
+            "view.save",
+            json!({"scope":"global","name":"local.sneaky","query":{}}),
+        ),
+        (
+            "view.remove",
+            json!({"scope":"global","name":"local.sneaky"}),
+        ),
+        (
+            "package.apply",
+            json!({"name":"sneaky","description":"must not install"}),
+        ),
+        ("package.bind", json!({"package":"sneaky","pattern":"*"})),
         ("list", json!({})),
         ("scopes", json!({})),
         ("embeddings.reindex", json!({})),
@@ -151,9 +164,15 @@ async fn ui_refuses_mutations() {
         assert_eq!(body["error"]["code"], "method_not_found", "{path}");
     }
     assert_eq!(server.ok(&["server", "status"])["pid"], server.pid());
+    assert_eq!(server.ok(&["catalog"]), catalog_before);
+    assert_eq!(
+        server.ok(&["get", "--no-touch", id])["memories"][0]["usage"],
+        usage_before
+    );
     assert!(server.stop().success());
     let reopened = TestServer::start(home, &[], &[]);
     assert_eq!(reopened.ok(&["query"]), before);
+    assert_eq!(reopened.ok(&["catalog"]), catalog_before);
 }
 
 #[tokio::test]
@@ -162,6 +181,23 @@ async fn ui_honors_the_existing_scope_policy() {
     let seed = TestServer::start(home.clone(), &[], &[]);
     let hidden = seed.ok(&["write", "private information"]);
     seed.ok(&["write", "work information", "--scope", "work:alpha"]);
+    let commitments = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/commitments.json");
+    seed.ok(&["package", "apply", "--in", commitments]);
+    seed.ok(&["package", "bind", "commitments", "global"]);
+    seed.ok(&["package", "bind", "commitments", "work:alpha"]);
+    for (scope, name) in [
+        ("global", "local.hidden-plan"),
+        ("work:alpha", "local.shared-plan"),
+    ] {
+        let file = seed.home.path().join(format!("{name}.json"));
+        std::fs::write(
+            &file,
+            json!({"name":name,"description":format!("{name} wording"),"query":{"type":"commitment"}})
+                .to_string(),
+        )
+        .unwrap();
+        seed.ok(&["view", "save", "--scope", scope, "--in", file.to_str().unwrap()]);
+    }
     drop(seed);
     let server = TestServer::start(
         home,
@@ -173,10 +209,42 @@ async fn ui_honors_the_existing_scope_policy() {
     assert_eq!(status, StatusCode::OK);
     assert!(scopes.to_string().contains("work:alpha"));
     assert!(!scopes.to_string().contains("global"));
-    let (status, body) = post(&http, &url, "get", json!({"ids":[hidden["memory"]["id"]]})).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert_eq!(body["error"]["code"], "permission_denied");
-    assert!(!body.to_string().contains("private information"));
+    // Discovery lists the visible local view and no hidden one.
+    let (status, catalog) = post(&http, &url, "catalog", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{catalog}");
+    assert!(!catalog.to_string().contains("hidden-plan"), "{catalog}");
+    assert!(catalog.to_string().contains("shared-plan"), "{catalog}");
+    assert!(catalog.to_string().contains("commitments.by-person"), "{catalog}");
+    // Explicit reads from a hidden scope fail without echoing its content.
+    for (operation, args) in [
+        ("get", json!({"ids":[hidden["memory"]["id"]]})),
+        ("query", json!({"scopes":["global"]})),
+        (
+            "query",
+            json!({"scopes":["global"],"view":"local.hidden-plan"}),
+        ),
+        (
+            "query",
+            json!({"scopes":["global"],"view":"commitments.by-person","parameters":{"person":"person:alex"}}),
+        ),
+        ("catalog", json!({"scope":"global"})),
+        (
+            "catalog",
+            json!({"scope":"global","view":"local.hidden-plan"}),
+        ),
+        ("context", json!({"scopes":["global"]})),
+    ] {
+        let (status, body) = post(&http, &url, operation, args).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{operation}: {body}");
+        assert_eq!(body["error"]["code"], "permission_denied", "{operation}");
+        assert!(!body.to_string().contains("private information"));
+        assert!(!body.to_string().contains("hidden-plan wording"));
+    }
+    // An all-scopes query searches only what is allowed.
+    let (status, page) = post(&http, &url, "query", json!({"scopes":["*"]})).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["searched_scopes"], json!(["work:alpha"]));
+    assert!(!page.to_string().contains("private information"));
 }
 
 #[tokio::test]
