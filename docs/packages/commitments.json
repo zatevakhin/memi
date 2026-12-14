@@ -16,5 +16,20 @@
         "due": {"type": "date"}
       }
     }
+  },
+  "views": {
+    "by-person": {
+      "description": "Open promises to this person or agent, earliest due first",
+      "parameters": {"person": {"type": "entity", "accepts": ["person", "agent", "org"]}},
+      "query": {
+        "type": "commitment",
+        "where": [
+          {"field": "beneficiary", "op": "eq", "value": {"param": "person"}},
+          {"field": "status", "op": "in", "value": ["open", "waiting"]}
+        ],
+        "order_by": {"field": "due", "direction": "asc"}
+      },
+      "columns": ["responsible", "beneficiary", "status", "due"]
+    }
   }
 }

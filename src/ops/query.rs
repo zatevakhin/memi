@@ -224,9 +224,56 @@ fn condition(
 struct Located {
     query: ViewQuery,
     reference: ViewRef,
-    columns: Vec<String>,
     /// For a package view: the package whose bindings limit the scopes.
     package: Option<String>,
+}
+
+/// The type `name` as the searched scopes define it: one definition, from the packages in
+/// effect there (not from every package the caller may discover).
+fn active_type<'a>(
+    catalog: &'a Catalog,
+    scopes: &[String],
+    name: &str,
+) -> Result<(&'a crate::vocab::MemoryType, i64)> {
+    if scopes.is_empty() {
+        // Nothing is searched (an empty binding intersection): the result is empty, so only the
+        // definition's existence is checked.
+        return catalog
+            .vocabularies
+            .iter()
+            .find_map(|v| v.definition.types.get(name).map(|ty| (ty, v.version)))
+            .ok_or_else(|| {
+                Error::usage(format!("type `{name}` is not defined"))
+                    .with_details(json!({"type": name}))
+            });
+    }
+    let mut found: Vec<(&crate::vocab::Stored, &crate::vocab::MemoryType)> = Vec::new();
+    for scope in scopes {
+        if let Some((stored, ty)) = catalog.memory_type(scope, name)
+            && !found
+                .iter()
+                .any(|(other, _)| other.definition.name == stored.definition.name)
+        {
+            found.push((stored, ty));
+        }
+    }
+    match found.as_slice() {
+        [(stored, ty)] => Ok((ty, stored.version)),
+        [] => Err(Error::usage(format!(
+            "type `{name}` is not active in the searched scopes"
+        ))
+        .with_details(json!({"type": name}))),
+        several => Err(Error::usage(format!(
+            "type `{name}` is defined by several packages in the searched scopes; narrow `scopes`"
+        ))
+        .with_details(json!({
+            "type": name,
+            "packages": several
+                .iter()
+                .map(|(stored, _)| stored.definition.name.clone())
+                .collect::<Vec<_>>(),
+        }))),
+    }
 }
 
 fn locate(
@@ -265,11 +312,15 @@ fn locate(
     let definition: ViewDef = serde_json::from_str(&definition)
         .map_err(|_| Error::new("store_unavailable", "invalid stored view"))?;
     // The active definitions may have changed since the view was saved.
-    let lookup = |type_name: &str| {
-        catalog
+    // A package view reads the types of its own package; a local view those in effect in its scope.
+    let lookup = |type_name: &str| match (&package, scope) {
+        (Some(owner), _) => catalog
             .vocabularies
             .iter()
-            .find_map(|v| v.definition.types.get(type_name))
+            .filter(|v| v.definition.name == *owner)
+            .find_map(|v| v.definition.types.get(type_name)),
+        (None, Some(scope)) => catalog.memory_type(scope, type_name).map(|(_, ty)| ty),
+        (None, None) => None,
     };
     views::validate(&format!("view `{name}`"), &definition, &lookup)?;
     let query = views::bind(&definition, parameters)?;
@@ -280,7 +331,6 @@ fn locate(
             revision,
             columns: definition.columns.clone(),
         },
-        columns: definition.columns,
         package,
     })
 }
@@ -387,21 +437,11 @@ pub(crate) async fn query(server: &Server, mut request: QueryRequest) -> Result<
                 request.filters.pinned = q.pinned;
                 request.unconsolidated = q.unconsolidated;
                 request.state = q.state;
-                let _ = located.columns;
                 shown = Some(located.reference);
             }
             // The type and its revision, from what this caller may discover.
             let typed = match &request.type_name {
-                Some(name) => Some(
-                    catalog
-                        .vocabularies
-                        .iter()
-                        .find_map(|v| v.definition.types.get(name).map(|ty| (ty, v.version)))
-                        .ok_or_else(|| {
-                            Error::usage(format!("type `{name}` is not defined"))
-                                .with_details(json!({"type": name}))
-                        })?,
-                ),
+                Some(name) => Some(active_type(&catalog, &searched_scopes, name)?),
                 None => None,
             };
             let type_revision = typed.map(|(_, revision)| revision);

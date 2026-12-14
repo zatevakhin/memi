@@ -2123,3 +2123,546 @@ fn a_bookmark_is_not_a_synchronized_task() {
         "{error}"
     );
 }
+
+// ─── Typed query and views (change simplify-knowledge-access) ────────────────
+
+fn promise(server: &TestServer, scope: &str, who: &str, due: Option<&str>, status: &str) -> String {
+    let mut fields = serde_json::json!({
+        "responsible": "person:me", "beneficiary": who, "status": status,
+    });
+    if let Some(due) = due {
+        fields["due"] = due.into();
+    }
+    let written = server.ok(&[
+        "write",
+        "--scope",
+        scope,
+        "--type",
+        "commitment",
+        "--fields",
+        &fields.to_string(),
+        &format!("Promise to {who} ({status})"),
+    ]);
+    written["memory"]["id"].as_str().unwrap().to_owned()
+}
+
+fn ids(result: &serde_json::Value) -> Vec<String> {
+    result["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Every page of `args` with `--limit 1`: the ids in order, and the number of pages.
+fn pages(server: &TestServer, args: &[&str]) -> (Vec<String>, usize) {
+    let (mut all, mut cursor, mut count) = (Vec::new(), None::<String>, 0);
+    loop {
+        let mut command: Vec<&str> = args.to_vec();
+        command.extend(["--limit", "1"]);
+        if let Some(cursor) = &cursor {
+            command.extend(["--cursor", cursor]);
+        }
+        let page = server.ok(&command);
+        count += 1;
+        all.extend(ids(&page));
+        match page["next_cursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => return (all, count),
+        }
+        assert!(count < 20, "paging does not end");
+    }
+}
+
+#[test]
+fn a_deadline_list_is_complete() {
+    let server = TestServer::new();
+    starter(&server, "commitments");
+    let a = promise(&server, "work", "person:alex", Some("2027-01-08"), "open");
+    let b = promise(
+        &server,
+        "work",
+        "person:alex",
+        Some("2027-01-08"),
+        "waiting",
+    );
+    let early = promise(&server, "work", "person:alex", Some("2027-01-02"), "open");
+    let undated = promise(&server, "work", "person:alex", None, "open");
+    promise(
+        &server,
+        "elsewhere",
+        "person:alex",
+        Some("2026-12-31"),
+        "open",
+    );
+    let mut tied = [a.clone(), b.clone()];
+    tied.sort();
+    for (order, expected) in [
+        (
+            "due",
+            vec![
+                early.clone(),
+                tied[0].clone(),
+                tied[1].clone(),
+                undated.clone(),
+            ],
+        ),
+        (
+            "due:desc",
+            vec![
+                tied[0].clone(),
+                tied[1].clone(),
+                early.clone(),
+                undated.clone(),
+            ],
+        ),
+    ] {
+        let (found, count) = pages(
+            &server,
+            &[
+                "query",
+                "--scope",
+                "work",
+                "--type",
+                "commitment",
+                "--order-by",
+                order,
+            ],
+        );
+        assert_eq!(found, expected, "{order}");
+        assert_eq!(count, 4, "the last page has no cursor: {order}");
+    }
+    let page = server.ok(&[
+        "query",
+        "--scope",
+        "work",
+        "--type",
+        "commitment",
+        "--order-by",
+        "due",
+    ]);
+    let first = &page["items"][0];
+    assert_eq!(first["scope"], "work");
+    assert_eq!(first["version"], 1);
+    assert_eq!(first["validation"]["status"], "complete");
+}
+
+#[test]
+fn every_outstanding_promise_is_reachable() {
+    let server = TestServer::new();
+    starter(&server, "commitments");
+    let open = promise(&server, "work", "person:alex", Some("2027-01-02"), "open");
+    let waiting = promise(&server, "work", "person:alex", None, "waiting");
+    promise(&server, "work", "person:alex", None, "done");
+    promise(&server, "work", "person:sam", None, "open");
+    // A record that misses a required field is incomplete but its tested fields are valid.
+    let incomplete = server.ok(&[
+        "write",
+        "--scope",
+        "work",
+        "--type",
+        "commitment",
+        "--fields",
+        r#"{"beneficiary":"person:alex","status":"open"}"#,
+        "Promise without a responsible",
+    ]);
+    let incomplete = incomplete["memory"]["id"].as_str().unwrap().to_owned();
+    server.ok(&["entity", "add", "person:alex"]);
+    server.ok(&["entity", "alias", "person:alex", "person:al"]);
+    let (found, _) = pages(
+        &server,
+        &[
+            "query",
+            "--scope",
+            "work",
+            "--type",
+            "commitment",
+            "--where",
+            r#"{"field":"beneficiary","op":"eq","value":"person:al"}"#,
+            "--where",
+            r#"{"field":"status","op":"not_in","value":["done","cancelled"]}"#,
+        ],
+    );
+    let mut expected = vec![open, waiting, incomplete];
+    expected.sort();
+    let mut found_sorted = found.clone();
+    found_sorted.sort();
+    assert_eq!(found_sorted, expected);
+}
+
+#[test]
+fn invalid_filters_cannot_silently_broaden_results() {
+    let server = TestServer::new();
+    starter(&server, "commitments");
+    promise(&server, "work", "person:alex", None, "open");
+    for (condition, mentions) in [
+        (r#"{"field":"colour","op":"eq","value":"red"}"#, "colour"),
+        (r#"{"field":"due","op":"eq","value":"tomorrow"}"#, "due"),
+        (r#"{"field":"status","op":"eq","value":"later"}"#, "status"),
+        (r#"{"field":"status","op":"in","value":"open"}"#, "status"),
+        (r#"{"field":"status","op":"like","value":"op"}"#, "like"),
+    ] {
+        let output = server.run(&[
+            "query",
+            "--scope",
+            "work",
+            "--type",
+            "commitment",
+            "--where",
+            condition,
+        ]);
+        let error = fault(&output, 1, "invalid_argument");
+        assert!(
+            error["message"].as_str().unwrap().contains(mentions),
+            "{error}"
+        );
+    }
+    // Conditions need a type.
+    fault(
+        &server.run(&[
+            "query",
+            "--scope",
+            "work",
+            "--where",
+            r#"{"field":"status","op":"eq","value":"open"}"#,
+        ]),
+        1,
+        "invalid_argument",
+    );
+}
+
+#[test]
+fn incomplete_knowledge_is_reviewed_separately() {
+    let server = TestServer::new();
+    starter(&server, "commitments");
+    let complete = promise(&server, "work", "person:alex", None, "open");
+    let incomplete = server.ok(&[
+        "write",
+        "--scope",
+        "work",
+        "--type",
+        "commitment",
+        "--fields",
+        r#"{"beneficiary":"person:alex"}"#,
+        "Promise without a responsible",
+    ]);
+    let incomplete = incomplete["memory"]["id"].as_str().unwrap().to_owned();
+    let plain = server.ok(&["write", "--scope", "work", "An ordinary note"]);
+    let plain = plain["memory"]["id"].as_str().unwrap().to_owned();
+    let found = server.ok(&["query", "--scope", "*", "--validation", "incomplete"]);
+    assert_eq!(ids(&found), [incomplete.clone()]);
+    assert!(
+        !found["items"][0]["validation"]["issues"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        ids(&server.ok(&["query", "--scope", "*", "--validation", "untyped"])),
+        [plain]
+    );
+    assert_eq!(
+        ids(&server.ok(&["query", "--scope", "*", "--validation", "complete"])),
+        [complete]
+    );
+}
+
+#[test]
+fn a_cursor_does_not_resume_a_different_question() {
+    let server = TestServer::new();
+    starter(&server, "commitments");
+    promise(&server, "work", "person:alex", Some("2027-01-02"), "open");
+    promise(&server, "work", "person:alex", Some("2027-01-03"), "open");
+    promise(&server, "other", "person:alex", Some("2027-01-04"), "open");
+    let base = [
+        "query",
+        "--scope",
+        "work",
+        "--type",
+        "commitment",
+        "--order-by",
+        "due",
+        "--limit",
+        "1",
+    ];
+    let cursor = server.ok(&base)["next_cursor"].as_str().unwrap().to_owned();
+    let tail = ["--limit", "1"];
+    let different: [Vec<&str>; 4] = [
+        [
+            &[
+                "query",
+                "--scope",
+                "work",
+                "--type",
+                "commitment",
+                "--order-by",
+                "due:desc",
+            ][..],
+            &tail,
+        ]
+        .concat(),
+        [
+            &[
+                "query",
+                "--scope",
+                "other",
+                "--type",
+                "commitment",
+                "--order-by",
+                "due",
+            ][..],
+            &tail,
+        ]
+        .concat(),
+        [
+            &[
+                "query",
+                "--scope",
+                "work",
+                "--type",
+                "commitment",
+                "--order-by",
+                "due",
+                "--where",
+                r#"{"field":"status","op":"eq","value":"open"}"#,
+            ][..],
+            &tail,
+        ]
+        .concat(),
+        [
+            &[
+                "query",
+                "--scope",
+                "work",
+                "--type",
+                "commitment",
+                "--order-by",
+                "due",
+                "--validation",
+                "complete",
+            ][..],
+            &tail,
+        ]
+        .concat(),
+    ];
+    for mut command in different {
+        command.extend(["--cursor", &cursor]);
+        let error = fault(&server.run(&command), 1, "invalid_argument");
+        assert!(
+            error["message"].as_str().unwrap().contains("restart"),
+            "{error}"
+        );
+    }
+    // The same question accepts it.
+    let mut same: Vec<&str> = base.to_vec();
+    same.extend(["--cursor", &cursor]);
+    assert_eq!(server.ok(&same)["items"].as_array().unwrap().len(), 1);
+    // A changed type revision (the package is applied again with a new description) is refused.
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut definition: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    definition["description"] = "Promises, revised".into();
+    let revised = server.home.path().join("revised.json");
+    std::fs::write(&revised, definition.to_string()).unwrap();
+    server.ok(&["package", "apply", "--in", revised.to_str().unwrap()]);
+    let error = fault(&server.run(&same), 1, "invalid_argument");
+    assert!(
+        error["message"].as_str().unwrap().contains("restart"),
+        "{error}"
+    );
+}
+
+#[test]
+fn one_view_serves_every_participant() {
+    let server = TestServer::new();
+    starter(&server, "commitments");
+    promise(&server, "work", "person:alex", Some("2027-01-02"), "open");
+    promise(&server, "work", "person:alex", None, "waiting");
+    promise(&server, "work", "person:alex", None, "done");
+    server.ok(&[
+        "write",
+        "--scope",
+        "work",
+        "--type",
+        "commitment",
+        "--fields",
+        r#"{"responsible":"person:me","beneficiary":"org:acme","due":"2027-02-01"}"#,
+        "For the bot",
+    ]);
+    for who in ["person:alex", "org:acme"] {
+        let view = server.ok(&[
+            "query",
+            "--scope",
+            "work",
+            "--view",
+            "commitments.by-person",
+            "--parameters",
+            &serde_json::json!({"person": who}).to_string(),
+        ]);
+        let direct = server.ok(&[
+            "query",
+            "--scope",
+            "work",
+            "--type",
+            "commitment",
+            "--order-by",
+            "due",
+            "--where",
+            &serde_json::json!({"field":"beneficiary","op":"eq","value":who}).to_string(),
+            "--where",
+            r#"{"field":"status","op":"in","value":["open","waiting"]}"#,
+        ]);
+        assert_eq!(view["items"], direct["items"], "{who}");
+        assert_eq!(view["view"]["name"], "commitments.by-person");
+        assert_eq!(view["view"]["revision"], 1);
+        assert_eq!(view["searched_scopes"], direct["searched_scopes"]);
+    }
+}
+
+#[test]
+fn a_view_cannot_be_rewritten_by_its_caller() {
+    let server = TestServer::new();
+    starter(&server, "commitments");
+    promise(&server, "work", "person:alex", None, "open");
+    let view = [
+        "query",
+        "--scope",
+        "work",
+        "--view",
+        "commitments.by-person",
+    ];
+    for extra in [
+        &[][..],
+        &[
+            "--parameters",
+            r#"{"person":"person:alex","status":"done"}"#,
+        ],
+        &["--parameters", r#"{"person":"not an entity"}"#],
+        &["--parameters", r#"{"person":7}"#],
+        &[
+            "--parameters",
+            r#"{"person":"person:alex"}"#,
+            "--where",
+            r#"{"field":"status","op":"eq","value":"done"}"#,
+        ],
+        &[
+            "--parameters",
+            r#"{"person":"person:alex"}"#,
+            "--type",
+            "commitment",
+        ],
+        &[
+            "--parameters",
+            r#"{"person":"person:alex"}"#,
+            "--order-by",
+            "due:desc",
+        ],
+        &[
+            "--parameters",
+            r#"{"person":"person:alex"}"#,
+            "--state",
+            "forgotten",
+        ],
+    ] {
+        let mut command: Vec<&str> = view.to_vec();
+        command.extend_from_slice(extra);
+        fault(&server.run(&command), 1, "invalid_argument");
+    }
+    // A parameter in a field position is a definition error and never activates.
+    let mut definition: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(format!(
+            "{}/docs/packages/commitments.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    definition["views"]["by-person"]["query"]["where"][0]["field"] =
+        serde_json::json!({"param":"person"});
+    let file = server.home.path().join("bad.json");
+    std::fs::write(&file, definition.to_string()).unwrap();
+    fault(
+        &server.run(&["package", "apply", "--in", file.to_str().unwrap()]),
+        1,
+        "invalid_argument",
+    );
+    // Scopes and paging remain the overrides.
+    server.ok(&[
+        "query",
+        "--scope",
+        "work",
+        "--view",
+        "commitments.by-person",
+        "--parameters",
+        r#"{"person":"person:alex"}"#,
+        "--limit",
+        "1",
+    ]);
+}
+
+#[test]
+fn package_bindings_constrain_a_view() {
+    let server = TestServer::new();
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", "commitments", "work:*"]);
+    let bound = promise(&server, "work:a", "person:alex", None, "open");
+    server.ok(&["write", "--scope", "play:b", "An unbound note"]);
+    let parameters = r#"{"person":"person:alex"}"#;
+    let found = server.ok(&[
+        "query",
+        "--scope",
+        "*",
+        "--view",
+        "commitments.by-person",
+        "--parameters",
+        parameters,
+    ]);
+    assert_eq!(found["searched_scopes"], serde_json::json!(["work:a"]));
+    assert_eq!(ids(&found), [bound]);
+    // An empty intersection does not fall back to another scope.
+    let none = server.ok(&[
+        "query",
+        "--scope",
+        "play:*",
+        "--view",
+        "commitments.by-person",
+        "--parameters",
+        parameters,
+    ]);
+    assert_eq!(none["searched_scopes"], serde_json::json!([]));
+    assert!(none["items"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_type_is_looked_up_in_the_searched_scopes() {
+    let server = TestServer::new();
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", "commitments", "work:*"]);
+    server.ok(&["write", "--scope", "play:b", "A note"]);
+    promise(&server, "work:a", "person:alex", None, "open");
+    let error = fault(
+        &server.run(&["query", "--scope", "play:b", "--type", "commitment"]),
+        1,
+        "invalid_argument",
+    );
+    assert!(
+        error["message"].as_str().unwrap().contains("not active"),
+        "{error}"
+    );
+    assert_eq!(
+        ids(&server.ok(&["query", "--scope", "work:*", "--type", "commitment"])).len(),
+        1
+    );
+}
