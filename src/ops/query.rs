@@ -27,9 +27,13 @@ pub struct QueryRequest {
     #[serde(default)]
     pub scopes: Vec<String>,
     /// Refused: `query` takes `scopes`. Any value, `null` included, marks the field present.
-    #[serde(default, skip_serializing, deserialize_with = "present")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     #[schemars(skip)]
-    pub scope: Option<serde::de::IgnoredAny>,
+    pub scope: Option<Value>,
     /// Override the session's default scope when scopes is empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_scope: Option<String>,

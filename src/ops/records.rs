@@ -41,30 +41,32 @@ pub struct WriteItem {
     #[serde(rename = "as")]
     pub label: Option<String>,
     /// Refused inside `writes`: a batch holds creations only, never another batch or a target.
+    /// Kept as sent, not dropped, so a client that forwards a parsed request still gets the
+    /// refusal from the server.
     #[serde(
         default,
         rename = "writes",
-        skip_serializing,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "super::read::present"
     )]
     #[schemars(skip)]
-    pub nested_writes: Option<serde::de::IgnoredAny>,
+    pub nested_writes: Option<Value>,
     #[serde(
         default,
         rename = "id",
-        skip_serializing,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "super::read::present"
     )]
     #[schemars(skip)]
-    pub target_id: Option<serde::de::IgnoredAny>,
+    pub target_id: Option<Value>,
     #[serde(
         default,
         rename = "supersede",
-        skip_serializing,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "super::read::present"
     )]
     #[schemars(skip)]
-    pub target_supersede: Option<serde::de::IgnoredAny>,
+    pub target_supersede: Option<Value>,
     #[serde(flatten)]
     pub fields: Fields,
 }

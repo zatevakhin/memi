@@ -1510,6 +1510,11 @@ fn single_scope_field_is_refused() {
         null["structuredContent"]["error"]["code"],
         "invalid_argument"
     );
+    // The CLI forwards a `--in` request as written, so the field is refused there too.
+    let file = server.home.path().join("query.json");
+    std::fs::write(&file, r#"{"scope":"project:demo"}"#).unwrap();
+    let output = server.run(&["query", "--in", file.to_str().unwrap()]);
+    fault(&output, 1, "invalid_argument");
 }
 
 #[test]
