@@ -1257,7 +1257,7 @@ fn names(items: &Value) -> Vec<&str> {
 
 fn commitments(server: &TestServer, pattern: &str) {
     let file = format!(
-        "{}/docs/packages/commitments.json",
+        "{}/docs/packages/commitments.toml",
         env!("CARGO_MANIFEST_DIR")
     );
     server.ok(&["package", "apply", "--in", &file]);
@@ -1369,5 +1369,206 @@ fn discovery_discloses_nothing_outside_the_policy() {
         &server.run(&["query", "--scope", "work:a", "--view", "local.private"]),
         3,
         "not_found",
+    );
+}
+
+// ─── Package file formats ────────────────────────────────────────────────────
+
+const DEMO_JSON: &str = r#"{
+  "name": "demo",
+  "description": "Format parity",
+  "entities": [
+    {"name": "ticket", "pattern": "^[a-z]+-[0-9]+$", "case": "lower", "description": "A ticket", "examples": ["abc-12"]}
+  ],
+  "relations": [
+    {"name": "blocks", "from": ["ticket"], "to": ["ticket"], "description": "Blocks", "roles": []}
+  ],
+  "kinds": {"task": {"description": "Work to do"}},
+  "types": {
+    "task": {
+      "kind": "task",
+      "description": "A task",
+      "behavior": "record",
+      "fields": {
+        "status": {"type": "enum", "values": ["open", "done"], "default": "open"},
+        "points": {"type": "integer"},
+        "due": {"type": "date", "default": "2026-01-02"}
+      }
+    }
+  }
+}"#;
+
+const DEMO_YAML: &str = r#"
+name: demo
+description: Format parity
+entities:
+  - {name: ticket, pattern: '^[a-z]+-[0-9]+$', case: lower, description: A ticket, examples: [abc-12]}
+relations:
+  - {name: blocks, from: [ticket], to: [ticket], description: Blocks, roles: []}
+kinds:
+  task: {description: Work to do}
+types:
+  task:
+    kind: task
+    description: A task
+    behavior: record
+    fields:
+      status: {type: enum, values: [open, done], default: open}
+      points: {type: integer}
+      due: {type: date, default: "2026-01-02"}
+"#;
+
+const DEMO_TOML: &str = r#"
+name = "demo"
+description = "Format parity"
+entities = [
+  { name = "ticket", pattern = '^[a-z]+-[0-9]+$', case = "lower", description = "A ticket", examples = ["abc-12"] },
+]
+relations = [
+  { name = "blocks", from = ["ticket"], to = ["ticket"], description = "Blocks", roles = [] },
+]
+
+[kinds.task]
+description = "Work to do"
+
+[types.task]
+kind = "task"
+description = "A task"
+behavior = "record"
+
+[types.task.fields]
+status = { type = "enum", values = ["open", "done"], default = "open" }
+points = { type = "integer" }
+due = { type = "date", default = 2026-01-02 }
+"#;
+
+fn apply_text(server: &TestServer, name: &str, text: &str) -> std::process::Output {
+    let file = server.home.path().join(name);
+    fs::write(&file, text).unwrap();
+    server.run(&["package", "apply", "--in", file.to_str().unwrap()])
+}
+
+#[test]
+fn the_same_package_from_json_yaml_and_toml_is_one_definition() {
+    let server = TestServer::new();
+    let first = ok(&apply_text(&server, "demo.json", DEMO_JSON));
+    assert_eq!(
+        (first["version"].clone(), first["changed"].clone()),
+        (json!(1), json!(true))
+    );
+    let stored = server.ok(&["catalog", "--package", "demo"]);
+    for (name, text) in [
+        ("demo.yaml", DEMO_YAML),
+        ("demo.yml", DEMO_YAML),
+        ("demo.toml", DEMO_TOML),
+        ("DEMO.TOML", DEMO_TOML),
+    ] {
+        let again = ok(&apply_text(&server, name, text));
+        assert_eq!(
+            (again["version"].clone(), again["changed"].clone()),
+            (json!(1), json!(false)),
+            "{name}"
+        );
+        assert_eq!(
+            server.ok(&["catalog", "--package", "demo"]),
+            stored,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn each_format_installs_the_same_definition_in_a_fresh_store() {
+    let mut shown = Vec::new();
+    for (name, text) in [
+        ("demo.json", DEMO_JSON),
+        ("demo.yaml", DEMO_YAML),
+        ("demo.toml", DEMO_TOML),
+    ] {
+        let server = TestServer::new();
+        let applied = ok(&apply_text(&server, name, text));
+        assert_eq!(applied["changed"], json!(true), "{name}");
+        shown.push(server.ok(&["catalog", "--package", "demo"]));
+    }
+    assert_eq!(shown[0], shown[1]);
+    assert_eq!(shown[0], shown[2]);
+    assert_eq!(shown[0]["packages"][0]["version"], json!(1));
+}
+
+#[test]
+fn a_syntax_error_names_file_format_and_position() {
+    let server = TestServer::new();
+    for (name, text, format, line) in [
+        (
+            "bad.json",
+            "{\n  \"name\": \"demo\",\n  oops\n}",
+            "JSON",
+            "line 3",
+        ),
+        (
+            "bad.yaml",
+            "name: demo\nentities: [a, b\nkinds: x\n",
+            "YAML",
+            "line ",
+        ),
+        (
+            "bad.toml",
+            "name = \"demo\"\nentities = oops\n",
+            "TOML",
+            "line 2",
+        ),
+    ] {
+        let output = apply_text(&server, name, text);
+        let error = fault(&output, 1, "invalid_argument");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(name), "{message}");
+        assert!(message.contains(&format!("({format}): ")), "{message}");
+        assert!(message.contains(line), "{message}");
+        assert!(message.contains("column "), "{message}");
+    }
+    fault(
+        &server.run(&["catalog", "--package", "demo"]),
+        3,
+        "not_found",
+    );
+}
+
+#[test]
+fn an_unknown_extension_is_refused() {
+    let server = TestServer::new();
+    for name in ["demo.txt", "demo", "demo.json.bak"] {
+        let error = fault(&apply_text(&server, name, DEMO_JSON), 1, "invalid_argument");
+        let message = error["message"].as_str().unwrap();
+        for extension in [".json", ".yaml", ".yml", ".toml"] {
+            assert!(message.contains(extension), "{name}: {message}");
+        }
+    }
+    // Package apply has no standard-input form, so `-` is not a supported file either.
+    let output = server.home.run_script(&format!(
+        "printf '%s' '{}' | \"$MEMI_BIN\" package apply --in -",
+        DEMO_JSON.replace('\n', " ")
+    ));
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stdout).contains(".toml"));
+    fault(
+        &server.run(&["catalog", "--package", "demo"]),
+        3,
+        "not_found",
+    );
+}
+
+#[test]
+fn json_on_standard_input_still_works_for_other_inputs() {
+    let server = TestServer::new();
+    apply_text(&server, "demo.toml", DEMO_TOML);
+    server.ok(&["package", "bind", "demo", "s"]);
+    let output = server.home.run_script(
+        "printf '%s' '{\"scopes\":[\"s\"],\"type\":\"task\"}' | \"$MEMI_BIN\" query --in -",
+    );
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
 }
