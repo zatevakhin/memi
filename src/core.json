@@ -1,0 +1,35 @@
+{
+  "name": "core",
+  "description": "Built-in generic types and relations; applies to every scope",
+  "entities": [
+    {"name":"device","pattern":"^[a-z0-9][a-z0-9._-]*$","case":"lower","description":"A device","examples":["laptop-1"]},
+    {"name":"event","pattern":"^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[a-z0-9][a-z0-9._-]*)?$","case":"lower","description":"An event: a date with an optional slug","examples":["2026-01-02-launch"]},
+    {"name":"host","pattern":"^[a-z0-9][a-z0-9._-]*$","case":"lower","description":"A host","examples":["node1"]},
+    {"name":"org","pattern":"^[a-z0-9][a-z0-9._-]*$","case":"lower","description":"An organization","examples":["acme"]},
+    {"name":"person","pattern":"^[a-z0-9][a-z0-9._-]*$","case":"lower","description":"A person","examples":["alex"]},
+    {"name":"place","pattern":"^[a-z0-9][a-z0-9._/-]*$","case":"lower","description":"A place; nested places use `/`","examples":["de/berlin"]},
+    {"name":"project","pattern":"^[a-z0-9][a-z0-9._-]*$","case":"lower","description":"A project","examples":["demo"]}
+  ],
+  "relations": [
+    {"name":"about","from":["memory"],"to":["entity"],"description":"The memory is about the thing (stronger than a mention)","roles":[]},
+    {"name":"contradicts","from":["memory"],"to":["memory"],"description":"The source contradicts the target","roles":[]},
+    {"name":"depends_on","from":["memory","entity"],"to":["memory","entity"],"description":"The source depends on, is blocked by or waits for the target","roles":[]},
+    {"name":"derived_from","from":["memory"],"to":["memory"],"description":"Reserved: the insight was consolidated from the source memory","roles":[]},
+    {"name":"elaborates","from":["memory"],"to":["memory"],"description":"The source adds detail to the target","roles":[]},
+    {"name":"happened_at","from":["memory","event"],"to":["place"],"description":"The source happened at the place","roles":[]},
+    {"name":"located_at","from":["entity"],"to":["place","host"],"description":"The thing is located at the place or host","roles":[]},
+    {"name":"member_of","from":["entity"],"to":["org","project"],"description":"The thing is a member of the organization or project","roles":[]},
+    {"name":"owned_by","from":["entity"],"to":["person","org"],"description":"The thing is owned by the person or organization","roles":[]},
+    {"name":"part_of","from":["entity"],"to":["entity"],"description":"The thing is part of the target thing","roles":[]},
+    {"name":"related","from":["memory","entity"],"to":["memory","entity"],"description":"The ends are related","roles":[]},
+    {"name":"supersedes","from":["memory"],"to":["memory"],"description":"Reserved: the memory replaces the target","roles":[]}
+  ],
+  "kinds": {
+    "event": {"description":"Something that happened"},
+    "fact": {"description":"A statement believed to be true"},
+    "insight": {"description":"A synthesis of other memories; created only by consolidation"},
+    "note": {"description":"A free-form note; the default kind"},
+    "preference": {"description":"A stated or observed preference"},
+    "procedure": {"description":"Steps to do something"}
+  }
+}

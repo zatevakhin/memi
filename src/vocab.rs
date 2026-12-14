@@ -135,6 +135,35 @@ fn is_false(value: &bool) -> bool {
     !value
 }
 
+/// Deserializes a name-keyed map, refusing a name given twice instead of keeping the last.
+fn unique_keys<'de, D, V>(deserializer: D) -> std::result::Result<BTreeMap<String, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    struct Unique<V>(std::marker::PhantomData<V>);
+    impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for Unique<V> {
+        type Value = BTreeMap<String, V>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object keyed by name")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((name, value)) = map.next_entry::<String, V>()? {
+                if out.contains_key(&name) {
+                    return Err(serde::de::Error::custom(format!("duplicate name `{name}`")));
+                }
+                out.insert(name, value);
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_map(Unique(std::marker::PhantomData))
+}
+
 /// Projects `relation` between two entity fields of a live record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -158,7 +187,7 @@ pub struct MemoryType {
     /// `record`, `current` or `event`.
     pub behavior: String,
     /// Named scalar fields by name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_keys")]
     pub fields: BTreeMap<String, FieldDef>,
     /// `current` only: the ordered required fields that name one live owner per scope.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -186,10 +215,10 @@ pub struct Definition {
     #[serde(default)]
     pub relations: Vec<RelationDef>,
     /// Memory kinds by name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_keys")]
     pub kinds: BTreeMap<String, KindDef>,
     /// Memory types by name.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "unique_keys")]
     pub types: BTreeMap<String, MemoryType>,
     /// Named query definitions by name (validated and executed by the access layer).
     #[serde(default)]
@@ -254,150 +283,16 @@ pub fn compile(pattern: &str) -> Result<Regex> {
         })
 }
 
-/// The built-in core package (design D6). It applies to every scope and is never stored.
+/// The built-in core package (design D6). It applies to every scope and is never stored. Its
+/// definition is versioned data in the package file format, read by the same parser as a
+/// local package file.
 pub fn core() -> Definition {
-    let slug = "^[a-z0-9][a-z0-9._-]*$";
-    let ty = |name: &str, pattern: &str, description: &str, example: &str| TypeDef {
-        name: name.into(),
-        pattern: Some(pattern.into()),
-        case: CaseRule::Lower,
-        description: description.into(),
-        examples: vec![example.into()],
-    };
-    let list = |items: &[&str]| {
-        items
-            .iter()
-            .map(|item| (*item).to_owned())
-            .collect::<Vec<_>>()
-    };
-    let rel = |name: &str, from: &[&str], to: &[&str], description: &str| RelationDef {
-        name: name.into(),
-        from: list(from),
-        to: list(to),
-        description: description.into(),
-        inverse: None,
-        roles: Vec::new(),
-    };
-    Definition {
-        name: CORE.into(),
-        description: "Built-in generic types and relations; applies to every scope".into(),
-        entities: vec![
-            ty("device", slug, "A device", "laptop-1"),
-            ty(
-                "event",
-                "^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[a-z0-9][a-z0-9._-]*)?$",
-                "An event: a date with an optional slug",
-                "2026-01-02-launch",
-            ),
-            ty("host", slug, "A host", "node1"),
-            ty("org", slug, "An organization", "acme"),
-            ty("person", slug, "A person", "alex"),
-            ty(
-                "place",
-                "^[a-z0-9][a-z0-9._/-]*$",
-                "A place; nested places use `/`",
-                "de/berlin",
-            ),
-            ty("project", slug, "A project", "demo"),
-        ],
-        relations: vec![
-            rel(
-                "about",
-                &[MEMORY],
-                &[ENTITY],
-                "The memory is about the thing (stronger than a mention)",
-            ),
-            rel(
-                "contradicts",
-                &[MEMORY],
-                &[MEMORY],
-                "The source contradicts the target",
-            ),
-            rel(
-                "depends_on",
-                &[MEMORY, ENTITY],
-                &[MEMORY, ENTITY],
-                "The source depends on, is blocked by or waits for the target",
-            ),
-            rel(
-                "derived_from",
-                &[MEMORY],
-                &[MEMORY],
-                "Reserved: the insight was consolidated from the source memory",
-            ),
-            rel(
-                "elaborates",
-                &[MEMORY],
-                &[MEMORY],
-                "The source adds detail to the target",
-            ),
-            rel(
-                "happened_at",
-                &[MEMORY, "event"],
-                &["place"],
-                "The source happened at the place",
-            ),
-            rel(
-                "located_at",
-                &[ENTITY],
-                &["place", "host"],
-                "The thing is located at the place or host",
-            ),
-            rel(
-                "member_of",
-                &[ENTITY],
-                &["org", "project"],
-                "The thing is a member of the organization or project",
-            ),
-            rel(
-                "owned_by",
-                &[ENTITY],
-                &["person", "org"],
-                "The thing is owned by the person or organization",
-            ),
-            rel(
-                "part_of",
-                &[ENTITY],
-                &[ENTITY],
-                "The thing is part of the target thing",
-            ),
-            rel(
-                "related",
-                &[MEMORY, ENTITY],
-                &[MEMORY, ENTITY],
-                "The ends are related",
-            ),
-            rel(
-                "supersedes",
-                &[MEMORY],
-                &[MEMORY],
-                "Reserved: the memory replaces the target",
-            ),
-        ],
-        kinds: [
-            ("note", "A free-form note; the default kind"),
-            ("fact", "A statement believed to be true"),
-            ("preference", "A stated or observed preference"),
-            ("procedure", "Steps to do something"),
-            ("event", "Something that happened"),
-            (
-                "insight",
-                "A synthesis of other memories; created only by consolidation",
-            ),
-        ]
-        .into_iter()
-        .map(|(name, text)| {
-            (
-                name.to_owned(),
-                KindDef {
-                    description: text.into(),
-                },
-            )
-        })
-        .collect(),
-        types: BTreeMap::new(),
-        views: BTreeMap::new(),
-    }
+    static CORE_DEFINITION: std::sync::LazyLock<Definition> = std::sync::LazyLock::new(|| {
+        serde_json::from_str::<Definition>(include_str!("core.json"))
+            .expect("the embedded core package parses")
+            .normalized()
+    });
+    CORE_DEFINITION.clone()
 }
 
 /// A package with its stored state.
@@ -1344,6 +1239,12 @@ mod tests {
             vocabularies: Vec::new(),
         };
         let mut core = core();
+        // The embedded data file holds the six kinds, seven entity types and twelve relations.
+        assert_eq!(core.name, CORE);
+        assert_eq!(core.kinds.len(), 6);
+        assert_eq!(core.entities.len(), 7);
+        assert_eq!(core.relations.len(), 12);
+        assert!(core.types.is_empty() && core.views.is_empty());
         core.name = "copy".into();
         // Reserved relations are core's own; every other part passes the user rules.
         core.relations

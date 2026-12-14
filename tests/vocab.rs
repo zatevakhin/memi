@@ -1129,6 +1129,32 @@ fn check_a_definition_before_use() {
         let missing = server.run(&["package", "show", "--name", "probe"]);
         fault(&missing, 3, "not_found");
     }
+    // A duplicate field is refused rather than silently keeping the last one.
+    let file = server.home.path().join("probe.json");
+    fs::write(
+        &file,
+        r#"{"name":"probe","description":"Probe","types":{"t":{"kind":"fact",
+        "description":"A probe type","behavior":"record",
+        "fields":{"a":{"type":"string"},"a":{"type":"integer"}}}}}"#,
+    )
+    .unwrap();
+    let error = fault(
+        &server.run(&["package", "apply", "--in", file.to_str().unwrap()]),
+        1,
+        "invalid_argument",
+    );
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate name `a`"),
+        "{error}"
+    );
+    fault(
+        &server.run(&["package", "show", "--name", "probe"]),
+        3,
+        "not_found",
+    );
     // A valid current type installs.
     let good = package_with(
         fact(
