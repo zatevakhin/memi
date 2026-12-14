@@ -41,8 +41,8 @@ pub(crate) fn lookup(tx: &Transaction<'_>, scope: &str, name: &str) -> Result<Ty
 }
 
 /// Checks that `kind` is defined by a package in effect for `scope`.
-pub(crate) fn check_kind(tx: &Transaction<'_>, scope: &str, kind: &str) -> Result<()> {
-    entities::with_resolver(tx, |resolver| {
+pub(crate) fn check_kind(conn: &rusqlite::Connection, scope: &str, kind: &str) -> Result<()> {
+    entities::with_resolver(conn, |resolver| {
         if resolver.catalog.kind_active(scope, kind) {
             return Ok(());
         }

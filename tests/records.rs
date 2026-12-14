@@ -1816,3 +1816,80 @@ fn supersede_keeps_legacy_entities() {
         "{replaced}"
     );
 }
+
+#[test]
+fn add_meaning_without_a_schema() {
+    let server = TestServer::new();
+    let personal = format!("{}/docs/packages/personal.json", env!("CARGO_MANIFEST_DIR"));
+    server.ok(&["package", "apply", "--in", &personal]);
+    server.ok(&["package", "bind", "personal", "life:*"]);
+    let intention = server.ok(&[
+        "remember",
+        "--scope",
+        "life:a",
+        "--kind",
+        "intention",
+        "Visit the coast",
+    ]);
+    assert_eq!(intention["memory"]["kind"], "intention");
+    assert_eq!(intention["memory"]["type"], serde_json::Value::Null);
+    assert_eq!(intention["memory"]["validation"]["status"], "untyped");
+    server.ok(&["remember", "--scope", "life:a", "The coast road is closed"]);
+    let stats = server.ok(&["stats", "--scope", "life:a"]);
+    assert_eq!(stats["kinds"]["intention"], 1, "{stats}");
+    assert_eq!(stats["kinds"]["note"], 1, "{stats}");
+    let found = server.ok(&["recall", "--scope", "life:a", "--mode", "keyword", "coast"]);
+    assert_eq!(found["results"].as_array().unwrap().len(), 2, "{found}");
+    // Unbound scopes reject the kind on every write path.
+    let refused = fault(
+        &server.run(&["remember", "--scope", "global", "--kind", "intention", "x"]),
+        1,
+        "invalid_argument",
+    );
+    assert!(
+        refused["message"].as_str().unwrap().contains("kind"),
+        "{refused}"
+    );
+    let note = server.ok(&["remember", "--scope", "global", "Plain note"]);
+    let id = note["memory"]["id"].as_str().unwrap();
+    fault(
+        &server.run(&["update", id, "--kind", "intention"]),
+        1,
+        "invalid_argument",
+    );
+    fault(
+        &server.run(&["supersede", id, "--kind", "intention", "Replacement"]),
+        1,
+        "invalid_argument",
+    );
+    let unchanged = server.ok(&["get", id]);
+    assert_eq!(unchanged["memories"][0]["kind"], "note");
+    assert_eq!(unchanged["memories"][0]["state"], "live");
+    let root = server.home.path().join("notes");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        root.join("plan.md"),
+        "---\nkind: intention\n---\nSail north",
+    )
+    .unwrap();
+    let output = server.run(&[
+        "sources",
+        "sync",
+        root.to_str().unwrap(),
+        "--source",
+        "notes",
+        "--scope",
+        "global",
+    ]);
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["diagnostics"][0]["level"], "error", "{report}");
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("kind `intention`"),
+        "{report}"
+    );
+    assert_eq!(report["created"], 0, "{report}");
+}

@@ -210,6 +210,20 @@ pub(crate) fn update_in(
     if target.is_none() && request.typed_fields.is_some() {
         return Err(Error::usage("`fields` need a `type`; name one with `type`"));
     }
+    if let Some(kind) = &request.fields.kind {
+        if let Some(typed) = &target
+            && kind.as_str() != typed.ty.kind
+        {
+            return Err(Error::usage(format!(
+                "kind `{}` conflicts with type `{}`, whose kind is `{}`",
+                kind.as_str(),
+                typed.name,
+                typed.ty.kind
+            ))
+            .with_details(json!({"field": "kind"})));
+        }
+        typed_write::check_kind(tx, &memory.scope, kind.as_str())?;
+    }
     if let Some(text) = &request.text {
         if target.is_none() {
             model::validate_text(text, max_text)?;
@@ -594,6 +608,7 @@ pub(crate) async fn supersede(
                 .metadata
                 .get_or_insert_with(|| previous.metadata.clone());
             let kind = fields.kind.get_or_insert(previous.kind.clone()).clone();
+            typed_write::check_kind(tx, &scope, kind.as_str())?;
             let mut memory = super::records::prepare_memory(
                 text,
                 &fields,

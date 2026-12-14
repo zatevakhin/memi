@@ -452,6 +452,17 @@ impl Scan {
                     Err(error) => return Err(error),
                 }
             }
+            // Frontmatter kinds must be active in the scope, like any other write.
+            if let Some(memory) = &doc.memory {
+                match super::typed_write::check_kind(conn, &self.scope, memory.kind.as_str()) {
+                    Ok(()) => {}
+                    Err(error) if error.code == "invalid_argument" => {
+                        self.diagnostic(&doc.path, "error", error.message);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             if let Some(mut memory) = doc.memory.take() {
                 match old {
                     None => {
