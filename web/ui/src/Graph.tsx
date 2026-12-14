@@ -12,6 +12,7 @@ import { kinds, type MemoryDetails, type MemoryGet } from './memories';
 import { EntityReading } from './EntityReading';
 import { MemoryDetail } from './MemoryDetail';
 import { Count, focusView, formatCount, Toolbar } from './ui';
+import { recordTitle } from './views';
 
 const enc = encodeURIComponent;
 const centreHref = (centre: string) => `#graph/${enc(centre)}`;
@@ -497,7 +498,7 @@ function ProjectedEdges({ result, centre }: { result: GraphResult; centre: strin
   const edges = result.edges.filter((edge) => edge.supported_by?.length);
   const ids = [...new Set(edges.flatMap((edge) => edge.supported_by ?? []))].sort();
   const names = useRead<MemoryGet>('get', ids.length ? { ids, include_forgotten: true } : null);
-  const summaries = new Map(names?.data?.memories.map((memory) => [memory.id, memory.summary]));
+  const summaries = new Map(names?.data?.memories.map((memory) => [memory.id, recordTitle(memory)]));
   const keyOf = new Map(result.nodes.map((node) => [node.id, node.key ?? node.id]));
   if (!edges.length) return null;
   return <div className="legend-section projected-edges">

@@ -312,3 +312,42 @@ test('detail_marks_missing_evidence_unavailable', async ({ page, fixtureUrl }) =
   await expect(gone).toContainText('no longer a live record');
   await expect(gone.getByRole('link')).toHaveText(missing);
 });
+
+test('inspect_a_machine_and_its_history', async ({ page, fixtureUrl }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const seeded = JSON.parse(await control(fixtureUrl, 'domain')) as { second: string; note: string };
+  const usage = async () => (await (await page.request.post(`${fixtureUrl}/api/get`, { data: { ids: [seeded.second] } })).json()).memories[0].usage;
+  const before = await usage();
+  await page.goto(`${fixtureUrl}/#memories/${seeded.second}`);
+  const detail = panel(page);
+  await expect(detail.getByRole('heading', { name: 'Memory detail' })).toBeFocused();
+  // Current values, the definition revision and the authored note once.
+  await expect(detail.locator('[data-field=capacity] dd')).toHaveText('128');
+  await expect(detail.locator('[data-field=host] dd')).toHaveText('host:rig9');
+  await expect(detail.getByText('Definition revision')).toBeVisible();
+  await expect(detail.locator('.detail-essentials')).toContainText('type machine');
+  await expect(detail.getByText(seeded.note, { exact: true }).filter({ visible: true })).toHaveCount(1);
+  const rendering = detail.locator('details.disclosure').filter({ has: page.locator('summary', { hasText: 'Derived rendering' }) });
+  await rendering.locator('summary').click();
+  await expect(rendering.locator('pre')).toContainText('capacity: 128');
+  await expect(rendering.locator('pre')).not.toContainText(seeded.note);
+  // The earlier capacity is in the history, not in the current fields.
+  const history = detail.locator('details.disclosure').filter({ has: page.locator('summary', { hasText: /^History/ }) });
+  await expect(history.locator('summary').first()).toHaveText('History (2 versions)');
+  await history.locator('summary').first().click();
+  await history.locator('summary').filter({ hasText: /^v1 / }).click();
+  await expect(history.getByLabel('Fields in v1')).toContainText('64');
+  await expect(history.getByLabel('Fields in v1')).not.toContainText('128');
+  await expect(history.getByText('field capacity in v2')).toBeVisible();
+  await expect(history.locator('.fields').filter({ hasText: 'field capacity in v2' })).toContainText('64 \u2192 128');
+  // The projected relation names its supporting record apart from manual links.
+  const projected = detail.getByRole('region', { name: /^Projected relations/ });
+  await expect(projected).toContainText('host:rig9 located_at place:de/berlin');
+  await expect(projected).toContainText('this record');
+  await expect(projected.getByRole('link', { name: 'host:rig9' })).toHaveAttribute('href', '#graph/host:rig9');
+  await expect(detail.getByRole('region', { name: 'Links' })).toContainText('No links');
+  await screenshots(page, 'detail-machine');
+  // Reading the history and its supporters recorded no access (the default server flushes usage every two seconds).
+  await new Promise((resolve) => setTimeout(resolve, 2200));
+  expect(await usage()).toEqual(before);
+});

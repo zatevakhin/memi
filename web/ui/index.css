@@ -456,7 +456,7 @@ button.picker-fold:hover { color: var(--text); }
 .definition[data-selected] { border-left: 3px solid var(--accent); }
 .definition h4, .package h3 { margin: 0 0 4px; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
 .definition p, .package > p { margin: 2px 0; overflow-wrap: anywhere; }
-.kind-list { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.kind-list { list-style: none; margin: 4px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 2px 16px; }
 .definition-table th, .definition-table td { text-align: left; vertical-align: top; font-weight: normal; }
 .definition-table td { overflow-wrap: anywhere; }
 .question { border: 1px solid var(--border); background: var(--surface); padding: 12px; margin-bottom: 16px; min-width: 0; }

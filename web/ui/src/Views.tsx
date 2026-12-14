@@ -8,7 +8,7 @@ import { isPattern } from './scopes';
 import { focusView, LoadState, Status, Toolbar } from './ui';
 import {
   acceptsText, catalogOf, cellOf, checkParameters, classify, discoveryRequest, displayColumns, issueSummary, queryRequest, requestJson,
-  runScope, searchCatalog,
+  recordTitle, runScope, searchCatalog,
   type Catalog, type FieldDef, type Failure, type TypeEntry, type ViewEntry,
 } from './views';
 
@@ -100,7 +100,7 @@ function Discovery({ catalog, active, selected, choose }: {
           {active?.has(pkg.name) && <> <Status tone="ok">Active in this scope</Status></>}</h3>
         <p>{pkg.description}</p>
         <p className="muted">{pkg.name === 'core' ? 'Built in, applies to every scope' : pkg.bindings.length ? `Bound to ${pkg.bindings.join(', ')}` : 'Not bound to any scope'}</p>
-        {kinds.length > 0 && <p className="kind-list">Kinds: {kinds.map((kind) => <span key={kind.name} title={kind.description} className="mono">{kind.name}</span>)}</p>}
+        {kinds.length > 0 && <ul className="kind-list" aria-label={`Kinds of ${pkg.name}`}>{kinds.map((kind) => <li key={kind.name}><span className="mono">{kind.name}</span> <span className="muted">{kind.description}</span></li>)}</ul>}
         {types.length > 0 && <ul className="definition-list">{types.map((type) => <TypeCard key={type.name} type={type} />)}</ul>}
         {views.length > 0 && <ul className="definition-list">{views.map((view) => <ViewCard key={view.name} view={view} selected={sameView(view)} choose={choose} />)}</ul>}
       </li>;
@@ -157,7 +157,7 @@ function Results({ page, run, selected, pick }: { page: Page; run: Run; selected
         }}>
         <th scope="row"><a href={memoryHref(memory.id)} aria-current={memory.id === selected ? 'true' : undefined}
           onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) pick(event.currentTarget); }}>
-          <span className="clamp">{memory.summary || memory.id}</span></a></th>
+          <span className="clamp">{recordTitle(memory)}</span></a></th>
         <Cells memory={memory} columns={columns} />
         <td>{memory.validation?.status === 'incomplete' ? <Status tone="warn">Incomplete: {issueSummary(memory)}</Status> : memory.validation?.status ?? ''}</td>
         <td className="mono">v{memory.version}</td>

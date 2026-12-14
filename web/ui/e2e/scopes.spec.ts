@@ -114,7 +114,7 @@ test('picker_filters_and_groups_scopes', async ({ page, fixtureUrl }) => {
   await expect(button).toBeFocused();
   await expect(button).toHaveText(/fleet:\*/);
   const table = page.getByRole('table', { name: 'Memories' });
-  await expect(table.getByRole('columnheader')).toHaveText(['Summary', 'Scope', 'Kind', 'State', 'Pin', 'Created']);
+  await expect(table.getByRole('columnheader')).toHaveText(['Summary', 'Scope', 'Kind', 'Type', 'Validation', 'State', 'Pin', 'Created']);
   const shown = await table.locator('tbody td.mono').allTextContents();
   expect(shown.length).toBe(20);
   for (const scope of shown) expect(scope.startsWith('fleet:')).toBe(true);

@@ -534,3 +534,217 @@ async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
     .unwrap();
     assert_eq!(usage(&allowed), before);
 }
+
+/// Seeds the starter `commitments` package on `promises:*` with five promises to `person:alex` and one local view.
+fn commitments(server: &TestServer) {
+    let package = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/commitments.json");
+    server.ok(&["package", "apply", "--in", package]);
+    server.ok(&["package", "bind", "commitments", "promises:*"]);
+    for (day, status) in [(5, "open"), (3, "waiting"), (4, "open"), (1, "open"), (2, "open")] {
+        let fields = json!({"responsible":"person:me","beneficiary":"person:alex","status":status,"due":format!("2027-03-0{day}")});
+        server.ok(&[
+            "write",
+            "--scope",
+            "promises:demo",
+            "--type",
+            "commitment",
+            "--fields",
+            &fields.to_string(),
+            &format!("Promise {day}"),
+        ]);
+    }
+    let file = server.home.path().join("waiting.json");
+    std::fs::write(
+        &file,
+        json!({"name":"local.waiting","description":"Promises that wait",
+            "query":{"type":"commitment","where":[{"field":"status","op":"eq","value":"waiting"}]}})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&[
+        "view",
+        "save",
+        "--scope",
+        "promises:demo",
+        "--in",
+        file.to_str().unwrap(),
+    ]);
+}
+
+#[tokio::test]
+async fn ui_discovery_lists_packages_kinds_types_and_local_views() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    // Only core: no types and no views, but its kinds are named by the same read.
+    let (status, core) = post(&http, &server.ui_url(), "catalog", json!({"search":""})).await;
+    assert_eq!(status, StatusCode::OK, "{core}");
+    assert_eq!(core["packages"][0]["name"], "core");
+    assert!(core.get("views").is_none() && core.get("types").is_none(), "{core}");
+    assert!(core["kinds"].as_array().unwrap().len() >= 6, "{core}");
+    commitments(&server);
+    let (_, catalog) = post(&http, &server.ui_url(), "catalog", json!({"search":""})).await;
+    let names = |key: &str| -> Vec<String> {
+        catalog[key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert!(names("kinds").contains(&"commitment".to_owned()), "{catalog}");
+    assert_eq!(names("types"), ["commitment"], "{catalog}");
+    assert_eq!(
+        names("views"),
+        ["commitments.by-person", "local.waiting"],
+        "{catalog}"
+    );
+    assert_eq!(catalog["views"][1]["scope"], "promises:demo");
+    assert_eq!(catalog["views"][0]["parameters"]["person"]["type"], "entity");
+}
+
+#[tokio::test]
+async fn compare_a_view_with_an_agent() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(
+        home,
+        &["--ui", "--ui-port", "0"],
+        &[("MEMI_TEST_SCALE", "0.01")],
+    );
+    commitments(&server);
+    let control = server.ok(&["write", "control record"]);
+    let control = control["memory"]["id"].as_str().unwrap();
+    let usage = |id| server.ok(&["get", "--no-touch", id])[
+        "memories"
+    ][0]["usage"]
+        .clone();
+    let all = server.ok(&["query", "--scope", "promises:demo", "--type", "commitment"]);
+    let tracked: Vec<String> = all["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().to_owned())
+        .collect();
+    let before: Vec<Value> = tracked.iter().map(|id| usage(id)).collect();
+    let request = json!({
+        "scopes":["promises:demo"],"view":"commitments.by-person","parameters":{"person":"person:alex"},"limit":2,
+    });
+    let mut cursor: Option<String> = None;
+    let mut seen = Vec::new();
+    let mut pages = 0;
+    loop {
+        // The UI page, and an agent sending the displayed request (plus the same cursor and limit).
+        let mut ui = request.clone();
+        let mut args = vec![
+            "query".to_owned(),
+            "--scope".into(),
+            "promises:demo".into(),
+            "--view".into(),
+            "commitments.by-person".into(),
+            "--parameters".into(),
+            r#"{"person":"person:alex"}"#.into(),
+            "--limit".into(),
+            "2".into(),
+        ];
+        if let Some(cursor) = &cursor {
+            ui["cursor"] = json!(cursor);
+            args.extend(["--cursor".into(), cursor.clone()]);
+        }
+        let (status, page) = post(&http, &server.ui_url(), "query", ui).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut agent = server.ok(&args);
+        agent.as_object_mut().unwrap().remove("ok");
+        assert_eq!(page, agent);
+        assert_eq!(page["view"]["name"], "commitments.by-person");
+        assert_eq!(page["warnings"], json!([]));
+        for item in page["items"].as_array().unwrap() {
+            seen.push((item["id"].clone(), item["version"].clone(), item["fields"]["due"].clone()));
+        }
+        pages += 1;
+        match page["next_cursor"].as_str() {
+            Some(next) => cursor = Some(next.to_owned()),
+            None => break,
+        }
+    }
+    // Five open or waiting promises over three pages, due dates ascending with the waiting one in place.
+    assert_eq!(pages, 3);
+    let dues: Vec<&Value> = seen.iter().map(|item| &item.2).collect();
+    assert_eq!(
+        dues,
+        ["2027-03-01", "2027-03-02", "2027-03-03", "2027-03-04", "2027-03-05"]
+    );
+    server.ok(&["get", control]);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while usage(control)["access_count"] == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let after: Vec<Value> = tracked.iter().map(|id| usage(id)).collect();
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn a_view_changes_between_pages() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    commitments(&server);
+    let url = server.ui_url();
+    let by_person = json!({
+        "scopes":["promises:demo"],"view":"commitments.by-person","parameters":{"person":"person:alex"},"limit":2,
+    });
+    let (_, first) = post(&http, &url, "query", by_person.clone()).await;
+    let cursor = first["next_cursor"].as_str().unwrap().to_owned();
+    let local = json!({"scopes":["promises:demo"],"view":"local.waiting","limit":1});
+    let (status, waiting) = post(&http, &url, "query", local.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{waiting}");
+    assert_eq!(waiting["items"].as_array().unwrap().len(), 1);
+    // A new definition revision: the old cursor is refused, never answered with another list.
+    let mut definition: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/docs/packages/commitments.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    definition["views"]["by-person"]["description"] = json!("Open promises, revised");
+    let revised = server.home.path().join("revised.json");
+    std::fs::write(&revised, definition.to_string()).unwrap();
+    server.ok(&["package", "apply", "--in", revised.to_str().unwrap()]);
+    let mut next = by_person.clone();
+    next["cursor"] = json!(cursor);
+    let (status, stale) = post(&http, &url, "query", next).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{stale}");
+    assert_eq!(stale["error"]["code"], "invalid_argument");
+    assert!(stale["error"]["message"].as_str().unwrap().contains("cursor"));
+    assert!(stale.get("items").is_none());
+    // A fresh query without the cursor works and reports the new revision.
+    let (status, fresh) = post(&http, &url, "query", by_person).await;
+    assert_eq!(status, StatusCode::OK, "{fresh}");
+    assert!(fresh["view"]["revision"].as_i64() > first["view"]["revision"].as_i64());
+    // A local view that disappears is not found, not an unfiltered page.
+    server.ok(&[
+        "view",
+        "remove",
+        "--scope",
+        "promises:demo",
+        "local.waiting",
+        "--expected-version",
+        "1",
+    ]);
+    let (status, gone) = post(&http, &url, "query", local).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{gone}");
+    assert_eq!(gone["error"]["code"], "not_found");
+    assert!(gone.get("items").is_none());
+    // A rejected parameter names itself.
+    let (status, rejected) = post(
+        &http,
+        &url,
+        "query",
+        json!({"scopes":["promises:demo"],"view":"commitments.by-person","parameters":{"person":"not an entity"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+}

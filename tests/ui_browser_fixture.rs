@@ -1258,6 +1258,13 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
 /// `evidence` seeds scope `evidence:demo` with attributed records, a correction and shared-entity leads;
 /// `entity` adds a thing with 48 mentions and one relation in two described scopes and returns their IDs;
 /// `briefing` seeds scope `brief:demo` for the Context preview and returns its IDs;
+/// `structured` applies the starter `commitments` package, binds it to `promises:*` and seeds `promises:demo`
+/// (26 open promises to `person:alex`, one waiting, one without a beneficiary, a plain note and a local view)
+/// and `promises:other`; returns their IDs;
+/// `revise` changes the description of `commitments.by-person` (a new definition revision) and `drop-view` removes
+/// `local.waiting`, both for the spec that pages a view while its definition changes;
+/// `domain` installs and binds a package after deployment (a new kind, a type with a view and a description
+/// holding HTML) and writes one machine twice (capacity 64, then 128); returns the IDs;
 /// `churn <n>` toggles the pin on one memory n times (n changes). The result goes to `<n>.done`.
 fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
     let (name, rest) = line.trim().split_once(' ').unwrap_or((line.trim(), ""));
@@ -1282,6 +1289,23 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
             remember(server, scope, "note", text, &[])
         }
         "briefing" => briefing(server),
+        "structured" => structured(server),
+        "domain" => install_domain(server),
+        "revise" => {
+            let package = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/commitments.json");
+            let mut definition: Value = serde_json::from_str(&fs::read_to_string(package).unwrap()).unwrap();
+            definition["views"]["by-person"]["description"] =
+                Value::from("Open promises to this person or agent, earliest due first (revised)");
+            let file = server.home.path().join("commitments-revised.json");
+            fs::write(&file, definition.to_string()).unwrap();
+            server.ok(&["package", "apply", "--in", file.to_str().unwrap()])["version"].to_string()
+        }
+        "drop-view" => {
+            server.ok(&[
+                "view", "remove", "--scope", "promises:demo", "local.waiting", "--expected-version", "1",
+            ]);
+            "removed".to_owned()
+        }
         "entity" => entity(server),
         "evidence" => evidence(server),
         "review" => review(server),
@@ -1306,6 +1330,131 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
         }
         other => panic!("unknown fixture command {other}"),
     }
+}
+
+/// Writes a typed record and returns its ID.
+fn typed_record(server: &TestServer, scope: &str, kind: &str, fields: &str, text: &str) -> String {
+    id(&server.ok(&[
+        "write", "--scope", scope, "--type", kind, "--fields", fields, text,
+    ]))
+}
+
+/// The starter `commitments` package on `promises:*`, 26 open promises to `person:alex` (the 26th is the one
+/// due last), one waiting, one live promise without a beneficiary, a plain note, a local view and one promise
+/// to someone else in a second scope. Returns the IDs as JSON.
+fn structured(server: &TestServer) -> String {
+    const DEMO: &str = "promises:demo";
+    let package = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/commitments.json");
+    server.ok(&["package", "apply", "--in", package]);
+    server.ok(&["package", "bind", "commitments", "promises:*"]);
+    let mut open = Vec::new();
+    for day in 1..=26 {
+        let fields = format!(
+            r#"{{"responsible":"person:me","beneficiary":"person:alex","due":"2027-03-{day:02}"}}"#
+        );
+        open.push(typed_record(server, DEMO, "commitment", &fields, &format!("Promise number {day:02}")));
+    }
+    let waiting = typed_record(
+        server,
+        DEMO,
+        "commitment",
+        r#"{"responsible":"person:me","beneficiary":"person:alex","due":"2027-02-01","status":"waiting"}"#,
+        "Waiting on the vendor",
+    );
+    let incomplete = typed_record(
+        server,
+        DEMO,
+        "commitment",
+        r#"{"responsible":"person:me"}"#,
+        "A promise nobody is owed",
+    );
+    let note = remember(server, DEMO, "note", "Plain note about promises", &[]);
+    let other = typed_record(
+        server,
+        "promises:other",
+        "commitment",
+        r#"{"responsible":"person:me","beneficiary":"person:blair","due":"2027-04-01"}"#,
+        "Promise to Blair",
+    );
+    let file = server.home.path().join("waiting.json");
+    fs::write(
+        &file,
+        serde_json::json!({"name":"local.waiting","description":"Promises that wait on someone",
+            "query":{"type":"commitment","where":[{"field":"status","op":"eq","value":"waiting"}]},
+            "columns":["responsible","status","due"]})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["view", "save", "--scope", DEMO, "--in", file.to_str().unwrap()]);
+    // The data the browser specs rely on: one incomplete record, and the view's order and pages.
+    let issues = server.ok(&["query", "--scope", "promises:*", "--validation", "incomplete"]);
+    assert_eq!(issues["items"].as_array().unwrap().len(), 1, "{issues}");
+    let view = server.ok(&[
+        "query", "--scope", DEMO, "--view", "commitments.by-person", "--parameters",
+        r#"{"person":"person:alex"}"#,
+    ]);
+    assert_eq!(view["items"].as_array().unwrap().len(), 20, "{view}");
+    assert!(view["next_cursor"].is_string(), "{view}");
+    serde_json::json!({
+        "scope": DEMO, "open": open, "waiting": waiting, "incomplete": incomplete, "note": note, "other": other,
+    })
+    .to_string()
+}
+
+/// A package installed after the UI was built: a new kind, a `current` type with an entity projection and a
+/// view, and descriptions holding HTML that must stay inert. One machine is written at 64 GB, then at 128.
+fn install_domain(server: &TestServer) -> String {
+    const SCOPE: &str = "machines:demo";
+    let file = server.home.path().join("machines.json");
+    fs::write(
+        &file,
+        serde_json::json!({
+            "name": "machines",
+            "description": "Rack hardware <img src=x onerror=\"document.title='pwned'\"> and <b>bold</b>",
+            "kinds": {"hardware": {"description": "A <script>document.title='pwned'</script> piece of hardware"}},
+            "types": {"machine": {
+                "kind": "hardware", "description": "One record per host, <i>current</i> values only",
+                "behavior": "current", "identity": ["host"], "on_match": "patch",
+                "fields": {
+                    "host": {"type": "entity", "accepts": ["host"], "required": true},
+                    "location": {"type": "entity", "accepts": ["place"]},
+                    "capacity": {"type": "integer", "description": "Memory in GB"},
+                },
+                "derive": [{"from": "host", "relation": "located_at", "to": "location"}],
+            }},
+            "views": {"by-host": {
+                "description": "Machines of one host",
+                "parameters": {"host": {"type": "entity", "accepts": ["host"]}},
+                "query": {"type": "machine", "where": [{"field": "host", "op": "eq", "value": {"param": "host"}}]},
+                "columns": ["host", "location", "capacity"],
+            }},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "machines", "machines:*"]);
+    let note = "Rack 9 sits beside the cooling unit";
+    let first = typed_record(
+        server,
+        SCOPE,
+        "machine",
+        r#"{"host":"host:rig9","location":"place:de/berlin","capacity":64}"#,
+        note,
+    );
+    let second = typed_record(
+        server,
+        SCOPE,
+        "machine",
+        r#"{"host":"host:rig9","location":"place:de/berlin","capacity":128}"#,
+        note,
+    );
+    // A `current` type patches the one record, so the earlier capacity is in its history.
+    assert_eq!(first, second);
+    let record = server.ok(&["get", "--no-touch", &second]);
+    assert_eq!(record["memories"][0]["fields"]["capacity"], 128, "{record}");
+    assert!(!record["memories"][0]["derived_relations"].as_array().unwrap().is_empty(), "{record}");
+    serde_json::json!({"scope": SCOPE, "first": first, "second": second, "note": note}).to_string()
 }
 
 /// Scope `brief:demo` for the Context preview: two short candidates, one oversized candidate and an insight

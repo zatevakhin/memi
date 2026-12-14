@@ -6,7 +6,7 @@ import {
   type Criteria, type ListedMemory, type MemoryList,
 } from './memories';
 import { ScopePicker } from './ScopePicker';
-import { catalogOf, discoveryRequest, issueSummary, kindNames, type Catalog } from './views';
+import { catalogOf, discoveryRequest, issueSummary, kindNames, recordTitle, type Catalog } from './views';
 import { isPattern, type ScopeRow } from './scopes';
 import { focusView, healthTone, LoadState, Status, Toolbar, yesNo } from './ui';
 
@@ -92,7 +92,7 @@ function Table({ memories, selected, withScope, pick }: {
         }}>
         <th scope="row"><a href={memoryHref(memory.id)} aria-current={memory.id === selected ? 'true' : undefined}
           onClick={(event) => { if (!event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) pick(event.currentTarget); }}>
-          <span className="clamp">{memory.summary || memory.id}</span></a></th>
+          <span className="clamp">{recordTitle(memory)}</span></a></th>
         {withScope && <td className="mono">{memory.scope}</td>}
         <td>{memory.kind}</td>
         <td className={memory.type ? 'mono' : 'muted'}>{memory.type ?? 'Untyped'}</td>

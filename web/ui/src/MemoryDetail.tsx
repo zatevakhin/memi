@@ -7,7 +7,7 @@ import {
 import { MENTIONS, thingHref } from './graph';
 import type { History, Memory, MemoryDetails, MemoryGet, ThingRelation } from './memories';
 import { Fields, healthTone, LoadState, Status, yesNo } from './ui';
-import { derivedRendering } from './views';
+import { derivedRendering, recordTitle } from './views';
 
 type MemoryHref = (id: string) => string;
 type Related = Map<string, MemoryDetails> | undefined;
@@ -17,7 +17,7 @@ function Item({ id, related, href, similarity }: { id: string; related: Related;
   const memory = related?.get(id);
   return <li>
     {similarity !== undefined && <span className="mono similarity">{similarity.toFixed(3)}</span>}{similarity !== undefined && ' '}
-    <a href={href(id)} title={id} className={memory ? undefined : 'mono'}>{memory ? memory.summary : id}</a>
+    <a href={href(id)} title={id} className={memory ? undefined : 'mono'}>{memory ? recordTitle(memory) : id}</a>
     {memory && <span className="item-meta"><span className="mono">{memory.scope}</span> {memory.kind} {memory.state}{memory.change_reason && <>{" \u00b7 "}{changeReasonText(memory.change_reason)}</>}</span>}
   </li>;
 }
@@ -258,7 +258,7 @@ function Versions({ memory, history }: { memory: Memory; history: ReturnType<typ
       return <li key={version}><details>
         <summary><span className="mono">v{version}</span> replaced <time dateTime={replaced_at} title={replaced_at}>{day(replaced_at)}</time></summary>
         <div className="version-body">
-          {!summaryIsDerived(snapshot.summary, snapshot.text) && <p><strong>{snapshot.summary}</strong></p>}
+          {!summaryIsDerived(snapshot.summary, snapshot.text, snapshot.rendered_text) && <p><strong>{snapshot.summary}</strong></p>}
           {snapshot.type && snapshot.fields && Object.keys(snapshot.fields).length > 0 && <dl className="fields typed-fields" aria-label={`Fields in v${version}`}>
             {Object.entries(snapshot.fields).map(([name, value]) => <div key={name}><dt className="mono">{name}</dt><dd>{typeof value === 'string' ? value : JSON.stringify(value)}</dd></div>)}
           </dl>}
@@ -288,7 +288,7 @@ function Body({ data, history, href }: { data: MemoryDetails; history: ReturnTyp
       <span>updated <time dateTime={data.updated_at} title={data.updated_at}>{day(data.updated_at)}</time></span>
     </p>
     <p className="detail-id mono">{data.id}</p>
-    {!summaryIsDerived(data.summary, data.text) && <h3 className="detail-summary">{data.summary}</h3>}
+    {!summaryIsDerived(data.summary, data.text, data.rendered_text) && <h3 className="detail-summary">{data.summary}</h3>}
     <p className="memory-text">{data.text || 'No text'}</p>
     <Typed data={data} />
     <Context memory={data} />

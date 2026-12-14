@@ -5,10 +5,14 @@ import type { Link, Memory, MemoryDetails } from './memories';
  * first 200 characters, plus `…` when the text is longer). The read API does not return
  * `summary_defaulted`, so the detail compares; a written summary equal to that prefix says nothing new.
  */
-export function summaryIsDerived(summary: string, text: string | undefined) {
-  if (text === undefined) return false;
-  const chars = Array.from(text);
-  return summary === chars.slice(0, 200).join('') + (chars.length > 200 ? '\u2026' : '');
+export function summaryIsDerived(summary: string, text: string | undefined, rendered?: string | null) {
+  const derives = (source: string | null | undefined) => {
+    if (source === undefined || source === null) return false;
+    const chars = Array.from(source);
+    return summary === chars.slice(0, 200).join('') + (chars.length > 200 ? '\u2026' : '');
+  };
+  // A typed record's default summary comes from its rendering (fields, then the authored text).
+  return derives(text) || derives(rendered);
 }
 
 export type RelationGroup = { key: string; label: string; ids: string[] };

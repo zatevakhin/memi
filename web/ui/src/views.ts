@@ -1,4 +1,5 @@
 import { ApiFailure } from './api';
+import { summaryIsDerived } from './detail';
 import type { ListedMemory } from './memories';
 
 /**
@@ -183,3 +184,13 @@ export function issueSummary(memory: Pick<ListedMemory, 'validation'>) {
 
 /** A local view runs in its own scope; a package view runs where the user picked. */
 export const runScope = (view: ViewEntry, picked: string) => view.scope ?? picked;
+
+/**
+ * The line that names a record in a table. A typed record's default summary is its fields followed by its text;
+ * its fields have their own columns, so its authored text names it, and its summary stays when someone wrote one.
+ */
+export function recordTitle(memory: Pick<ListedMemory, 'id' | 'type' | 'summary' | 'text' | 'rendered_text'>) {
+  const text = memory.text?.trim();
+  if (memory.type && text && summaryIsDerived(memory.summary, memory.text, memory.rendered_text)) return text;
+  return memory.summary || memory.id;
+}
