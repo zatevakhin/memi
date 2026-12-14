@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRead, type ApiError, type ServerStatus } from './api';
-import { kinds, states, type MemoryDetails, type MemoryGet, type MemoryList } from './memories';
+import { incompleteHref, kinds, states, type MemoryDetails, type MemoryGet, type MemoryList } from './memories';
 import { MemoryDetail } from './MemoryDetail';
 import {
   columns, groupedScopes, NEAR_DUPLICATE_LIMIT, nearDuplicateText, ordered, reasonLabel, REPLACEMENT_SAMPLE, replacements, REVIEW_LIMIT, reviewText, shortTime, sumCounts,
@@ -20,6 +20,12 @@ const memoryHref = (id: string) => `${viewHref}/${encodeURIComponent(id)}`;
 /** Memories with the near-duplicate filter over all scopes (applied once by Memories, see `presetCriteria`). */
 export const nearDuplicatesHref = '#memories?scope=*&near_duplicates=1';
 export const needsReviewHref = '#memories?scope=*&needs_review=1';
+
+/** The limit of the bounded read of incomplete records, as for near-duplicates. */
+const INCOMPLETE_LIMIT = 50;
+/** The open fields among the first page, e.g. `beneficiary missing`, so the row says what is missing. */
+const incompleteFields = (items: MemoryList['items']) =>
+  [...new Set(items.flatMap((item) => (item.validation?.issues ?? []).map((issue) => `${issue.field} ${issue.code === 'missing_required' ? 'missing' : 'rejected'}`)))].slice(0, 3).join(', ');
 
 const errorText = (error: ApiError | null) => error && `${error.code}: ${error.message}`;
 
@@ -43,6 +49,8 @@ function Totals({ stats, embeddings }: { stats: Stats; embeddings?: Embeddings }
 function Attention({ embeddings }: { embeddings?: Embeddings }) {
   const near = useRead<MemoryList>('query', { scopes: ['*'], has_near_duplicates: true, limit: NEAR_DUPLICATE_LIMIT });
   const review = useRead<MemoryList>('query', { scopes: ['*'], needs_review: true, limit: REVIEW_LIMIT });
+  // Missing information has its own path: typed records with open issues, not the insights whose evidence is stale.
+  const incomplete = useRead<MemoryList>('query', { scopes: ['*'], validation: 'incomplete', limit: INCOMPLETE_LIMIT });
   const none = <span className="muted">None</span>;
   const loading = (read: { error?: string } | undefined) => read?.error ? <span className="bad-text">Could not load: {read.error}</span> : <span className="muted">Loading</span>;
   const reviewSummary = review?.data && reviewText(review.data);
@@ -53,6 +61,10 @@ function Attention({ embeddings }: { embeddings?: Embeddings }) {
         ? review.data.items.length ? <span className="with-link"><span className="count" title={review.data.next_cursor ? 'More than the bounded read returned' : undefined}>
           {reviewSummary!.total}{reviewSummary!.detail && <span className="muted"> ({reviewSummary!.detail})</span>}</span><a href={needsReviewHref}>Show in Memories</a></span> : none
         : loading(review)}</dd></div>
+      <div><dt>Incomplete records</dt><dd>{incomplete?.data
+        ? incomplete.data.items.length ? <span className="with-link"><span className="count" title={incomplete.data.next_cursor ? 'More than the bounded read returned' : 'Live typed records with a missing or rejected field; not a finding that they are false'}>
+          {nearDuplicateText(incomplete.data)}<span className="muted"> ({incompleteFields(incomplete.data.items)})</span></span><a href={incompleteHref}>Show in Memories</a></span> : none
+        : loading(incomplete)}</dd></div>
       <div><dt>With near-duplicates</dt><dd>{near?.data
         ? near.data.items.length ? <span className="with-link"><span className="count" title={near.data.next_cursor ? 'More than the bounded read returned' : undefined}>
           {nearDuplicateText(near.data)}</span><a href={nearDuplicatesHref}>Show in Memories</a></span> : none

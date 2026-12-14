@@ -7,6 +7,7 @@ import { Overview } from './Overview';
 import { MapView } from './Map';
 import { Memories } from './Memories';
 import { Recall } from './Recall';
+import { Views } from './Views';
 import { ThemeControl } from './ThemeControl';
 
 const subscribe = (notify: () => void) => {
@@ -17,6 +18,7 @@ const subscribe = (notify: () => void) => {
 const views = [
   { name: 'overview', label: 'Overview' },
   { name: 'memories', label: 'Memories' },
+  { name: 'views', label: 'Views' },
   { name: 'recall', label: 'Recall' },
   { name: 'context', label: 'Context' },
   { name: 'map', label: 'Map' },
@@ -30,7 +32,7 @@ const views = [
  * Only `graph` takes a second ID: `#graph/<centre>/<id>` is the graph centred on `<centre>` with the detail of `<id>`.
  */
 function route(hash: string) {
-  const match = hash.match(/^#(overview|memories|recall|context|map|graph|activity)(?:\/([^/?]+))?(?:\/([^/?]+))?(?:\?(.*))?$/);
+  const match = hash.match(/^#(overview|memories|views|recall|context|map|graph|activity)(?:\/([^/?]+))?(?:\/([^/?]+))?(?:\?(.*))?$/);
   if (!match || (match[3] && match[1] !== 'graph')) return { view: 'overview', id: undefined, second: undefined, query: undefined };
   const decode = (value: string | undefined) => {
     if (!value) return value;
@@ -50,7 +52,7 @@ function App() {
       <ThemeControl />
     </header>
     <main>
-      {view === 'memories' ? <Memories id={id} query={query} /> : view === 'recall' ? <Recall id={id} />
+      {view === 'memories' ? <Memories id={id} query={query} /> : view === 'views' ? <Views id={id} /> : view === 'recall' ? <Recall id={id} />
         : view === 'context' ? <ContextView id={id} />
         : view === 'map' ? <MapView id={id} />
         : view === 'graph' ? <Graph centre={id} id={second} />

@@ -5,10 +5,14 @@ import type { Link, Memory, MemoryDetails } from './memories';
  * first 200 characters, plus `…` when the text is longer). The read API does not return
  * `summary_defaulted`, so the detail compares; a written summary equal to that prefix says nothing new.
  */
-export function summaryIsDerived(summary: string, text: string | undefined) {
-  if (text === undefined) return false;
-  const chars = Array.from(text);
-  return summary === chars.slice(0, 200).join('') + (chars.length > 200 ? '\u2026' : '');
+export function summaryIsDerived(summary: string, text: string | undefined, rendered?: string | null) {
+  const derives = (source: string | null | undefined) => {
+    if (source === undefined || source === null) return false;
+    const chars = Array.from(source);
+    return summary === chars.slice(0, 200).join('') + (chars.length > 200 ? '\u2026' : '');
+  };
+  // A typed record's default summary comes from its rendering (fields, then the authored text).
+  return derives(text) || derives(rendered);
 }
 
 export type RelationGroup = { key: string; label: string; ids: string[] };
@@ -43,7 +47,8 @@ export function relationGroups(links: { incoming: Link[]; outgoing: Link[] }): R
 }
 
 /** Every linked and near-duplicate ID, sorted, for the one no-touch `get` that names them. */
-export const relatedIds = (data: Pick<MemoryDetails, 'links' | 'near_duplicates'>) => [...new Set([
+export const relatedIds = (data: Pick<MemoryDetails, 'links' | 'near_duplicates' | 'derived_relations'>) => [...new Set([
+  ...(data.derived_relations ?? []).flatMap((relation) => relation.supported_by),
   ...data.links.outgoing.map((item) => item.to), ...data.links.incoming.map((item) => item.from),
   ...(data.near_duplicates ?? []).map((item) => item.id),
 ])].sort();
@@ -69,6 +74,7 @@ const compared: [keyof Memory, string][] = [
   ['summary', 'summary'], ['text', 'text'], ['kind', 'kind'], ['state', 'state'], ['status_reason', 'state reason'],
   ['importance', 'importance'], ['pinned', 'pinned'], ['topics', 'topics'], ['entities', 'entities'],
   ['connections', 'connections'], ['source', 'source'], ['metadata', 'metadata'], ['expires_at', 'expires'],
+  ['type', 'type'],
 ];
 
 const shown = (key: keyof Memory, value: unknown) => {
@@ -81,10 +87,18 @@ const shown = (key: keyof Memory, value: unknown) => {
 
 /** Fields that differ between a saved version and the version that replaced it, as `[label, before, after]`. */
 export function changedFields(before: Memory, after: Memory): [string, string, string][] {
-  return compared
+  const changes = compared
     .filter(([key]) => JSON.stringify(before[key]) !== JSON.stringify(after[key]))
-    .map(([key, label]) => [label, key === 'text' ? 'changed' : shown(key, before[key]), key === 'text' ? '' : shown(key, after[key])]);
+    .map(([key, label]): [string, string, string] => [label, key === 'text' ? 'changed' : shown(key, before[key]), key === 'text' ? '' : shown(key, after[key])]);
+  // Typed values are shown field by field, in the order the type declares them (the server's order).
+  const names = [...new Set([...Object.keys(before.fields ?? {}), ...Object.keys(after.fields ?? {})])];
+  const typed = names
+    .filter((name) => JSON.stringify(before.fields?.[name]) !== JSON.stringify(after.fields?.[name]))
+    .map((name): [string, string, string] => [`field ${name}`, shownField(before.fields?.[name]), shownField(after.fields?.[name])]);
+  return [...changes, ...typed];
 }
+
+const shownField = (value: unknown) => value === undefined || value === null ? 'none' : typeof value === 'string' ? value : JSON.stringify(value);
 
 /** What a recorded change reason claims. It is the recorder's report, not a finding about either statement. */
 export const changeReasonText = (reason: string) => `reported ${reason}`;

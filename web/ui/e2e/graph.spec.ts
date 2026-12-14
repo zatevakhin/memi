@@ -614,3 +614,23 @@ for (const width of [1440, 1024]) {
     await screenshots(page, `graph-entity-keyboard-${width}`);
   });
 }
+
+test('graph_names_the_records_that_support_a_projected_relation', async ({ page, fixtureUrl }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const seeded = JSON.parse(await control(fixtureUrl, 'domain')) as { second: string; note: string };
+  await page.goto(`${fixtureUrl}/#graph/host:rig9`);
+  const projected = page.locator('.projected-edges');
+  await expect(projected).toContainText('Derived from typed records; not links anyone added.');
+  await expect(projected.locator('[data-relation=located_at]')).toContainText('host:rig9 located_at place:de/berlin');
+  // The supporting record is a link into the shared detail, named by its authored text.
+  const support = projected.getByRole('link', { name: seeded.note });
+  await expect(support).toHaveAttribute('href', `#graph/host%3Arig9/${seeded.second}`);
+  await support.click();
+  const detail = page.getByRole('complementary', { name: 'Memory detail' });
+  await expect(detail.locator('[data-field=capacity] dd')).toHaveText('128');
+  await expect(detail.getByRole('region', { name: /^Projected relations/ })).toContainText('this record');
+  await page.keyboard.press('Escape');
+  await expect(detail).toHaveCount(0);
+  await expect(page).toHaveURL(/#graph\/host%3Arig9$/);
+  await screenshots(page, 'graph-projected');
+});

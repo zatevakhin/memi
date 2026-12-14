@@ -149,7 +149,7 @@ test.describe('rework data', () => {
     expect(stats.unconsolidated).toBeGreaterThan(0);
     expect(embeddings.failed).toBe(1);
     const attention = page.getByRole('region', { name: 'Needs attention' });
-    await expect(attention.locator('dt')).toHaveText(['Insights to review', 'With near-duplicates', 'Failed embeddings']);
+    await expect(attention.locator('dt')).toHaveText(['Insights to review', 'Incomplete records', 'With near-duplicates', 'Failed embeddings']);
     const value = (label: string) => attention.locator('.fields > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd');
     // An independent preference is not a problem: unconsolidated counts live in the scope table only.
     await expect(attention.getByText('Unconsolidated')).toHaveCount(0);
@@ -279,4 +279,46 @@ test.describe('rework data', () => {
     await expect(scopeRow(page, 'inbox')).toHaveCount(0);
     await overviewScreenshots(page, 'overview-expanded');
   });
+});
+
+test('incomplete_does_not_mean_false', async ({ page, fixtureUrl }) => {
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await control(fixtureUrl, 'structured');
+  const seeded = JSON.parse(await control(fixtureUrl, 'review')) as { unsupported: string; changed: string };
+  await page.goto(fixtureUrl);
+  const attention = page.getByRole('region', { name: 'Needs attention' });
+  const value = (label: string) => attention.locator('.fields > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd');
+  // Missing information and stale evidence are separate rows with their own counts.
+  await expect(value('Incomplete records')).toContainText(/^1\s*\(beneficiary missing\)/);
+  await expect(value('Insights to review')).toContainText('2 (1 unsupported, 1 with changed sources)');
+  const incompleteRequest = page.waitForRequest((req) => req.url().endsWith('/api/query') && req.postDataJSON().validation === 'incomplete');
+  await page.reload();
+  expect((await incompleteRequest).postDataJSON()).toEqual({ scopes: ['*'], validation: 'incomplete', limit: 50 });
+
+  await value('Incomplete records').getByRole('link', { name: 'Show in Memories' }).click();
+  const filters = page.getByRole('form', { name: 'Memory filters' });
+  await expect(filters.getByRole('button', { name: /^Filters/ })).toHaveText(/Filters: validation incomplete$/);
+  const table = page.getByRole('table', { name: 'Memories', exact: true });
+  await expect(table.getByRole('rowheader')).toHaveText(['A promise nobody is owed']);
+  const row = table.locator('tbody tr');
+  await expect(row).toContainText('Incomplete: beneficiary missing');
+  // Incomplete is not invalid: the record is live, and the detail says what is open without a way to change it.
+  await expect(row).toContainText('live');
+  await row.getByRole('link').click();
+  const panel = page.getByRole('complementary', { name: 'Memory detail' });
+  await expect(panel.getByRole('group', { name: 'Validation issues' })).toContainText('beneficiary is missing');
+  await expect(panel.getByRole('group', { name: 'Validation issues' })).toContainText('Incomplete is not false');
+  await expect(panel.getByRole('button', { name: /save|complete|fix|edit/i })).toHaveCount(0);
+  await screenshots(page, 'overview-incomplete');
+
+  // The evidence review lists the affected claims and not the promise.
+  await page.goto(fixtureUrl);
+  await value('Insights to review').getByRole('link', { name: 'Show in Memories' }).click();
+  await expect(table.getByRole('rowheader').first()).toBeVisible();
+  expect(await table.getByRole('rowheader').allInnerTexts()).toEqual(expect.arrayContaining(['Unsupported insight', 'Changed insight']));
+  await expect(table.getByRole('rowheader').filter({ hasText: 'A promise nobody is owed' })).toHaveCount(0);
+  for (const id of [seeded.unsupported, seeded.changed]) {
+    const record = (await (await page.request.post(`${fixtureUrl}/api/get`, { data: { ids: [id] } })).json()).memories[0];
+    expect(record.state).toBe('live');
+  }
 });

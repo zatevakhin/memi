@@ -1,4 +1,4 @@
-import { expect, screenshots, test } from './fixture';
+import { control, expect, screenshots, test } from './fixture';
 
 const scope = 'work:platform';
 
@@ -39,7 +39,7 @@ test('memory_filters_compose_across_pages', async ({ page, fixtureUrl }) => {
     .map((site) => `Replica switchover verified in ${site}`);
   await expect(summaries).toHaveText(newest.slice(0, 20));
   expect(lists.at(-1)).toMatchObject({ scopes: [scope], kind: 'fact', pinned: true, has_near_duplicates: true, stale: '1ms', text_contains: 'REPLICA switchover' });
-  await expect(table.getByRole('columnheader')).toHaveText(['Summary', 'Kind', 'State', 'Pin', 'Created']);
+  await expect(table.getByRole('columnheader')).toHaveText(['Summary', 'Kind', 'Type', 'Validation', 'State', 'Pin', 'Created']);
   await next.click();
   await expect(summaries).toHaveText(newest.slice(20));
   await expect(next).toBeDisabled();
@@ -54,7 +54,7 @@ test('memory_filters_compose_across_pages', async ({ page, fixtureUrl }) => {
   expect(lists.at(-1)).toMatchObject({ scopes: ['work:*'], kind: 'fact', has_near_duplicates: true });
   expect(lists.at(-1)!.cursor).toBeUndefined();
   await expect(prior).toBeDisabled();
-  await expect(table.getByRole('columnheader')).toHaveText(['Summary', 'Scope', 'Kind', 'State', 'Pin', 'Created']);
+  await expect(table.getByRole('columnheader')).toHaveText(['Summary', 'Scope', 'Kind', 'Type', 'Validation', 'State', 'Pin', 'Created']);
   await expect(table.locator('tbody td.mono')).toHaveText(Array(20).fill(scope));
   await next.click();
   await expect(summaries).toHaveText(newest.slice(20));
@@ -202,4 +202,44 @@ test('memories_filters_insights_needing_review', async ({ page, fixtureUrl }) =>
   await expect(toolbar.getByRole('button', { name: /^Filters/ })).toHaveText(/Filters$/);
   await expect(page.getByRole('table', { name: 'Memories' }).getByRole('rowheader').first()).toBeVisible();
   expect(lists.at(-1)).not.toHaveProperty('needs_review');
+});
+
+test('memory_filters_compose_with_type_and_validation', async ({ page, fixtureUrl }) => {
+  await control(fixtureUrl, 'structured');
+  const lists: Record<string, unknown>[] = [];
+  page.on('request', (req) => { if (req.url().endsWith('/api/query')) lists.push(req.postDataJSON()); });
+  await page.goto(`${fixtureUrl}/#memories?scope=promises:*&type=commitment`);
+  const toolbar = page.getByRole('form', { name: 'Memory filters' });
+  const table = page.getByRole('table', { name: 'Memories' });
+  const summaries = table.getByRole('rowheader');
+  const prior = page.getByRole('button', { name: 'Previous' });
+  const next = page.getByRole('button', { name: 'Next' });
+  const select = (label: string) => page.getByRole('group', { name: 'Filters' }).locator('label')
+    .filter({ has: page.locator('span', { hasText: new RegExp(`^${label}$`) }) }).locator('select');
+  await expect(toolbar.getByRole('button', { name: /^Filters/ })).toHaveText(/Filters: type commitment$/);
+  await expect(summaries).toHaveCount(20);
+  expect(lists.at(-1)).toMatchObject({ scopes: ['promises:*'], type: 'commitment', state: 'live' });
+  // The plain note is not a commitment: it is left out here and is still there without the type.
+  const firstPage = await summaries.allInnerTexts();
+  await next.click();
+  await expect(summaries).toHaveCount(9);
+  const secondPage = await summaries.allInnerTexts();
+  expect(new Set([...firstPage, ...secondPage]).size).toBe(firstPage.length + secondPage.length);
+  expect(firstPage.length + secondPage.length).toBe(29);
+  expect([...firstPage, ...secondPage]).not.toContain('Plain note about promises');
+  await expect(next).toBeDisabled();
+  // Changing a criterion starts over on the first page.
+  await toolbar.getByRole('button', { name: /^Filters/ }).click();
+  await select('Validation').selectOption('incomplete');
+  await expect(summaries).toHaveText(['A promise nobody is owed']);
+  await expect(prior).toHaveCount(0);
+  expect(lists.at(-1)).toMatchObject({ type: 'commitment', validation: 'incomplete' });
+  expect(lists.at(-1)!.cursor).toBeUndefined();
+  await select('Validation').selectOption('untyped');
+  await select('Type').selectOption('');
+  await expect(summaries).toHaveText(['Plain note about promises']);
+  await expect(toolbar.getByRole('button', { name: /^Filters/ })).toHaveText(/Filters: validation untyped$/);
+  await expect(table.locator('tbody tr')).toContainText('Untyped');
+  await select('Validation').selectOption('');
+  await expect(summaries).toHaveCount(20);
 });

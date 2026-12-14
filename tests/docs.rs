@@ -1098,3 +1098,76 @@ fn a_client_author_can_switch_without_guesswork() {
     }
     assert!(include_str!("../README.md").contains("(docs/migration.md)"));
 }
+
+#[cfg(feature = "ui")]
+#[test]
+fn ui_views_documented_example_matches_an_agent() {
+    use serde_json::{Value, json};
+    let doc = include_str!("../docs/ui.md");
+    let section = doc
+        .split_once("## Views and structured records")
+        .and_then(|(_, rest)| rest.split_once("\n## "))
+        .expect("views section")
+        .0;
+    let blocks: Vec<&str> = section
+        .split("```sh\n")
+        .skip(1)
+        .map(|block| block.split_once("```\n").expect("unterminated example").0)
+        .collect();
+    assert_eq!(blocks.len(), 1);
+    let server = TestServer::start(TestHome::new(), &["--ui", "--ui-port", "0"], &[]);
+    let script = format!(
+        "set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\n{}",
+        blocks[0].replace(
+            "docs/packages/",
+            &format!("{}/docs/packages/", env!("CARGO_MANIFEST_DIR")),
+        )
+    );
+    let output = server.home.run_script(&script);
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut agent = results.last().unwrap().clone();
+    assert_eq!(agent["ok"], true, "{agent}");
+    agent.as_object_mut().unwrap().remove("ok");
+    // The page's request is the file the example writes; the UI answers it with the same page.
+    let request = std::fs::read_to_string(server.home.path().join("request.json")).unwrap();
+    let request: Value = serde_json::from_str(&request).unwrap();
+    assert_eq!(request["view"], "commitments.by-person");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let page: Value = rt.block_on(async {
+        reqwest::Client::builder()
+            .tls_certs_only([])
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("{}/api/query", server.ui_url()))
+            .json(&request)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    });
+    assert_eq!(page, agent);
+    let dues: Vec<&Value> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| &item["fields"]["due"])
+        .collect();
+    assert_eq!(dues, [&json!("2027-01-02"), &json!("2027-01-08")]);
+    assert_eq!(page["warnings"], json!([]));
+}
