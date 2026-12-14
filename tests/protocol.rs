@@ -625,4 +625,25 @@ fn batch_write_over_the_socket() {
     );
     assert_eq!(failed["error"]["data"]["details"]["index"], 1, "{failed}");
     assert_eq!(server.ok(&["stats"])["total"], 2);
+    // Never guess intent: a batch inside a batch, or a target inside an item, writes nothing.
+    for (n, item) in [
+        serde_json::json!({"text":"outer","writes":[{"text":"inner"}]}),
+        serde_json::json!({"text":"outer","id":"mem_x"}),
+        serde_json::json!({"text":"outer","supersede":"mem_x"}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let refused = send(
+            &mut stream,
+            10 + n as i64,
+            serde_json::json!({"scope":"s","writes":[item]}),
+        );
+        assert_eq!(
+            refused["error"]["data"]["code"], "invalid_argument",
+            "{refused}"
+        );
+        assert_eq!(refused["error"]["data"]["details"]["index"], 0, "{refused}");
+    }
+    assert_eq!(server.ok(&["stats"])["total"], 2);
 }

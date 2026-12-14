@@ -1703,6 +1703,7 @@ impl Cli {
                 authority_locator: args.authority_locator.clone(),
                 label: None,
                 fields,
+                ..Default::default()
             },
         })
     }

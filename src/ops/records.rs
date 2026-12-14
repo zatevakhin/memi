@@ -40,6 +40,16 @@ pub struct WriteItem {
     /// In `writes`: a local label that later items can cite as `$label` in `evidence`.
     #[serde(rename = "as")]
     pub label: Option<String>,
+    /// Refused inside `writes`: a batch holds creations only, never another batch or a target.
+    #[serde(default, rename = "writes", skip_serializing, deserialize_with = "super::read::present")]
+    #[schemars(skip)]
+    pub nested_writes: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "id", skip_serializing, deserialize_with = "super::read::present")]
+    #[schemars(skip)]
+    pub target_id: Option<serde::de::IgnoredAny>,
+    #[serde(default, rename = "supersede", skip_serializing, deserialize_with = "super::read::present")]
+    #[schemars(skip)]
+    pub target_supersede: Option<serde::de::IgnoredAny>,
     #[serde(flatten)]
     pub fields: Fields,
 }
@@ -336,6 +346,22 @@ async fn create(
     let scope = scope.unwrap_or_else(|| server.default_scope.clone());
     model::validate_scope(&scope)?;
     server.policy.check(&scope)?;
+    for (index, item) in writes.iter().flatten().enumerate() {
+        for (key, present) in [
+            ("writes", item.nested_writes.is_some()),
+            ("id", item.target_id.is_some()),
+            ("supersede", item.target_supersede.is_some()),
+        ] {
+            if present {
+                return Err(indexed(
+                    index,
+                    Error::usage(format!(
+                        "`{key}` is not allowed inside `writes`: a batch holds creations only"
+                    )),
+                ));
+            }
+        }
+    }
     let policy = server.policy.clone();
     let embed = server.embed.clone();
     let max_text = server.max_text_bytes;
@@ -434,6 +460,9 @@ fn write_one(
         authority,
         authority_locator,
         label: _,
+        nested_writes: _,
+        target_id: _,
+        target_supersede: _,
         mut fields,
     } = item;
     let now = model::timestamp(ctx.instant);
