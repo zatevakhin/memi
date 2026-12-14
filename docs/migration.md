@@ -25,6 +25,8 @@ The everyday surface is seven commands, `context`, `recall`, `get`, `write`, `qu
 
 Unchanged: `context`, `recall`, `get`, `history`, `graph`, `link`, `entity`, `similar`, `stats`, `events`, `export`, `import`, `sources`, `embeddings`, `package apply|bind|unbind`, `exec` and the server and configuration commands. `memi exec` still runs independent commands, one per line. `memi write --in -` takes one JSON object or one atomic `writes` envelope, not a shell program, and is refused inside `exec`.
 
+`memi write --id ID` patches the memory where it lives: an explicit `--scope` with it is refused (old `update` ignored it), as is `scope` in a JSON patch. A `--scope` given to `memi exec` still applies to the batch's creations. To move a memory, use `memi write --supersede ID --scope S`.
+
 New: `memi view save --scope S --in FILE` and `memi view remove --scope S local.NAME --expected-version N` manage local views; `memi query` gains `--type`, `--validation`, `--where`, `--order-by`, `--view`, `--parameters` and `--in`.
 
 Dropped without replacement: the default value of `--order` (omit it for newest first) and the incremental vocabulary edit commands; edit the package definition and `memi package apply` it again.
@@ -36,6 +38,7 @@ Dropped without replacement: the default value of `--order` (omit it for newest 
 - `write` results add `result` (`created`, `updated`, `formalized`, `superseded`, `reused` or `unchanged`) and, for a replacement, `previous`. A `writes` item holds a creation only; a `writes`, `id` or `supersede` inside an item is refused.
 - `catalog` replaces `package show` (`memory_types` is `types`; `entities`, `relations` and `kinds` stay) and `package list` (package entries gain `views`). With `check`, `package check` previews a binding.
 - A new event, `view.changed`, carries only the scope, name, revision and action.
+- `write --wait` on a `writes` batch waits for every item; the recovery `ids` of a timeout or embedding failure list every committed ID.
 
 ## Control protocol (version 2)
 
