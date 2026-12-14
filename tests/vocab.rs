@@ -1558,6 +1558,26 @@ fn an_unknown_extension_is_refused() {
 }
 
 #[test]
+fn a_yaml_merge_key_is_not_expanded_and_is_refused() {
+    let server = TestServer::new();
+    let top = format!("{DEMO_YAML}<<: {{views: {{}}}}\n");
+    let fields = DEMO_YAML.replace(
+        "      points: {type: integer}\n",
+        "      points: &int {type: integer}\n      <<: *int\n",
+    );
+    for (name, text) in [("top.yaml", top), ("fields.yaml", fields)] {
+        let error = fault(&apply_text(&server, name, &text), 1, "invalid_argument");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("<<"), "{name}: {message}");
+    }
+    fault(
+        &server.run(&["catalog", "--package", "demo"]),
+        3,
+        "not_found",
+    );
+}
+
+#[test]
 fn json_on_standard_input_still_works_for_other_inputs() {
     let server = TestServer::new();
     apply_text(&server, "demo.toml", DEMO_TOML);

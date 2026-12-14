@@ -72,16 +72,22 @@ pub fn parse(format: Format, text: &str) -> std::result::Result<Value, ParseErro
             .map_err(|error| ParseError {
                 line: Some(error.line()),
                 column: Some(error.column()),
-                message: strip_position(&error.to_string()),
+                message: strip_position(&error.to_string(), error.line(), error.column()),
             }),
         Format::Yaml => yaml_serde::from_str::<Strict>(text)
             .map(|strict| strict.0)
             .map_err(|error| {
                 let location = error.location();
+                let message = error.to_string();
                 ParseError {
                     line: location.as_ref().map(|location| location.line()),
                     column: location.as_ref().map(|location| location.column()),
-                    message: strip_position(&error.to_string()),
+                    message: match &location {
+                        Some(location) => {
+                            strip_position(&message, location.line(), location.column())
+                        }
+                        None => message,
+                    },
                 }
             }),
         Format::Toml => {
@@ -131,8 +137,11 @@ impl<'de> serde::Deserialize<'de> for Strict {
                 Ok(Value::from(v))
             }
 
-            fn visit_f64<E>(self, v: f64) -> std::result::Result<Value, E> {
-                Ok(Value::from(v))
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> std::result::Result<Value, E> {
+                // YAML `.nan` and `.inf` have no JSON form; refuse them rather than read null.
+                serde_json::Number::from_f64(v)
+                    .map(Value::Number)
+                    .ok_or_else(|| E::custom(format!("{v} is not a finite number")))
             }
 
             fn visit_str<E>(self, v: &str) -> std::result::Result<Value, E> {
@@ -212,14 +221,14 @@ fn position(text: &str, offset: usize) -> (usize, usize) {
     (line, column)
 }
 
-/// The parsers append their own position to the message; ours is reported once, up front.
-fn strip_position(message: &str) -> String {
-    for marker in [" at line ", " at position "] {
-        if let Some(index) = message.rfind(marker) {
-            return message[..index].to_string();
-        }
+/// The parsers put the reported position into the message (at its end, or for a libyaml
+/// error before its context); ours is reported once, up front, so that one is removed.
+fn strip_position(message: &str, line: usize, column: usize) -> String {
+    let marker = format!(" at line {line} column {column}");
+    match message.strip_suffix(&marker) {
+        Some(stripped) => stripped.to_string(),
+        None => message.replacen(&marker, "", 1),
     }
-    message.to_string()
 }
 
 fn from_toml(value: toml::Value) -> std::result::Result<Value, String> {
@@ -308,7 +317,33 @@ mod tests {
         assert_eq!(error.line, Some(2));
         assert!(error.column.is_some());
         let error = parse(Format::Yaml, "a: [1, 2\nb: c\n").unwrap_err();
-        assert!(error.line.is_some() && error.column.is_some(), "{error}");
+        assert_eq!((error.line, error.column), (Some(2), Some(2)));
+        // The position is given once; the context's own position stays.
+        assert_eq!(
+            error.to_string(),
+            "line 2, column 2: did not find expected ',' or ']', while parsing a flow sequence \
+             at line 1 column 4"
+        );
+        let error = parse(Format::Json, "{\"a\": }").unwrap_err();
+        assert_eq!(error.to_string(), "line 1, column 7: expected value");
+    }
+
+    #[test]
+    fn a_yaml_value_without_a_json_form_is_refused() {
+        for text in [
+            "a: .nan\n",
+            "a: .inf\n",
+            "a: -.inf\n",
+            "a: !tag x\n",
+            "[1]: a\n",
+        ] {
+            assert!(parse(Format::Yaml, text).is_err(), "{text}");
+        }
+        // YAML 1.2: `yes` and `no` are strings, not booleans.
+        assert_eq!(
+            parse(Format::Yaml, "a: yes\nb: no\n").unwrap(),
+            json!({"a": "yes", "b": "no"})
+        );
     }
 
     #[test]
