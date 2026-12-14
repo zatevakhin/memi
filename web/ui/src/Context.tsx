@@ -91,7 +91,7 @@ function Briefing({ response, budget, selected, open }: {
 
 export function ContextView({ id }: { id?: string }) {
   const state = useBriefing();
-  const scopes = useRead<ScopeList>('scopes', { all: true });
+  const scopes = useRead<ScopeList>('catalog', { section: 'scopes', all: true });
   const opened = useRef<HTMLAnchorElement | null>(null);
   const lastId = useRef(id);
   useEffect(() => {

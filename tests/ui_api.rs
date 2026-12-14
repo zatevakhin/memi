@@ -119,7 +119,12 @@ async fn ui_refuses_mutations() {
     let url = server.ui_url();
     for (operation, args) in [
         ("write", json!({"text":"should not exist"})),
-        ("used", json!({"ids":[id]})),
+        ("maintenance.used", json!({"ids":[id]})),
+        ("maintenance.purge", json!({"ids":[id]})),
+        ("view.save", json!({})),
+        ("package.apply", json!({})),
+        ("list", json!({})),
+        ("scopes", json!({})),
         ("embeddings.reindex", json!({})),
         ("server.stop", json!({})),
     ] {
@@ -164,7 +169,7 @@ async fn ui_honors_the_existing_scope_policy() {
         &[],
     );
     let url = server.ui_url();
-    let (status, scopes) = post(&http, &url, "scopes", json!({})).await;
+    let (status, scopes) = post(&http, &url, "catalog", json!({"section":"scopes"})).await;
     assert_eq!(status, StatusCode::OK);
     assert!(scopes.to_string().contains("work:alpha"));
     assert!(!scopes.to_string().contains("global"));
@@ -423,7 +428,13 @@ async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
         .collect();
     assert_eq!(ids, [&json!(allowed)], "{page}");
     assert!(!page.to_string().contains("private maintenance"));
-    let (_, scopes) = post(&http, &url, "scopes", json!({"all":true})).await;
+    let (_, scopes) = post(
+        &http,
+        &url,
+        "catalog",
+        json!({"section":"scopes","all":true}),
+    )
+    .await;
     assert!(scopes.to_string().contains("Visible scope description"));
     assert!(!scopes.to_string().contains("Hidden scope description"));
     let (_, details) = post(&http, &url, "get", json!({"ids":[allowed]})).await;

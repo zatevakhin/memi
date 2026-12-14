@@ -350,7 +350,7 @@ test('graph_edges_follow_the_relation', async ({ page, fixtureUrl }) => {
 
 test('graph_shows_missing_targets_as_unavailable', async ({ page, fixtureUrl }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
-  const [big] = (await read(page, fixtureUrl, 'list', { scopes: ['project:memi'], text_contains: 'Recall tuning lessons', limit: 5 })).memories;
+  const [big] = (await read(page, fixtureUrl, 'query', { scopes: ['project:memi'], text_contains: 'Recall tuning lessons', limit: 5 })).items;
   await page.goto(`${fixtureUrl}/#graph/${big.id}`);
   await ready(page, big.id);
   const purged = node(page, missing);
@@ -460,7 +460,7 @@ test('detail_opens_the_graph_from_every_view', async ({ page, fixtureUrl }) => {
 // Things (design D20): the probes of the graph data set in `fleet:node5`.
 const thing = (page: Page, key: string) => plot(page).locator(`.graph-thing[data-id="${key}"]`);
 async function probe(page: Page, url: string, text: string): Promise<string> {
-  const [memory] = (await read(page, url, 'list', { scopes: ['fleet:node5'], text_contains: text, limit: 5 })).memories;
+  const [memory] = (await read(page, url, 'query', { scopes: ['fleet:node5'], text_contains: text, limit: 5 })).items;
   return memory.id;
 }
 
@@ -543,7 +543,7 @@ test('entity_reading_view_reads_beyond_the_graph_sample', async ({ page, fixture
   test.setTimeout(240_000);
   const ids = JSON.parse(await control(fixtureUrl, 'entity', 150_000)) as { key: string; facts: string[]; events: string[]; related: string };
   const lists: Record<string, unknown>[] = [];
-  page.on('request', (request) => { if (request.url().endsWith('/api/list')) lists.push(request.postDataJSON()); });
+  page.on('request', (request) => { if (request.url().endsWith('/api/query')) lists.push(request.postDataJSON()); });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${fixtureUrl}/#graph/${ids.key}`);
   await expect(plot(page)).toHaveAttribute('data-state', 'ready');
@@ -556,8 +556,8 @@ test('entity_reading_view_reads_beyond_the_graph_sample', async ({ page, fixture
   await expect(reading(page)).toBeVisible();
   await expect(readingRows(page)).toHaveCount(20);
   expect(lists).toContainEqual({ scopes: ['*'], entities: [ids.key], state: 'live', order: 'newest', limit: 20 });
-  const everything = await read(page, fixtureUrl, 'list', { scopes: ['*'], entities: [ids.key], state: 'live', limit: 100 });
-  expect(everything.memories).toHaveLength(total);
+  const everything = await read(page, fixtureUrl, 'query', { scopes: ['*'], entities: [ids.key], state: 'live', limit: 100 });
+  expect(everything.items).toHaveLength(total);
   // Events are historical occurrences and are labelled; current records and ties are separate cells.
   await expect(readingRows(page).filter({ has: page.getByText('Event', { exact: true }) })).toHaveCount(3);
   const first = readingRows(page).first();

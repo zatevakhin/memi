@@ -41,8 +41,8 @@ function Totals({ stats, embeddings }: { stats: Stats; embeddings?: Embeddings }
 }
 
 function Attention({ embeddings }: { embeddings?: Embeddings }) {
-  const near = useRead<MemoryList>('list', { scopes: ['*'], has_near_duplicates: true, limit: NEAR_DUPLICATE_LIMIT });
-  const review = useRead<MemoryList>('list', { scopes: ['*'], needs_review: true, limit: REVIEW_LIMIT });
+  const near = useRead<MemoryList>('query', { scopes: ['*'], has_near_duplicates: true, limit: NEAR_DUPLICATE_LIMIT });
+  const review = useRead<MemoryList>('query', { scopes: ['*'], needs_review: true, limit: REVIEW_LIMIT });
   const none = <span className="muted">None</span>;
   const loading = (read: { error?: string } | undefined) => read?.error ? <span className="bad-text">Could not load: {read.error}</span> : <span className="muted">Loading</span>;
   const reviewSummary = review?.data && reviewText(review.data);
@@ -50,11 +50,11 @@ function Attention({ embeddings }: { embeddings?: Embeddings }) {
     <h2 id="attention" className="section-label">Needs attention</h2>
     <dl className="fields attention">
       <div><dt>Insights to review</dt><dd>{review?.data
-        ? review.data.memories.length ? <span className="with-link"><span className="count" title={review.data.next_cursor ? 'More than the bounded read returned' : undefined}>
+        ? review.data.items.length ? <span className="with-link"><span className="count" title={review.data.next_cursor ? 'More than the bounded read returned' : undefined}>
           {reviewSummary!.total}{reviewSummary!.detail && <span className="muted"> ({reviewSummary!.detail})</span>}</span><a href={needsReviewHref}>Show in Memories</a></span> : none
         : loading(review)}</dd></div>
       <div><dt>With near-duplicates</dt><dd>{near?.data
-        ? near.data.memories.length ? <span className="with-link"><span className="count" title={near.data.next_cursor ? 'More than the bounded read returned' : undefined}>
+        ? near.data.items.length ? <span className="with-link"><span className="count" title={near.data.next_cursor ? 'More than the bounded read returned' : undefined}>
           {nearDuplicateText(near.data)}</span><a href={nearDuplicatesHref}>Show in Memories</a></span> : none
         : loading(near)}</dd></div>
       <div><dt>Failed embeddings</dt><dd>{embeddings
@@ -70,8 +70,8 @@ function Attention({ embeddings }: { embeddings?: Embeddings }) {
  * is what the recorder reported when replacing; it is not a finding that the new statement is true.
  */
 function Replacements({ selected, open }: { selected?: string; open: (link: HTMLAnchorElement) => void }) {
-  const sample = useRead<MemoryList>('list', { scopes: ['*'], order: 'newest', limit: REPLACEMENT_SAMPLE });
-  const shown = sample?.data ? replacements(sample.data.memories) : undefined;
+  const sample = useRead<MemoryList>('query', { scopes: ['*'], order: 'newest', limit: REPLACEMENT_SAMPLE });
+  const shown = sample?.data ? replacements(sample.data.items) : undefined;
   const current = useRead<MemoryGet>('get', shown?.length ? { ids: shown.map((item) => item.id) } : null);
   const earlier = (record: MemoryDetails) => [...new Set(record.links.outgoing.filter((link) => link.relation === 'supersedes').map((link) => link.to))];
   const earlierIds = current?.data ? [...new Set(current.data.memories.flatMap(earlier))].sort() : [];
@@ -98,19 +98,19 @@ function Replacements({ selected, open }: { selected?: string; open: (link: HTML
         })}</tbody>
       </table>
     </div> : <p className="notice">No replacements among the newest live memories</p> : <LoadState subject="replacements" error={sample?.error} />}
-    {sample?.data && <p className="legend">Searched the newest {Math.min(REPLACEMENT_SAMPLE, sample.data.memories.length)} live memories{sample.data.next_cursor ? '; older replacements are not listed' : ''}.
+    {sample?.data && <p className="legend">Searched the newest {Math.min(REPLACEMENT_SAMPLE, sample.data.items.length)} live memories{sample.data.next_cursor ? '; older replacements are not listed' : ''}.
       A reason is what the recorder reported, not a finding that the new statement is true.</p>}
   </section>;
 }
 
 function Newest({ selected, open }: { selected?: string; open: (link: HTMLAnchorElement) => void }) {
-  const newest = useRead<MemoryList>('list', { scopes: ['*'], order: 'newest', limit: 8 });
+  const newest = useRead<MemoryList>('query', { scopes: ['*'], order: 'newest', limit: 8 });
   return <section aria-labelledby="newest">
     <h2 id="newest" className="section-label">Newest memories</h2>
-    {newest?.data ? newest.data.memories.length ? <div className="table-scroll" role="region" aria-label="Newest memory list" tabIndex={0}>
+    {newest?.data ? newest.data.items.length ? <div className="table-scroll" role="region" aria-label="Newest memory list" tabIndex={0}>
       <table className="memory-table newest-table" aria-label="Newest memories">
         <thead><tr><th scope="col">Time</th><th scope="col">Scope</th><th scope="col">Kind</th><th scope="col">Summary</th></tr></thead>
-        <tbody>{newest.data.memories.map((memory) => <tr key={memory.id} data-selected={memory.id === selected || undefined} onClick={(event) => {
+        <tbody>{newest.data.items.map((memory) => <tr key={memory.id} data-selected={memory.id === selected || undefined} onClick={(event) => {
           const link = event.currentTarget.querySelector('a');
           if (!link || (event.target as Element).closest('a') || window.getSelection()?.toString()) return;
           open(link);

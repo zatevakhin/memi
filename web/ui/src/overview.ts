@@ -42,8 +42,8 @@ export const groupedScopes = (stats: Stats): Grouped<ScopeCounts> => groupScopes
 export const NEAR_DUPLICATE_LIMIT = 50;
 
 /** The near-duplicate count from one `list` page of at most 50: `50+` when the server returned a cursor. */
-export function nearDuplicateText(page: { memories: unknown[]; next_cursor?: string }) {
-  return page.next_cursor ? `${page.memories.length}+` : String(page.memories.length);
+export function nearDuplicateText(page: { items: unknown[]; next_cursor?: string }) {
+  return page.next_cursor ? `${page.items.length}+` : String(page.items.length);
 }
 
 /** Server order for states and kinds, then any key the catalog adds later. */
@@ -63,10 +63,10 @@ export const REPLACEMENT_SHOWN = 8;
 type Listed = { id: string; support?: string; neighbours?: { counts: { out: Record<string, number> } } };
 
 /** The insights a review list holds, split by why they need review: `3 unsupported, 1 with changed sources`. */
-export function reviewText(page: { memories: Listed[]; next_cursor?: string }) {
-  const total = page.next_cursor ? `${page.memories.length}+` : String(page.memories.length);
-  const unsupported = page.memories.filter((item) => item.support === 'unsupported').length;
-  const changed = page.memories.filter((item) => item.support === 'needs_review').length;
+export function reviewText(page: { items: Listed[]; next_cursor?: string }) {
+  const total = page.next_cursor ? `${page.items.length}+` : String(page.items.length);
+  const unsupported = page.items.filter((item) => item.support === 'unsupported').length;
+  const changed = page.items.filter((item) => item.support === 'needs_review').length;
   const parts = [unsupported && `${unsupported} unsupported`, changed && `${changed} with changed sources`].filter(Boolean);
   return { total, detail: parts.join(', ') };
 }

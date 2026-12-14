@@ -136,16 +136,16 @@ test.describe('rework data', () => {
 
   test('overview_shows_what_needs_attention', async ({ page, fixtureUrl }) => {
     const lists: Record<string, unknown>[] = [];
-    page.on('request', (req) => { if (req.url().endsWith('/api/list')) lists.push(req.postDataJSON()); });
+    page.on('request', (req) => { if (req.url().endsWith('/api/query')) lists.push(req.postDataJSON()); });
     const seeded = JSON.parse(await control(fixtureUrl, 'review')) as { unsupported: string; changed: string };
     await page.goto(fixtureUrl);
     const stats: Stats = await api(page, fixtureUrl, 'stats');
     const embeddings = await api(page, fixtureUrl, 'embeddings.status');
-    const near = await api(page, fixtureUrl, 'list', { scopes: ['*'], has_near_duplicates: true, limit: 100 });
-    const newest = await api(page, fixtureUrl, 'list', { scopes: ['*'], order: 'newest', limit: 8 });
+    const near = await api(page, fixtureUrl, 'query', { scopes: ['*'], has_near_duplicates: true, limit: 100 });
+    const newest = await api(page, fixtureUrl, 'query', { scopes: ['*'], order: 'newest', limit: 8 });
     // Near-duplicate pairs in more than one scope, unconsolidated memories and one failed embedding.
-    expect(new Set(near.memories.map((m: { scope: string }) => m.scope)).size).toBeGreaterThan(1);
-    expect(near.memories.length).toBeLessThan(50);
+    expect(new Set(near.items.map((m: { scope: string }) => m.scope)).size).toBeGreaterThan(1);
+    expect(near.items.length).toBeLessThan(50);
     expect(stats.unconsolidated).toBeGreaterThan(0);
     expect(embeddings.failed).toBe(1);
     const attention = page.getByRole('region', { name: 'Needs attention' });
@@ -153,18 +153,18 @@ test.describe('rework data', () => {
     const value = (label: string) => attention.locator('.fields > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd');
     // An independent preference is not a problem: unconsolidated counts live in the scope table only.
     await expect(attention.getByText('Unconsolidated')).toHaveCount(0);
-    const review = await api(page, fixtureUrl, 'list', { scopes: ['*'], needs_review: true, limit: 100 });
-    const reviewIds = review.memories.map((m: { id: string }) => m.id);
+    const review = await api(page, fixtureUrl, 'query', { scopes: ['*'], needs_review: true, limit: 100 });
+    const reviewIds = review.items.map((m: { id: string }) => m.id);
     expect(reviewIds).toEqual(expect.arrayContaining([seeded.unsupported, seeded.changed]));
     expect(reviewIds.length).toBeLessThan(50);
-    const supports = review.memories.map((m: { support: string }) => m.support);
+    const supports = review.items.map((m: { support: string }) => m.support);
     const unsupported = supports.filter((s: string) => s === 'unsupported').length;
     const changedSources = supports.filter((s: string) => s === 'needs_review').length;
     expect(unsupported).toBeGreaterThan(0);
     expect(changedSources).toBeGreaterThan(0);
     await expect(value('Insights to review')).toHaveText(`${reviewIds.length} (${unsupported} unsupported, ${changedSources} with changed sources)Show in Memories`);
     expect(lists).toContainEqual({ scopes: ['*'], needs_review: true, limit: 50 });
-    await expect(value('With near-duplicates')).toHaveText(`${near.memories.length}Show in Memories`);
+    await expect(value('With near-duplicates')).toHaveText(`${near.items.length}Show in Memories`);
     await expect(value('Failed embeddings')).toContainText('1');
     await expect(value('Failed embeddings')).toContainText(embeddings.last_error.message);
     // One bounded list read for the near-duplicate count.
@@ -188,7 +188,7 @@ test.describe('rework data', () => {
     await expect(toolbar.getByRole('button', { name: /^Scope / })).toHaveText(/All scopes/);
     await expect(toolbar.getByRole('button', { name: /^Filters/ })).toHaveText(/Filters: near duplicates$/);
     const memories = page.getByRole('table', { name: 'Memories' });
-    await expect(memories.getByRole('rowheader')).toHaveCount(Math.min(20, near.memories.length));
+    await expect(memories.getByRole('rowheader')).toHaveCount(Math.min(20, near.items.length));
     await expect(memories.getByRole('columnheader', { name: 'Scope' })).toBeVisible();
     expect(lists.at(-1)).toMatchObject({ scopes: ['*'], has_near_duplicates: true, state: 'live' });
 
@@ -197,12 +197,12 @@ test.describe('rework data', () => {
     await expect(page).toHaveURL(new RegExp(`${fixtureUrl}/?$`));
     const rows = page.getByRole('table', { name: 'Newest memories' }).locator('tbody tr');
     await expect(rows).toHaveCount(8);
-    await expect(rows.getByRole('rowheader')).toHaveText(newest.memories.map((m: { summary: string }) => m.summary));
+    await expect(rows.getByRole('rowheader')).toHaveText(newest.items.map((m: { summary: string }) => m.summary));
     await rows.first().getByRole('cell').first().click();
-    await expect(page).toHaveURL(new RegExp(`#overview/${newest.memories[0].id}$`));
+    await expect(page).toHaveURL(new RegExp(`#overview/${newest.items[0].id}$`));
     const panel = page.getByRole('complementary', { name: 'Memory detail' });
-    await expect(panel).toContainText(newest.memories[0].scope);
-    await expect(panel.getByText(newest.memories[0].id)).toBeVisible();
+    await expect(panel).toContainText(newest.items[0].scope);
+    await expect(panel.getByText(newest.items[0].id)).toBeVisible();
     await expect(page.getByRole('region', { name: 'Newest memories' }).getByRole('link', { name: 'Live changes' })).toHaveAttribute('href', '#activity');
     await panel.getByRole('link', { name: 'Close' }).click();
     await expect(panel).toHaveCount(0);

@@ -140,8 +140,8 @@ async fn read(
     if !matches!(
         operation.as_str(),
         "stats"
-            | "scopes"
-            | "list"
+            | "catalog"
+            | "query"
             | "get"
             | "history"
             | "recall"

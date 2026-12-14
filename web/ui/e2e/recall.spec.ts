@@ -160,7 +160,7 @@ test.describe('rework data', () => {
 
   test('group_selection_sends_a_pattern', async ({ page, fixtureUrl }) => {
     test.setTimeout(120_000);
-    const listed: { scope: string }[] = (await (await page.request.post(`${fixtureUrl}/api/scopes`, { data: {} })).json()).scopes;
+    const listed: { scope: string }[] = (await (await page.request.post(`${fixtureUrl}/api/catalog`, { data: { section: 'scopes' } })).json()).scopes;
     const fleet = listed.map((row) => row.scope).filter((name) => name.startsWith('fleet:')).sort();
     expect(fleet.length).toBeGreaterThan(2);
     const dropped = fleet.includes('fleet:rig6') ? 'fleet:rig6' : fleet[0];

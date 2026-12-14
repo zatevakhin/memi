@@ -22,7 +22,7 @@ const rowsOf = (page: Page) => picker(page).dialog.locator('.picker-row').evalua
 test('picker_filters_and_groups_scopes', async ({ page, fixtureUrl }) => {
   test.setTimeout(150_000);
   await page.setViewportSize({ width: 1440, height: 1000 });
-  const scopes: ScopeRow[] = (await (await page.request.post(`${fixtureUrl}/api/scopes`, { data: { all: true } })).json()).scopes;
+  const scopes: ScopeRow[] = (await (await page.request.post(`${fixtureUrl}/api/catalog`, { data: { section: 'scopes', all: true } })).json()).scopes;
   const names = scopes.map((row) => row.scope);
   // B: forgotten-only and empty scopes are not listed at all; zero-live scopes with other records are.
   for (const hidden of ['project:fleet', 'project:gallery', 'scratch', 'project:archive']) expect(names).not.toContain(hidden);
@@ -33,9 +33,9 @@ test('picker_filters_and_groups_scopes', async ({ page, fixtureUrl }) => {
   const fmt = (n: number) => n.toLocaleString('en-US');
 
   // The picker reads its folded row with the `scopes` option `all`.
-  const scopesRead = page.waitForRequest((req) => req.url().endsWith('/api/scopes'));
+  const scopesRead = page.waitForRequest((req) => req.url().endsWith('/api/catalog'));
   await page.goto(`${fixtureUrl}/#memories`);
-  expect((await scopesRead).postDataJSON()).toEqual({ all: true });
+  expect((await scopesRead).postDataJSON()).toEqual({ section: 'scopes', all: true });
   const { button, dialog, search } = picker(page);
   await expect(button).toHaveText(/work:platform/);
   await expect(page.getByRole('table', { name: 'Memories' }).getByRole('rowheader').first()).toBeVisible();
@@ -107,7 +107,7 @@ test('picker_filters_and_groups_scopes', async ({ page, fixtureUrl }) => {
   // Choosing the group sends its pattern and adds the Scope column; single mode closes on choice.
   await button.click();
   await search.fill('fle');
-  const request = page.waitForRequest((req) => req.url().endsWith('/api/list') && req.postDataJSON().scopes?.[0] === 'fleet:*');
+  const request = page.waitForRequest((req) => req.url().endsWith('/api/query') && req.postDataJSON().scopes?.[0] === 'fleet:*');
   await dialog.getByRole('button', { name: /^fleet: \(/ }).click();
   expect((await request).postDataJSON()).toMatchObject({ scopes: ['fleet:*'], state: 'live' });
   await expect(dialog).toHaveCount(0);
@@ -120,7 +120,7 @@ test('picker_filters_and_groups_scopes', async ({ page, fixtureUrl }) => {
   for (const scope of shown) expect(scope.startsWith('fleet:')).toBe(true);
   // All scopes sends `*`.
   await button.click();
-  const all = page.waitForRequest((req) => req.url().endsWith('/api/list') && req.postDataJSON().scopes?.[0] === '*');
+  const all = page.waitForRequest((req) => req.url().endsWith('/api/query') && req.postDataJSON().scopes?.[0] === '*');
   await dialog.getByRole('button', { name: /^All scopes/ }).click();
   await all;
   await expect(button).toHaveText(/All scopes/);

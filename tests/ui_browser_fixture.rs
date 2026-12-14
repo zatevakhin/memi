@@ -178,7 +178,7 @@ fn seed(server: &TestServer, fake: &FakeEmbedder, spread: bool) {
             "--has-near-duplicates",
             "--limit",
             "100"
-        ])["memories"]
+        ])["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -1277,7 +1277,7 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
             });
             rest.to_owned()
         }
-        "write" => {
+        "remember" => {
             let (scope, text) = rest.split_once(' ').unwrap();
             remember(server, scope, "note", text, &[])
         }

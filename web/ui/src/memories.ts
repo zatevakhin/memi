@@ -93,7 +93,7 @@ export type Memory = {
 
 /** A listed record: insights carry their computed support, and every record its neighbour counts. */
 export type ListedMemory = Memory & { support?: SupportStatus; derived_from?: InsightSource[]; neighbours?: { total: number; counts: { out: Record<string, number>; in: Record<string, number> } } };
-export type MemoryList = { memories: ListedMemory[]; next_cursor?: string };
+export type MemoryList = { items: ListedMemory[]; next_cursor?: string };
 export type Link = { from: string; to: string; relation: string; created_at: string };
 /** A relation between a memory and a thing (`get`'s `relations`, src/ops/relation.rs). */
 export type ThingRelation = {

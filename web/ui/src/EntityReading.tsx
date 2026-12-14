@@ -23,13 +23,13 @@ export function EntityReading({ centre, entity, selected, open }: {
   );
   const cursor = paging.key === entity ? paging.cursors.at(-1) : undefined;
   const page = paging.key === entity ? paging.cursors.length : 1;
-  const list = useRead<MemoryList>('list', entityListParams(entity, cursor));
-  const ids = list?.data?.memories.map((memory) => memory.id);
+  const list = useRead<MemoryList>('query', entityListParams(entity, cursor));
+  const ids = list?.data?.items.map((memory) => memory.id);
   const details = useRead<MemoryGet>('get', ids?.length ? { ids } : null);
-  const scopes = useRead<ScopeList>('scopes', { all: true });
+  const scopes = useRead<ScopeList>('catalog', { section: 'scopes', all: true });
   const byId = new Map(details?.data?.memories.map((memory) => [memory.id, memory]));
   const next = list?.data?.next_cursor;
-  const rows = list?.data?.memories ?? [];
+  const rows = list?.data?.items ?? [];
   const where = list?.data ? pageScopes(rows, scopes?.data?.scopes ?? []) : [];
   const href = (id: string) => `#graph/${enc(centre)}/${enc(id)}`;
   return <section className="entity-reading" aria-labelledby="entity-reading" aria-busy={!list}>
