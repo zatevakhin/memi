@@ -32,7 +32,7 @@ async fn perf_smoke() {
         home.embedding_config(&fake.url, &format!("dims = {dims}"));
         let server = TestServer::start(home, &[], &[]);
         server.ok(&[
-            "remember",
+            "write",
             "--scope",
             "seed",
             "--wait",
@@ -149,10 +149,10 @@ fn neighbours_and_check_on_10k_memories() {
 
     let started = Instant::now();
     let list = server.ok(&[
-        "list", "--scope", "perf", "--order", "oldest", "--limit", "100",
+        "query", "--scope", "perf", "--order", "oldest", "--limit", "100",
     ]);
     let listed = started.elapsed();
-    let items = list["memories"].as_array().unwrap();
+    let items = list["items"].as_array().unwrap();
     assert_eq!(items.len(), 100);
     let hub = items.iter().find(|item| item["id"] == id(0)).unwrap();
     assert_eq!(hub["neighbours"]["total"], COUNT - 1);
@@ -178,7 +178,7 @@ fn neighbours_and_check_on_10k_memories() {
     let checked = started.elapsed();
     assert_eq!(check["total"], 0, "{check}");
     eprintln!("list {listed:?}, recall {recalled:?}, check {checked:?}");
-    for (name, elapsed) in [("list", listed), ("recall", recalled), ("check", checked)] {
+    for (name, elapsed) in [("query", listed), ("recall", recalled), ("check", checked)] {
         assert!(elapsed < Duration::from_secs(5), "{name} took {elapsed:?}");
     }
 }
@@ -203,7 +203,7 @@ async fn map_labels_on_10k_memories() {
         home.embedding_config(&fake.url, &format!("dims = {DIMS}"));
         let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
         server.ok(&[
-            "remember",
+            "write",
             "--scope",
             "seed",
             "--wait",

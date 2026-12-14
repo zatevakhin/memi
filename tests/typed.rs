@@ -30,20 +30,21 @@ fn write(server: &TestServer, request: Value) -> Value {
             .as_nanos()
     ));
     fs::write(&file, request.to_string()).unwrap();
-    server.ok(&["remember", "--in", file.to_str().unwrap()])
+    server.ok(&["write", "--in", file.to_str().unwrap()])
 }
 
 fn write_fails(server: &TestServer, request: Value) -> Value {
     let file = server.home.path().join("failing.json");
     fs::write(&file, request.to_string()).unwrap();
-    let output = server.run(&["remember", "--in", file.to_str().unwrap()]);
+    let output = server.run(&["write", "--in", file.to_str().unwrap()]);
     assert!(!output.status.success(), "{output:?}");
     serde_json::from_slice::<Value>(&output.stdout).unwrap()["error"].clone()
 }
 
 fn patch(server: &TestServer, id: &str, version: i64, fields: Value) -> Value {
     server.ok(&[
-        "update",
+        "write",
+        "--id",
         id,
         "--expected-version",
         &version.to_string(),
@@ -56,8 +57,8 @@ fn patch(server: &TestServer, id: &str, version: i64, fields: Value) -> Value {
 fn starter_packages_apply_and_bind_together() {
     let server = TestServer::new();
     apply_starters(&server);
-    let shown = server.ok(&["package", "show", "--scope", "personal"]);
-    let types: Vec<_> = shown["memory_types"]
+    let shown = server.ok(&["catalog", "--scope", "personal"]);
+    let types: Vec<_> = shown["types"]
         .as_array()
         .unwrap()
         .iter()
@@ -141,7 +142,7 @@ fn one_promise_in_one_call_and_typos() {
         "{unbound}"
     );
     // Plain text needs nothing: untyped, no fields.
-    let plain = server.ok(&["remember", "Deploys run on Fridays"]);
+    let plain = server.ok(&["write", "Deploys run on Fridays"]);
     assert_eq!(plain["memory"]["kind"], "note");
     assert_eq!(plain["memory"]["type"], Value::Null);
     assert_eq!(plain["memory"]["fields"], json!({}));
@@ -198,7 +199,8 @@ fn capture_first_then_clarify_and_bad_patches_keep_good_data() {
     assert_eq!(cleared["memory"]["validation"]["status"], "complete");
     // A stale version is a conflict that reports the current fields.
     let stale = server.run(&[
-        "update",
+        "write",
+        "--id",
         &id,
         "--expected-version",
         "1",
@@ -314,7 +316,7 @@ fn a_batch_commits_everything_or_nothing_and_links_evidence() {
         server.ok(&["get", meeting])["memories"][0]["consolidated_at"],
         Value::Null
     );
-    let before = server.ok(&["list", "--scope", "personal"])["memories"]
+    let before = server.ok(&["query", "--scope", "personal"])["items"]
         .as_array()
         .unwrap()
         .len();
@@ -325,7 +327,7 @@ fn a_batch_commits_everything_or_nothing_and_links_evidence() {
             {"text":"second","evidence":["$nowhere"]}]}),
     );
     assert_eq!(failure["details"]["index"], 1, "{failure}");
-    let after = server.ok(&["list", "--scope", "personal"])["memories"]
+    let after = server.ok(&["query", "--scope", "personal"])["items"]
         .as_array()
         .unwrap()
         .len();
@@ -337,28 +339,28 @@ fn kinds_are_open_and_a_note_can_be_promoted_in_place() {
     let server = TestServer::new();
     apply_starters(&server);
     server.ok(&["package", "bind", "personal", "*"]);
-    let intention = server.ok(&["remember", "--kind", "intention", "Visit the coast"]);
+    let intention = server.ok(&["write", "--kind", "intention", "Visit the coast"]);
     assert_eq!(intention["memory"]["kind"], "intention");
     assert_eq!(intention["memory"]["type"], Value::Null);
-    let filtered = server.ok(&["list", "--kind", "intention"]);
-    assert_eq!(filtered["memories"].as_array().unwrap().len(), 1);
-    let unknown = server.run(&["remember", "--kind", "nonsense", "x"]);
+    let filtered = server.ok(&["query", "--kind", "intention"]);
+    assert_eq!(filtered["items"].as_array().unwrap().len(), 1);
+    let unknown = server.run(&["write", "--kind", "nonsense", "x"]);
     let error = fault(&unknown, 1, "invalid_argument");
     assert!(
         error["message"].as_str().unwrap().contains("kind"),
         "{error}"
     );
     // Promote an untyped note: same ID, original text kept in history, no stale prose.
-    let note = server.ok(&["remember", "--scope", "fleet:home", "Desk has 64 GB"]);
+    let note = server.ok(&["write", "--scope", "fleet:home", "Desk has 64 GB"]);
     let id = note["memory"]["id"].as_str().unwrap();
     let promoted = server.ok(&[
-        "update",
+        "write",
+        "--id",
         id,
         "--expected-version",
         "1",
         "--type",
         "machine",
-        "--text",
         "",
         "--fields",
         &json!({"host":"host:desk","ram_gb":64}).to_string(),

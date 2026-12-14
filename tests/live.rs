@@ -43,7 +43,7 @@ async fn probe_768_and_mrl_normalizes_to_256() {
     run(
         &mrl,
         &[
-            "remember",
+            "write",
             "--wait",
             "45s",
             "A compact embedding retains its leading dimensions.",
@@ -105,7 +105,7 @@ fn paraphrase_recall_at_five() {
     let relevant: Vec<_> = pairs
         .iter()
         .map(|(document, _)| {
-            server.ok(&["remember", document])["memory"]["id"]
+            server.ok(&["write", document])["memory"]["id"]
                 .as_str()
                 .unwrap()
                 .to_owned()
@@ -125,7 +125,7 @@ fn paraphrase_recall_at_five() {
         "The last train departs from platform four.",
         "A library card is free for residents.",
     ] {
-        server.ok(&["remember", document]);
+        server.ok(&["write", document]);
     }
     let coverage = run(&server, &["wait", "--pending", "--timeout", "50s"]);
     assert_eq!(coverage["embedded"], 17);
@@ -166,10 +166,10 @@ fn german_query_finds_an_english_memory() {
         "The cafeteria closes at noon.",
         "The office printer uses recycled paper.",
     ] {
-        server.ok(&["remember", document]);
+        server.ok(&["write", document]);
     }
     let target = server.ok(&[
-        "remember",
+        "write",
         "The spare key is hidden under the flowerpot by the front door.",
     ]);
     let coverage = run(&server, &["wait", "--pending", "--timeout", "45s"]);
@@ -194,7 +194,7 @@ fn live_llama_cpp_reduces_chunk_size_at_batch_limit() {
     let mut server = start(&url, "");
     // Dense tokenization makes a 1500-character chunk exceed 512 tokens.
     let text = "a!7#?% ".repeat(215);
-    let result = run(&server, &["remember", "--wait", "45s", &text]);
+    let result = run(&server, &["write", "--wait", "45s", &text]);
     assert_eq!(result["memory"]["embedding"]["state"], "embedded");
     assert!(server.stop().success());
     let conn = rusqlite::Connection::open_with_flags(

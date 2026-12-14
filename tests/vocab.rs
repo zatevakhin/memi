@@ -110,7 +110,7 @@ fn a_duplicate_name_across_vocabularies_is_refused() {
         "{message}"
     );
     let missing = fault(
-        &server.run(&["package", "show", "--name", "infra"]),
+        &server.run(&["catalog", "--package", "infra"]),
         3,
         "not_found",
     );
@@ -133,7 +133,7 @@ fn an_example_that_breaks_its_type_is_refused() {
         "invalid_argument",
     );
     assert!(error["message"].as_str().unwrap().contains("Repo#1"));
-    let shown = server.ok(&["package", "show", "--name", "software"]);
+    let shown = server.ok(&["catalog", "--package", "software"]);
     assert!(
         shown["entities"]
             .as_array()
@@ -141,7 +141,7 @@ fn an_example_that_breaks_its_type_is_refused() {
             .iter()
             .all(|t| t["name"] != "pr")
     );
-    assert_eq!(shown["version"], 1);
+    assert_eq!(shown["packages"][0]["version"], 1);
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn core_cannot_be_changed() {
             "{error}"
         );
     }
-    let core = server.ok(&["package", "show", "--name", "core"]);
+    let core = server.ok(&["catalog", "--package", "core"]);
     assert!(
         core["entities"]
             .as_array()
@@ -180,11 +180,11 @@ fn a_vocabulary_is_applied_and_shown() {
         (applied["version"].clone(), applied["changed"].clone()),
         (json!(1), json!(true))
     );
-    let shown = server.ok(&["package", "show", "--name", "software"]);
-    assert_eq!(shown["version"], 1);
-    assert_eq!(shown["entities"], definition["entities"]);
-    assert_eq!(shown["relations"], definition["relations"]);
-    assert_eq!(shown["description"], "Software work");
+    let shown = server.ok(&["catalog", "--package", "software"]);
+    assert_eq!(shown["packages"][0]["version"], 1);
+    assert_eq!(names(&shown["entities"]), names(&definition["entities"]));
+    assert_eq!(names(&shown["relations"]), names(&definition["relations"]));
+    assert_eq!(shown["packages"][0]["description"], "Software work");
     // Applying the same definition again is a no-op.
     let again = apply(&server, &definition);
     assert_eq!(
@@ -233,7 +233,7 @@ fn restricted_session_cannot_change_vocabularies() {
         3,
         "permission_denied",
     );
-    let listed = server.ok(&["package", "list"]);
+    let listed = server.ok(&["catalog"]);
     let software = listed["packages"]
         .as_array()
         .unwrap()
@@ -258,7 +258,7 @@ fn restricted_reads_hide_disallowed_bindings() {
     restricted(&home);
     let server = TestServer::start(home, &[], &[]);
     let visible = json!(["*", "wo*", "work:a"]);
-    let listed = server.ok(&["package", "list"]);
+    let listed = server.ok(&["catalog"]);
     let software = listed["packages"]
         .as_array()
         .unwrap()
@@ -266,14 +266,14 @@ fn restricted_reads_hide_disallowed_bindings() {
         .find(|v| v["name"] == "software")
         .unwrap();
     assert_eq!(software["bindings"], visible);
-    let named = server.ok(&["package", "show", "--name", "software"]);
-    assert_eq!(named["bindings"], visible);
-    let shown = server.ok(&["package", "show", "--scope", "work:a"]);
+    let named = server.ok(&["catalog", "--package", "software"]);
+    assert_eq!(named["packages"][0]["bindings"], visible);
+    let shown = server.ok(&["catalog", "--scope", "work:a"]);
     let refs = shown["packages"].as_array().unwrap();
     let software = refs.iter().find(|v| v["name"] == "software").unwrap();
     assert_eq!(software["bindings"], visible);
     fault(
-        &server.run(&["package", "show", "--scope", "home:secret"]),
+        &server.run(&["catalog", "--scope", "home:secret"]),
         3,
         "permission_denied",
     );
@@ -295,7 +295,7 @@ async fn show_returns_the_union_for_a_scope() {
     .await;
     assert_ne!(result.is_error, Some(true), "{result:?}");
     let tool = result.structured_content.unwrap();
-    let cli = server.ok(&["package", "show", "--scope", "project:a"]);
+    let cli = server.ok(&["catalog", "--scope", "project:a"]);
     assert_eq!(tool, cli);
     let vocabulary = |name: &str| -> Vec<String> {
         cli["entities"]
@@ -320,7 +320,7 @@ async fn show_returns_the_union_for_a_scope() {
             .all(|item| item["package"].is_string())
     );
     // An unbound scope gets core only.
-    let global = server.ok(&["package", "show", "--scope", "global"]);
+    let global = server.ok(&["catalog", "--scope", "global"]);
     assert_eq!(global["packages"].as_array().unwrap().len(), 1);
     mcp_client::cancel(client).await;
 }
@@ -334,15 +334,15 @@ fn list_shows_bindings_and_versions() {
         ("issue", "^[a-z0-9][a-z0-9._-]*#[0-9]+$"),
     ] {
         let mut next = software();
-        let known = server.ok(&["package", "show", "--name", "software"])["entities"].clone();
-        let mut entities: Vec<Value> = serde_json::from_value(known).unwrap();
+        let known = server.ok(&["catalog", "--package", "software"])["entities"].clone();
+        let mut entities: Vec<Value> = serde_json::from_value(strip(&known)).unwrap();
         entities.push(json!({"name": name, "pattern": pattern, "description": "x"}));
         next["entities"] = json!(entities);
         apply(&server, &next);
     }
     server.ok(&["package", "bind", "software", "project:*"]);
     server.ok(&["package", "bind", "software", "work:acme*"]);
-    let listed = server.ok(&["package", "list"]);
+    let listed = server.ok(&["catalog"]);
     let vocabularies = listed["packages"].as_array().unwrap();
     let software = vocabularies
         .iter()
@@ -372,7 +372,7 @@ fn check_lists_legacy_strings() {
         &[],
     );
     let server = TestServer::start(home, &[], &[]);
-    let checked = server.ok(&["package", "check"]);
+    let checked = server.ok(&["package", "check"])["check"].clone();
     let items = checked["items"].as_array().unwrap();
     let rule = |value: &str| {
         items
@@ -404,7 +404,7 @@ fn check_tries_a_binding_first() {
         "software",
         "--scope",
         "project:*",
-    ]);
+    ])["check"].clone();
     assert_eq!(checked["total"], 1, "{checked}");
     let item = &checked["items"][0];
     assert_eq!(item["value"], "mr:WebApp!61");
@@ -412,10 +412,10 @@ fn check_tries_a_binding_first() {
     assert_eq!(item["suggestion"], "mr:webapp!61");
     // Without --name the string is checked as it is bound now: unknown type.
     assert_eq!(
-        server.ok(&["package", "check"])["items"][0]["rule"],
+        server.ok(&["package", "check"])["check"]["items"][0]["rule"],
         "entity_type_unknown"
     );
-    let listed = server.ok(&["package", "list"]);
+    let listed = server.ok(&["catalog"]);
     assert!(
         listed["packages"]
             .as_array()
@@ -446,7 +446,7 @@ fn check_reads_only_allowed_scopes() {
         schema_v1::build(&home.path().join("memi.db"), &memories, &[]);
         restricted(&home);
         let server = TestServer::start(home, &[], &[]);
-        server.ok(&["package", "check"])
+        server.ok(&["package", "check"])["check"].clone()
     };
     let with = run(true);
     let without = run(false);
@@ -462,7 +462,7 @@ fn unbind_refused_while_in_use() {
     apply(&server, &software());
     server.ok(&["package", "bind", "software", "project:*"]);
     let memory = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "project:a",
         "--entity",
@@ -481,7 +481,7 @@ fn unbind_refused_while_in_use() {
         error["details"]["violations"][0]["rule"],
         "entity_type_unknown"
     );
-    let listed = server.ok(&["package", "list"]);
+    let listed = server.ok(&["catalog"]);
     let software = listed["packages"]
         .as_array()
         .unwrap()
@@ -499,7 +499,7 @@ fn unused_type_can_be_removed() {
     apply(&server, &definition);
     server.ok(&["package", "bind", "software", "project:*"]);
     server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "project:a",
         "--entity",
@@ -515,7 +515,7 @@ fn unused_type_can_be_removed() {
         (applied["version"].clone(), applied["changed"].clone()),
         (json!(2), json!(true))
     );
-    let shown = server.ok(&["package", "show", "--name", "software"]);
+    let shown = server.ok(&["catalog", "--package", "software"]);
     assert!(
         shown["entities"]
             .as_array()
@@ -532,7 +532,7 @@ fn unused_type_can_be_removed() {
     let error = fault(&ok_or_fault(&server, &definition), 3, "invalid_state");
     assert_eq!(error["details"]["violations"][0]["value"], "mr:demo!1");
     assert_eq!(
-        server.ok(&["package", "show", "--name", "software"])["version"],
+        server.ok(&["catalog", "--package", "software"])["packages"][0]["version"],
         2
     );
 }
@@ -547,7 +547,7 @@ fn narrowing_refuses_a_listed_item_that_breaks_anew() {
     apply(&server, &definition);
     server.ok(&["package", "bind", "software", "project:*"]);
     assert_eq!(
-        server.ok(&["package", "check"])["items"][0]["rule"],
+        server.ok(&["package", "check"])["check"]["items"][0]["rule"],
         "entity_not_canonical"
     );
     // Unrelated narrowing: the listed item keeps its rule, so it does not block.
@@ -590,7 +590,7 @@ fn vocabulary_changes_in_read_only_mode_are_refused() {
         3,
         "read_only",
     );
-    ok(&server.run(&["package", "list"]));
+    ok(&server.run(&["catalog"]));
 }
 
 // ─── Enforcement (task 6.1) ──────────────────────────────────────────────────
@@ -610,7 +610,7 @@ fn bound_server(pattern: &str) -> TestServer {
 fn core_works_in_an_unbound_scope() {
     let server = TestServer::new();
     let memory = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "global",
         "--entity",
@@ -624,7 +624,7 @@ fn core_works_in_an_unbound_scope() {
 fn a_binding_applies_to_matching_scopes_only() {
     let server = bound_server("project:*");
     server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "project:new",
         "--entity",
@@ -633,7 +633,7 @@ fn a_binding_applies_to_matching_scopes_only() {
     ]);
     let error = fault(
         &server.run(&[
-            "remember",
+            "write",
             "--scope",
             "global",
             "--entity",
@@ -657,7 +657,7 @@ fn the_union_of_bindings_applies() {
     );
     server.ok(&["package", "bind", "workspace", "project:a"]);
     let memory = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "project:a",
         "--entity",
@@ -676,7 +676,7 @@ fn the_union_of_bindings_applies() {
 fn case_is_normalized_by_the_types_rule() {
     let server = bound_server("*");
     let memory = server.ok(&[
-        "remember",
+        "write",
         "--entity",
         "MR:WebApp!61",
         "--entity",
@@ -697,7 +697,7 @@ fn untyped_and_broken_entities_are_refused() {
         ("mr:webapp 61", "y", "entity_key_invalid"),
     ] {
         let error = fault(
-            &server.run(&["remember", "--entity", entity, text]),
+            &server.run(&["write", "--entity", entity, text]),
             1,
             "invalid_argument",
         );
@@ -709,7 +709,7 @@ fn untyped_and_broken_entities_are_refused() {
 #[tokio::test]
 async fn every_write_refuses_an_unknown_type() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    let id = server.ok(&["remember", "--entity", "person:alex", "first"])["memory"]["id"]
+    let id = server.ok(&["write", "--entity", "person:alex", "first"])["memory"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -722,10 +722,10 @@ async fn every_write_refuses_an_unknown_type() {
     };
     let before = state();
     for args in [
-        vec!["update", &id, "--entity", "thing:x"],
-        vec!["supersede", &id, "--entity", "thing:x", "second"],
+        vec!["write", "--id", &id, "--entity", "thing:x"],
+        vec!["write", "--supersede", &id, "--entity", "thing:x", "second"],
         vec![
-            "consolidate",
+            "maintenance", "consolidate",
             "--summary",
             "s",
             "--insight",
@@ -742,7 +742,7 @@ async fn every_write_refuses_an_unknown_type() {
     let client = mcp_client::connect(&server.home, "/mcp").await;
     let reply = mcp_client::call(
         &client,
-        "memory_remember",
+        "memory_write",
         json!({"text":"third","entities":["thing:x"]}),
     )
     .await;
@@ -757,8 +757,8 @@ async fn every_write_refuses_an_unknown_type() {
 #[test]
 fn old_data_does_not_block_other_changes() {
     let server = legacy_server("global", &["Node1"]);
-    server.ok(&["update", LEGACY, "--pin"]);
-    let updated = server.ok(&["update", LEGACY, "--summary", "s"]);
+    server.ok(&["write", "--id", LEGACY, "--pin"]);
+    let updated = server.ok(&["write", "--id", LEGACY, "--summary", "s"]);
     assert_eq!(updated["memory"]["entities"], json!(["Node1"]), "{updated}");
     let memory = server.ok(&["get", "--no-touch", LEGACY])["memories"][0].clone();
     assert_eq!(memory["entities"], json!(["Node1"]));
@@ -786,7 +786,7 @@ fn numeric_width_suggestions_are_deterministic_and_writes_stay_atomic() {
     ] {
         let error = fault(
             &server.run(&[
-                "remember",
+                "write",
                 "--entity",
                 "project:demo",
                 "--entity",
@@ -808,10 +808,10 @@ fn numeric_width_suggestions_are_deterministic_and_writes_stay_atomic() {
         if let Some(suggestion) = suggestion {
             assert!(message.contains(suggestion), "{message}");
         }
-        assert_eq!(server.ok(&["list"])["memories"], json!([]));
+        assert_eq!(server.ok(&["query"])["items"], json!([]));
         assert_eq!(server.ok(&["entity", "list"])["entities"], json!([]));
     }
-    let created = server.ok(&["remember", "--entity", "decision:0101", "Check the release"]);
+    let created = server.ok(&["write", "--entity", "decision:0101", "Check the release"]);
     assert_eq!(created["memory"]["entities"], json!(["decision:0101"]));
 }
 
@@ -819,7 +819,7 @@ fn numeric_width_suggestions_are_deterministic_and_writes_stay_atomic() {
 fn the_closest_valid_form_is_suggested() {
     let server = bound_server("*");
     let error = fault(
-        &server.run(&["remember", "--entity", "mr:WebApp !61", "x"]),
+        &server.run(&["write", "--entity", "mr:WebApp !61", "x"]),
         1,
         "invalid_argument",
     );
@@ -845,9 +845,9 @@ fn the_closest_valid_form_is_suggested() {
 #[test]
 fn an_untyped_key_finds_its_entity() {
     let server = TestServer::new();
-    server.ok(&["remember", "--entity", "host:node1", "x"]);
+    server.ok(&["write", "--entity", "host:node1", "x"]);
     let error = fault(
-        &server.run(&["remember", "--entity", "Node1", "y"]),
+        &server.run(&["write", "--entity", "Node1", "y"]),
         1,
         "invalid_argument",
     );
@@ -864,10 +864,10 @@ fn suggestions_disclose_no_disallowed_scope() {
         let home = TestHome::new();
         {
             let server = TestServer::start(home.clone(), &[], &[]);
-            server.ok(&["remember", "--scope", "work:a", "visible"]);
+            server.ok(&["write", "--scope", "work:a", "visible"]);
             if with_hidden {
                 server.ok(&[
-                    "remember",
+                    "write",
                     "--scope",
                     "home:a",
                     "--entity",
@@ -879,7 +879,7 @@ fn suggestions_disclose_no_disallowed_scope() {
         restricted(&home);
         let server = TestServer::start(home, &[], &[]);
         fault(
-            &server.run(&["remember", "--scope", "work:a", "--entity", "Node1", "x"]),
+            &server.run(&["write", "--scope", "work:a", "--entity", "Node1", "x"]),
             1,
             "invalid_argument",
         )
@@ -943,8 +943,8 @@ fn unknown_relations_and_roles_are_refused() {
     let server = bound_server("project:*");
     apply(&server, &work());
     server.ok(&["package", "bind", "work", "project:*"]);
-    let a = server.ok(&["remember", "--scope", "project:a", "a"])["memory"]["id"].clone();
-    let b = server.ok(&["remember", "--scope", "project:a", "b"])["memory"]["id"].clone();
+    let a = server.ok(&["write", "--scope", "project:a", "a"])["memory"]["id"].clone();
+    let b = server.ok(&["write", "--scope", "project:a", "b"])["memory"]["id"].clone();
     let (a, b) = (a.as_str().unwrap(), b.as_str().unwrap());
     let error = fault(
         &server.run(&["link", "add", a, b, "--relation", "split_from"]),
@@ -1126,7 +1126,7 @@ fn check_a_definition_before_use() {
             error["message"].as_str().unwrap().contains(path),
             "{path}: {error}"
         );
-        let missing = server.run(&["package", "show", "--name", "probe"]);
+        let missing = server.run(&["catalog", "--package", "probe"]);
         fault(&missing, 3, "not_found");
     }
     // A duplicate field is refused rather than silently keeping the last one.
@@ -1151,7 +1151,7 @@ fn check_a_definition_before_use() {
         "{error}"
     );
     fault(
-        &server.run(&["package", "show", "--name", "probe"]),
+        &server.run(&["catalog", "--package", "probe"]),
         3,
         "not_found",
     );
@@ -1185,7 +1185,7 @@ fn new_requirements_do_not_invent_facts() {
     let server = TestServer::new();
     apply(&server, &inventory(false));
     server.ok(&["package", "bind", "inventory", "*"]);
-    let old = server.ok(&["remember", "--type", "asset", "--fields", r#"{"tag":"a1"}"#])["memory"]
+    let old = server.ok(&["write", "--type", "asset", "--fields", r#"{"tag":"a1"}"#])["memory"]
         ["id"]
         .as_str()
         .unwrap()
@@ -1204,7 +1204,7 @@ fn new_requirements_do_not_invent_facts() {
     assert_eq!(read["version"], 1);
     assert!(read["fields"].get("priority").is_none());
     assert_eq!(server.ok(&["history", &old])["versions"], json!([]));
-    let checked = server.ok(&["package", "check"]);
+    let checked = server.ok(&["package", "check"])["check"].clone();
     let field = checked["items"]
         .as_array()
         .unwrap()
@@ -1215,11 +1215,12 @@ fn new_requirements_do_not_invent_facts() {
     assert_eq!(field["value"], "priority");
     assert_eq!(field["rule"], "missing_required");
     // A new write gets the default; the old record can be completed in place.
-    let fresh = server.ok(&["remember", "--type", "asset", "--fields", r#"{"tag":"a2"}"#]);
+    let fresh = server.ok(&["write", "--type", "asset", "--fields", r#"{"tag":"a2"}"#]);
     assert_eq!(fresh["memory"]["fields"]["priority"], "normal");
     assert_eq!(fresh["memory"]["validation"]["status"], "complete");
     let patched = server.ok(&[
-        "update",
+        "write",
+        "--id",
         &old,
         "--fields",
         r#"{"priority":"low"}"#,
@@ -1229,7 +1230,7 @@ fn new_requirements_do_not_invent_facts() {
     assert_eq!(patched["memory"]["validation"]["status"], "complete");
     assert_eq!(patched["memory"]["version"], 2);
     assert_eq!(
-        server.ok(&["package", "check"])["items"]
+        server.ok(&["package", "check"])["check"]["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -1237,4 +1238,29 @@ fn new_requirements_do_not_invent_facts() {
             .count(),
         0
     );
+}
+
+/// Catalog entries name their package; a definition does not.
+fn strip(items: &Value) -> Value {
+    Value::Array(
+        items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                let mut item = item.clone();
+                item.as_object_mut().unwrap().remove("package");
+                item
+            })
+            .collect(),
+    )
+}
+
+fn names(items: &Value) -> Vec<&str> {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect()
 }

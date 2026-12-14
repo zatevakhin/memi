@@ -41,7 +41,7 @@ fn sync(server: &TestServer, extra: &[&str]) -> Value {
 
 /// The listed memories, without their `neighbours` summary.
 fn listed(server: &TestServer) -> Vec<Value> {
-    let mut items = server.ok(&["list", "--scope", "myapp"])["memories"]
+    let mut items = server.ok(&["query", "--scope", "myapp"])["items"]
         .as_array()
         .unwrap()
         .clone();
@@ -174,7 +174,7 @@ fn edited_document_updates_in_place() {
     let id = before["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
     server.ok(&[
-        "consolidate",
+        "maintenance", "consolidate",
         "--source",
         id,
         "--summary",
@@ -259,7 +259,7 @@ fn layers_do_not_deactivate_each_other() {
 fn user_memories_survive_a_sync() {
     let server = TestServer::new();
     let root = docs(&server);
-    let entry = server.ok(&["remember", "ordinary memory", "--scope", "myapp"]);
+    let entry = server.ok(&["write", "ordinary memory", "--scope", "myapp"]);
     assert_eq!(sync(&server, &[])["created"], 0);
     assert_eq!(listed(&server)[0], entry["memory"]);
     write(&root, "copy.md", "ordinary memory");
@@ -413,17 +413,17 @@ fn direct_edit_is_refused() {
     let before = listed(&server);
     let id = before[0]["id"].as_str().unwrap();
     for args in [
-        vec!["update", id, "--text", "x"],
-        vec!["update", id, "--pin", "--topic", "x"],
-        vec!["supersede", id, "corrected"],
-        vec!["invalidate", id],
-        vec!["forget", id],
+        vec!["write", "--id", id, "x"],
+        vec!["write", "--id", id, "--pin", "--topic", "x"],
+        vec!["write", "--supersede", id, "corrected"],
+        vec!["maintenance", "invalidate", id],
+        vec!["maintenance", "forget", id],
     ] {
         let error = support::server::fault(&server.run(&args), 3, "managed_by_source");
         assert_eq!(error["details"]["key"], "agentdocs:workspace:style");
     }
     assert_eq!(listed(&server), before);
-    server.ok(&["update", id, "--text", "forced override", "--force"]);
+    server.ok(&["write", "--id", id, "forced override", "--force"]);
     assert_eq!(sync(&server, &[])["unchanged"], 1);
     assert_eq!(listed(&server)[0]["text"], "forced override");
     for (command, state) in [
@@ -431,10 +431,11 @@ fn direct_edit_is_refused() {
         ("forget", "forgotten"),
         ("supersede", "superseded"),
     ] {
-        let mut args = vec![command, id, "--force"];
-        if command == "supersede" {
-            args.push("replacement");
-        }
+        let args = if command == "supersede" {
+            vec!["write", "--supersede", id, "--force", "replacement"]
+        } else {
+            vec!["maintenance", command, id, "--force"]
+        };
         server.ok(&args);
         assert_eq!(
             server.ok(&["--no-touch", "get", id, "--include-forgotten"])["memories"][0]["state"],
@@ -457,7 +458,7 @@ fn pinning_is_allowed() {
     let memory = listed(&server).pop().unwrap();
     let id = memory["id"].as_str().unwrap();
     assert_eq!(
-        server.ok(&["update", id, "--pin"])["memory"]["pinned"],
+        server.ok(&["write", "--id", id, "--pin"])["memory"]["pinned"],
         true
     );
     write(&root, "style.md", "corrected");
@@ -505,10 +506,10 @@ fn export_round_trips_through_import() {
     let id = list[0]["id"].as_str().unwrap();
     write(&root, "managed.md", "revised");
     sync(&from, &[]);
-    let created = from.ok(&["remember", "secondary", "--scope", "myapp"]);
+    let created = from.ok(&["write", "secondary", "--scope", "myapp"]);
     let other = created["memory"]["id"].as_str().unwrap();
     from.ok(&["link", "add", id, other, "--relation", "related"]);
-    from.ok(&["forget", other]);
+    from.ok(&["maintenance", "forget", other]);
     assert!(!export_records(&from, &[]).iter().any(|r| r["id"] == other));
     let file = export_file(&from, &to, &["--include-forgotten"]);
     let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
@@ -528,7 +529,7 @@ fn provenance_and_support_round_trip() {
     let from = TestServer::new();
     let to = TestServer::new();
     let source = from.ok(&[
-        "remember",
+        "write",
         "--scope",
         "myapp",
         "--recorded-by",
@@ -543,13 +544,13 @@ fn provenance_and_support_round_trip() {
     ]);
     let id = source["memory"]["id"].as_str().unwrap();
     from.ok(&[
-        "describe-scope",
+        "maintenance", "describe-scope",
         "myapp",
         "--description",
         "Service configuration",
     ]);
     let insight = from.ok(&[
-        "consolidate",
+        "maintenance", "consolidate",
         "--source",
         id,
         "--summary",
@@ -559,15 +560,17 @@ fn provenance_and_support_round_trip() {
     ]);
     let insight = insight["memory"]["id"].as_str().unwrap();
     from.ok(&[
-        "update",
+        "write",
+        "--id",
         id,
         "--references",
         r#"[{"locator":"notes/new.md"},{"locator":"notes/more.md"}]"#,
     ]);
-    let old = from.ok(&["remember", "--scope", "myapp", "Old location"]);
+    let old = from.ok(&["write", "--scope", "myapp", "Old location"]);
     let old = old["memory"]["id"].as_str().unwrap();
     let new = from.ok(&[
-        "supersede",
+        "write",
+        "--supersede",
         old,
         "--change-reason",
         "changed",
@@ -598,7 +601,7 @@ fn provenance_and_support_round_trip() {
         "notes/older.md"
     );
     assert_eq!(
-        to.ok(&["scopes"])["scopes"][0]["description"],
+        to.ok(&["catalog", "--scopes"])["scopes"][0]["description"],
         "Service configuration"
     );
 }
@@ -607,7 +610,7 @@ fn provenance_and_support_round_trip() {
 fn conflicting_import_does_not_confirm_a_different_premise() {
     let from = TestServer::new();
     let source = from.ok(&[
-        "remember",
+        "write",
         "The service runs on port 9000",
         "--scope",
         "myapp",
@@ -616,7 +619,7 @@ fn conflicting_import_does_not_confirm_a_different_premise() {
     ]);
     let id = source["memory"]["id"].as_str().unwrap();
     let insight = from.ok(&[
-        "consolidate",
+        "maintenance", "consolidate",
         "--source",
         id,
         "--summary",
@@ -678,10 +681,10 @@ fn conflicting_import_does_not_confirm_a_different_premise() {
 #[test]
 fn conflicting_history_does_not_confirm_a_different_premise() {
     let from = TestServer::new();
-    let source = from.ok(&["remember", "--scope", "myapp", "Original premise"]);
+    let source = from.ok(&["write", "--scope", "myapp", "Original premise"]);
     let id = source["memory"]["id"].as_str().unwrap();
     let insight = from.ok(&[
-        "consolidate",
+        "maintenance", "consolidate",
         "--source",
         id,
         "--summary",
@@ -690,7 +693,7 @@ fn conflicting_history_does_not_confirm_a_different_premise() {
         "Conclusion text",
     ]);
     let insight = insight["memory"]["id"].as_str().unwrap();
-    from.ok(&["update", id, "--text", "Corrected premise"]);
+    from.ok(&["write", "--id", id, "Corrected premise"]);
     let original = export_records(&from, &[]);
     let source_row = original
         .iter()
@@ -743,7 +746,7 @@ fn export_preserves_vector_metadata_without_an_embedder() {
     home.embedding_config(&embedder.url, "dims = 768");
     let mut server = TestServer::start(home.clone(), &[], &[]);
     server.ok(&[
-        "remember",
+        "write",
         "Evidence with stored vectors",
         "--scope",
         "myapp",
@@ -800,14 +803,14 @@ fn schema_2_jsonl_is_refused_before_any_write() {
 fn re_import_skips_existing_memories() {
     let from = TestServer::new();
     let to = TestServer::new();
-    let result = from.ok(&["remember", "movable memory", "--scope", "myapp"]);
+    let result = from.ok(&["write", "movable memory", "--scope", "myapp"]);
     let id = result["memory"]["id"].as_str().unwrap();
     let file = export_file(&from, &to, &[]);
     let args = ["import", "--in", file.to_str().unwrap()];
     assert_eq!(to.ok(&args)["imported"], 1);
     assert_eq!(to.ok(&args)["skipped"], 1);
     assert_eq!(to.ok(&["stats"])["total"], 1);
-    to.ok(&["update", id, "--text", "local edit"]);
+    to.ok(&["write", "--id", id, "local edit"]);
     assert_eq!(
         to.ok(&[
             "import",
@@ -828,7 +831,7 @@ fn different_model_re_embeds() {
     home.embedding_config(&embedder.url, "dims = 768");
     let from = TestServer::start(home, &[], &[]);
     let record = from.ok(&[
-        "remember",
+        "write",
         "transfer with vectors",
         "--scope",
         "myapp",
@@ -889,9 +892,9 @@ fn skip_replay_restores_versions_and_vectors() {
     let home = TestHome::new();
     home.embedding_config(&embedder.url, "dims = 256");
     let from = TestServer::start(home, &[], &[]);
-    let created = from.ok(&["remember", "first text", "--scope", "myapp"]);
+    let created = from.ok(&["write", "first text", "--scope", "myapp"]);
     let id = created["memory"]["id"].as_str().unwrap();
-    from.ok(&["update", id, "--text", "second text", "--wait", "10s"]);
+    from.ok(&["write", "--id", id, "second text", "--wait", "10s"]);
     let to_home = TestHome::new();
     to_home.embedding_config(&embedder.url, "dims = 256");
     let to = TestServer::start(to_home, &[], &[]);
@@ -955,7 +958,7 @@ fn skip_replay_restores_versions_and_vectors() {
 #[test]
 fn export_to_standard_output_or_a_file() {
     let server = TestServer::new();
-    server.ok(&["remember", "portable text", "--scope", "myapp"]);
+    server.ok(&["write", "portable text", "--scope", "myapp"]);
     let stdout = export_records(&server, &[]);
     let path = export_file(&server, &server, &[]);
     let records: Vec<Value> = fs::read_to_string(path)
@@ -1059,7 +1062,7 @@ fn software_store(server: &TestServer) -> String {
     server.ok(&["entity", "add", "host:node1", "--name", "First node"]);
     server.ok(&["entity", "alias", "host:node1", "host:n1"]);
     let memory = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "project:a",
         "--entity",
@@ -1248,7 +1251,7 @@ fn reserved_relations_are_refused_on_import() {
         "{result}"
     );
     assert_eq!(
-        server.ok(&["package", "list"])["packages"]
+        server.ok(&["catalog"])["packages"]
             .as_array()
             .unwrap()
             .len(),
@@ -1278,7 +1281,7 @@ fn stores_round_trip_with_vocabularies_entities_and_relations() {
         "Release PR",
     ]);
     let event = from.ok(&[
-        "remember",
+        "write",
         "--scope",
         "project:a",
         "--kind",
@@ -1317,10 +1320,10 @@ fn stores_round_trip_with_vocabularies_entities_and_relations() {
         all.extend(args);
         from.ok(&all);
     }
-    let newer = from.ok(&["supersede", &id, "The first node runs every build"]);
+    let newer = from.ok(&["write", "--supersede", &id, "The first node runs every build"]);
     let newer = newer["memory"]["id"].as_str().unwrap().to_owned();
     let insight = from.ok(&[
-        "consolidate",
+        "maintenance", "consolidate",
         "--summary",
         "summary",
         "--insight",
@@ -1344,9 +1347,9 @@ fn stores_round_trip_with_vocabularies_entities_and_relations() {
         vec!["graph", &id, "--depth", "2"],
         vec!["graph", SESSION, "--depth", "2"],
         vec!["graph", "host:node1"],
-        vec!["package", "show", "--scope", "project:a"],
-        vec!["package", "show", "--name", "software"],
-        vec!["package", "list"],
+        vec!["catalog", "--scope", "project:a"],
+        vec!["catalog", "--package", "software"],
+        vec!["catalog"],
         vec!["entity", "show", "host:node1"],
         vec!["entity", "list"],
     ];
@@ -1439,7 +1442,7 @@ fn restricted_import_discloses_nothing_hidden() {
     support::server::ok(&home.run(&["package", "apply", "--in", SOFTWARE]));
     support::server::ok(&home.run(&["package", "bind", "software", "secret:*"]));
     support::server::ok(&home.run(&[
-        "remember",
+        "write",
         "--scope",
         "secret:x",
         "--entity",
@@ -1503,7 +1506,7 @@ fn inventory_package(server: &TestServer) {
 }
 
 fn typed(server: &TestServer, ty: &str, fields: Value, extra: &[&str]) -> Value {
-    let mut args = vec!["remember", "--scope", "inv", "--type", ty, "--fields"];
+    let mut args = vec!["write", "--scope", "inv", "--type", ty, "--fields"];
     let fields = fields.to_string();
     args.push(&fields);
     args.extend_from_slice(extra);
@@ -1522,7 +1525,8 @@ fn typed_records_round_trip_through_export_and_import() {
     );
     let asset_id = asset["memory"]["id"].as_str().unwrap().to_owned();
     from.ok(&[
-        "update",
+        "write",
+        "--id",
         &asset_id,
         "--fields",
         r#"{"note":"second"}"#,
@@ -1564,7 +1568,7 @@ fn typed_records_round_trip_through_export_and_import() {
     assert_eq!(imported["entities"], json!(["person:alex"]));
     let error = support::server::fault(
         &to.run(&[
-            "remember",
+            "write",
             "--scope",
             "inv",
             "--type",
@@ -1578,7 +1582,8 @@ fn typed_records_round_trip_through_export_and_import() {
     assert_eq!(error["details"]["id"], asset_id.as_str(), "{error}");
     // Typed records edit normally and keep their history.
     let patched = to.ok(&[
-        "update",
+        "write",
+        "--id",
         &asset_id,
         "--fields",
         r#"{"note":"third"}"#,
@@ -1648,7 +1653,8 @@ fn a_synced_document_remains_authoritative_for_typed_writes() {
     let id = listed(&server)[0]["id"].as_str().unwrap().to_owned();
     let error = support::server::fault(
         &server.run(&[
-            "update",
+            "write",
+            "--id",
             &id,
             "--type",
             "task",
@@ -1662,7 +1668,7 @@ fn a_synced_document_remains_authoritative_for_typed_writes() {
     assert_eq!(listed(&server)[0]["type"], Value::Null);
     // An independent assertion citing the original is allowed.
     let citing = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "myapp",
         "--type",

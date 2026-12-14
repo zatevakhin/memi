@@ -10,7 +10,7 @@ use std::{
 use support::server::{TestServer, fault};
 
 fn remember(server: &TestServer, text: &str) -> String {
-    server.ok(&["remember", text])["memory"]["id"]
+    server.ok(&["write", text])["memory"]["id"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -18,7 +18,7 @@ fn remember(server: &TestServer, text: &str) -> String {
 
 fn consolidate(server: &TestServer, ids: &[&str]) -> Value {
     let mut args = vec![
-        "consolidate",
+        "maintenance", "consolidate",
         "--summary",
         "summary",
         "--insight",
@@ -51,7 +51,7 @@ fn scope_and_evidence_events_only_carry_identifiers() {
     let insight = result["memory"]["id"].as_str().unwrap();
     let since = server.ok(&["events"])["next_since"].to_string();
     let describe = [
-        "describe-scope",
+        "maintenance", "describe-scope",
         "global",
         "--description",
         "Private description",
@@ -59,7 +59,8 @@ fn scope_and_evidence_events_only_carry_identifiers() {
     server.ok(&describe);
     assert_eq!(server.ok(&describe)["changed"], false);
     server.ok(&[
-        "update",
+        "write",
+        "--id",
         &id,
         "--recorded-by",
         "agent:evidence",
@@ -103,7 +104,7 @@ fn rejected_write_emits_nothing() {
     let before = server.ok(&["events"]);
     fault(
         &server.run(&[
-            "consolidate",
+            "maintenance", "consolidate",
             "--source",
             &known,
             "--source",
@@ -124,8 +125,8 @@ fn no_content_in_events() {
     let server = TestServer::new();
     let text = "zebra-canary-42";
     let id = remember(&server, text);
-    server.ok(&["update", &id, "--summary", text]);
-    server.ok(&["forget", &id, "--reason", text]);
+    server.ok(&["write", "--id", &id, "--summary", text]);
+    server.ok(&["maintenance", "forget", &id, "--reason", text]);
     let events = server.ok(&["events"]);
     assert_eq!(events["events"].as_array().unwrap().len(), 3);
     assert!(!events.to_string().contains(text));
@@ -134,7 +135,7 @@ fn no_content_in_events() {
 #[test]
 fn no_entity_keys_in_events() {
     let server = TestServer::new();
-    let memory = server.ok(&["remember", "--entity", "person:zebracanary", "x"]);
+    let memory = server.ok(&["write", "--entity", "person:zebracanary", "x"]);
     let id = memory["memory"]["id"].as_str().unwrap();
     server.ok(&["entity", "alias", "person:zebracanary", "person:zc"]);
     server.ok(&["entity", "set", "person:zebracanary", "--name", "Zebra"]);
@@ -183,7 +184,7 @@ fn paging_through_the_feed() {
 fn kind_filter() {
     let server = TestServer::new();
     let id = remember(&server, "first");
-    server.ok(&["update", &id, "--pin"]);
+    server.ok(&["write", "--id", &id, "--pin"]);
     let result = server.ok(&["events", "--kind", "memory.created", "--limit", "1"]);
     assert_eq!(result["events"].as_array().unwrap().len(), 1);
     assert_eq!(result["events"][0]["kind"], "memory.created");
@@ -393,7 +394,7 @@ fn vocabulary_and_entity_events() {
     )
     .unwrap();
     server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
-    server.ok(&["remember", "--entity", "host:node1", "x"]);
+    server.ok(&["write", "--entity", "host:node1", "x"]);
     let prev = server.ok(&["events"])["next_since"].to_string();
     std::fs::write(
         &file,
@@ -443,7 +444,7 @@ fn commitments(server: &TestServer) {
 fn batch(server: &TestServer, request: Value) -> std::process::Output {
     let file = server.home.path().join("batch.json");
     fs::write(&file, request.to_string()).unwrap();
-    server.run(&["remember", "--in", file.to_str().unwrap()])
+    server.run(&["write", "--in", file.to_str().unwrap()])
 }
 
 #[test]
@@ -511,6 +512,6 @@ fn failure_rolls_back_derived_work() {
     );
     assert_eq!(server.ok(&["stats"])["total"], 0);
     assert_eq!(server.ok(&["entity", "list"])["entities"], json!([]));
-    let again = server.ok(&["remember", "--key", "k1", "A meeting"]);
+    let again = server.ok(&["write", "--key", "k1", "A meeting"]);
     assert_eq!(again["created"], true);
 }

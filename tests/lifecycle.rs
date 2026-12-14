@@ -19,7 +19,7 @@ fn healthy_server() {
     let fake = fake_embedder::FakeEmbedder::start();
     home.embedding_config(&fake.url, "");
     let server = TestServer::start(home, &[], &[]);
-    let reply = server.ok(&["remember", "postgres"]);
+    let reply = server.ok(&["write", "postgres"]);
     server.wait_embedding(reply["memory"]["id"].as_str().unwrap(), "embedded");
     let status = server.ok(&["server", "status"]);
     assert_eq!(status["state"], "running");
@@ -37,7 +37,7 @@ fn endpoint_down() {
     home.embedding_config(&fake.url, "");
     drop(fake);
     let server = TestServer::start(home, &[], &[]);
-    let reply = server.ok(&["remember", "postgres"]);
+    let reply = server.ok(&["write", "postgres"]);
     assert_eq!(reply["memory"]["embedding"]["state"], "pending");
     let until = std::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -171,7 +171,7 @@ fn start_and_return() {
 #[test]
 fn restart_adds_mcp() {
     let server = TestServer::new();
-    let record = server.ok(&["remember", "still here after restart"]);
+    let record = server.ok(&["write", "still here after restart"]);
     let restarted = server.ok(&["server", "restart", "--mcp"]);
     assert_ne!(restarted["status"]["pid"], server.pid());
     assert_eq!(restarted["status"]["mcp"]["enabled"], true);
@@ -219,7 +219,7 @@ async fn restart_keeps_options() {
             ().serve(StreamableHttpClientTransport::with_client(http, config))
                 .await
                 .unwrap();
-        assert_eq!(client.list_all_tools().await.unwrap().len(), 19);
+        assert_eq!(client.list_all_tools().await.unwrap().len(), 7);
         client.cancel().await.unwrap();
     })
     .await
