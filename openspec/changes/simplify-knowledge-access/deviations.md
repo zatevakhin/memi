@@ -118,6 +118,9 @@
 - A custom profile that lists a retired tool (`memory_remember`, `memory_update`, `memory_supersede`, `memory_list`, `memory_scopes`) fails configuration with `invalid_config` naming the replacement; the profile is not widened.
 - `write`: an item of `writes` containing `writes`, `id` or `supersede` is refused with `invalid_argument` (index in `details`).
 
+### Embedded UI HTTP routes
+- `POST /api/list` -> `POST /api/query` (result key `items`); `POST /api/scopes` -> `POST /api/catalog` with `section: "scopes"`. The old routes answer `method_not_found` (DEV-7).
+
 ### Output fields
 - `query`: `memories` -> `items`; adds `view` (`name`, `revision`, `columns`); items carry `id`, `version`, `scope`, `validation`.
 - `write`: adds `result` (`created|updated|formalized|superseded|reused|unchanged`) and, for `supersede`, `previous`; `update` and `supersede` results no longer have their own shapes.
