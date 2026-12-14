@@ -4,6 +4,10 @@ Semantic search uses any local or remote OpenAI-compatible `POST /v1/embeddings`
 endpoint. Set `url` in `[embedding]` to the API base ending in `/v1`; memi appends
 `/embeddings`. Omit `[embedding]` for keyword-only search.
 
+We recommend EmbeddingGemma 2. A local embedding service such as llama.cpp or
+Ollama on the same machine covers all of memi's embedding needs; a hosted API
+is optional.
+
 ## llama.cpp + EmbeddingGemma 2
 
 Start [llama-server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md):
