@@ -1364,6 +1364,14 @@ async fn consolidate_prompt() {
         .unwrap()
         .unwrap();
     assert_eq!(listed.len(), 4);
+    // Ordinary agents are not offered the consolidation prompt.
+    let agent = unix(&server.home, "/mcp").await;
+    let offered = timeout(BOUND, agent.list_all_prompts())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(offered.iter().all(|prompt| prompt.name != "consolidate"));
+    cancel(agent).await;
     let text = prompt(&client, "consolidate", json!({"scope":"notes"})).await;
     assert!(text.contains("memory_consolidate"));
     for (id, summary) in ids.iter().zip(summaries) {
@@ -1438,6 +1446,15 @@ async fn capture_prompt() {
     ] {
         assert!(text.contains(piece));
     }
+    // Suggested without forcing a type, and not offered to a reader.
+    assert!(!text.contains("type is required"), "{text}");
+    let reader = unix(&server.home, "/mcp/reader").await;
+    let offered = timeout(BOUND, reader.list_all_prompts())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(offered.iter().all(|prompt| prompt.name != "capture"));
+    cancel(reader).await;
     cancel(client).await;
 }
 
@@ -1488,6 +1505,24 @@ async fn skill_explains_vocabularies() {
     }
     assert!(text.contains("`type:key`"), "{text}");
     assert!(text.contains("`person:alex`"), "{text}");
+    // Package discovery, a view reuse and a typed write are shown, and no retired tool.
+    for piece in [
+        "\"search\":\"commitment\"",
+        "commitments.by-person",
+        "`memory_write` with `type` and `fields`",
+        "`memory_write` without a target",
+    ] {
+        assert!(text.contains(piece), "{piece} in {text}");
+    }
+    for retired in [
+        "memory_remember",
+        "memory_update",
+        "memory_supersede",
+        "memory_list",
+        "memory_scopes",
+    ] {
+        assert!(!text.contains(retired), "{retired} in {text}");
+    }
     cancel(client).await;
 }
 
@@ -1817,7 +1852,7 @@ async fn profile_narrows_a_pattern() {
 async fn prompt_scope_is_literal() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let id = remember_in(&server, "fleet:a", "nightly backup", &[]);
-    let client = unix(&server.home, "/mcp").await;
+    let client = unix(&server.home, "/mcp/admin").await;
     let answer = prompt(
         &client,
         "recall_answer",
@@ -2060,7 +2095,7 @@ async fn prompts_show_the_same_rows() {
         );
         format!("{id}\tnotes\tnote\t{summary}")
     });
-    let client = unix(&server.home, "/mcp").await;
+    let client = unix(&server.home, "/mcp/admin").await;
     let text = prompt(&client, "consolidate", json!({"scope":"notes"})).await;
     for row in rows {
         assert!(text.lines().any(|line| line == row), "{row:?} in {text}");

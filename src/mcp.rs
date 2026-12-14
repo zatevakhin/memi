@@ -535,7 +535,8 @@ impl ServerHandler for Session {
         _: Option<PaginatedRequestParams>,
         _: McpContext<RoleServer>,
     ) -> std::result::Result<ListPromptsResult, ErrorData> {
-        Ok(workflows::list_prompts())
+        let server = self.scoped()?;
+        Ok(workflows::list_prompts(|tool| self.has_tool(&server, tool)))
     }
 
     async fn get_prompt(

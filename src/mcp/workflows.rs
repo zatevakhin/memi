@@ -159,7 +159,16 @@ fn resource(uri: impl Into<String>, name: impl Into<String>, mime: &str) -> Reso
     Resource::new(uri, name).with_mime_type(mime)
 }
 
-pub(super) fn list_prompts() -> ListPromptsResult {
+/// The tool a prompt needs to be useful: `consolidate` and `capture` are offered only with it.
+fn prompt_tool(prompt: &str) -> Option<&'static str> {
+    match prompt {
+        "consolidate" => Some("memory_consolidate"),
+        "capture" => Some("memory_write"),
+        _ => None,
+    }
+}
+
+pub(super) fn list_prompts(has_tool: impl Fn(&str) -> bool) -> ListPromptsResult {
     let scope = || {
         PromptArgument::new("scope")
             .with_description("Scope; defaults to the session scope")
@@ -171,7 +180,7 @@ pub(super) fn list_prompts() -> ListPromptsResult {
             .with_required(true)
     };
     let prompt = |name, description, args| Prompt::new(name, Some(description), Some(args));
-    ListPromptsResult::with_all_items(vec![
+    let mut prompts = vec![
         prompt(
             "consolidate",
             "Find unconsolidated entries and form an insight",
@@ -203,7 +212,9 @@ pub(super) fn list_prompts() -> ListPromptsResult {
                 scope(),
             ],
         ),
-    ])
+    ];
+    prompts.retain(|p| prompt_tool(&p.name).is_none_or(&has_tool));
+    ListPromptsResult::with_all_items(prompts)
 }
 
 pub(super) async fn get_prompt(
@@ -218,6 +229,12 @@ pub(super) async fn get_prompt(
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| ErrorData::invalid_params(format!("{name} is required"), None))
     };
+    if prompt_tool(&request.name).is_some_and(|tool| !has_tool(tool)) {
+        return Err(ErrorData::invalid_params(
+            "this prompt is not available in this profile",
+            None,
+        ));
+    }
     let named = arg("scope").is_some();
     let scope = arg("scope").unwrap_or(&server.default_scope);
     let suggest = |tool, advice| if has_tool(tool) { advice } else { "" };
