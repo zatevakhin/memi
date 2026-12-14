@@ -80,3 +80,35 @@
 - Contradicts a requirement or design decision: no
 - Status: resolved
 - Ruling: resolved. `tests/server.rs::fresh_and_migrated_typed_behaviour_agree` runs the same package, typed write with an invalid value, version-guarded correction, evidence link, identity conflict, history, keyword search and graph read on a fresh store and on a migrated schema 3 store and asserts identical observations.
+
+## DEV-10: The memory type travels as `memory_type` in export format 4
+- Ref: memory-sync spec, Export writes portable JSONL; tasks 3.1
+- Planned: Memory records carry `type`, `fields`, `issues` and definition revisions.
+- Implemented: Every export line already uses `type` as its record discriminator (`memory`, `version`, `relation`...), so a typed memory's own type is written as `memory_type` (null when untyped); the import reads it back into `type`. `fields`, `validation` (with its issues), `rendered_text`, `definition_revision`, `authority`, `authority_locator` and `explicit_entities` (the mentions that do not come from entity fields) keep their names. Version snapshots are full memory objects and keep `type`. `rendered_text`, the identity key, field mentions and projections are recomputed on import. `saved_view` records (`scope`, `name`, `definition`, `revision`, timestamps) are exported and imported; their management belongs to change 2.
+- Why: A flattened `type` key cannot hold both the record kind and the memory type.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## DEV-11: Explicit same-key transfer is `supersede` with a typed replacement
+- Ref: typed-memory spec, Reactivation cannot claim a taken key (an explicit same-key replacement can transfer ownership atomically); tasks 2.3
+- Planned: Unspecified command; the spec only requires an atomic explicit replacement.
+- Implemented: `supersede` (CLI `memi supersede ID TEXT --type T --fields JSON [--evidence ID]`, tool `memory_supersede`) accepts `type`, `fields` and `evidence`. The superseded record releases its key first and the typed replacement is written through the same code path as `remember`, in one transaction; a key held by any other live record still fails with `conflict` and nothing changes. Restore, reactivation, key completion, edit and import are refused with `conflict` when they would create a second live owner.
+- Why: Supersession is the existing explicit replacement operation; change 2 owns any `write` spelling.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## DEV-12: Evidence support and derived relations are read through `get`, `list`, `recall` and `graph`
+- Ref: typed-memory spec, Evidence can be attached without consolidation (`get`, `query` and `recall`); tasks 2.4
+- Planned: `get`, `query` and `recall` expose evidence and support; `get` and `graph` label derived relations with supporting IDs.
+- Implemented: `query` is change 2's command, so support is exposed by `get`, `list` (including `--needs-review`) and `recall`, and in briefings (affected records are left out and warned about). A typed record that cites evidence is judged like a derivative (same state, version and ancestry checks) without becoming an insight; a source edit that changes its text, summary, references or typed fields needs review. `get` shows `derived_relations` with supporting IDs; `graph` adds derived edges between entities with `supported_by`, limited to live records in selected, allowed scopes. The scenario that forgetting one claim removes only its support is tested in `tests/graph.rs` rather than `tests/retention.rs`.
+- Why: Cross-change policy (see DEV-1, DEV-2); `query` completes in change 2.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## DEV-13: Field diagnostics are reported by `package check` but never refuse a change
+- Ref: memory-vocabularies spec, New requirements do not invent facts, Check lists stored violations; tasks 1.2
+- Planned: Validation uses the active definition; `package check` adds field diagnostics.
+- Implemented: Validation is judged against the active definition when a typed memory is read (`get`, `list`, `recall`) and on every write; stored rejected inputs are kept as issues. `package check` reports `kind: field` items (`missing_required`, `invalid_value`, `unresolved_entity`, and `type_inactive` for a record whose type is no longer active) in addition to entity and relation items. The narrowing check that refuses a definition change does not count field items, so adding a required field is allowed.
+- Why: Adding required fields must be allowed without rewriting records.
+- Contradicts a requirement or design decision: no
+- Status: open

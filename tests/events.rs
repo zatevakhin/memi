@@ -430,3 +430,87 @@ fn vocabulary_and_entity_events() {
     let text = serde_json::to_string(events).unwrap();
     assert!(!text.contains("node1") && !text.contains("Node1"), "{text}");
 }
+
+fn commitments(server: &TestServer) {
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", "commitments", "*"]);
+}
+
+fn batch(server: &TestServer, request: Value) -> std::process::Output {
+    let file = server.home.path().join("batch.json");
+    fs::write(&file, request.to_string()).unwrap();
+    server.run(&["remember", "--in", file.to_str().unwrap()])
+}
+
+#[test]
+fn one_call_records_an_event_and_its_effects() {
+    let server = TestServer::new();
+    commitments(&server);
+    let since = server.ok(&["events"])["next_since"].to_string();
+    let output = batch(
+        &server,
+        json!({"scope":"personal","writes":[
+            {"as":"meeting","kind":"event","text":"Secret lunch plans with Alex."},
+            {"type":"commitment","text":"Review the proposal.","evidence":["$meeting"],
+             "fields":{"responsible":"person:me","beneficiary":"person:alex"}},
+            {"type":"commitment","text":"Send the notes.","evidence":["$meeting"],
+             "fields":{"responsible":"person:me","beneficiary":"person:alex"}}]}),
+    );
+    let result = support::server::ok(&output);
+    let items = result["items"].as_array().unwrap();
+    let ids: Vec<&str> = items
+        .iter()
+        .map(|item| item["memory"]["id"].as_str().unwrap())
+        .collect();
+    let events = server.ok(&["events", "--since", &since]);
+    let committed: Vec<&Value> = events["events"].as_array().unwrap().iter().collect();
+    assert_eq!(committed.len(), 3, "{events}");
+    for (event, id) in committed.iter().zip(&ids) {
+        assert_eq!(event["kind"], "memory.created");
+        assert_eq!(event["ids"], json!([id]));
+    }
+    // Events carry identifiers only, and no placeholder or content leaks into them or the export.
+    let text = events.to_string();
+    assert!(
+        !text.contains("Secret lunch") && !text.contains("$meeting"),
+        "{text}"
+    );
+    let export = server.run(&["export"]);
+    let export = String::from_utf8(export.stdout).unwrap();
+    assert!(!export.contains("$meeting"));
+    for child in &ids[1..] {
+        assert!(export.contains(&format!("\"to\":\"{}\"", ids[0])) || export.contains(ids[0]));
+        let read = server.ok(&["get", child]);
+        assert_eq!(read["memories"][0]["derived_from"][0]["id"], ids[0]);
+    }
+}
+
+#[test]
+fn failure_rolls_back_derived_work() {
+    let server = TestServer::new();
+    commitments(&server);
+    let before = server.ok(&["events"])["next_since"].to_string();
+    let output = batch(
+        &server,
+        json!({"scope":"personal","writes":[
+            {"as":"meeting","kind":"event","text":"A meeting","idempotency_key":"k1"},
+            {"type":"commitment","text":"Do it.","idempotency_key":"k2","evidence":["$meeting"],
+             "fields":{"responsible":"person:me","beneficiary":"person:alex"}},
+            {"text":"Last item cites nothing known","evidence":["$nowhere"]}]}),
+    );
+    let error = fault(&output, 1, "invalid_argument");
+    assert_eq!(error["details"]["index"], 2, "{error}");
+    // No item, mention, entity, idempotency key or event survives.
+    assert_eq!(
+        server.ok(&["events", "--since", &before])["events"],
+        json!([])
+    );
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+    assert_eq!(server.ok(&["entity", "list"])["entities"], json!([]));
+    let again = server.ok(&["remember", "--key", "k1", "A meeting"]);
+    assert_eq!(again["created"], true);
+}

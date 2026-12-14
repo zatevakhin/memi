@@ -2702,3 +2702,61 @@ async fn grouped_tool_rejects_a_call_missing_an_action_argument() {
     );
     cancel(client).await;
 }
+
+#[tokio::test]
+async fn typed_writes_through_the_agent_tools() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", "commitments", "*"]);
+    let client = unix(&server.home, "/mcp/default").await;
+    let promise = call(
+        &client,
+        "memory_remember",
+        json!({"scope":"personal","type":"commitment","text":"Review the proposal",
+               "fields":{"responsible":"person:me","beneficiary":"agent:reviewer"}}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    // The agent entity is unresolved in a scope without `agent`, but the capture succeeds.
+    assert_eq!(promise["memory"]["fields"]["status"], "open");
+    assert_eq!(promise["memory"]["validation"]["status"], "incomplete");
+    // A typo is refused before anything is written and points at the catalog.
+    let typo = call(
+        &client,
+        "memory_remember",
+        json!({"scope":"personal","type":"commitment","text":"x","fields":{"statuz":"open"}}),
+    )
+    .await;
+    assert_eq!(typo.is_error, Some(true));
+    let text = serde_json::to_string(&typo.content).unwrap();
+    assert!(text.contains("statuz"), "{text}");
+    let id = promise["memory"]["id"].as_str().unwrap();
+    let patched = call(
+        &client,
+        "memory_update",
+        json!({"id":id,"expected_version":1,"fields":{"beneficiary":"person:alex"}}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(patched["memory"]["validation"]["status"], "complete");
+    let batch = call(
+        &client,
+        "memory_remember",
+        json!({"scope":"personal","writes":[
+            {"as":"talk","kind":"event","text":"A conversation"},
+            {"type":"commitment","text":"Follow up","evidence":["$talk"],
+             "fields":{"responsible":"person:me","beneficiary":"person:alex"}}]}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(batch["items"].as_array().unwrap().len(), 2);
+    assert_eq!(server.ok(&["stats"])["total"], 3);
+    cancel(client).await;
+}

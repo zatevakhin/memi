@@ -1893,3 +1893,165 @@ fn add_meaning_without_a_schema() {
     );
     assert_eq!(report["created"], 0, "{report}");
 }
+
+// ─── Typed writes (change add-knowledge-packages) ────────────────────────────
+
+fn bind_package(server: &TestServer, definition: serde_json::Value) {
+    let name = definition["name"].as_str().unwrap().to_owned();
+    let file = server.home.path().join(format!("{name}.json"));
+    std::fs::write(&file, definition.to_string()).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", &name, "*"]);
+}
+
+fn starter(server: &TestServer, name: &str) {
+    let file = format!("{}/docs/packages/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", name, "*"]);
+}
+
+#[test]
+fn two_identical_visits_and_a_retry() {
+    let server = TestServer::new();
+    bind_package(
+        &server,
+        serde_json::json!({"name":"visits","description":"Places visited","types":{"visit":{
+            "description":"One visit","kind":"event","behavior":"event",
+            "fields":{"place":{"type":"string","required":true}}}}}),
+    );
+    let write = |key: &str, fields: &str| {
+        server.ok(&[
+            "remember", "--type", "visit", "--fields", fields, "--key", key,
+        ])
+    };
+    let first = write("v1", r#"{"place":"coast"}"#);
+    let second = write("v2", r#"{"place":"coast"}"#);
+    assert_eq!(first["created"], true);
+    assert_eq!(second["created"], true);
+    assert_ne!(first["memory"]["id"], second["memory"]["id"]);
+    let retry = write("v2", r#"{"place":"coast"}"#);
+    assert_eq!(retry["created"], false);
+    assert_eq!(retry["memory"]["id"], second["memory"]["id"]);
+    assert_eq!(retry["content_matches"], true);
+    let altered = write("v2", r#"{"place":"harbour"}"#);
+    assert_eq!(altered["created"], false);
+    assert_eq!(altered["content_matches"], false);
+    assert_eq!(altered["memory"]["fields"]["place"], "coast");
+    assert_eq!(altered["memory"]["version"], 1);
+    assert_eq!(server.ok(&["stats"])["total"], 2);
+}
+
+#[test]
+fn concurrent_agents_update_a_promise() {
+    let server = TestServer::new();
+    starter(&server, "commitments");
+    let promise = server.ok(&[
+        "remember",
+        "--type",
+        "commitment",
+        "Review the proposal",
+        "--fields",
+        r#"{"responsible":"person:me","beneficiary":"person:alex"}"#,
+    ]);
+    let id = promise["memory"]["id"].as_str().unwrap();
+    // Two agents move the promise to version 3; a writer still holding version 2 is late.
+    server.ok(&[
+        "update",
+        id,
+        "--expected-version",
+        "1",
+        "--fields",
+        r#"{"status":"waiting"}"#,
+    ]);
+    let done = server.ok(&[
+        "update",
+        id,
+        "--expected-version",
+        "2",
+        "--fields",
+        r#"{"status":"done"}"#,
+    ]);
+    assert_eq!(done["memory"]["version"], 3);
+    let late = server.run(&[
+        "update",
+        id,
+        "--expected-version",
+        "2",
+        "--fields",
+        r#"{"due":"2027-01-08"}"#,
+    ]);
+    let error = fault(&late, 3, "conflict");
+    assert_eq!(error["details"]["version"], 3, "{error}");
+    assert_eq!(error["details"]["fields"]["status"], "done", "{error}");
+    let read = &server.ok(&["get", id])["memories"][0];
+    assert!(read["fields"].get("due").is_none(), "no partial edit");
+    let history = server.ok(&["history", id]);
+    let mut versions: Vec<_> = history["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["version"].as_i64().unwrap())
+        .collect();
+    versions.sort();
+    assert_eq!(versions, [1, 2], "exactly one of each version");
+}
+
+#[test]
+fn a_bookmark_is_not_a_synchronized_task() {
+    let server = TestServer::new();
+    starter(&server, "commitments");
+    let fields = r#"{"responsible":"person:me","beneficiary":"person:alex"}"#;
+    let local = server.ok(&[
+        "remember",
+        "--type",
+        "commitment",
+        "Fix the build",
+        "--fields",
+        fields,
+        "--references",
+        r#"[{"locator":"issue://tracker/12"}]"#,
+    ]);
+    let external = server.ok(&[
+        "remember",
+        "--type",
+        "commitment",
+        "Fix the pipeline",
+        "--fields",
+        fields,
+        "--references",
+        r#"[{"locator":"issue://tracker/13"}]"#,
+        "--authority",
+        "external",
+        "--authority-locator",
+        "issue://tracker/13",
+    ]);
+    let get = |value: &serde_json::Value| {
+        server.ok(&["get", value["memory"]["id"].as_str().unwrap()])["memories"][0].clone()
+    };
+    let (local, external) = (get(&local), get(&external));
+    assert_eq!(local["authority"], "local");
+    assert!(local.get("authority_locator").is_none());
+    assert_eq!(external["authority"], "external");
+    assert_eq!(external["authority_locator"], "issue://tracker/13");
+    // An external claim names a locator that is among its references.
+    let error = fault(
+        &server.run(&[
+            "remember",
+            "--type",
+            "commitment",
+            "x",
+            "--fields",
+            fields,
+            "--authority",
+            "external",
+            "--authority-locator",
+            "issue://tracker/99",
+        ]),
+        1,
+        "invalid_argument",
+    );
+    assert!(
+        error["message"].as_str().unwrap().contains("authority"),
+        "{error}"
+    );
+}

@@ -559,3 +559,44 @@ async fn cli_and_mcp_report_the_same_violation() {
         "entity_key_invalid"
     );
 }
+
+#[test]
+fn batch_write_over_the_socket() {
+    let server = TestServer::new();
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":1}}}}"#
+    )
+    .unwrap();
+    read(&mut stream);
+    let send = |stream: &mut BufReader<UnixStream>, id: i64, params: serde_json::Value| {
+        writeln!(
+            stream.get_mut(),
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"remember","params":params})
+        )
+        .unwrap();
+        read(stream)
+    };
+    let ok = send(
+        &mut stream,
+        2,
+        serde_json::json!({"scope":"s","writes":[
+            {"as":"a","text":"first"},{"text":"second","evidence":["$a"]}]}),
+    );
+    let items = ok["result"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{ok}");
+    assert_eq!(ok["result"]["memory"]["id"], items[0]["memory"]["id"]);
+    let failed = send(
+        &mut stream,
+        3,
+        serde_json::json!({"scope":"s","writes":[{"text":"third"},{"text":"x","evidence":["$b"]}]}),
+    );
+    assert_eq!(
+        failed["error"]["data"]["code"], "invalid_argument",
+        "{failed}"
+    );
+    assert_eq!(failed["error"]["data"]["details"]["index"], 1, "{failed}");
+    assert_eq!(server.ok(&["stats"])["total"], 2);
+}
