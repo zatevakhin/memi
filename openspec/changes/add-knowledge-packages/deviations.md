@@ -25,7 +25,7 @@
 - Why: Budget ended before a read-time check against the catalog was designed. Task 1.2 stays unticked.
 - Contradicts a requirement or design decision: yes
 - Status: resolved
-- Ruling: withdrawn as a deviation (no code change). This is not a departure from the plan for any ticked task but the unfinished part of task 1.2 (New requirements do not invent facts), which stays unticked; the plan is unchanged and the gap is recorded under 1.2 in tasks.md as remaining work for the next coder.
+- Ruling: withdrawn as a deviation (no code change). This is not a departure from the plan for any ticked task but the unfinished part of task 1.2 (New requirements do not invent facts), which stays unticked; the plan is unchanged and the gap is recorded under 1.2 in tasks.md as remaining work for the next coder. Whole-change review: the gap was later closed (read-time validation against the active definition and `kind: field` items in `package check`, see DEV-13; tested by `tests/vocab.rs::new_requirements_do_not_invent_facts`) and task 1.2 is ticked; nothing remains open here.
 
 ## DEV-4: Core is built in code, using the package definition types
 - Ref: memory-vocabularies spec, The core vocabulary applies to every scope; design decision 1
@@ -43,7 +43,7 @@
 - Why: Budget.
 - Contradicts a requirement or design decision: yes
 - Status: resolved
-- Ruling: withdrawn as a deviation (no code change). Routing restore, reactivation, import and explicit transfer through the identity check is the unfinished part of task 2.3, which stays unticked; recorded under 2.3 in tasks.md as remaining work. The implemented part (create, patch and key completion return `conflict`, backed by the `memories_identity` index) follows the plan.
+- Ruling: withdrawn as a deviation (no code change). Routing restore, reactivation, import and explicit transfer through the identity check is the unfinished part of task 2.3, which stays unticked; recorded under 2.3 in tasks.md as remaining work. The implemented part (create, patch and key completion return `conflict`, backed by the `memories_identity` index) follows the plan. Whole-change review: restore, reactivation, import and transfer were later routed through the check (see DEV-11; tested by `tests/retention.rs::reactivation_cannot_claim_a_taken_key`, `an_explicit_same_key_replacement_transfers_ownership` and `tests/sync.rs::restore_does_not_reassign_an_identity`) and task 2.3 is ticked.
 
 ## DEV-6: Evidence and derived relations are stored but not yet exposed in reads
 - Ref: typed-memory spec, Field mentions and derived relations follow their evidence, Evidence can be attached without consolidation; tasks 2.4
@@ -52,7 +52,7 @@
 - Why: Budget.
 - Contradicts a requirement or design decision: yes
 - Status: resolved
-- Ruling: withdrawn as a deviation (no code change). Exposing evidence support and `memory_projections` in get, query, recall and graph is the unfinished part of task 2.4, which stays unticked; recorded under 2.4 in tasks.md as remaining work.
+- Ruling: withdrawn as a deviation (no code change). Exposing evidence support and `memory_projections` in get, query, recall and graph is the unfinished part of task 2.4, which stays unticked; recorded under 2.4 in tasks.md as remaining work. Whole-change review: the reads were later completed through `get`, `list`, `recall` and `graph` (see DEV-12; tested in `tests/graph.rs` and `tests/retrieval.rs`) and task 2.4 is ticked.
 
 ## DEV-7: Export format 4 carries packages and bindings only
 - Ref: memory-sync spec, Export writes portable JSONL; tasks 3.1
@@ -61,7 +61,7 @@
 - Why: Budget.
 - Contradicts a requirement or design decision: yes
 - Status: resolved
-- Ruling: withdrawn as a deviation (no code change). Carrying typed fields, issues, rendering, authority, revisions and saved views in format 4, and identity checks on import, is task 3.1, which stays unticked; recorded under 3.1 in tasks.md. Until then a typed record exported from this branch round-trips as untyped, so this branch must not be released before 3.1.
+- Ruling: withdrawn as a deviation (no code change). Carrying typed fields, issues, rendering, authority, revisions and saved views in format 4, and identity checks on import, is task 3.1, which stays unticked; recorded under 3.1 in tasks.md. Until then a typed record exported from this branch round-trips as untyped, so this branch must not be released before 3.1. Whole-change review: task 3.1 was later completed (typed fields, validation, rendering inputs, authority, revisions and saved views in format 4, identity checks on import; see DEV-10; tested by `tests/sync.rs::typed_records_round_trip_through_export_and_import`) and is ticked.
 
 ## DEV-8: Starter-package scenarios are tested in `tests/typed.rs`
 - Ref: tasks 1.4 (`tests/vocab.rs` and `tests/docs.rs`)
