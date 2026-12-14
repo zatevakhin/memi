@@ -1094,8 +1094,9 @@ fn v3_store(home: &TestHome) -> std::path::PathBuf {
     db
 }
 
+#[cfg(feature = "test-hooks")]
 #[test]
-fn schema_3_upgrade_keeps_custom_vocabularies_and_untyped_records() {
+fn schema_3_upgrade_failure_in_the_last_step_rolls_back_and_keeps_the_backup() {
     let home = TestHome::new();
     let db = v3_store(&home);
     let original = fs::read(&db).unwrap();
@@ -1116,7 +1117,17 @@ fn schema_3_upgrade_keeps_custom_vocabularies_and_untyped_records() {
     let backups = schema_v1::backups(&db);
     assert_eq!(backups.len(), 1);
     assert_eq!(schema_v1::user_version(&backups[0]), 3);
-    // The next start upgrades once; a restart makes no further backup.
+    // The next start upgrades once.
+    let server = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
+    assert_eq!(schema_v1::backups(&db).len(), 2);
+}
+
+#[test]
+fn schema_3_upgrade_keeps_custom_vocabularies_and_untyped_records() {
+    let home = TestHome::new();
+    let db = v3_store(&home);
+    // The first start upgrades once; a restart makes no further backup.
     let mut server = TestServer::start(home.clone(), &[], &[]);
     assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
     let shown = server.ok(&["package", "show", "--name", "legacy"]);
@@ -1157,10 +1168,10 @@ fn schema_3_upgrade_keeps_custom_vocabularies_and_untyped_records() {
     ]);
     assert_eq!(typed["memory"]["validation"]["status"], "complete");
     assert!(server.stop().success());
-    assert_eq!(schema_v1::backups(&db).len(), 2);
+    assert_eq!(schema_v1::backups(&db).len(), 1);
     let server = TestServer::start(home.clone(), &[], &[]);
     assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
-    assert_eq!(schema_v1::backups(&db).len(), 2);
+    assert_eq!(schema_v1::backups(&db).len(), 1);
 }
 
 /// Runs the same package, typed writes, correction and evidence link on a store and returns
