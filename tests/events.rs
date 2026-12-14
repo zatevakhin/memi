@@ -18,7 +18,8 @@ fn remember(server: &TestServer, text: &str) -> String {
 
 fn consolidate(server: &TestServer, ids: &[&str]) -> Value {
     let mut args = vec![
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--summary",
         "summary",
         "--insight",
@@ -51,7 +52,8 @@ fn scope_and_evidence_events_only_carry_identifiers() {
     let insight = result["memory"]["id"].as_str().unwrap();
     let since = server.ok(&["events"])["next_since"].to_string();
     let describe = [
-        "maintenance", "describe-scope",
+        "maintenance",
+        "describe-scope",
         "global",
         "--description",
         "Private description",
@@ -104,7 +106,8 @@ fn rejected_write_emits_nothing() {
     let before = server.ok(&["events"]);
     fault(
         &server.run(&[
-            "maintenance", "consolidate",
+            "maintenance",
+            "consolidate",
             "--source",
             &known,
             "--source",

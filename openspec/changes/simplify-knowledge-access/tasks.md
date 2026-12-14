@@ -9,11 +9,11 @@
 ## 2. One breaking cutover with change 1
 
 - [ ] 2.1 Switch operations and control protocol together. Test Upgrade is explicit across interfaces, Retention is still deliberate, Flags and JSON agree, Never guess intent, Lost reply and a harmless replay and Waiting did not undo an atomic capture in `tests/cli.rs`, `tests/protocol.rs`, `tests/retention.rs` and `tests/embedding.rs`.
-- [ ] 2.2 Verify Minimal remember, Long text gets a truncated summary, Text from standard input, Text change requires re-embedding, Importance change keeps the embedding and Stale version is refused in `tests/records.rs`, `tests/cli.rs` and `tests/embedding.rs`.
-- [ ] 2.3 Verify Fact is corrected, Superseded memory cannot be superseded again, Replacement inherits unset fields and Supersede keeps legacy entities in `tests/records.rs` and `tests/graph.rs`.
-- [ ] 2.4 Replace profile registrations and schemas. In `tests/mcp.rs` cover Configured profile, Profile cannot widen the policy, Profile hides a tool, Bridge profile, Bridge profile from the environment, Reader is passive, Contributor can correct but not administer, Reader stays passive across surfaces, Read-only listing, Read-only tools for plan modes and Admin tool annotations.
-- [ ] 2.5 Verify Parity check, Same result as the CLI, Split groups map to two tools, Default toolset, All tools, Vocabulary and entity changes are admin tools and Output schema is opt-in in `tests/mcp.rs` and `tests/protocol.rs`.
-- [ ] 2.6 Refresh text and recovery. Exercise Recall result, Recall rows carry scope and kind, Write results keep their one-line text, Prompts show the same rows, Pin request was not applied, A retry used different text and Empty text still explains omissions in `tests/cli.rs` and `tests/mcp.rs`.
+- [x] 2.2 Verify Minimal remember, Long text gets a truncated summary, Text from standard input, Text change requires re-embedding, Importance change keeps the embedding and Stale version is refused in `tests/records.rs`, `tests/cli.rs` and `tests/embedding.rs`.
+- [x] 2.3 Verify Fact is corrected, Superseded memory cannot be superseded again, Replacement inherits unset fields and Supersede keeps legacy entities in `tests/records.rs` and `tests/graph.rs`.
+- [x] 2.4 Replace profile registrations and schemas. In `tests/mcp.rs` cover Configured profile, Profile cannot widen the policy, Profile hides a tool, Bridge profile, Bridge profile from the environment, Reader is passive, Contributor can correct but not administer, Reader stays passive across surfaces, Read-only listing, Read-only tools for plan modes and Admin tool annotations.
+- [x] 2.5 Verify Parity check, Same result as the CLI, Split groups map to two tools, Default toolset, All tools, Vocabulary and entity changes are admin tools and Output schema is opt-in in `tests/mcp.rs` and `tests/protocol.rs`.
+- [x] 2.6 Refresh text and recovery. Exercise Recall result, Recall rows carry scope and kind, Write results keep their one-line text, Prompts show the same rows, Pin request was not applied, A retry used different text and Empty text still explains omissions in `tests/cli.rs` and `tests/mcp.rs`.
 
 ## 3. Consumer migration
 

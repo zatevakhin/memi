@@ -38,7 +38,7 @@ async fn post(http: &Client, url: &str, operation: &str, args: Value) -> (Status
 async fn embedded_page_and_catalog_reads() {
     let (home, _endpoint, _) = fixture("");
     let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
-    let record = server.ok(&["remember", "browser inspection"]);
+    let record = server.ok(&["write", "browser inspection"]);
     // Settle the embedding first: the two `stats` reads below must see the same pending/embedded counts.
     server.wait_embedding(record["memory"]["id"].as_str().unwrap(), "embedded");
     let url = server.ui_url();
@@ -92,7 +92,7 @@ async fn embedded_page_and_catalog_reads() {
         server.pid()
     );
     assert_eq!(
-        post(&http, &url, "list", json!({"limit":"bad"})).await.0,
+        post(&http, &url, "query", json!({"limit":"bad"})).await.0,
         StatusCode::BAD_REQUEST
     );
     assert_eq!(
@@ -112,13 +112,13 @@ async fn embedded_page_and_catalog_reads() {
 async fn ui_refuses_mutations() {
     let (home, _endpoint, http) = fixture("");
     let mut server = TestServer::start(home.clone(), &["--ui", "--ui-port", "0"], &[]);
-    let record = server.ok(&["remember", "protected record"]);
+    let record = server.ok(&["write", "protected record"]);
     let id = record["memory"]["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
-    let before = server.ok(&["list"]);
+    let before = server.ok(&["query"]);
     let url = server.ui_url();
     for (operation, args) in [
-        ("remember", json!({"text":"should not exist"})),
+        ("write", json!({"text":"should not exist"})),
         ("used", json!({"ids":[id]})),
         ("embeddings.reindex", json!({})),
         ("server.stop", json!({})),
@@ -131,7 +131,7 @@ async fn ui_refuses_mutations() {
     }
     // Other methods are refused the same way, including on the UI's own routes.
     for (method, path) in [
-        (reqwest::Method::GET, "remember"),
+        (reqwest::Method::GET, "write"),
         (reqwest::Method::DELETE, "stats"),
         (reqwest::Method::POST, "events"),
         (reqwest::Method::PUT, "map"),
@@ -148,15 +148,15 @@ async fn ui_refuses_mutations() {
     assert_eq!(server.ok(&["server", "status"])["pid"], server.pid());
     assert!(server.stop().success());
     let reopened = TestServer::start(home, &[], &[]);
-    assert_eq!(reopened.ok(&["list"]), before);
+    assert_eq!(reopened.ok(&["query"]), before);
 }
 
 #[tokio::test]
 async fn ui_honors_the_existing_scope_policy() {
     let (home, _endpoint, http) = fixture("");
     let seed = TestServer::start(home.clone(), &[], &[]);
-    let hidden = seed.ok(&["remember", "private information"]);
-    seed.ok(&["remember", "work information", "--scope", "work:alpha"]);
+    let hidden = seed.ok(&["write", "private information"]);
+    seed.ok(&["write", "work information", "--scope", "work:alpha"]);
     drop(seed);
     let server = TestServer::start(
         home,
@@ -184,10 +184,10 @@ async fn ui_serves_the_graph_read() {
     );
     let software = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
     server.ok(&["package", "apply", "--in", software]);
-    let record = server.ok(&["remember", "graph probe", "--entity", "host:node1"]);
+    let record = server.ok(&["write", "graph probe", "--entity", "host:node1"]);
     let id = record["memory"]["id"].as_str().unwrap();
     server.ok(&["link", "add", id, "person:alex", "--relation", "about"]);
-    let control = server.ok(&["remember", "control record"]);
+    let control = server.ok(&["write", "control record"]);
     let control = control["memory"]["id"].as_str().unwrap();
     let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
     let state = || {
@@ -244,10 +244,10 @@ async fn ui_probes_leave_usage_unchanged() {
         &["--ui", "--ui-port", "0"],
         &[("MEMI_TEST_SCALE", "0.01")],
     );
-    let record = server.ok(&["remember", "aurora inspection"]);
+    let record = server.ok(&["write", "aurora inspection"]);
     let id = record["memory"]["id"].as_str().unwrap();
     // Observe real scheduled flushes using a separate control memory.
-    let control = server.ok(&["remember", "control record"]);
+    let control = server.ok(&["write", "control record"]);
     let control = control["memory"]["id"].as_str().unwrap();
     let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
     let before = usage(id);
@@ -290,7 +290,7 @@ async fn context_preview_is_the_actual_briefing() {
         &[("MEMI_TEST_SCALE", "0.01")],
     );
     let record = server.ok(&[
-        "remember",
+        "write",
         "aurora inspection checklist",
         "--scope",
         "work:a",
@@ -298,13 +298,13 @@ async fn context_preview_is_the_actual_briefing() {
     let id = record["memory"]["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
     server.ok(&[
-        "remember",
+        "write",
         "aurora budget note",
         "--scope",
         "work:a",
         "--pin",
     ]);
-    let control = server.ok(&["remember", "control record"]);
+    let control = server.ok(&["write", "control record"]);
     let control = control["memory"]["id"].as_str().unwrap();
     let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
     let before = usage(id);
@@ -349,8 +349,8 @@ async fn context_preview_is_the_actual_briefing() {
 async fn ui_context_honors_the_existing_scope_policy() {
     let (home, _endpoint, http) = fixture("");
     let seed = TestServer::start(home.clone(), &[], &[]);
-    seed.ok(&["remember", "private information"]);
-    seed.ok(&["remember", "work information", "--scope", "work:alpha"]);
+    seed.ok(&["write", "private information"]);
+    seed.ok(&["write", "work information", "--scope", "work:alpha"]);
     drop(seed);
     let server = TestServer::start(
         home,
@@ -373,7 +373,7 @@ async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
     let (home, _endpoint, http) = fixture("");
     let seed = TestServer::start(home.clone(), &[], &[]);
     let allowed = seed.ok(&[
-        "remember",
+        "write",
         "Atlas rack inspection",
         "--scope",
         "work:alpha",
@@ -382,19 +382,19 @@ async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
     ]);
     let allowed = allowed["memory"]["id"].as_str().unwrap().to_owned();
     seed.ok(&[
-        "remember",
+        "write",
         "Atlas private maintenance",
         "--entity",
         "device:atlas",
     ]);
     seed.ok(&[
-        "describe-scope",
+        "maintenance", "describe-scope",
         "--description",
         "Hidden scope description",
         "global",
     ]);
     seed.ok(&[
-        "describe-scope",
+        "maintenance", "describe-scope",
         "--description",
         "Visible scope description",
         "work:alpha",
@@ -405,16 +405,16 @@ async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
         &["--ui", "--ui-port", "0", "--allow-scope", "work:*"],
         &[("MEMI_TEST_SCALE", "0.01")],
     );
-    let control = server.ok(&["remember", "control record", "--scope", "work:alpha"]);
+    let control = server.ok(&["write", "control record", "--scope", "work:alpha"]);
     let control = control["memory"]["id"].as_str().unwrap();
     let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
     let before = usage(&allowed);
     let url = server.ui_url();
     let request = json!({"scopes":["*"],"entities":["device:atlas"],"state":"live","order":"newest","limit":20});
-    let (status, page) = post(&http, &url, "list", request.clone()).await;
+    let (status, page) = post(&http, &url, "query", request.clone()).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     let mut cli = server.ok(&[
-        "list",
+        "query",
         "--scope",
         "*",
         "--entity",
@@ -424,7 +424,7 @@ async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
     ]);
     cli.as_object_mut().unwrap().remove("ok");
     assert_eq!(page, cli);
-    let ids: Vec<&Value> = page["memories"]
+    let ids: Vec<&Value> = page["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -440,7 +440,7 @@ async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
     let (status, denied) = post(
         &http,
         &url,
-        "list",
+        "query",
         json!({"scopes":["global"],"entities":["device:atlas"]}),
     )
     .await;

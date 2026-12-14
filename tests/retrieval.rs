@@ -688,7 +688,8 @@ fn insight(server: &TestServer, scope: &str) -> (String, String, String) {
     let a = remember(server, "first source", &["--scope", scope]);
     let b = remember(server, "second source", &["--scope", scope]);
     let result = server.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         &a,
         "--source",
@@ -720,7 +721,8 @@ fn affected_insights_stay_searchable_but_are_excluded_from_briefings() {
     let server = TestServer::new();
     let staging = remember(&server, "Staging runs version 15", &[]);
     let old = server.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         &staging,
         "--summary",
@@ -807,7 +809,8 @@ fn evidence_changes_propagate_but_pins_do_not() {
     server.ok(&["write", "--id", &premise, "--recorded-by", "agent:a"]);
     let make = |source: &str, text: &str| {
         server.ok(&[
-            "maintenance", "consolidate",
+            "maintenance",
+            "consolidate",
             "--source",
             source,
             "--summary",
@@ -856,7 +859,8 @@ fn cyclic_lineage_cannot_confirm_support() {
     let mut server = TestServer::start(home.clone(), &[], &[]);
     let (a, _, _) = insight(&server, "global");
     let b = server.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         &a,
         "--summary",

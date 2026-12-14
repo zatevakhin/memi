@@ -79,7 +79,8 @@ fn provenance_edits_keep_history_and_corrections_start_fresh() {
     assert!(String::from_utf8_lossy(&text.stdout).contains("change_reason: correction"));
 
     let insight = server.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         new_id,
         "--summary",
@@ -200,7 +201,14 @@ fn invalid_provenance_does_not_change_records_versions_or_events() {
         &["write", "--id", id, "--origin", "third_party"][..],
         &["write", "--id", id, "--observed-at", "yesterday"],
         &["write", "--id", id, "--recorded-by", ""],
-        &["write", "--supersede", id, "--change-reason", "unknown", "Replacement"],
+        &[
+            "write",
+            "--supersede",
+            id,
+            "--change-reason",
+            "unknown",
+            "Replacement",
+        ],
     ] {
         fault(&server.run(args), 1, "invalid_argument");
     }
@@ -603,10 +611,26 @@ fn stale_version_is_refused() {
     let server = TestServer::new();
     let original = server.ok(&["write", "original"]);
     let id = original["memory"]["id"].as_str().unwrap();
-    let new = server.ok(&["write", "--id", id, "--expected-version", "1", "--summary", "new"]);
+    let new = server.ok(&[
+        "write",
+        "--id",
+        id,
+        "--expected-version",
+        "1",
+        "--summary",
+        "new",
+    ]);
     assert_eq!(new["memory"]["version"], 2);
     fault(
-        &server.run(&["write", "--id", id, "--expected-version", "1", "--summary", "y"]),
+        &server.run(&[
+            "write",
+            "--id",
+            id,
+            "--expected-version",
+            "1",
+            "--summary",
+            "y",
+        ]),
         3,
         "conflict",
     );
@@ -678,7 +702,11 @@ fn superseded_memory_cannot_be_superseded_again() {
     let old = server.ok(&["write", "old fact"]);
     let id = old["memory"]["id"].as_str().unwrap();
     let new = server.ok(&["write", "--supersede", id, "new fact"]);
-    let error = fault(&server.run(&["write", "--supersede", id]), 3, "invalid_state");
+    let error = fault(
+        &server.run(&["write", "--supersede", id]),
+        3,
+        "invalid_state",
+    );
     assert_eq!(error["details"]["superseded_by"], new["memory"]["id"]);
 }
 
@@ -794,7 +822,8 @@ fn remember_id(server: &TestServer, text: &str) -> String {
 
 fn consolidate(server: &TestServer, ids: &[&str], extra: &[&str]) -> serde_json::Value {
     let mut args = vec![
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--summary",
         "Prefs",
         "--insight",
@@ -859,7 +888,8 @@ fn unknown_source_aborts_the_consolidation() {
     let a = remember_id(&server, "a");
     let rejected = fault(
         &server.run(&[
-            "maintenance", "consolidate",
+            "maintenance",
+            "consolidate",
             "--source",
             &a,
             "--source",
@@ -891,7 +921,8 @@ fn sources_from_another_scope_are_refused() {
     let b = b["memory"]["id"].as_str().unwrap();
     let rejected = fault(
         &server.run(&[
-            "maintenance", "consolidate",
+            "maintenance",
+            "consolidate",
             "--scope",
             "global",
             "--source",
@@ -1277,11 +1308,10 @@ fn default_scope_is_literal() {
 /// Remembers and forgets `count` memories in `scope`.
 fn forgotten(server: &TestServer, scope: &str, count: usize) {
     for index in 0..count {
-        let id =
-            server.ok(&["write", "--scope", scope, &format!("old {index}")])["memory"]["id"]
-                .as_str()
-                .unwrap()
-                .to_owned();
+        let id = server.ok(&["write", "--scope", scope, &format!("old {index}")])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         server.ok(&["maintenance", "forget", &id]);
     }
 }
@@ -1296,9 +1326,7 @@ fn forgotten_memories_count_only_as_forgotten() {
         .map(|text| server.ok(&["write", "--scope", "s", text])["memory"]["id"].clone())
         .to_vec();
     ids.push(
-        server.ok(&[
-            "write", "--scope", "s", "--kind", "fact", "--pin", "a fact",
-        ])["memory"]["id"]
+        server.ok(&["write", "--scope", "s", "--kind", "fact", "--pin", "a fact"])["memory"]["id"]
             .clone(),
     );
     for id in &ids {
@@ -1345,7 +1373,14 @@ fn forgotten_only_scope_is_hidden() {
     let server = TestServer::new();
     forgotten(&server, "old", 2);
     let [kept] = seed(|args| server.ok(args), &["kept"]).try_into().unwrap();
-    server.ok(&["write", "--supersede", &kept, "replacement", "--scope", "elsewhere"]);
+    server.ok(&[
+        "write",
+        "--supersede",
+        &kept,
+        "replacement",
+        "--scope",
+        "elsewhere",
+    ]);
     let scopes = server.ok(&["catalog", "--scopes", "--all"]);
     let rows = scopes["scopes"].as_array().unwrap();
     let names = rows
@@ -1578,7 +1613,8 @@ fn review_pages_only_affected_insights_without_recording_usage() {
     let id = source["memory"]["id"].as_str().unwrap();
     let make = |label| {
         server.ok(&[
-            "maintenance", "consolidate",
+            "maintenance",
+            "consolidate",
             "--source",
             id,
             "--summary",
@@ -1592,7 +1628,8 @@ fn review_pages_only_affected_insights_without_recording_usage() {
     let stable = server.ok(&["write", "--scope", "s", "Weather today"]);
     let stable = stable["memory"]["id"].as_str().unwrap();
     server.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         stable,
         "--summary",
@@ -1644,7 +1681,13 @@ fn descriptions_do_not_create_scopes_or_change_scope_selection() {
         ("other", "permission_denied"),
     ] {
         fault(
-            &server.run(&["maintenance", "describe-scope", name, "--description", "Nope"]),
+            &server.run(&[
+                "maintenance",
+                "describe-scope",
+                name,
+                "--description",
+                "Nope",
+            ]),
             3,
             code,
         );
@@ -1655,14 +1698,10 @@ fn descriptions_do_not_create_scopes_or_change_scope_selection() {
         .unwrap();
     assert_eq!(count, 0);
     drop(db);
-    let memory = server.ok(&[
-        "write",
-        "--scope",
-        "docs:manuals",
-        "Maintenance procedures",
-    ]);
+    let memory = server.ok(&["write", "--scope", "docs:manuals", "Maintenance procedures"]);
     server.ok(&[
-        "maintenance", "describe-scope",
+        "maintenance",
+        "describe-scope",
         "docs:manuals",
         "--description",
         "Service manuals",
@@ -1672,7 +1711,10 @@ fn descriptions_do_not_create_scopes_or_change_scope_selection() {
     assert_eq!(rows["scopes"][0]["live"], 1);
     let id = memory["memory"]["id"].as_str().unwrap();
     server.ok(&["maintenance", "invalidate", id]);
-    assert_eq!(server.ok(&["catalog", "--scopes"])["scopes"], serde_json::json!([]));
+    assert_eq!(
+        server.ok(&["catalog", "--scopes"])["scopes"],
+        serde_json::json!([])
+    );
     assert_eq!(
         server.ok(&["catalog", "--scopes", "--all"])["scopes"][0]["description"],
         "Service manuals"
@@ -1680,7 +1722,13 @@ fn descriptions_do_not_create_scopes_or_change_scope_selection() {
     assert!(server.stop().success());
     let readonly = TestServer::start(home, &["--read-only"], &[]);
     fault(
-        &readonly.run(&["maintenance", "describe-scope", "docs:manuals", "--description", ""]),
+        &readonly.run(&[
+            "maintenance",
+            "describe-scope",
+            "docs:manuals",
+            "--description",
+            "",
+        ]),
         3,
         "read_only",
     );
@@ -1696,7 +1744,14 @@ fn scope_without_live_memories_is_hidden() {
     let [kept, _] = seed(|args| server.ok(args), &["kept", "s"])
         .try_into()
         .unwrap();
-    server.ok(&["write", "--supersede", &kept, "replacement", "--scope", "elsewhere"]);
+    server.ok(&[
+        "write",
+        "--supersede",
+        &kept,
+        "replacement",
+        "--scope",
+        "elsewhere",
+    ]);
     let names = |result: &serde_json::Value| {
         result["scopes"]
             .as_array()
@@ -1706,8 +1761,16 @@ fn scope_without_live_memories_is_hidden() {
             .collect::<Vec<_>>()
     };
     let cli = server.ok(&["catalog", "--scopes"]);
-    let tool = mcp_call(&server, "memory_catalog", serde_json::json!({"section":"scopes"}));
-    let tool_all = mcp_call(&server, "memory_catalog", serde_json::json!({"section":"scopes","all":true}));
+    let tool = mcp_call(
+        &server,
+        "memory_catalog",
+        serde_json::json!({"section":"scopes"}),
+    );
+    let tool_all = mcp_call(
+        &server,
+        "memory_catalog",
+        serde_json::json!({"section":"scopes","all":true}),
+    );
     for result in [&cli, &tool["structuredContent"]] {
         assert!(names(result).contains(&"s".to_owned()), "{result}");
         assert!(!names(result).contains(&"kept".to_owned()), "{result}");
@@ -1777,14 +1840,7 @@ fn vocabulary_and_entity_changes_in_read_only_mode() {
 fn entity_outside_the_vocabulary_is_rejected() {
     let server = TestServer::new();
     let error = fault(
-        &server.run(&[
-            "write",
-            "--scope",
-            "global",
-            "--entity",
-            "mr:demo!1",
-            "x",
-        ]),
+        &server.run(&["write", "--scope", "global", "--entity", "mr:demo!1", "x"]),
         1,
         "invalid_argument",
     );
@@ -1862,7 +1918,14 @@ fn add_meaning_without_a_schema() {
         "invalid_argument",
     );
     fault(
-        &server.run(&["write", "--supersede", id, "--kind", "intention", "Replacement"]),
+        &server.run(&[
+            "write",
+            "--supersede",
+            id,
+            "--kind",
+            "intention",
+            "Replacement",
+        ]),
         1,
         "invalid_argument",
     );
@@ -1924,9 +1987,7 @@ fn two_identical_visits_and_a_retry() {
             "fields":{"place":{"type":"string","required":true}}}}}),
     );
     let write = |key: &str, fields: &str| {
-        server.ok(&[
-            "write", "--type", "visit", "--fields", fields, "--key", key,
-        ])
+        server.ok(&["write", "--type", "visit", "--fields", fields, "--key", key])
     };
     let first = write("v1", r#"{"place":"coast"}"#);
     let second = write("v2", r#"{"place":"coast"}"#);

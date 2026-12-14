@@ -184,7 +184,11 @@ fn write_rows(result: &Value) -> Option<String> {
     let version = memory["version"].as_i64().unwrap_or_default();
     let outcome = result["result"].as_str().unwrap_or("created");
     let mut row = format!("{id}\t{version}\t{outcome}\t{}", one_line(summary));
-    for issue in memory["validation"]["issues"].as_array().into_iter().flatten() {
+    for issue in memory["validation"]["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
         row.push_str(&format!(
             "\n  issue: {}: {}",
             one_line(issue["field"].as_str().unwrap_or_default()),
@@ -196,7 +200,10 @@ fn write_rows(result: &Value) -> Option<String> {
 
 /// What a text-only client needs to act on a query row: its version, typed values and issues.
 fn query_details(record: &Value) -> String {
-    let mut details = format!("\n  version: {}", record["version"].as_i64().unwrap_or_default());
+    let mut details = format!(
+        "\n  version: {}",
+        record["version"].as_i64().unwrap_or_default()
+    );
     if let Some(fields) = record["fields"].as_object().filter(|f| !f.is_empty()) {
         let values = fields
             .iter()
@@ -207,7 +214,11 @@ fn query_details(record: &Value) -> String {
             .collect::<Vec<_>>();
         details.push_str(&format!("\n  fields: {}", values.join(", ")));
     }
-    for issue in record["validation"]["issues"].as_array().into_iter().flatten() {
+    for issue in record["validation"]["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
         details.push_str(&format!(
             "\n  issue: {}: {}",
             one_line(issue["field"].as_str().unwrap_or_default()),
@@ -413,7 +424,7 @@ mod tests {
         let memory = json!({"id":"m1","scope":"a","kind":"note","summary":"first\tline\nsecond",
             "state":"live","importance":0.5,"pinned":false,"text":"first\tline\nsecond"});
         let list = super::text("query", &json!({"items":[memory.clone()]}));
-        assert_eq!(list, "m1\ta\tnote\tfirst line second");
+        assert_eq!(list, "m1\ta\tnote\tfirst line second\n  version: 0");
         let get = super::text("get", &json!({"memories":[memory],"missing":[]}));
         assert!(get.contains("\nsummary: first line second\n"), "{get}");
         assert!(get.ends_with("text:\nfirst\tline\nsecond"), "{get}");

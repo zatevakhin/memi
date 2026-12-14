@@ -174,7 +174,8 @@ fn edited_document_updates_in_place() {
     let id = before["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
     server.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         id,
         "--summary",
@@ -544,13 +545,15 @@ fn provenance_and_support_round_trip() {
     ]);
     let id = source["memory"]["id"].as_str().unwrap();
     from.ok(&[
-        "maintenance", "describe-scope",
+        "maintenance",
+        "describe-scope",
         "myapp",
         "--description",
         "Service configuration",
     ]);
     let insight = from.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         id,
         "--summary",
@@ -619,7 +622,8 @@ fn conflicting_import_does_not_confirm_a_different_premise() {
     ]);
     let id = source["memory"]["id"].as_str().unwrap();
     let insight = from.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         id,
         "--summary",
@@ -684,7 +688,8 @@ fn conflicting_history_does_not_confirm_a_different_premise() {
     let source = from.ok(&["write", "--scope", "myapp", "Original premise"]);
     let id = source["memory"]["id"].as_str().unwrap();
     let insight = from.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         id,
         "--summary",
@@ -1320,10 +1325,16 @@ fn stores_round_trip_with_vocabularies_entities_and_relations() {
         all.extend(args);
         from.ok(&all);
     }
-    let newer = from.ok(&["write", "--supersede", &id, "The first node runs every build"]);
+    let newer = from.ok(&[
+        "write",
+        "--supersede",
+        &id,
+        "The first node runs every build",
+    ]);
     let newer = newer["memory"]["id"].as_str().unwrap().to_owned();
     let insight = from.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--summary",
         "summary",
         "--insight",

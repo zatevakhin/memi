@@ -404,7 +404,8 @@ fn check_tries_a_binding_first() {
         "software",
         "--scope",
         "project:*",
-    ])["check"].clone();
+    ])["check"]
+        .clone();
     assert_eq!(checked["total"], 1, "{checked}");
     let item = &checked["items"][0];
     assert_eq!(item["value"], "mr:WebApp!61");
@@ -609,14 +610,7 @@ fn bound_server(pattern: &str) -> TestServer {
 #[test]
 fn core_works_in_an_unbound_scope() {
     let server = TestServer::new();
-    let memory = server.ok(&[
-        "write",
-        "--scope",
-        "global",
-        "--entity",
-        "person:Alex",
-        "x",
-    ]);
+    let memory = server.ok(&["write", "--scope", "global", "--entity", "person:Alex", "x"]);
     assert_eq!(memory["memory"]["entities"], json!(["person:alex"]));
 }
 
@@ -632,14 +626,7 @@ fn a_binding_applies_to_matching_scopes_only() {
         "x",
     ]);
     let error = fault(
-        &server.run(&[
-            "write",
-            "--scope",
-            "global",
-            "--entity",
-            "mr:demo!1",
-            "y",
-        ]),
+        &server.run(&["write", "--scope", "global", "--entity", "mr:demo!1", "y"]),
         1,
         "invalid_argument",
     );
@@ -725,7 +712,8 @@ async fn every_write_refuses_an_unknown_type() {
         vec!["write", "--id", &id, "--entity", "thing:x"],
         vec!["write", "--supersede", &id, "--entity", "thing:x", "second"],
         vec![
-            "maintenance", "consolidate",
+            "maintenance",
+            "consolidate",
             "--summary",
             "s",
             "--insight",
@@ -1185,11 +1173,11 @@ fn new_requirements_do_not_invent_facts() {
     let server = TestServer::new();
     apply(&server, &inventory(false));
     server.ok(&["package", "bind", "inventory", "*"]);
-    let old = server.ok(&["write", "--type", "asset", "--fields", r#"{"tag":"a1"}"#])["memory"]
-        ["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let old =
+        server.ok(&["write", "--type", "asset", "--fields", r#"{"tag":"a1"}"#])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
     assert_eq!(
         server.ok(&["get", &old])["memories"][0]["validation"]["status"],
         "complete"

@@ -170,7 +170,11 @@ fn marking_memories_used() {
     for id in [a, b] {
         assert_eq!(wait_count(&server, id, "use_count", 1)["version"], 1);
     }
-    fault(&server.run(&["maintenance", "used", UNKNOWN]), 3, "not_found");
+    fault(
+        &server.run(&["maintenance", "used", UNKNOWN]),
+        3,
+        "not_found",
+    );
 }
 
 #[cfg(feature = "test-hooks")]
@@ -248,8 +252,7 @@ fn recall_records_usage_only_for_direct_hits() {
 async fn graph_records_no_usage() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[("MEMI_TEST_SCALE", "0.01")]);
     let a = server.ok(&["write", "--entity", "person:alex", "graph start"])["memory"].clone();
-    let b =
-        server.ok(&["write", "--entity", "person:alex", "graph neighbour"])["memory"].clone();
+    let b = server.ok(&["write", "--entity", "person:alex", "graph neighbour"])["memory"].clone();
     let c = remember(&server, "graph far end");
     let ids = [&a, &b, &c].map(|m| m["id"].as_str().unwrap().to_owned());
     // Depth 2: the start, `c` (a link) and `person:alex` at one hop, `b` at two.

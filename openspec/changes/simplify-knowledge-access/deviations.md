@@ -11,7 +11,7 @@
 ## DEV-2: Saved views are stored under their short name
 - Ref: knowledge-query "Local views need no package fork"; schema 4 `saved_views`
 - Planned: local views are named `local.<name>`.
-- Implemented: the `local.` owner prefix is syntax; `saved_views.name`, the export record `name` and `view.changed` events (`name`) carry `local.NAME` only in events/results, the table and export keep `NAME`. Import still accepts the change-1 shape.
+- Implemented: the `local.` owner prefix is syntax, not stored. The `saved_views.name` column and the export record `name` keep the short `NAME` (the change-1 export shape is unchanged and import accepts it). Results, `view.changed` events and the CLI/MCP surfaces show `local.NAME`.
 - Why: the scope column already names the owner, and change 1 fixed the export format.
 - Contradicts a requirement or design decision: no
 - Status: open

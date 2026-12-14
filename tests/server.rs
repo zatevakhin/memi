@@ -452,14 +452,7 @@ fn schema_2_store_is_migrated_once_without_rebuilding() {
             "Alex"
         );
         assert_eq!(
-            server.ok(&[
-                "write",
-                "--scope",
-                "s",
-                "--key",
-                "existing",
-                "alpha note"
-            ])["memory"]["id"],
+            server.ok(&["write", "--scope", "s", "--key", "existing", "alpha note"])["memory"]["id"],
             V1_A
         );
         assert!(!server.stderr().contains("embedding configuration changed"));
@@ -523,13 +516,15 @@ fn fresh_and_migrated_stores_agree_on_new_provenance() {
         ]);
         let id = source["memory"]["id"].as_str().unwrap();
         server.ok(&[
-            "maintenance", "describe-scope",
+            "maintenance",
+            "describe-scope",
             "proof",
             "--description",
             "Workshop references",
         ]);
         let insight = server.ok(&[
-            "maintenance", "consolidate",
+            "maintenance",
+            "consolidate",
             "--source",
             id,
             "--summary",
@@ -543,7 +538,13 @@ fn fresh_and_migrated_stores_agree_on_new_provenance() {
             "supported"
         );
         server.ok(&["write", "--id", id, "--recorded-by", "agent:b"]);
-        let lookup = server.ok(&["query", "--scope", "proof", "--reference", "notes/manual.md"]);
+        let lookup = server.ok(&[
+            "query",
+            "--scope",
+            "proof",
+            "--reference",
+            "notes/manual.md",
+        ]);
         assert_eq!(lookup["items"][0]["id"], id);
         let found = server.ok(&[
             "recall",
@@ -1133,7 +1134,10 @@ fn schema_3_upgrade_keeps_custom_vocabularies_and_untyped_records() {
     assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
     let shown = server.ok(&["catalog", "--package", "legacy"]);
     assert_eq!(shown["packages"][0]["version"], 2);
-    assert_eq!(shown["packages"][0]["bindings"], serde_json::json!(["fleet:*"]));
+    assert_eq!(
+        shown["packages"][0]["bindings"],
+        serde_json::json!(["fleet:*"])
+    );
     assert_eq!(shown["entities"][0]["name"], "thing");
     assert_eq!(shown["relations"][0]["name"], "holds");
     let note = server.ok(&["get", "01900000-0000-7000-8000-000000000001"]);
@@ -1188,12 +1192,7 @@ fn typed_parity_sequence(server: &TestServer, home: &std::path::Path) -> Vec<ser
     fs::write(&file, package.to_string()).unwrap();
     server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
     server.ok(&["package", "bind", "parity", "parity"]);
-    let note = server.ok(&[
-        "write",
-        "--scope",
-        "parity",
-        "Desk inventory conversation",
-    ]);
+    let note = server.ok(&["write", "--scope", "parity", "Desk inventory conversation"]);
     let note = note["memory"]["id"].as_str().unwrap().to_owned();
     let write = |request: serde_json::Value| {
         let file = home.join("parity-write.json");

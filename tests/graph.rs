@@ -485,7 +485,8 @@ fn hidden_or_expired_evidence_cannot_influence_a_suggestion() {
     let supported = seed("work:a", "Public note");
     let source = seed("work:a", "Original experiment");
     let insight = server.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         &source,
         "--summary",
@@ -1232,9 +1233,7 @@ fn graph_is_capped() {
     let server = TestServer::new();
     let mut script = String::new();
     for index in 0..150 {
-        script.push_str(&format!(
-            "write --entity person:alex \"memory {index}\"\n"
-        ));
+        script.push_str(&format!("write --entity person:alex \"memory {index}\"\n"));
     }
     let file = server.home.path().join("many.txt");
     fs::write(&file, script).unwrap();
@@ -1304,7 +1303,8 @@ fn neighbour_summary_on_recall_and_list() {
     server.ok(&["link", "add", &m, "person:alex", "--relation", "about"]);
     for insight in ["first insight", "second insight"] {
         server.ok(&[
-            "maintenance", "consolidate",
+            "maintenance",
+            "consolidate",
             "--summary",
             insight,
             "--insight",
@@ -1383,11 +1383,7 @@ fn neighbours_honour_the_policy() {
         let server = TestServer::start(home, &[], &[]);
         let mut list = server.ok(&["query", "--scope", "work:a"]);
         list.as_object_mut().unwrap().remove("ok");
-        assert_eq!(
-            find(&list["items"], &w)["neighbours"]["total"],
-            0,
-            "{list}"
-        );
+        assert_eq!(find(&list["items"], &w)["neighbours"]["total"], 0, "{list}");
         // Memory IDs differ between the two stores; compare everything else.
         let mut item = list["items"][0].clone();
         for field in ["id", "created_at", "updated_at"] {

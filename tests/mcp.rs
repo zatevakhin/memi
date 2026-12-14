@@ -185,12 +185,7 @@ async fn clean_stdout() {
         .unwrap()
         .unwrap();
     assert_eq!(tools(&client).await.len(), 7);
-    let result = call(
-        &client,
-        "memory_write",
-        json!({"text":"from the bridge"}),
-    )
-    .await;
+    let result = call(&client, "memory_write", json!({"text":"from the bridge"})).await;
     assert_eq!(
         result.structured_content.unwrap()["memory"]["text"],
         "from the bridge"
@@ -1239,11 +1234,10 @@ async fn read_a_context_resource() {
 async fn disallowed_scope() {
     let server =
         with_config("[mcp.profiles.work]\nscopes = ['work:*']\ndefault_scope = 'work:inbox'\n");
-    let id =
-        server.ok(&["write", "hidden from work scope", "--scope", "global"])["memory"]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+    let id = server.ok(&["write", "hidden from work scope", "--scope", "global"])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let client = unix(&server.home, "/mcp/work").await;
     let listed = timeout(BOUND, client.list_all_resources())
         .await
@@ -1464,7 +1458,7 @@ async fn skill_explains_vocabularies() {
         .unwrap()
         .unwrap();
     let (text, _) = read_resource(&client, &skills[0].uri).await;
-    for name in ["`memory_catalog`", "`memory_graph`", "`memory_link`"] {
+    for name in ["`memory_catalog`", "`memory_query`", "`memory_graph`", "`memory_link`"] {
         assert!(text.contains(name), "{name} in {text}");
     }
     assert!(text.contains("`type:key`"), "{text}");
@@ -1770,10 +1764,7 @@ async fn patterns_work_over_mcp() {
         sorted_ids(&cli_recall["results"])
     );
     assert_eq!(sorted_ids(&list["items"]).len(), 2);
-    assert_eq!(
-        sorted_ids(&list["items"]),
-        sorted_ids(&cli_list["items"])
-    );
+    assert_eq!(sorted_ids(&list["items"]), sorted_ids(&cli_list["items"]));
     cancel(client).await;
 }
 
@@ -1871,7 +1862,10 @@ async fn pin_request_was_not_applied() {
         )
         .await;
         let text = text_block(&result);
-        assert!(text.starts_with(&format!("{id}\t1\treused\tdurable fact\n")), "{text}");
+        assert!(
+            text.starts_with(&format!("{id}\t1\treused\tdurable fact\n")),
+            "{text}"
+        );
         assert!(
             text.contains(&format!(
                 "reused: {id} (exact_duplicate); not applied: pinned"
@@ -2177,7 +2171,8 @@ async fn text_only_clients_can_investigate_unsupported_insights() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let source = remember_in(&server, "global", "Workshop temperature record", &[]);
     let insight = server.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         &source,
         "--summary",
@@ -2610,10 +2605,7 @@ async fn split_groups_map_to_two_tools() {
     assert!(!schema.contains("\"action\""), "{schema}");
     assert!(schema.contains("\"check\""), "{schema}");
     let list = call(&client, "memory_catalog", json!({})).await;
-    assert_eq!(
-        list.structured_content.unwrap(),
-        server.ok(&["catalog"])
-    );
+    assert_eq!(list.structured_content.unwrap(), server.ok(&["catalog"]));
     let bind = json!({"action":"bind","package":"software","pattern":"project:*"});
     let tool = call(&client, "memory_package", bind)
         .await
@@ -2634,7 +2626,12 @@ async fn split_groups_map_to_two_tools() {
     // The catalog reads only: the stray `bind` request changed nothing.
     assert_ne!(wrong.is_error, Some(true), "{wrong:?}");
     let bindings = server.ok(&["catalog"]);
-    let software = bindings["packages"].as_array().unwrap().iter().find(|p| p["name"] == "software").unwrap();
+    let software = bindings["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "software")
+        .unwrap();
     assert_eq!(software["bindings"], json!(["project:*"]));
     server.ok(&["write", "--scope", "work", "x"]);
     let saved = call(

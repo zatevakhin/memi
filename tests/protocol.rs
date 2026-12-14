@@ -165,7 +165,8 @@ fn catalog_protocol_and_cli_parity() {
             "scopes" => (vec!["catalog", "--scopes"], serde_json::json!({})),
             "scope.describe" => {
                 let args = vec![
-                    "maintenance", "describe-scope",
+                    "maintenance",
+                    "describe-scope",
                     "global",
                     "--description",
                     "Parity fixture",
@@ -245,9 +246,7 @@ fn catalog_protocol_and_cli_parity() {
                 ],
                 serde_json::json!({"ids":["00000000-0000-7000-8000-000000000000"],"confirm":true}),
             ),
-            method @ ("maintenance.invalidate"
-            | "maintenance.restore"
-            | "maintenance.forget") => {
+            method @ ("maintenance.invalidate" | "maintenance.restore" | "maintenance.forget") => {
                 let missing = "00000000-0000-7000-8000-000000000000";
                 let (_, action) = method.split_once('.').unwrap();
                 (
@@ -267,7 +266,6 @@ fn catalog_protocol_and_cli_parity() {
                 vec!["catalog", "--scope", "parity"],
                 serde_json::json!({"scope":"parity"}),
             ),
-            "query" => (vec!["query"], serde_json::json!({})),
             "view.save" => {
                 server.ok(&["write", "--scope", "parity", "view owner"]);
                 let definition =

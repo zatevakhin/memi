@@ -330,10 +330,7 @@ fn batch_remember_documented_example() {
     );
     // `memi exec --help` shows the same batch lines.
     let help = String::from_utf8(server.run(&["exec", "--help"]).stdout).unwrap();
-    for line in commands
-        .lines()
-        .filter(|line| line.starts_with("write "))
-    {
+    for line in commands.lines().filter(|line| line.starts_with("write ")) {
         assert!(help.contains(line), "{line} in {help}");
     }
 }
@@ -344,12 +341,7 @@ fn event_watcher_documented_example() {
     let server = TestServer::new();
     // Memories that exist before the watcher starts must not count toward its threshold.
     for i in 0..3 {
-        server.ok(&[
-            "write",
-            "--scope",
-            "myapp",
-            &format!("watcher fixture {i}"),
-        ]);
+        server.ok(&["write", "--scope", "myapp", &format!("watcher fixture {i}")]);
     }
     let agentctl = server.home.path().join("agentctl");
     fs::write(
@@ -604,7 +596,10 @@ fn software_vocabulary_documented_example() {
     let shown = server.ok(&["catalog", "--package", "software"]);
     // One apply; binding keeps the version.
     assert_eq!(shown["packages"][0]["version"], 1);
-    assert_eq!(shown["packages"][0]["bindings"], serde_json::json!(["project:*"]));
+    assert_eq!(
+        shown["packages"][0]["bindings"],
+        serde_json::json!(["project:*"])
+    );
     let names = |value: &serde_json::Value, key: &str| -> Vec<String> {
         value[key]
             .as_array()
@@ -636,7 +631,10 @@ fn software_vocabulary_documented_example() {
         stored.as_object_mut().unwrap().remove("package");
         stored.as_object_mut().unwrap().retain(|_, v| !v.is_null());
         let mut expected = relation.clone();
-        expected.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        expected
+            .as_object_mut()
+            .unwrap()
+            .retain(|_, v| !v.is_null());
         assert_eq!(stored, expected);
     }
     assert!(names(&shown, "entities").contains(&"ticket".to_owned()));
@@ -744,7 +742,15 @@ fn formalize(server: &TestServer, scope: &str, texts: &[&str], plan: Vec<Plan<'_
     let mut inventory = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
-        let mut args = vec!["query", "--scope", scope, "--validation", "untyped", "--limit", "2"];
+        let mut args = vec![
+            "query",
+            "--scope",
+            scope,
+            "--validation",
+            "untyped",
+            "--limit",
+            "2",
+        ];
         if let Some(cursor) = cursor.as_deref() {
             args.extend(["--cursor", cursor]);
         }
@@ -935,9 +941,6 @@ fn the_formalization_guide_works_on_two_unrelated_stores() {
     );
     // The promise stays findable as incomplete, and no private text leaks into the report.
     let incomplete = personal.ok(&["query", "--scope", "home", "--kind", "commitment"]);
-    assert_eq!(
-        incomplete["items"][0]["validation"]["status"],
-        "incomplete"
-    );
+    assert_eq!(incomplete["items"][0]["validation"]["status"], "incomplete");
     assert!(!report.contains("Sam") && !report.contains("Jo"));
 }

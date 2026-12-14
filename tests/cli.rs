@@ -72,7 +72,8 @@ fn wait_succeeds() {
     for result in [
         server.ok(&["write", "--id", id, "updated", "--wait", "5s"]),
         server.ok(&[
-            "maintenance", "consolidate",
+            "maintenance",
+            "consolidate",
             "--source",
             id,
             "--summary",
@@ -567,12 +568,7 @@ fn empty_text_still_explains_omissions() {
 #[test]
 fn remember_parses_metadata_as_a_json_object() {
     let server = TestServer::new();
-    let result = server.ok(&[
-        "write",
-        "with metadata",
-        "--metadata",
-        r#"{"k":"v","n":1}"#,
-    ]);
+    let result = server.ok(&["write", "with metadata", "--metadata", r#"{"k":"v","n":1}"#]);
     let id = result["memory"]["id"].as_str().unwrap();
     let memory = &server.ok(&["get", id])["memories"][0];
     assert_eq!(memory["metadata"], serde_json::json!({"k": "v", "n": 1}));
@@ -836,7 +832,8 @@ fn two_stdin_arguments() {
     let id = source["memory"]["id"].as_str().unwrap();
     fault(
         &server.run(&[
-            "maintenance", "consolidate",
+            "maintenance",
+            "consolidate",
             "--source",
             id,
             "--summary",
@@ -1006,12 +1003,7 @@ fn mcp_text(server: &TestServer, tool: &str, arguments: serde_json::Value) -> St
 #[test]
 fn text_rendering_of_a_get() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    let saved = server.ok(&[
-        "write",
-        "first line\nsecond line",
-        "--summary",
-        "Two lines",
-    ]);
+    let saved = server.ok(&["write", "first line\nsecond line", "--summary", "Two lines"]);
     let id = saved["memory"]["id"].as_str().unwrap();
     let output = server.run(&["--text", "get", "--no-touch", id]);
     assert!(output.status.success());

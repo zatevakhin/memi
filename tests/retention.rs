@@ -41,7 +41,11 @@ fn forget_then_restore() {
 fn forgetting_an_unknown_memory() {
     let server = TestServer::new();
     fault(
-        &server.run(&["maintenance", "forget", "00000000-0000-7000-8000-000000000000"]),
+        &server.run(&[
+            "maintenance",
+            "forget",
+            "00000000-0000-7000-8000-000000000000",
+        ]),
         3,
         "not_found",
     );
@@ -52,7 +56,11 @@ fn purge_needs_confirmation() {
     let server = TestServer::new();
     let id = remember(&server, "purge me", &[]);
     server.ok(&["maintenance", "forget", &id]);
-    fault(&server.run(&["maintenance", "purge", &id]), 1, "confirmation_required");
+    fault(
+        &server.run(&["maintenance", "purge", &id]),
+        1,
+        "confirmation_required",
+    );
     assert_eq!(
         server.ok(&["get", "--include-forgotten", &id])["memories"][0]["id"],
         id
@@ -104,7 +112,11 @@ fn purge_removes_relations_and_evidence() {
 fn live_memory_cannot_be_purged() {
     let server = TestServer::new();
     let id = remember(&server, "retain me", &[]);
-    fault(&server.run(&["maintenance", "purge", &id, "--yes"]), 3, "invalid_state");
+    fault(
+        &server.run(&["maintenance", "purge", &id, "--yes"]),
+        3,
+        "invalid_state",
+    );
     assert_eq!(server.ok(&["get", &id])["memories"][0]["state"], "live");
 }
 
@@ -205,7 +217,8 @@ fn purged_source_remains_cited() {
     let a = remember(&server, "first", &[]);
     let b = remember(&server, "second", &[]);
     let i = server.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         &a,
         "--source",
@@ -263,7 +276,10 @@ fn expired_memories_can_be_cleaned_up() {
         2
     );
     server.ok(&["maintenance", "forget", &a, &b]);
-    assert_eq!(server.ok(&["maintenance", "purge", &a, &b, "--yes"])["ids"], json!([a, b]));
+    assert_eq!(
+        server.ok(&["maintenance", "purge", &a, &b, "--yes"])["ids"],
+        json!([a, b])
+    );
     assert_eq!(server.ok(&["stats"])["total"], 0);
 }
 
@@ -339,13 +355,21 @@ fn reactivation_cannot_claim_a_taken_key() {
     server.ok(&["maintenance", "forget", &first]);
     let second = asset(&server, "t1");
     // Restoring a forgotten owner and reactivating an invalidated one both need the key.
-    let error = fault(&server.run(&["maintenance", "restore", &first]), 3, "conflict");
+    let error = fault(
+        &server.run(&["maintenance", "restore", &first]),
+        3,
+        "conflict",
+    );
     assert_eq!(error["details"]["id"], second, "{error}");
     let still = server.ok(&["get", &first, "--include-forgotten"]);
     assert_eq!(still["memories"][0]["state"], "forgotten");
     server.ok(&["maintenance", "invalidate", &second]);
     server.ok(&["maintenance", "restore", &first]);
-    let error = fault(&server.run(&["maintenance", "restore", &second]), 3, "conflict");
+    let error = fault(
+        &server.run(&["maintenance", "restore", &second]),
+        3,
+        "conflict",
+    );
     assert_eq!(error["details"]["id"], first, "{error}");
     // Neither record was merged or edited by the refusals.
     assert_eq!(server.ok(&["get", &first])["memories"][0]["version"], 1);
