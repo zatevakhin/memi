@@ -2849,6 +2849,90 @@ async fn typed_writes_through_the_agent_tools() {
     cancel(client).await;
 }
 
+fn error_text(reply: &CallToolResult) -> String {
+    assert_eq!(reply.is_error, Some(true));
+    reply
+        .content
+        .iter()
+        .filter_map(|block| block.as_text().map(|text| text.text.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_write_conflict_shows_the_current_version_in_its_text() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", "commitments", "*"]);
+    let client = unix(&server.home, "/mcp/default").await;
+    let created = |reply: CallToolResult| {
+        reply.structured_content.unwrap()["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // A plain memory: the text names both versions; empty fields are left out.
+    let id = created(
+        call(
+            &client,
+            "memory_write",
+            json!({"scope":"personal","kind":"fact","text":"First"}),
+        )
+        .await,
+    );
+    call(
+        &client,
+        "memory_write",
+        json!({"id":id,"expected_version":1,"text":"Second"}),
+    )
+    .await;
+    let stale = call(
+        &client,
+        "memory_write",
+        json!({"id":id,"expected_version":1,"text":"Third"}),
+    )
+    .await;
+    let text = error_text(&stale);
+    assert!(
+        text.starts_with("conflict: memory version changed "),
+        "{text}"
+    );
+    assert!(text.contains(r#""version":2"#), "{text}");
+    assert!(text.contains(r#""expected_version":1"#), "{text}");
+    assert!(!text.contains("fields"), "{text}");
+    // A typed record: the text also carries the current fields, for a patch and a supersede.
+    let id = created(
+        call(
+            &client,
+            "memory_write",
+            json!({"scope":"personal","type":"commitment","text":"Review the proposal",
+                   "fields":{"responsible":"person:me","beneficiary":"agent:reviewer"}}),
+        )
+        .await,
+    );
+    call(
+        &client,
+        "memory_write",
+        json!({"id":id,"expected_version":1,"fields":{"beneficiary":"person:alex"}}),
+    )
+    .await;
+    for stale in [
+        json!({"id":id,"expected_version":1,"fields":{"beneficiary":"person:sam"}}),
+        json!({"supersede":id,"expected_version":1,"text":"Replacement"}),
+    ] {
+        let text = error_text(&call(&client, "memory_write", stale).await);
+        assert!(text.starts_with("conflict: "), "{text}");
+        assert!(text.contains(r#""version":2"#), "{text}");
+        assert!(text.contains(r#""expected_version":1"#), "{text}");
+        assert!(text.contains(r#""beneficiary":"person:alex""#), "{text}");
+        assert!(text.len() < 1024, "{text}");
+    }
+    cancel(client).await;
+}
+
 #[tokio::test]
 async fn a_second_agent_reuses_a_local_question() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);

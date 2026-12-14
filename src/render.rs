@@ -11,6 +11,39 @@ pub fn error(error: &Error) -> Value {
     json!({"ok":false,"error":error})
 }
 
+/// Most bytes of a conflict's details shown in the error text.
+const CONFLICT_DETAILS_BYTES: usize = 2048;
+
+/// The one-line error text of an MCP tool error. A `conflict` appends its details (the current
+/// `version`, the `expected_version` and the current typed `fields`, as compact JSON), so a client
+/// that shows only text can merge and retry. Details over the bound drop `fields`; the full
+/// details stay in `structuredContent.error.details`.
+pub fn error_text(error: &Error) -> String {
+    let mut text = format!("{}: {}", error.code, error.message);
+    if error.code != "conflict" {
+        return text;
+    }
+    let Some(Value::Object(mut details)) = error.details.clone() else {
+        return text;
+    };
+    if details
+        .get("fields")
+        .is_some_and(|f| f.as_object().is_some_and(|f| f.is_empty()))
+    {
+        details.remove("fields");
+    }
+    let mut shown = Value::Object(details.clone()).to_string();
+    if shown.len() > CONFLICT_DETAILS_BYTES && details.remove("fields").is_some() {
+        details.insert("fields_omitted".into(), Value::Bool(true));
+        shown = Value::Object(details).to_string();
+    }
+    if shown.len() <= CONFLICT_DETAILS_BYTES {
+        text.push(' ');
+        text.push_str(&shown);
+    }
+    text
+}
+
 /// The concise text rendering of a result, shared by `--text`, MCP tool text blocks and prompts.
 pub fn text(method: &str, result: &Value) -> String {
     let body = body(method, result);

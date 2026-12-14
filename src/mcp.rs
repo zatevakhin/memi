@@ -1088,10 +1088,7 @@ async fn execute(
 
 fn tool_error(error: &Error) -> CallToolResult {
     let mut result = CallToolResult::structured_error(crate::render::error(error));
-    result.content = vec![ContentBlock::text(format!(
-        "{}: {}",
-        error.code, error.message
-    ))];
+    result.content = vec![ContentBlock::text(crate::render::error_text(error))];
     result
 }
 
