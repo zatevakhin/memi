@@ -944,3 +944,157 @@ fn the_formalization_guide_works_on_two_unrelated_stores() {
     assert_eq!(incomplete["items"][0]["validation"]["status"], "incomplete");
     assert!(!report.contains("Sam") && !report.contains("Jo"));
 }
+
+#[test]
+fn query_and_views_documented_examples() {
+    let server = TestServer::new();
+    let doc = include_str!("../docs/query.md");
+    let mut script =
+        String::from("set -o pipefail\nmemi() { \"$MEMI_BIN\" --deadline 2s \"$@\"; }\n");
+    let mut blocks = 0;
+    for block in doc.split("```sh\n").skip(1) {
+        let (commands, _) = block.split_once("```\n").expect("unterminated example");
+        script.push_str(commands);
+        blocks += 1;
+    }
+    assert_eq!(blocks, 5);
+    let script = script.replace(
+        "docs/packages/",
+        &format!("{}/docs/packages/", env!("CARGO_MANIFEST_DIR")),
+    );
+    let output = server.home.run_script(&script);
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(results.iter().all(|result| result["ok"] == true));
+    let by_name = |name: &str| results.iter().position(|r| r["views"][0]["name"] == name);
+    assert!(by_name("commitments.by-person").is_some());
+    let open = results
+        .iter()
+        .find(|r| r["items"].as_array().is_some_and(|items| items.len() == 3))
+        .expect("the not_in query returns all three");
+    assert_eq!(open["items"][0]["fields"]["due"], "2027-01-02");
+    let view = results
+        .iter()
+        .find(|r| r["view"]["name"] == "commitments.by-person")
+        .unwrap();
+    assert_eq!(view["items"].as_array().unwrap().len(), 1);
+    assert!(view["next_cursor"].is_string());
+    let incomplete = results
+        .iter()
+        .find(|r| r["items"][0]["validation"]["status"] == "incomplete")
+        .unwrap();
+    assert_eq!(incomplete["items"].as_array().unwrap().len(), 1);
+    assert!(
+        results
+            .iter()
+            .any(|r| r["view"]["name"] == "local.follow-up")
+    );
+}
+
+#[test]
+fn a_client_author_can_switch_without_guesswork() {
+    let doc = include_str!("../docs/migration.md");
+    let home = TestHome::new();
+    // Every retired CLI name is mapped, and every replacement exists and answers `--help`.
+    for retired in [
+        "remember",
+        "update",
+        "supersede",
+        "list",
+        "scopes",
+        "used",
+        "consolidate",
+        "invalidate",
+        "restore",
+        "forget",
+        "purge",
+        "describe-scope",
+    ] {
+        assert!(doc.contains(&format!("`memi {retired}")), "{retired}");
+        let output = home.run(&[retired]);
+        let error = support::server::fault(&output, 1, "invalid_argument");
+        assert!(
+            error["message"].as_str().unwrap().contains("retired"),
+            "{retired}"
+        );
+    }
+    let mut checked = 0;
+    for line in doc.lines().filter(|line| line.starts_with("| `memi ")) {
+        let new = line.split('|').nth(2).unwrap();
+        for command in new
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|c| c.starts_with("memi "))
+        {
+            let mut words: Vec<&str> = command
+                .split_whitespace()
+                .skip(1)
+                .take_while(|word| {
+                    word.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                        && !word.starts_with('-')
+                })
+                .collect();
+            words.push("--help");
+            let output = home.run(&words);
+            assert!(output.status.success(), "{command}: {output:?}");
+            checked += 1;
+        }
+    }
+    assert!(checked >= 10, "{checked}");
+    // Every retired method and tool is named once with its replacement.
+    for name in [
+        "remember",
+        "update",
+        "supersede",
+        "list",
+        "scopes",
+        "package.show",
+        "package.list",
+        "package.check",
+        "used",
+        "consolidate",
+        "invalidate",
+        "restore",
+        "forget",
+        "purge",
+        "scope.describe",
+        "memory_remember",
+        "memory_update",
+        "memory_supersede",
+        "memory_list",
+        "memory_scopes",
+    ] {
+        assert!(doc.contains(&format!("`{name}`")), "{name}");
+    }
+    // Retired names appear in no other current document.
+    for (path, text) in [
+        ("docs/mcp.md", include_str!("../docs/mcp.md")),
+        ("docs/protocol.md", include_str!("../docs/protocol.md")),
+        ("docs/packages.md", include_str!("../docs/packages.md")),
+        (
+            "skills/memi/SKILL.md",
+            include_str!("../skills/memi/SKILL.md"),
+        ),
+    ] {
+        for tool in [
+            "memory_remember",
+            "memory_update",
+            "memory_supersede",
+            "memory_list",
+            "memory_scopes",
+        ] {
+            assert!(!text.contains(tool), "{tool} in {path}");
+        }
+    }
+    assert!(include_str!("../README.md").contains("(docs/migration.md)"));
+}

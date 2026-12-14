@@ -135,10 +135,7 @@ fn one_promise_in_one_call_and_typos() {
         json!({"scope":"personal","type":"nothing","text":"x"}),
     );
     assert!(
-        unbound["message"]
-            .as_str()
-            .unwrap()
-            .contains("package show"),
+        unbound["message"].as_str().unwrap().contains("catalog"),
         "{unbound}"
     );
     // Plain text needs nothing: untyped, no fields.

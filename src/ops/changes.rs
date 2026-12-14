@@ -911,7 +911,7 @@ pub struct LinkRequest {
     pub from: String,
     /// End of the directed relation: a memory ID, or an entity as `type:key`, alias or ID.
     pub to: String,
-    /// Lowercase snake_case relation in effect for the relation's scope (`memi package show`).
+    /// Lowercase snake_case relation in effect for the relation's scope (`memi catalog`).
     pub relation: String,
     /// Role, one of the relation's declared roles.
     #[serde(default, skip_serializing_if = "Option::is_none")]
