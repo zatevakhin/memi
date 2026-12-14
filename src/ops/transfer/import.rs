@@ -10,7 +10,7 @@ use crate::{
     embed::{EmbedClient, queue, worker::vector_blob},
     error::{Error, Result},
     model::{self, Memory},
-    ops::{Metadata, Operation, Toolset, changes::write_meta},
+    ops::{Metadata, Operation, Toolset, changes::write_meta, typed_write},
     server::{ScopePolicy, Server},
     store::{SCHEMA, entities, events::Outbox, records},
     vocab::{CORE, Catalog, Definition, MEMORY, RESERVED_RELATIONS, Violation},
@@ -122,7 +122,7 @@ pub struct ImportResult {
     pub rejected: Vec<Rejected>,
     /// Vocabularies that exist with another definition; they are left unchanged.
     #[serde(default)]
-    pub vocabularies_differ: Vec<String>,
+    pub packages_differ: Vec<String>,
 }
 
 impl ImportResult {
@@ -135,9 +135,9 @@ impl ImportResult {
         self.skipped_ids.extend(other.skipped_ids);
         self.conflicting_versions.extend(other.conflicting_versions);
         self.rejected.extend(other.rejected);
-        for name in other.vocabularies_differ {
-            if !self.vocabularies_differ.contains(&name) {
-                self.vocabularies_differ.push(name);
+        for name in other.packages_differ {
+            if !self.packages_differ.contains(&name) {
+                self.packages_differ.push(name);
             }
         }
     }
@@ -207,14 +207,22 @@ enum Record {
         updated_at: Option<String>,
     },
     Memory(Box<PortableMemory>),
-    Vocabulary {
+    SavedView {
+        scope: String,
+        name: String,
+        definition: Value,
+        revision: i64,
+        created_at: String,
+        updated_at: String,
+    },
+    Package {
         definition: Box<Definition>,
         version: i64,
         created_at: Option<String>,
         updated_at: Option<String>,
     },
     Binding {
-        vocabulary: String,
+        package: String,
         pattern: String,
         created_at: Option<String>,
     },
@@ -245,6 +253,10 @@ struct PortableMemory {
     status_before_forget: Option<String>,
     managed_fingerprint: Option<String>,
     idempotency_key: Option<String>,
+    /// Typed records: the mentions that are not derived from entity fields.
+    explicit_entities: Option<Vec<String>>,
+    /// The memory type (`type` names the record kind in the stream).
+    memory_type: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -452,17 +464,17 @@ impl Batch<'_, '_> {
             self.reindex()?;
         }
         match record {
-            Record::Vocabulary {
+            Record::Package {
                 definition,
                 version,
                 created_at,
                 updated_at,
             } => return self.vocabulary(*definition, version, created_at, updated_at),
             Record::Binding {
-                vocabulary,
+                package,
                 pattern,
                 created_at,
-            } => return self.binding(vocabulary, pattern, created_at),
+            } => return self.binding(package, pattern, created_at),
             Record::Entity(entity) => return self.entity(*entity),
             Record::Relation(relation) => return self.relation(*relation),
             Record::Scope {
@@ -502,6 +514,40 @@ impl Batch<'_, '_> {
             Record::Memory(portable) => {
                 self.memory(*portable)?;
                 return Ok(());
+            }
+            Record::SavedView {
+                scope,
+                name,
+                definition,
+                revision,
+                created_at,
+                updated_at,
+            } => {
+                model::validate_scope(&scope)?;
+                self.policy.check(&scope)?;
+                timestamps(&[Some(&created_at), Some(&updated_at)])?;
+                if name.trim().is_empty() || revision < 1 || !definition.is_object() {
+                    return Err(Error::usage("invalid saved view in import"));
+                }
+                tx.execute(
+                    "INSERT INTO scopes(name,created_at,updated_at) VALUES (?1,?2,?2) ON CONFLICT(name) DO NOTHING",
+                    params![scope, created_at],
+                )?;
+                let scope_id: i64 =
+                    tx.query_row("SELECT id FROM scopes WHERE name=?1", [&scope], |r| {
+                        r.get(0)
+                    })?;
+                let upsert = if self.conflict == Conflict::Replace {
+                    "ON CONFLICT(scope_id,name) DO UPDATE SET definition_json=excluded.definition_json,
+                     revision=excluded.revision,updated_at=excluded.updated_at"
+                } else {
+                    "ON CONFLICT(scope_id,name) DO NOTHING"
+                };
+                tx.execute(
+                    &format!("INSERT INTO saved_views(scope_id,name,definition_json,revision,created_at,updated_at)
+                    VALUES (?1,?2,?3,?4,?5,?6) {upsert}"),
+                    params![scope_id, name, definition.to_string(), revision, created_at, updated_at],
+                )?;
             }
             Record::Version {
                 id,
@@ -565,7 +611,7 @@ impl Batch<'_, '_> {
                         return Err(Error::usage("chunk_chars must be positive"));
                     }
                     let (text, title, updated_at): (String, Option<String>, String) = tx.query_row(
-                        "SELECT text,CASE WHEN NOT summary_defaulted THEN summary END,updated_at FROM memories WHERE id=?1", [rowid],
+                        "SELECT COALESCE(rendered_text,text),CASE WHEN NOT summary_defaulted THEN summary END,updated_at FROM memories WHERE id=?1", [rowid],
                         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
                     let input = queue::inputs(&embed.settings, &text, title.as_deref(), size);
                     let hash = crate::embed::fingerprint(&input.items);
@@ -635,6 +681,7 @@ impl Batch<'_, '_> {
     fn memory(&mut self, mut portable: PortableMemory) -> Result<()> {
         let tx = self.tx;
         let memory = &mut portable.memory;
+        memory.type_name = portable.memory_type.take();
         model::validate_scope(&memory.scope)?;
         self.policy.check(&memory.scope)?;
         // D8: each memory's entities follow the vocabularies in effect for its scope, as on
@@ -680,7 +727,14 @@ impl Batch<'_, '_> {
             }
             return Ok(());
         }
-        model::validate_text(&memory.text, self.max_text_bytes)?;
+        if memory.type_name.is_some() {
+            // A typed record may hold only fields.
+            if memory.text.len() > self.max_text_bytes {
+                return Err(Error::usage("text is too long"));
+            }
+        } else {
+            model::validate_text(&memory.text, self.max_text_bytes)?;
+        }
         memory.attribution.validate()?;
         model::validate_references(&memory.references)?;
         if !memory.importance.is_finite()
@@ -717,6 +771,128 @@ impl Batch<'_, '_> {
         .flatten()
         {
             model::parse_timestamp(time)?;
+        }
+        // Typed records are checked against the definitions in effect, and a live current
+        // record never takes a key another live ID holds, even when replacing by ID.
+        let mut typed = None;
+        if let Some(name) = memory.type_name.clone() {
+            let id = memory.id.clone();
+            let found = typed_write::lookup(tx, &memory.scope, &name);
+            let Ok(found) = found else {
+                self.rejected.insert(id.clone());
+                self.refuse("memory", id, "type_unknown", Some(name));
+                return Ok(());
+            };
+            if typed_write::check_kind(tx, &memory.scope, memory.kind.as_str()).is_err() {
+                self.rejected.insert(id.clone());
+                self.refuse(
+                    "memory",
+                    id,
+                    "kind_unknown",
+                    Some(memory.kind.as_str().into()),
+                );
+                return Ok(());
+            }
+            // Entity fields follow the rules and aliases of the scope, as on a write, and are
+            // stored in canonical form so the identity key and mentions match.
+            let scope = memory.scope.clone();
+            let mut invalid = None;
+            for (field, value) in memory.fields.iter_mut() {
+                let Some(def) = found.ty.fields.get(field) else {
+                    invalid = Some(field.clone());
+                    break;
+                };
+                if crate::typed::check_value(def, value).is_err() {
+                    invalid = Some(field.clone());
+                    break;
+                }
+                if def.field_type == "entity" {
+                    let text = value.as_str().unwrap_or_default().to_owned();
+                    let resolved =
+                        entities::with_resolver(tx, |resolver| resolver.resolve(&scope, &text))?;
+                    match resolved {
+                        Ok(canonical)
+                            if def.accepts.iter().any(|accepted| {
+                                canonical.split(':').next() == Some(accepted.as_str())
+                            }) =>
+                        {
+                            *value = Value::String(canonical);
+                        }
+                        _ => {
+                            invalid = Some(field.clone());
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(field) = invalid {
+                self.rejected.insert(id.clone());
+                self.refuse("memory", id, "field_invalid", Some(field));
+                return Ok(());
+            }
+            // Explicit mentions follow the same rules as `entities`; the stored mentions are
+            // the explicit ones followed by the field mentions, as on a write.
+            let explicit = match portable.explicit_entities.take() {
+                Some(values) => {
+                    let resolved = entities::with_resolver(tx, |resolver| {
+                        let mut canonical = Vec::with_capacity(values.len());
+                        for value in &values {
+                            match resolver.resolve(&scope, value)? {
+                                Ok(form) => {
+                                    if !canonical.contains(&form) {
+                                        canonical.push(form);
+                                    }
+                                }
+                                Err(violation) => return Ok(Err((value.clone(), violation))),
+                            }
+                        }
+                        Ok(Ok(canonical))
+                    })?;
+                    match resolved {
+                        Ok(canonical) => canonical,
+                        Err((value, violation)) => {
+                            self.rejected.insert(id.clone());
+                            self.reject("memory", id, &violation, Some(value));
+                            return Ok(());
+                        }
+                    }
+                }
+                None => {
+                    let derived = crate::typed::field_mentions(&found.ty, &memory.fields);
+                    memory
+                        .entities
+                        .iter()
+                        .filter(|e| !derived.contains(e))
+                        .cloned()
+                        .collect()
+                }
+            };
+            memory.entities = typed_write::mentions(&explicit, &found.ty, &memory.fields);
+            let key = crate::typed::identity_key(&found.ty, &memory.fields);
+            if status == "live"
+                && let Some(key) = &key
+                && let Some(owner) = typed_write::find_owner(
+                    tx,
+                    &memory.scope,
+                    &name,
+                    key,
+                    Some(&memory.id),
+                    self.now,
+                )?
+            {
+                self.rejected.insert(id.clone());
+                self.refuse("memory", id, "conflict", Some(owner.id));
+                return Ok(());
+            }
+            typed = Some((found, key, explicit));
+        } else if !memory.fields.is_empty() {
+            return Err(Error::usage("import record has `fields` but no `type`"));
+        }
+        if let Some((found, _, _)) = &typed {
+            memory.rendered_text = Some(crate::typed::render(&memory.fields, &memory.text));
+            memory.definition_revision.get_or_insert(found.revision);
+        } else {
+            memory.rendered_text = None;
         }
         if let Some((old, _)) = existing {
             // Replacing a record discards its old revision history. Keep a local baseline only
@@ -776,6 +952,11 @@ impl Batch<'_, '_> {
             memory.change_reason.map(model::ChangeReason::as_str)])?;
         let rowid = tx.last_insert_rowid();
         records::insert_references(tx, rowid, scope_id, &memory.references)?;
+        records::update_typed(tx, rowid, memory)?;
+        if let Some((found, key, explicit)) = &typed {
+            typed_write::save_state(tx, rowid, key.as_deref(), explicit)?;
+            typed_write::project(tx, rowid, Some(&found.ty), &memory.fields, self.now)?;
+        }
         records::write_index(tx, rowid, memory)?;
         if memory.state == "live" {
             if let Some(embed) = self.embed {
@@ -860,7 +1041,7 @@ impl Batch<'_, '_> {
         }
         timestamps(&[created_at.as_deref(), updated_at.as_deref()])?;
         if name == CORE {
-            self.refuse("vocabulary", name.clone(), "vocabulary_core", Some(name));
+            self.refuse("package", name.clone(), "vocabulary_core", Some(name));
             return Ok(());
         }
         // Reserved relations are written by memi itself or derived (design D12).
@@ -870,43 +1051,39 @@ impl Batch<'_, '_> {
             .find(|r| RESERVED_RELATIONS.contains(&r.name.as_str()))
         {
             let value = relation.name.clone();
-            self.refuse("vocabulary", name, "relation_reserved", Some(value));
+            self.refuse("package", name, "relation_reserved", Some(value));
             return Ok(());
         }
         let catalog = Catalog::load(tx)?;
         match catalog.get(&name) {
             Some(stored) if stored.definition == definition => {}
             Some(_) => {
-                if !self.result.vocabularies_differ.contains(&name) {
-                    self.result.vocabularies_differ.push(name);
+                if !self.result.packages_differ.contains(&name) {
+                    self.result.packages_differ.push(name);
                 }
             }
             None if self.policy.restricted() => {
-                self.refuse("vocabulary", name, "permission_denied", None);
+                self.refuse("package", name, "permission_denied", None);
                 return Ok(());
             }
             None => {
                 if let Err(error) = catalog.validate(&definition) {
-                    self.refuse(
-                        "vocabulary",
-                        name,
-                        "vocabulary_invalid",
-                        Some(error.message),
-                    );
+                    self.refuse("package", name, "vocabulary_invalid", Some(error.message));
                     return Ok(());
                 }
                 let created_at = created_at.unwrap_or_else(|| self.now.to_owned());
                 let updated_at = updated_at.unwrap_or_else(|| created_at.clone());
                 tx.execute(
-                    "INSERT INTO vocabularies (name,description,version,created_at,updated_at) VALUES (?1,?2,?3,?4,?5)",
+                    "INSERT INTO packages (name,description,version,created_at,updated_at) VALUES (?1,?2,?3,?4,?5)",
                     params![name, definition.description, version, created_at, updated_at],
                 )?;
-                for ty in &definition.types {
+                for ty in &definition.entities {
                     crate::ops::vocab::insert_type(tx, &name, ty, 1)?;
                 }
                 for relation in &definition.relations {
                     crate::ops::vocab::insert_relation(tx, &name, relation, 1)?;
                 }
+                crate::ops::vocab::replace_parts(tx, &name, &definition, 1)?;
                 crate::ops::vocab::record(
                     tx,
                     self.outbox,
@@ -926,7 +1103,7 @@ impl Batch<'_, '_> {
 
     fn binding(
         &mut self,
-        vocabulary: String,
+        package: String,
         pattern: String,
         created_at: Option<String>,
     ) -> Result<()> {
@@ -934,32 +1111,28 @@ impl Batch<'_, '_> {
         model::validate_scope_pattern(&pattern)?;
         timestamps(&[created_at.as_deref()])?;
         let catalog = Catalog::load(tx)?;
-        let Some(stored) = catalog.get(&vocabulary).filter(|_| vocabulary != CORE) else {
-            self.refuse("binding", vocabulary, "vocabulary_not_found", Some(pattern));
+        let Some(stored) = catalog.get(&package).filter(|_| package != CORE) else {
+            self.refuse("binding", package, "vocabulary_not_found", Some(pattern));
             return Ok(());
         };
         let exists = stored.bindings.contains(&pattern);
         // D15: a restricted session gets the same answer for a binding it cannot see as for one
         // that does not exist.
         if self.policy.restricted() && !(exists && self.policy.may_match(&pattern)) {
-            self.refuse("binding", vocabulary, "permission_denied", Some(pattern));
+            self.refuse("binding", package, "permission_denied", Some(pattern));
             return Ok(());
         }
         if !exists {
             let version = stored.version;
             tx.execute(
-                "INSERT INTO vocab_bindings (vocabulary,pattern,created_at) VALUES (?1,?2,?3)",
-                params![
-                    vocabulary,
-                    pattern,
-                    created_at.as_deref().unwrap_or(self.now)
-                ],
+                "INSERT INTO package_bindings (package,pattern,created_at) VALUES (?1,?2,?3)",
+                params![package, pattern, created_at.as_deref().unwrap_or(self.now)],
             )?;
             crate::ops::vocab::record(
                 tx,
                 self.outbox,
                 self.now,
-                &vocabulary,
+                &package,
                 version,
                 "bind",
                 json!({"pattern": pattern}),
@@ -1214,7 +1387,7 @@ impl Batch<'_, '_> {
                 let violation = Violation {
                     rule: "relation_end_not_allowed",
                     type_name: None,
-                    vocabulary: None,
+                    package: None,
                     pattern: None,
                     suggestion: None,
                 };

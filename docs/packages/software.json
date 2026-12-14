@@ -1,7 +1,7 @@
 {
   "name": "software",
   "description": "Software work: repositories, changes, sessions and the services they run",
-  "types": [
+  "entities": [
     {"name": "agent", "pattern": "^[a-z0-9][a-z0-9._-]*$", "case": "lower", "description": "An agent, by its name", "examples": ["reviewer-bot"]},
     {"name": "branch", "case": "exact", "description": "A branch name, as written", "examples": ["feature/login"]},
     {"name": "ci", "pattern": "^[a-z0-9._/-]*[0-9]+$", "case": "lower", "description": "A CI run: optional pipeline path, then its number", "examples": ["build/12"]},
@@ -20,9 +20,11 @@
     {"name": "service", "pattern": "^[a-z0-9][a-z0-9._-]*$", "case": "lower", "description": "A running service", "examples": ["cache"]},
     {"name": "session", "pattern": "^01[0-9a-f]{6}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "case": "lower", "description": "An agent session ID (full UUIDv7)", "examples": ["01900000-0000-7000-8000-000000000001"]},
     {"name": "skill", "pattern": "^[a-z0-9][a-z0-9._-]*$", "case": "lower", "description": "An agent skill", "examples": ["memi"]},
-    {"name": "spec", "case": "exact", "description": "A specification or capability name", "examples": ["memory-records"]}
+    {"name": "spec", "case": "exact", "description": "A specification or capability name", "examples": ["memory-records"]},
+    {"name": "ticket", "pattern": "^[a-z]+-[0-9]+$", "case": "lower", "description": "Tracker ticket", "examples": ["abc-12"]}
   ],
   "relations": [
+    {"name": "backports", "from": ["commit"], "to": ["release"], "description": "Backported into the release", "roles": []},
     {"name": "caused_by", "from": ["memory", "issue"], "to": ["memory", "entity"], "description": "The source was caused by the target (because, root cause)", "roles": []},
     {"name": "closes", "from": ["commit", "pr", "mr"], "to": ["issue"], "description": "The change closes the issue", "roles": []},
     {"name": "delegated_to", "from": ["session", "agent", "person"], "to": ["session", "agent", "person"], "description": "The source delegated work to the target", "roles": []},

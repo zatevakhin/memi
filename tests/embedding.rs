@@ -741,3 +741,49 @@ fn forgotten_memories_are_not_covered() {
     assert_eq!(stats["embedding"]["embedded"], 3);
     assert_eq!(stats["states"]["forgotten"], 2);
 }
+
+#[test]
+fn only_changed_typed_inputs_are_embedded_again() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let package = format!(
+        "{}/docs/packages/infrastructure.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &package]);
+    server.ok(&["package", "bind", "infrastructure", "*"]);
+    let result = server.ok(&[
+        "remember",
+        "--type",
+        "machine",
+        "--fields",
+        r#"{"host":"host:desk","ram_gb":64}"#,
+    ]);
+    let id = result["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "embedded");
+    // The embedding input is the generated description of a record made only of fields.
+    assert!(
+        fake.requests()
+            .iter()
+            .any(|r| r.input.iter().any(|i| i.contains("ram_gb: 64"))),
+        "{:?}",
+        fake.requests()
+    );
+    let count = fake.requests().len();
+    let pinned = server.ok(&["update", id, "--pin"]);
+    assert_eq!(pinned["memory"]["embedding"]["state"], "embedded");
+    assert_eq!(fake.requests().len(), count, "a pin edit queues no vectors");
+    let edited = server.ok(&["update", id, "--fields", r#"{"ram_gb":128}"#]);
+    assert_eq!(edited["memory"]["embedding"]["state"], "pending");
+    server.wait_embedding(id, "embedded");
+    assert!(fake.requests().len() > count);
+    assert!(
+        fake.requests()
+            .iter()
+            .any(|r| r.input.iter().any(|i| i.contains("ram_gb: 128"))),
+        "{:?}",
+        fake.requests()
+    );
+}

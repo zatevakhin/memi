@@ -45,9 +45,9 @@ MEMI_HOME=/data/memi MEMI_MCP_HOST=0.0.0.0 MEMI_MCP_PORT=3040 memi serve --mcp
 
 Run CLI commands inside the container with the same `MEMI_HOME`. TCP carries only MCP, not the CLI control protocol.
 
-## Upgrade to store schema 3
+## Upgrade to store schema 4
 
-The new server upgrades schema 1 or 2 to schema 3 before listening. It creates a consistent backup beside the database (`memi.db.schema1-<UTC time>.bak` or `memi.db.schema2-<UTC time>.bak` for the default name) and runs all steps in one transaction. Schema 1 goes through the [vocabulary conversion](vocabularies.md#schema-2-migration) in that transaction. If the backup or migration fails, the server refuses to listen and the original store stays at its starting schema. A completed backup is kept even if migration fails. A successful restart on schema 3 creates no new backup. Older binaries cannot open schema 3.
+The new server upgrades schema 1, 2 or 3 to schema 4 before listening. It creates one consistent backup of the original store beside the database (`memi.db.schema1-<UTC time>.bak`, `schema2` or `schema3`, named for the starting schema, for the default name) and runs every step of the chain in one transaction; the backup opens with the server that wrote that schema, and a restart on schema 4 creates no further backup. Schema 1 goes through the [vocabulary conversion](packages.md#schema-2-migration) and every store through the schema 4 conversion in that transaction. The schema 4 conversion renames vocabularies to packages with their definitions, versions, history and bindings, adds the typed columns and keeps every existing memory and historical version untyped with empty fields: no kind, type or field is inferred, and no model or agent is involved. Nothing in existing data is rewritten and no vector rebuild is requested because of the upgrade. Each converted package must pass the same checks as `memi package apply`; one that does not (for example a stored vocabulary that reuses a core name) fails the migration with `cannot convert vocabulary` and its name. If the backup or migration fails, the server refuses to listen and the original store stays at its starting schema. A completed backup is kept even if migration fails. Older binaries cannot open schema 4.
 
 ### Rehearse on an isolated copy
 
@@ -55,14 +55,14 @@ Keep absolute paths to both binaries. Find the database path in `memi config sho
 
 Set `store` to the source database and `candidate` to the absolute path of the new binary, then run:
 
-<!-- tested: schema-3-rehearsal -->
+<!-- tested: schema-4-rehearsal -->
 ```sh
 set -eu
 umask 077
 rehearsal=$(mktemp -d)
 printf 'Rehearsal: %s\n' "$rehearsal"
 before=$(sqlite3 -readonly "$store" 'PRAGMA user_version;')
-case "$before" in 1|2) ;; *) echo 'Expected schema 1 or 2' >&2; exit 1 ;; esac
+case "$before" in 1|2|3) ;; *) echo 'Expected schema 1, 2 or 3' >&2; exit 1 ;; esac
 sqlite3 -readonly "$store" ".backup '$rehearsal/memi.db'"
 rehearse() { env -i PATH="$PATH" HOME="$rehearsal" MEMI_HOME="$rehearsal" "$candidate" "$@"; }
 rehearse server start
@@ -72,7 +72,7 @@ rehearse stats > "$rehearsal/stats.json"
 rehearse export --include-forgotten --include-vectors --out "$rehearsal/after.jsonl"
 rehearse server stop
 trap - EXIT
-test "$(sqlite3 -readonly "$rehearsal/memi.db" 'PRAGMA user_version;')" = 3
+test "$(sqlite3 -readonly "$rehearsal/memi.db" 'PRAGMA user_version;')" = 4
 set -- "$rehearsal"/memi.db.schema"$before"-*.bak
 test "$#" -eq 1
 test -f "$1"
@@ -88,16 +88,16 @@ Compare the previous and candidate exports by memory ID. Check text, versions an
 
 ### Cut over or recover
 
-Pause writers and stop the old server or its service manager before starting the candidate on the live store. Keep writers paused until startup reports schema 3, the pre-upgrade backup is present and readable with the old binary on an isolated copy, and representative passive reads succeed. Keep the previous binary and backup until the upgrade is accepted.
+Pause writers and stop the old server or its service manager before starting the candidate on the live store. Keep writers paused until startup reports schema 4, the pre-upgrade backup is present and readable with the old binary on an isolated copy, and representative passive reads succeed. Keep the previous binary and backup until the upgrade is accepted.
 
 To roll back, **stop the upgraded server** and disable automatic restarts. Set `store` to the live database path and `backup` to the verified pre-upgrade `.bak` file. Run as the service user. The example stages the restore on the same filesystem and saves the upgraded database and any sidecars together before installing the backup:
 
-<!-- tested: schema-3-restore -->
+<!-- tested: schema-4-restore -->
 ```sh
 set -eu
 umask 077
 before=$(sqlite3 -readonly "$backup" 'PRAGMA user_version;')
-case "$before" in 1|2) ;; *) echo 'Expected schema 1 or 2 backup' >&2; exit 1 ;; esac
+case "$before" in 1|2|3) ;; *) echo 'Expected schema 1, 2 or 3 backup' >&2; exit 1 ;; esac
 saved=$(mktemp -d "$(dirname "$store")/memi-upgraded.XXXXXX")
 printf 'Keeping the upgraded store in %s\n' "$saved"
 cp "$backup" "$saved/restore.db"

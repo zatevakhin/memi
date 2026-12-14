@@ -41,6 +41,9 @@ pub struct MemoryWithLinks {
     pub relations: super::relation::ThingRelations,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub near_duplicates: Vec<NearDuplicate>,
+    /// Relations projected from this typed record's entity fields, with their supporting records.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_relations: Vec<super::graph::DerivedRelation>,
     #[serde(flatten)]
     pub insight: Option<InsightSupport>,
 }
@@ -192,9 +195,10 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
                 if let Some(record) = &found {
                     policy.check(&record.memory.scope)?;
                 }
-                if let Some(record) = found
+                if let Some(mut record) = found
                     && (request.include_forgotten || record.memory.state != "forgotten")
                 {
+                    super::typed_write::revalidate(conn, &mut record.memory)?;
                     result.memories.push(MemoryWithLinks {
                         links: links(conn, &id, &policy)?,
                         relations: super::relation::thing_relations(
@@ -204,6 +208,9 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
                             &policy,
                         )?,
                         near_duplicates: near_duplicates(conn, &id, &now)?,
+                        derived_relations: super::graph::derived_relations(
+                            conn, &id, &now, &policy,
+                        )?,
                         insight: support.read(&record.memory)?,
                         memory: record.memory,
                     });
@@ -600,7 +607,7 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
         // SQLite's built-in lower() folds ASCII only; instr() treats '%' and '_' literally.
         let needle = text.to_ascii_lowercase();
         conditions.add(
-            "(instr(lower(m.summary), ?) > 0 OR instr(lower(m.text), ?) > 0)",
+            "(instr(lower(m.summary), ?) > 0 OR instr(lower(COALESCE(m.rendered_text,m.text)), ?) > 0)",
             [needle.clone().into(), needle.into()],
         );
     }
@@ -612,7 +619,7 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
         );
     }
     if request.needs_review {
-        conditions.add("m.kind='insight'", []);
+        conditions.add("(m.kind='insight' OR m.type IS NOT NULL)", []);
     }
     if request.has_near_duplicates {
         conditions.add(
@@ -696,7 +703,8 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
             for row in statement.query_map(params_from_iter(conditions.values), |row| {
                 Ok(Stored::from_row(row, &now)?.memory)
             })? {
-                let memory = row?;
+                let mut memory = row?;
+                super::typed_write::revalidate(conn, &mut memory)?;
                 let insight = support.read(&memory)?;
                 if request.needs_review && !insight.as_ref().is_some_and(|s| s.support.affected()) {
                     continue;

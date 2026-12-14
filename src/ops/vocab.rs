@@ -1,5 +1,5 @@
-//! Vocabulary operations: the Agent reads `vocab.show|list|check` (tool `memory_vocab`) and the
-//! Admin changes `vocab.apply|add_type|add_relation|bind|unbind` (tool `memory_vocab_admin`)
+//! Package operations: the Agent reads `package.show|list|check` (tool `memory_catalog`) and the
+//! Admin changes `package.apply|bind|unbind` (tool `memory_package`)
 //! (design D7, D9, D10, D14, D16, D19).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -21,24 +21,24 @@ use crate::{
 const fn admin_meta(method: &'static str, cli_path: &'static [&'static str]) -> Metadata {
     Metadata {
         toolset: Toolset::Admin,
-        ..write_meta(method, cli_path, "memory_vocab_admin", true)
+        ..write_meta(method, cli_path, "memory_package", true)
     }
 }
 
 // ─── Reads ───────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct VocabShowRequest {
+pub struct PackageShowRequest {
     /// Literal scope whose rules in effect to show; omit for the default scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
-    /// Show this vocabulary's definition instead of the rules for a scope.
+    /// Show this package's definition instead of the rules for a scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VocabularyRef {
+pub struct PackageRef {
     pub name: String,
     pub version: i64,
     pub bindings: Vec<String>,
@@ -48,7 +48,7 @@ pub struct VocabularyRef {
 pub struct TypeView {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vocabulary: Option<String>,
+    pub package: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
     pub case: CaseRule,
@@ -60,7 +60,7 @@ pub struct TypeView {
 pub struct RelationView {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vocabulary: Option<String>,
+    pub package: Option<String>,
     pub from: Vec<String>,
     pub to: Vec<String>,
     pub description: String,
@@ -69,13 +69,13 @@ pub struct RelationView {
     pub roles: Vec<String>,
 }
 
-/// Rules in effect for `scope`, or one vocabulary's definition when `name` was given.
+/// Rules in effect for `scope`, or one package's definition when `name` was given.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VocabShowResult {
+pub struct PackageShowResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vocabularies: Option<Vec<VocabularyRef>>,
+    pub packages: Option<Vec<PackageRef>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -86,46 +86,52 @@ pub struct VocabShowResult {
     pub updated_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bindings: Option<Vec<String>>,
-    pub types: Vec<TypeView>,
+    pub entities: Vec<TypeView>,
     pub relations: Vec<RelationView>,
+    /// Memory kinds: name, owning package (scope view) and description.
+    pub kinds: Vec<Value>,
+    /// Memory types with their kind, behavior and fields.
+    pub memory_types: Vec<Value>,
 }
 
-impl Operation for VocabShowRequest {
-    type Output = VocabShowResult;
-    const META: Metadata = read_meta("vocab.show", &["vocab", "show"], "memory_vocab");
+impl Operation for PackageShowRequest {
+    type Output = PackageShowResult;
+    const META: Metadata = read_meta("package.show", &["package", "show"], "memory_catalog");
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct VocabListRequest {}
+pub struct PackageListRequest {}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VocabularySummary {
+pub struct PackageSummary {
     pub name: String,
     pub description: String,
     pub version: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
     pub bindings: Vec<String>,
-    pub types: usize,
+    pub entities: usize,
     pub relations: usize,
+    pub kinds: usize,
+    pub types: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VocabListResult {
-    pub vocabularies: Vec<VocabularySummary>,
+pub struct PackageListResult {
+    pub packages: Vec<PackageSummary>,
 }
 
-impl Operation for VocabListRequest {
-    type Output = VocabListResult;
-    const META: Metadata = read_meta("vocab.list", &["vocab", "list"], "memory_vocab");
+impl Operation for PackageListRequest {
+    type Output = PackageListResult;
+    const META: Metadata = read_meta("package.list", &["package", "list"], "memory_catalog");
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct VocabCheckRequest {
+pub struct PackageCheckRequest {
     /// Scopes or patterns (`*`, `prefix*`) to check; omit for every allowed scope.
     #[serde(default)]
     pub scopes: Vec<String>,
-    /// Check as if this vocabulary were also bound to the selected scopes.
+    /// Check as if this package were also bound to the selected scopes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Maximum items to return, 1 to 1000 (default 100).
@@ -136,7 +142,7 @@ pub struct VocabCheckRequest {
 /// A stored entity string or relation that breaks the rules of its scope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckItem {
-    /// `entity` or `relation`.
+    /// `entity`, `relation` or `field` (a typed record's unresolved issue).
     pub kind: String,
     pub scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,7 +160,7 @@ pub struct CheckItem {
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
     pub type_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vocabulary: Option<String>,
+    pub package: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,20 +187,23 @@ impl CheckItem {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct VocabCheckResult {
+pub struct PackageCheckResult {
     pub total: usize,
     pub counts: BTreeMap<String, usize>,
     pub items: Vec<CheckItem>,
 }
 
-impl Operation for VocabCheckRequest {
-    type Output = VocabCheckResult;
-    const META: Metadata = read_meta("vocab.check", &["vocab", "check"], "memory_vocab");
+impl Operation for PackageCheckRequest {
+    type Output = PackageCheckResult;
+    const META: Metadata = read_meta("package.check", &["package", "check"], "memory_catalog");
 }
 
-pub(crate) async fn show(server: &Server, request: VocabShowRequest) -> Result<VocabShowResult> {
+pub(crate) async fn show(
+    server: &Server,
+    request: PackageShowRequest,
+) -> Result<PackageShowResult> {
     let scope = match (&request.name, request.scope) {
-        (Some(_), Some(_)) => return Err(Error::usage("give either a vocabulary name or a scope")),
+        (Some(_), Some(_)) => return Err(Error::usage("give either a package name or a scope")),
         (Some(_), None) => None,
         (None, scope) => Some(scope.unwrap_or_else(|| server.default_scope.clone())),
     };
@@ -202,7 +211,7 @@ pub(crate) async fn show(server: &Server, request: VocabShowRequest) -> Result<V
         model::validate_scope(scope)?;
         if model::is_scope_pattern(scope) {
             return Err(Error::usage(
-                "vocab show takes a literal scope, not a pattern",
+                "package show takes a literal scope, not a pattern",
             ));
         }
         server.policy.check(scope)?;
@@ -216,16 +225,16 @@ pub(crate) async fn show(server: &Server, request: VocabShowRequest) -> Result<V
             if let Some(name) = name {
                 let stored = catalog.get(&name).ok_or_else(|| not_found(&name))?;
                 let definition = &stored.definition;
-                return Ok(VocabShowResult {
+                return Ok(PackageShowResult {
                     scope: None,
-                    vocabularies: None,
+                    packages: None,
                     name: Some(definition.name.clone()),
                     description: Some(definition.description.clone()),
                     version: Some(stored.version),
                     updated_at: stored.updated_at.clone(),
                     bindings: Some(stored.bindings.clone()),
-                    types: definition
-                        .types
+                    entities: definition
+                        .entities
                         .iter()
                         .map(|t| type_view(t, None))
                         .collect(),
@@ -234,37 +243,43 @@ pub(crate) async fn show(server: &Server, request: VocabShowRequest) -> Result<V
                         .iter()
                         .map(|r| relation_view(r, None))
                         .collect(),
+                    kinds: kind_views(definition, None),
+                    memory_types: type_views(definition, None),
                 });
             }
             let scope = scope.expect("scope chosen when no name is given");
             let in_effect = catalog.in_effect(&scope, None);
             let mut types = Vec::new();
             let mut relations = Vec::new();
+            let mut kinds = Vec::new();
+            let mut memory_types = Vec::new();
             for stored in &in_effect {
-                let vocabulary = Some(stored.definition.name.clone());
+                let package = Some(stored.definition.name.clone());
+                kinds.extend(kind_views(&stored.definition, package.clone()));
+                memory_types.extend(type_views(&stored.definition, package.clone()));
                 types.extend(
                     stored
                         .definition
-                        .types
+                        .entities
                         .iter()
-                        .map(|t| type_view(t, vocabulary.clone())),
+                        .map(|t| type_view(t, package.clone())),
                 );
                 relations.extend(
                     stored
                         .definition
                         .relations
                         .iter()
-                        .map(|r| relation_view(r, vocabulary.clone())),
+                        .map(|r| relation_view(r, package.clone())),
                 );
             }
             types.sort_by(|a, b| a.name.cmp(&b.name));
             relations.sort_by(|a, b| a.name.cmp(&b.name));
-            Ok(VocabShowResult {
+            Ok(PackageShowResult {
                 scope: Some(scope),
-                vocabularies: Some(
+                packages: Some(
                     in_effect
                         .iter()
-                        .map(|stored| VocabularyRef {
+                        .map(|stored| PackageRef {
                             name: stored.definition.name.clone(),
                             version: stored.version,
                             bindings: stored.bindings.clone(),
@@ -276,17 +291,40 @@ pub(crate) async fn show(server: &Server, request: VocabShowRequest) -> Result<V
                 version: None,
                 updated_at: None,
                 bindings: None,
-                types,
+                entities: types,
                 relations,
+                kinds,
+                memory_types,
             })
         })
         .await
 }
 
-fn type_view(ty: &TypeDef, vocabulary: Option<String>) -> TypeView {
+fn kind_views(definition: &Definition, package: Option<String>) -> Vec<Value> {
+    definition
+        .kinds
+        .iter()
+        .map(|(name, kind)| json!({"name": name, "package": package, "description": kind.description}))
+        .collect()
+}
+
+fn type_views(definition: &Definition, package: Option<String>) -> Vec<Value> {
+    definition
+        .types
+        .iter()
+        .map(|(name, ty)| {
+            let mut value = json!(ty);
+            value["name"] = json!(name);
+            value["package"] = json!(package);
+            value
+        })
+        .collect()
+}
+
+fn type_view(ty: &TypeDef, package: Option<String>) -> TypeView {
     TypeView {
         name: ty.name.clone(),
-        vocabulary,
+        package,
         pattern: ty.pattern.clone(),
         case: ty.case,
         description: ty.description.clone(),
@@ -294,10 +332,10 @@ fn type_view(ty: &TypeDef, vocabulary: Option<String>) -> TypeView {
     }
 }
 
-fn relation_view(relation: &RelationDef, vocabulary: Option<String>) -> RelationView {
+fn relation_view(relation: &RelationDef, package: Option<String>) -> RelationView {
     RelationView {
         name: relation.name.clone(),
-        vocabulary,
+        package,
         from: relation.from.clone(),
         to: relation.to.clone(),
         description: relation.description.clone(),
@@ -306,19 +344,21 @@ fn relation_view(relation: &RelationDef, vocabulary: Option<String>) -> Relation
     }
 }
 
-pub(crate) async fn list(server: &Server, _: VocabListRequest) -> Result<VocabListResult> {
+pub(crate) async fn list(server: &Server, _: PackageListRequest) -> Result<PackageListResult> {
     let policy = server.policy.clone();
     server
         .store
         .read(move |conn| {
             let catalog = Catalog::load(conn)?.visible(&policy);
-            Ok(VocabListResult {
-                vocabularies: catalog
+            Ok(PackageListResult {
+                packages: catalog
                     .vocabularies
                     .into_iter()
-                    .map(|stored| VocabularySummary {
-                        types: stored.definition.types.len(),
+                    .map(|stored| PackageSummary {
+                        entities: stored.definition.entities.len(),
                         relations: stored.definition.relations.len(),
+                        kinds: stored.definition.kinds.len(),
+                        types: stored.definition.types.len(),
                         name: stored.definition.name,
                         description: stored.definition.description,
                         version: stored.version,
@@ -331,7 +371,10 @@ pub(crate) async fn list(server: &Server, _: VocabListRequest) -> Result<VocabLi
         .await
 }
 
-pub(crate) async fn check(server: &Server, request: VocabCheckRequest) -> Result<VocabCheckResult> {
+pub(crate) async fn check(
+    server: &Server,
+    request: PackageCheckRequest,
+) -> Result<PackageCheckResult> {
     let limit = request.limit.unwrap_or(100) as usize;
     if !(1..=1000).contains(&limit) {
         return Err(Error::usage("limit must be from 1 to 1000"));
@@ -358,6 +401,9 @@ pub(crate) async fn check(server: &Server, request: VocabCheckRequest) -> Result
                             .any(|pattern| model::scope_matches(pattern, scope)))
             };
             let mut items = collect(conn, &catalog, request.name.as_deref(), &selected, &policy)?;
+            // Field diagnostics are reported, never used to refuse a definition change: a new
+            // required field must not block its own package.
+            items.extend(field_items(conn, &catalog, &selected)?);
             // D5 rule 1, as on writes: an untyped string matching one visible entity suggests it.
             let mut matches = HashMap::<String, Option<String>>::new();
             for item in &mut items {
@@ -377,12 +423,73 @@ pub(crate) async fn check(server: &Server, request: VocabCheckRequest) -> Result
         .await
 }
 
-fn summarize(items: Vec<CheckItem>, limit: usize) -> VocabCheckResult {
+/// Typed records of selected scopes whose fields break the active definition: rejected or
+/// unresolved values, required fields without a value, and types that are no longer active.
+fn field_items(
+    conn: &Connection,
+    catalog: &Catalog,
+    selected: &dyn Fn(&str) -> bool,
+) -> Result<Vec<CheckItem>> {
+    let mut statement = conn.prepare(
+        "SELECT m.public_id,s.name,m.type,m.fields_json,m.issues_json FROM memories m
+        JOIN scopes s ON s.id=m.scope_id WHERE m.type IS NOT NULL AND m.status<>'forgotten'
+        ORDER BY s.name,m.public_id",
+    )?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let invalid = || Error::new("store_unavailable", "invalid stored fields");
+    let mut items = Vec::new();
+    for (id, scope, type_name, fields, issues) in rows {
+        if !selected(&scope) {
+            continue;
+        }
+        let item = |value: String, rule: &str, package: Option<String>| CheckItem {
+            kind: "field".into(),
+            scope: scope.clone(),
+            memory: Some(id.clone()),
+            index: None,
+            from: None,
+            to: None,
+            role: None,
+            value,
+            rule: rule.into(),
+            type_name: Some(type_name.clone()),
+            package,
+            pattern: None,
+            suggestion: None,
+        };
+        let Some((package, ty)) = catalog.memory_type(&scope, &type_name) else {
+            items.push(item(type_name.clone(), "type_inactive", None));
+            continue;
+        };
+        let fields = serde_json::from_str(&fields).map_err(|_| invalid())?;
+        let stored: Vec<model::Issue> = serde_json::from_str(&issues).map_err(|_| invalid())?;
+        for issue in crate::typed::current_issues(ty, &fields, &stored) {
+            items.push(item(
+                issue.field,
+                &issue.code,
+                Some(package.definition.name.clone()),
+            ));
+        }
+    }
+    Ok(items)
+}
+
+fn summarize(items: Vec<CheckItem>, limit: usize) -> PackageCheckResult {
     let mut counts = BTreeMap::new();
     for item in &items {
         *counts.entry(item.rule.clone()).or_insert(0) += 1;
     }
-    VocabCheckResult {
+    PackageCheckResult {
         total: items.len(),
         counts,
         items: items.into_iter().take(limit).collect(),
@@ -437,10 +544,10 @@ fn collect(
                 Ok(canonical) => vocab::Violation {
                     rule: "entity_not_canonical",
                     type_name: canonical.split_once(':').map(|(ty, _)| ty.to_owned()),
-                    vocabulary: canonical
+                    package: canonical
                         .split_once(':')
                         .and_then(|(ty, _)| rules.types.get(ty))
-                        .map(|rule| rule.vocabulary.clone()),
+                        .map(|rule| rule.package.clone()),
                     pattern: None,
                     suggestion: Some(canonical),
                 },
@@ -457,7 +564,7 @@ fn collect(
                 value,
                 rule: violation.rule.into(),
                 type_name: violation.type_name,
-                vocabulary: violation.vocabulary,
+                package: violation.package,
                 pattern: violation.pattern,
                 suggestion: violation.suggestion,
             });
@@ -545,7 +652,7 @@ fn collect(
                 value: relation,
                 rule: violation.rule.into(),
                 type_name: None,
-                vocabulary: violation.vocabulary,
+                package: violation.package,
                 pattern: None,
                 suggestion: None,
             });
@@ -573,7 +680,7 @@ fn narrowing(tx: &Transaction<'_>, before: &Catalog, after: &Catalog) -> Result<
     Err(Error::new(
         "invalid_state",
         format!(
-            "the change would break {total} stored item(s); fix them first (see `memi vocab check`)"
+            "the change would break {total} stored item(s); fix them first (see `memi package check`)"
         ),
     )
     .with_details(
@@ -584,116 +691,66 @@ fn narrowing(tx: &Transaction<'_>, before: &Catalog, after: &Catalog) -> Result<
 // ─── Changes ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VocabApplyRequest {
-    /// The vocabulary definition; it replaces the stored one (a missing type is a removal).
+pub struct PackageApplyRequest {
+    /// The package definition; it replaces the stored one (a missing type is a removal).
     pub definition: Definition,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VocabAddTypeRequest {
-    /// Vocabulary that receives the type.
-    pub vocabulary: String,
-    /// Type name: lowercase letter, then lowercase letters, digits or `_`, at most 32 characters.
-    pub name: String,
-    /// Anchored regular expression (`^...$`) the cased key must match; omit for any key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pattern: Option<String>,
-    /// Case rule for keys: `lower` (default) or `exact`.
-    #[serde(default)]
-    pub case: CaseRule,
-    /// What the type names, at most 500 characters.
-    pub description: String,
-    /// Up to 5 example keys, each passing the type's rules.
-    #[serde(default)]
-    pub examples: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VocabAddRelationRequest {
-    /// Vocabulary that receives the relation.
-    pub vocabulary: String,
-    /// Relation name: lowercase snake_case, at most 64 characters.
-    pub name: String,
-    /// Allowed source ends: `memory`, `entity` (any type) or type names.
-    pub from: Vec<String>,
-    /// Allowed target ends: `memory`, `entity` (any type) or type names.
-    pub to: Vec<String>,
-    /// What the relation means, at most 500 characters.
-    pub description: String,
-    /// Optional label for the incoming direction, lowercase snake_case.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inverse: Option<String>,
-    /// Optional closed list of roles.
-    #[serde(default)]
-    pub roles: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VocabBindRequest {
-    /// Vocabulary to bind.
-    pub vocabulary: String,
+pub struct PackageBindRequest {
+    /// Package to bind.
+    pub package: String,
     /// Exact scope, `*`, or `prefix*`.
     pub pattern: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VocabUnbindRequest {
-    /// Vocabulary to unbind.
-    pub vocabulary: String,
+pub struct PackageUnbindRequest {
+    /// Package to unbind.
+    pub package: String,
     /// The bound pattern to remove.
     pub pattern: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VocabChangeResult {
-    pub vocabulary: String,
+pub struct PackageChangeResult {
+    pub package: String,
     pub version: i64,
     pub changed: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct VocabBindResult {
-    pub vocabulary: String,
+pub struct PackageBindResult {
+    pub package: String,
     pub pattern: String,
     pub version: i64,
     pub changed: bool,
 }
 
-impl Operation for VocabApplyRequest {
-    type Output = VocabChangeResult;
-    const META: Metadata = admin_meta("vocab.apply", &["vocab", "apply"]);
+impl Operation for PackageApplyRequest {
+    type Output = PackageChangeResult;
+    const META: Metadata = admin_meta("package.apply", &["package", "apply"]);
+}
+impl Operation for PackageBindRequest {
+    type Output = PackageBindResult;
+    const META: Metadata = admin_meta("package.bind", &["package", "bind"]);
 }
 
-impl Operation for VocabAddTypeRequest {
-    type Output = VocabChangeResult;
-    const META: Metadata = admin_meta("vocab.add_type", &["vocab", "add-type"]);
-}
-
-impl Operation for VocabAddRelationRequest {
-    type Output = VocabChangeResult;
-    const META: Metadata = admin_meta("vocab.add_relation", &["vocab", "add-relation"]);
-}
-
-impl Operation for VocabBindRequest {
-    type Output = VocabBindResult;
-    const META: Metadata = admin_meta("vocab.bind", &["vocab", "bind"]);
-}
-
-impl Operation for VocabUnbindRequest {
-    type Output = VocabBindResult;
-    const META: Metadata = admin_meta("vocab.unbind", &["vocab", "unbind"]);
+impl Operation for PackageUnbindRequest {
+    type Output = PackageBindResult;
+    const META: Metadata = admin_meta("package.unbind", &["package", "unbind"]);
 }
 
 fn not_found(name: &str) -> Error {
-    Error::new("not_found", format!("vocabulary `{name}` does not exist"))
+    Error::new("not_found", format!("package `{name}` does not exist"))
 }
 
-/// Design D10: vocabulary changes act on the whole store, so they need an unrestricted policy.
+/// Design D10: package changes act on the whole store, so they need an unrestricted policy.
 fn unrestricted(server: &Server) -> Result<()> {
     if server.policy.restricted() {
         return Err(Error::new(
             "permission_denied",
-            "vocabulary changes need a session whose scope policy allows every scope",
+            "package changes need a session whose scope policy allows every scope",
         ));
     }
     Ok(())
@@ -703,53 +760,53 @@ pub(crate) fn record(
     tx: &Transaction<'_>,
     outbox: &mut Outbox,
     now: &str,
-    vocabulary: &str,
+    package: &str,
     version: i64,
     action: &str,
     detail: Value,
 ) -> Result<()> {
     tx.execute(
-        "INSERT INTO vocab_changes (vocabulary,seq,version,action,detail_json,at)
-        VALUES (?1,(SELECT COALESCE(max(seq),0)+1 FROM vocab_changes WHERE vocabulary=?1),?2,?3,?4,?5)",
-        params![vocabulary, version, action, detail.to_string(), now],
+        "INSERT INTO package_changes (package,seq,version,action,detail_json,at)
+        VALUES (?1,(SELECT COALESCE(max(seq),0)+1 FROM package_changes WHERE package=?1),?2,?3,?4,?5)",
+        params![package, version, action, detail.to_string(), now],
     )?;
     // D16: no scope, no definitions; only the name, the version and the action.
     outbox.append(
         tx,
         now,
-        "vocabulary.changed",
+        "package.changed",
         None,
         Vec::new(),
-        json!({"vocabulary": vocabulary, "version": version, "action": action}),
+        json!({"package": package, "version": version, "action": action}),
     )
 }
 
 pub(crate) fn insert_type(
     tx: &Transaction<'_>,
-    vocabulary: &str,
+    package: &str,
     ty: &TypeDef,
     added_in: i64,
 ) -> Result<()> {
     tx.execute(
-        "INSERT INTO vocab_types (name,vocabulary,pattern,case_rule,description,examples_json,added_in)
+        "INSERT INTO package_entities (name,package,pattern,case_rule,description,examples_json,added_in)
         VALUES (?1,?2,?3,?4,?5,?6,?7)",
-        params![ty.name, vocabulary, ty.pattern, ty.case.as_str(), ty.description, json!(ty.examples).to_string(), added_in],
+        params![ty.name, package, ty.pattern, ty.case.as_str(), ty.description, json!(ty.examples).to_string(), added_in],
     )?;
     Ok(())
 }
 
 pub(crate) fn insert_relation(
     tx: &Transaction<'_>,
-    vocabulary: &str,
+    package: &str,
     relation: &RelationDef,
     added_in: i64,
 ) -> Result<()> {
     tx.execute(
-        "INSERT INTO vocab_relations (name,vocabulary,from_json,to_json,roles_json,inverse,description,added_in)
+        "INSERT INTO package_relations (name,package,from_json,to_json,roles_json,inverse,description,added_in)
         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
         params![
             relation.name,
-            vocabulary,
+            package,
             json!(relation.from).to_string(),
             json!(relation.to).to_string(),
             json!(relation.roles).to_string(),
@@ -761,18 +818,155 @@ pub(crate) fn insert_relation(
     Ok(())
 }
 
-fn bump(tx: &Transaction<'_>, vocabulary: &str, now: &str) -> Result<i64> {
+fn bump(tx: &Transaction<'_>, package: &str, now: &str) -> Result<i64> {
     Ok(tx.query_row(
-        "UPDATE vocabularies SET version=version+1,updated_at=?2 WHERE name=?1 RETURNING version",
-        params![vocabulary, now],
+        "UPDATE packages SET version=version+1,updated_at=?2 WHERE name=?1 RETURNING version",
+        params![package, now],
         |r| r.get(0),
     )?)
 }
 
+/// Replaces the kinds, memory types and views of `package`, keeping each name's first version.
+pub(crate) fn replace_parts(
+    tx: &Transaction<'_>,
+    package: &str,
+    definition: &Definition,
+    version: i64,
+) -> Result<()> {
+    let added = |table: &str| -> Result<HashMap<String, i64>> {
+        let mut statement = tx.prepare(&format!(
+            "SELECT name,added_in FROM {table} WHERE package=?1"
+        ))?;
+        Ok(statement
+            .query_map([package], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let (kinds, types) = (added("package_kinds")?, added("package_types")?);
+    for table in ["package_kinds", "package_types", "package_views"] {
+        tx.execute(&format!("DELETE FROM {table} WHERE package=?1"), [package])?;
+    }
+    for (name, kind) in &definition.kinds {
+        tx.execute(
+            "INSERT INTO package_kinds (name,package,description,added_in) VALUES (?1,?2,?3,?4)",
+            params![
+                name,
+                package,
+                kind.description,
+                kinds.get(name).copied().unwrap_or(version)
+            ],
+        )?;
+    }
+    for (name, ty) in &definition.types {
+        tx.execute(
+            "INSERT INTO package_types (name,package,definition_json,added_in) VALUES (?1,?2,?3,?4)",
+            params![name, package, json!(ty).to_string(), types.get(name).copied().unwrap_or(version)],
+        )?;
+    }
+    for (name, view) in &definition.views {
+        tx.execute(
+            "INSERT INTO package_views (package,name,definition_json) VALUES (?1,?2,?3)",
+            params![package, name, view.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+/// A change may not orphan a kind or memory type in use, or change the behavior, identity,
+/// kind or a field's type of a type that has records. Adding required fields is allowed.
+fn narrowing_parts(tx: &Transaction<'_>, before: &Definition, after: &Definition) -> Result<()> {
+    let mut broken: Vec<Value> = Vec::new();
+    let mut note = |id: String, what: &str, reason: String| {
+        broken.push(json!({"id": id, "kind": what, "reason": reason}));
+    };
+    let ids = |sql: &str, arg: &str| -> Result<Vec<String>> {
+        let mut statement = tx.prepare(sql)?;
+        Ok(statement
+            .query_map([arg], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    for kind in before
+        .kinds
+        .keys()
+        .filter(|k| !after.kinds.contains_key(*k))
+    {
+        for id in ids(
+            "SELECT public_id FROM memories WHERE kind=?1 ORDER BY id",
+            kind,
+        )? {
+            note(id, "kind", format!("kind `{kind}` is still used"));
+        }
+    }
+    for (name, old) in &before.types {
+        let list = "SELECT public_id FROM memories WHERE type=?1 ORDER BY id";
+        let Some(new) = after.types.get(name) else {
+            for id in ids(list, name)? {
+                note(id, "type", format!("type `{name}` is still used"));
+            }
+            continue;
+        };
+        let mut reasons = Vec::new();
+        if old.kind != new.kind {
+            reasons.push("the kind changed".to_owned());
+        }
+        if old.behavior != new.behavior {
+            reasons.push("the behavior changed".to_owned());
+        }
+        if old.identity != new.identity {
+            reasons.push("the identity changed".to_owned());
+        }
+        if let Some(reason) = reasons.first() {
+            for id in ids(list, name)? {
+                note(id, "type", format!("type `{name}`: {reason}"));
+            }
+        }
+        for (field, def) in &old.fields {
+            let gone = match new.fields.get(field) {
+                None => Some("the field was removed".to_owned()),
+                Some(next) if next.field_type != def.field_type => {
+                    Some("the field type changed".to_owned())
+                }
+                Some(next) if next.values.iter().any(|_| false) => None,
+                Some(next) => def
+                    .values
+                    .iter()
+                    .any(|v| !next.values.contains(v))
+                    .then(|| "an enum value was removed".to_owned()),
+            };
+            if let Some(reason) = gone {
+                for id in ids(
+                    &format!(
+                        "SELECT public_id FROM memories WHERE type=?1 AND json_extract(fields_json,'$.{field}') IS NOT NULL ORDER BY id"
+                    ),
+                    name,
+                )? {
+                    note(
+                        id,
+                        "field",
+                        format!("type `{name}` field `{field}`: {reason}"),
+                    );
+                }
+            }
+        }
+    }
+    if broken.is_empty() {
+        return Ok(());
+    }
+    Err(Error::new(
+        "invalid_state",
+        format!(
+            "the change would break {} stored item(s); fix them first (see `memi package check`)",
+            broken.len()
+        ),
+    )
+    .with_details(
+        json!({"total": broken.len(), "violations": broken.iter().take(100).collect::<Vec<_>>()}),
+    ))
+}
+
 pub(crate) async fn apply(
     server: &Server,
-    request: VocabApplyRequest,
-) -> Result<VocabChangeResult> {
+    request: PackageApplyRequest,
+) -> Result<PackageChangeResult> {
     unrestricted(server)?;
     let definition = request.definition.normalized();
     if definition.name == CORE {
@@ -788,224 +982,95 @@ pub(crate) async fn apply(
             if let Some(stored) = &existing
                 && stored.definition == definition
             {
-                return Ok(VocabChangeResult { vocabulary: name, version: stored.version, changed: false });
+                return Ok(PackageChangeResult { package: name, version: stored.version, changed: false });
             }
             catalog.without(&name).validate(&definition)?;
             let version = if let Some(stored) = &existing {
-                let kept = definition.types.iter().map(|t| t.name.as_str()).collect::<BTreeSet<_>>();
+                let kept = definition.entities.iter().map(|t| t.name.as_str()).collect::<BTreeSet<_>>();
                 let removed = stored
                     .definition
-                    .types
+                    .entities
                     .iter()
                     .map(|t| t.name.as_str())
                     .filter(|name| !kept.contains(name))
                     .collect::<BTreeSet<_>>();
                 if let Some((ty, relation, owner)) = catalog.ends_using(&name, &removed) {
                     return Err(Error::usage(format!(
-                        "type `{ty}` cannot be removed: relation `{relation}` of vocabulary `{owner}` names it as an end"
+                        "type `{ty}` cannot be removed: relation `{relation}` of package `{owner}` names it as an end"
                     )));
                 }
                 narrowing(tx, &catalog, &catalog.with(definition.clone()))?;
+                narrowing_parts(tx, &stored.definition, &definition)?;
                 let added = |table: &str| -> Result<HashMap<String, i64>> {
-                    let mut statement = tx.prepare(&format!("SELECT name,added_in FROM {table} WHERE vocabulary=?1"))?;
+                    let mut statement = tx.prepare(&format!("SELECT name,added_in FROM {table} WHERE package=?1"))?;
                     Ok(statement
                         .query_map([&name], |r| Ok((r.get(0)?, r.get(1)?)))?
                         .collect::<rusqlite::Result<_>>()?)
                 };
-                let (types, relations) = (added("vocab_types")?, added("vocab_relations")?);
-                tx.execute("DELETE FROM vocab_types WHERE vocabulary=?1", [&name])?;
-                tx.execute("DELETE FROM vocab_relations WHERE vocabulary=?1", [&name])?;
-                tx.execute("UPDATE vocabularies SET description=?2 WHERE name=?1", params![name, definition.description])?;
+                let (types, relations) = (added("package_entities")?, added("package_relations")?);
+                tx.execute("DELETE FROM package_entities WHERE package=?1", [&name])?;
+                tx.execute("DELETE FROM package_relations WHERE package=?1", [&name])?;
+                tx.execute("UPDATE packages SET description=?2 WHERE name=?1", params![name, definition.description])?;
                 let version = bump(tx, &name, &now)?;
-                for ty in &definition.types {
+                for ty in &definition.entities {
                     insert_type(tx, &name, ty, types.get(&ty.name).copied().unwrap_or(version))?;
                 }
                 for relation in &definition.relations {
                     insert_relation(tx, &name, relation, relations.get(&relation.name).copied().unwrap_or(version))?;
                 }
+                replace_parts(tx, &name, &definition, version)?;
                 version
             } else {
                 tx.execute(
-                    "INSERT INTO vocabularies (name,description,version,created_at,updated_at) VALUES (?1,?2,1,?3,?3)",
+                    "INSERT INTO packages (name,description,version,created_at,updated_at) VALUES (?1,?2,1,?3,?3)",
                     params![name, definition.description, now],
                 )?;
-                for ty in &definition.types {
+                for ty in &definition.entities {
                     insert_type(tx, &name, ty, 1)?;
                 }
                 for relation in &definition.relations {
                     insert_relation(tx, &name, relation, 1)?;
                 }
+                replace_parts(tx, &name, &definition, 1)?;
                 1
             };
             record(tx, outbox, &now, &name, version, "apply", json!(definition))?;
             crate::store::entities::reindex(tx)?;
-            Ok(VocabChangeResult { vocabulary: name, version, changed: true })
+            Ok(PackageChangeResult { package: name, version, changed: true })
         })
         .await
 }
 
-fn existing(catalog: &Catalog, vocabulary: &str) -> Result<vocab::Stored> {
-    if vocabulary == CORE {
+fn existing(catalog: &Catalog, package: &str) -> Result<vocab::Stored> {
+    if package == CORE {
         return Err(vocab::core_is_built_in());
     }
     catalog
-        .get(vocabulary)
+        .get(package)
         .cloned()
-        .ok_or_else(|| not_found(vocabulary))
-}
-
-pub(crate) async fn add_type(
-    server: &Server,
-    request: VocabAddTypeRequest,
-) -> Result<VocabChangeResult> {
-    unrestricted(server)?;
-    if request.vocabulary == CORE {
-        return Err(vocab::core_is_built_in());
-    }
-    let now = model::timestamp(model::now());
-    let ty = TypeDef {
-        name: request.name,
-        pattern: request.pattern,
-        case: request.case,
-        description: request.description,
-        examples: request.examples,
-    };
-    let vocabulary = request.vocabulary;
-    server
-        .store
-        .write(move |tx, outbox| {
-            let catalog = Catalog::load(tx)?;
-            let stored = existing(&catalog, &vocabulary)?;
-            if let Some(current) = stored.definition.types.iter().find(|t| t.name == ty.name) {
-                if *current == ty {
-                    return Ok(VocabChangeResult {
-                        vocabulary,
-                        version: stored.version,
-                        changed: false,
-                    });
-                }
-                return Err(Error::new(
-                    "conflict",
-                    format!("type `{}` exists with a different definition", ty.name),
-                )
-                .with_details(json!({"stored": current})));
-            }
-            catalog.validate_type(&vocabulary, &ty)?;
-            let version = bump(tx, &vocabulary, &now)?;
-            insert_type(tx, &vocabulary, &ty, version)?;
-            crate::store::entities::reindex(tx)?;
-            record(
-                tx,
-                outbox,
-                &now,
-                &vocabulary,
-                version,
-                "add_type",
-                json!(ty),
-            )?;
-            Ok(VocabChangeResult {
-                vocabulary,
-                version,
-                changed: true,
-            })
-        })
-        .await
-}
-
-pub(crate) async fn add_relation(
-    server: &Server,
-    request: VocabAddRelationRequest,
-) -> Result<VocabChangeResult> {
-    unrestricted(server)?;
-    if request.vocabulary == CORE {
-        return Err(vocab::core_is_built_in());
-    }
-    let now = model::timestamp(model::now());
-    let relation = RelationDef {
-        name: request.name,
-        from: request.from,
-        to: request.to,
-        description: request.description,
-        inverse: request.inverse,
-        roles: request.roles,
-    };
-    let vocabulary = request.vocabulary;
-    server
-        .store
-        .write(move |tx, outbox| {
-            let catalog = Catalog::load(tx)?;
-            let stored = existing(&catalog, &vocabulary)?;
-            if let Some(current) = stored
-                .definition
-                .relations
-                .iter()
-                .find(|r| r.name == relation.name)
-            {
-                if *current == relation {
-                    return Ok(VocabChangeResult {
-                        vocabulary,
-                        version: stored.version,
-                        changed: false,
-                    });
-                }
-                return Err(Error::new(
-                    "conflict",
-                    format!(
-                        "relation `{}` exists with a different definition",
-                        relation.name
-                    ),
-                )
-                .with_details(json!({"stored": current})));
-            }
-            let known = |name: &str| {
-                name == vocab::MEMORY
-                    || name == vocab::ENTITY
-                    || catalog.owner(name, false).is_some()
-            };
-            catalog.validate_relation(&vocabulary, &relation, &known)?;
-            let version = bump(tx, &vocabulary, &now)?;
-            insert_relation(tx, &vocabulary, &relation, version)?;
-            record(
-                tx,
-                outbox,
-                &now,
-                &vocabulary,
-                version,
-                "add_relation",
-                json!(relation),
-            )?;
-            Ok(VocabChangeResult {
-                vocabulary,
-                version,
-                changed: true,
-            })
-        })
-        .await
+        .ok_or_else(|| not_found(package))
 }
 
 pub(crate) async fn bind(
     server: &Server,
-    request: VocabBindRequest,
+    request: PackageBindRequest,
     add: bool,
-) -> Result<VocabBindResult> {
+) -> Result<PackageBindResult> {
     unrestricted(server)?;
-    if request.vocabulary == CORE {
+    if request.package == CORE {
         return Err(vocab::core_is_built_in());
     }
     model::validate_scope_pattern(&request.pattern)?;
     let now = model::timestamp(model::now());
-    let VocabBindRequest {
-        vocabulary,
-        pattern,
-    } = request;
+    let PackageBindRequest { package, pattern } = request;
     server
         .store
         .write(move |tx, outbox| {
             let catalog = Catalog::load(tx)?;
-            let stored = existing(&catalog, &vocabulary)?;
+            let stored = existing(&catalog, &package)?;
             let bound = stored.bindings.contains(&pattern);
-            let result = |changed| VocabBindResult {
-                vocabulary: vocabulary.clone(),
+            let result = |changed| PackageBindResult {
+                package: package.clone(),
                 pattern: pattern.clone(),
                 version: stored.version,
                 changed,
@@ -1015,22 +1080,22 @@ pub(crate) async fn bind(
             }
             if add {
                 tx.execute(
-                    "INSERT INTO vocab_bindings (vocabulary,pattern,created_at) VALUES (?1,?2,?3)",
-                    params![vocabulary, pattern, now],
+                    "INSERT INTO package_bindings (package,pattern,created_at) VALUES (?1,?2,?3)",
+                    params![package, pattern, now],
                 )?;
             } else {
                 let mut after = catalog.clone();
                 if let Some(entry) = after
                     .vocabularies
                     .iter_mut()
-                    .find(|v| v.definition.name == vocabulary)
+                    .find(|v| v.definition.name == package)
                 {
                     entry.bindings.retain(|p| *p != pattern);
                 }
                 narrowing(tx, &catalog, &after)?;
                 tx.execute(
-                    "DELETE FROM vocab_bindings WHERE vocabulary=?1 AND pattern=?2",
-                    params![vocabulary, pattern],
+                    "DELETE FROM package_bindings WHERE package=?1 AND pattern=?2",
+                    params![package, pattern],
                 )?;
             }
             crate::store::entities::reindex(tx)?;
@@ -1039,7 +1104,7 @@ pub(crate) async fn bind(
                 tx,
                 outbox,
                 &now,
-                &vocabulary,
+                &package,
                 stored.version,
                 action,
                 json!({"pattern": pattern}),

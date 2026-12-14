@@ -182,11 +182,8 @@ async fn ui_serves_the_graph_read() {
         &["--ui", "--ui-port", "0"],
         &[("MEMI_TEST_SCALE", "0.01")],
     );
-    let software = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/docs/vocabularies/software.json"
-    );
-    server.ok(&["vocab", "apply", "--in", software]);
+    let software = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
+    server.ok(&["package", "apply", "--in", software]);
     let record = server.ok(&["remember", "graph probe", "--entity", "host:node1"]);
     let id = record["memory"]["id"].as_str().unwrap();
     server.ok(&["link", "add", id, "person:alex", "--relation", "about"]);
@@ -195,7 +192,7 @@ async fn ui_serves_the_graph_read() {
     let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
     let state = || {
         [
-            server.ok(&["vocab", "list"]),
+            server.ok(&["package", "list"]),
             server.ok(&["entity", "list"]),
             server.ok(&["get", "--no-touch", id]),
         ]
@@ -211,8 +208,8 @@ async fn ui_serves_the_graph_read() {
     let changed = state();
     for (operation, args) in [
         (
-            "vocab.bind",
-            json!({"vocabulary":"software","pattern":"project:*"}),
+            "package.bind",
+            json!({"package":"software","pattern":"project:*"}),
         ),
         ("entity.set", json!({"entity":"person:alex","name":"Alex"})),
         ("entity.list", json!({})),

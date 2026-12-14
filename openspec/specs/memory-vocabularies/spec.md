@@ -9,43 +9,43 @@ form, `check`, versioning and narrowing, and the vocabulary read and admin opera
 
 ### Requirement: Vocabularies define entity types and relation types
 
-A vocabulary SHALL have a name, a description, a version and its definitions. An entity type SHALL have a name, an optional anchored key pattern, a case rule (`lower` or `exact`), a description and up to 5 examples that pass its rules. A relation type SHALL have a name, `from` and `to` ends (each `memory`, `entity` or type names), a description, an optional inverse label and optional roles. Type and relation names SHALL be unique across the store.
+A package SHALL replace a vocabulary. Its JSON has `name`, `description`, optional `entities` and `relations` arrays and optional `kinds`, `types` and `views` maps. The store versions definitions. Entities retain name, anchored key pattern, lower/exact case, description and up to five valid examples. Relations retain name, allowed ends (memory, entity or named entity types), description, inverse and roles. Names SHALL be unique per category across the store.
 
 #### Scenario: A vocabulary is applied and shown
-- **WHEN** `memi vocab apply --in software.json` runs with a definition holding type `mr` and relation `stacked_on`, then `memi vocab show --name software`
-- **THEN** both exit 0, the first reports `version` 1 and `changed` true, and the second returns the same types and relations with `version` 1
+- **WHEN** `memi package apply --in software.json` installs entity type `mr` and relation `stacked_on`, then `memi catalog --package software` runs
+- **THEN** both exit 0, the first reports `version` 1 and `changed` true, and the catalog reports the same definitions and revision to an unrestricted admin
 
 #### Scenario: A duplicate name across vocabularies is refused
-- **WHEN** vocabulary `software` defines type `mr`, vocabulary `infra` exists, and `memi vocab add-type infra mr --description x` runs
-- **THEN** memi exits 1 with error code `invalid_argument` naming `mr` and vocabulary `software`, and `infra` is unchanged
+- **WHEN** another package attempts to declare the existing `mr` entity type
+- **THEN** apply exits 1 with `invalid_argument`, names `mr` and its owning package and changes nothing
 
 #### Scenario: An example that breaks its type is refused
-- **WHEN** `memi vocab add-type software pr --pattern '^[a-z0-9-]+#[0-9]+$' --example 'Repo#1' --case exact --description x` runs
-- **THEN** memi exits 1 with error code `invalid_argument` naming the example, and no type `pr` exists
+- **WHEN** a package declares example `Repo#1` for the exact pattern `^[a-z0-9-]+#[0-9]+$`
+- **THEN** apply exits 1 naming the example and no part of the package is installed
 
 ### Requirement: The core vocabulary applies to every scope
 
-memi SHALL ship a built-in vocabulary `core` that applies to every scope and cannot be changed, bound, unbound or exported. Its types SHALL be person, org, place, host, device, project and event; its relations about, part_of, related, contradicts, elaborates, depends_on, owned_by, member_of, happened_at, located_at, and the reserved supersedes and derived_from.
+Memi SHALL embed and version `core` in the same format as user packages, always active, not editable, removable, bindable or exported. It defines note, fact, preference, procedure, event and insight kinds; person, org, place, host, device, project and event entities; about, part_of, related, contradicts, elaborates, depends_on, owned_by, member_of, happened_at, located_at, supersedes and derived_from relations. The last two remain engine-managed.
 
 #### Scenario: Core works in an unbound scope
-- **WHEN** no vocabulary is bound and `memi remember --scope global --entity person:Alex "x"` runs
-- **THEN** it exits 0, and the memory's `entities` is `["person:alex"]`
+- **WHEN** `memi write --scope global --entity person:Alex "x"` runs with no local packages
+- **THEN** it exits 0 with kind `note`, `entities` `["person:alex"]` and a discoverable core definition
 
 #### Scenario: Core cannot be changed
-- **WHEN** `memi vocab add-type core thing --description x` and `memi vocab unbind core '*'` run
-- **THEN** both exit 1 with error code `invalid_argument` saying that `core` is built in
+- **WHEN** a caller attempts `memi package apply` with name `core` or `memi package unbind core '*'`
+- **THEN** both fail with `invalid_argument` identifying the embedded package
 
 ### Requirement: Vocabularies bind to scope patterns
 
-`memi vocab bind <vocabulary> <pattern>` SHALL bind a vocabulary to an exact scope, `*` or `prefix*`. The rules in effect for a scope SHALL be `core` plus every vocabulary with a binding that matches it. A binding SHALL not need the scope to exist. Binding the same vocabulary and pattern again SHALL be a no-op.
+`memi package bind <name> <pattern>` SHALL activate definitions for a literal scope, `*` or `prefix*` including future matches. Effective rules SHALL be core plus the union of matching packages without inheritance, overrides or separate identity spaces. An identical binding SHALL be a no-op.
 
 #### Scenario: A binding applies to matching scopes only
-- **WHEN** `software` is bound to `project:*`, and `memi remember --scope project:new --entity mr:demo!1 "x"` and `memi remember --scope global --entity mr:demo!1 "y"` run
-- **THEN** the first exits 0 although `project:new` did not exist, and the second exits 1 with error code `invalid_argument` and rule `entity_type_unknown`
+- **WHEN** software is bound to `project:*` and writes mention `mr:demo!1` in new `project:new` and unbound `global`
+- **THEN** the former works and the latter fails with `entity_type_unknown`
 
 #### Scenario: The union of bindings applies
-- **WHEN** `software` is bound to `project:*` and `workspace` to `project:a`, and `memi remember --scope project:a --entity mr:demo!1 --entity decision:0067 "x"` runs
-- **THEN** it exits 0 with both entities stored
+- **WHEN** software and commitments overlap in one scope while only commitments applies in another
+- **THEN** both allow `person:alex` as the same entity, but only the first offers the `agent` alternative provided by software
 
 ### Requirement: Entity strings follow their type
 
@@ -107,61 +107,37 @@ A violation error SHALL name the first violation's value, rule, type or relation
 - **WHEN** the policy allows `work:*`, `host:node1` is mentioned only in `home:a`, and `memi remember --scope work:a --entity Node1 "x"` runs once with and once without that memory
 - **THEN** both runs fail with the same error and no suggestion
 
-### Requirement: Check lists stored violations
-
-`memi vocab check` and `memory_vocab` with action `check` SHALL list each stored entity string of a memory that is not forgotten and each relation that breaks the rules of its scope, or is not canonical, with scope, value, rule and closest valid form, plus `total` and counts per rule. It SHALL read only allowed scopes. With `--name`, it SHALL check as if that vocabulary were bound to the selected scopes.
-
-#### Scenario: Check lists legacy strings
-- **WHEN** a migrated store has memories with entities `Node1`, `mr:WebApp!61` and `person:alex`, and `memi vocab check` runs
-- **THEN** it exits 0 listing `Node1` with `entity_untyped` and `mr:WebApp!61` with `entity_type_unknown`, and not `person:alex`
-
-#### Scenario: Check tries a binding first
-- **WHEN** `software` is not bound, a memory in `project:a` has `mr:WebApp!61`, and `memi vocab check --name software --scope 'project:*'` runs
-- **THEN** it lists that string with `entity_not_canonical` and suggestion `mr:webapp!61`, and no binding is created
-
-#### Scenario: Check reads only allowed scopes
-- **WHEN** the policy allows `work:*`, and `memi vocab check` runs once with a violating memory in `home:a` and once without it
-- **THEN** both runs return the same result
-
 ### Requirement: Vocabularies change only through admin operations
 
-Vocabularies SHALL change only through `memi vocab apply|add-type|add-relation|bind|unbind` and the admin tool `memory_vocab_admin`, in a session whose policy allows every scope. Each definition change SHALL increment the version and be kept in the history. An identical apply or add SHALL be a no-op; a different add of an existing name SHALL fail with `conflict`.
+Only `memi package apply|bind|unbind` and admin `memory_package` with those actions SHALL mutate packages in a writable session allowed every scope. Applying a full definition replaces it atomically, recording change history and incrementing version on actual definition changes only. CLI resolves `--in` locally; MCP sends inline JSON. The `vocab` commands and tools including incremental add operations SHALL be removed.
 
 #### Scenario: Agents cannot extend a vocabulary
-- **WHEN** a session with the `default` profile lists tools and calls `memory_vocab_admin`
-- **THEN** `tools/list` has no `memory_vocab_admin`, the call fails, and `memi vocab list` is unchanged
+- **WHEN** a default agent attempts `memory_package` or a retired vocabulary tool
+- **THEN** neither is advertised or callable and no definition changes
 
 #### Scenario: Additive change bumps the version
-- **WHEN** `software` is at version 1 without relation `backports`, and `memi vocab add-relation software backports --from commit --to release --description x` runs twice
-- **THEN** the first returns `version` 2 and `changed` true, and the second returns `version` 2 and `changed` false
+- **WHEN** software 1 is applied twice with the same added `backports` relation
+- **THEN** changes report version 2 first with `changed:true` then `changed:false`
 
 #### Scenario: Restricted session cannot change vocabularies
-- **WHEN** the policy allows only `work:*` and `memi vocab bind software 'work:*'` runs
-- **THEN** memi exits 3 with error code `permission_denied`, and no binding exists
+- **WHEN** policy allows only `work:*` and `memi package bind software 'work:*'` runs
+- **THEN** it exits 3 with `permission_denied` and no binding is added
 
 ### Requirement: Narrowing is refused while stored data would break
 
-Removing a type, relation, end, role or binding, and adding or changing a pattern or case rule, SHALL apply only when no stored data in any affected scope breaks the narrowed rule. Otherwise the change SHALL fail with `invalid_state`, write nothing, and list the first 100 breaking items and the total in `details`. Stored data SHALL never be rewritten by a vocabulary change.
+A change breaking stored entity or relation rules, orphaning a kind, type, field or saved view, or changing an in-use identity, behavior or field type SHALL fail atomically with `invalid_state`, a total and the first 100 affected items. Adding required fields SHALL be allowed without rewriting records. Validation SHALL use the active definition; historical values and recorded revisions SHALL remain available.
 
 #### Scenario: Unbind refused while in use
-- **WHEN** `software` is bound to `project:*`, a memory in `project:a` mentions `mr:demo!1`, and `memi vocab unbind software 'project:*'` runs
-- **THEN** memi exits 3 with error code `invalid_state` listing that memory, and the binding remains
+- **WHEN** unbinding software would invalidate a stored `mr:demo!1` or orphan a used type
+- **THEN** the change fails listing affected IDs and leaves the binding intact
 
 #### Scenario: Unused type can be removed
-- **WHEN** `software.json` without type `ci` is applied while no memory or relation uses `ci:`
-- **THEN** it exits 0 with a new version, and `memi vocab show --name software` has no `ci`
+- **WHEN** software is reapplied without an unreferenced `ci` entity type
+- **THEN** a new version is installed without `ci`
 
-### Requirement: Agents can read the vocabulary in effect
-
-`memi vocab show [--scope S]` and `memory_vocab` with action `show` SHALL return the types and relations in effect for a literal scope (default: the default scope), each naming its vocabulary, with the vocabularies' versions and bindings. `memi vocab list` SHALL list every vocabulary with its version, bindings and counts.
-
-#### Scenario: Show returns the union for a scope
-- **WHEN** `software` is bound to `project:*` and `memory_vocab` is called with `{"action":"show","scope":"project:a"}` in a `default` session
-- **THEN** the result lists core's and software's types and relations, each with its vocabulary, and equals `memi vocab show --scope project:a`
-
-#### Scenario: List shows bindings and versions
-- **WHEN** `software` at version 3 is bound to `project:*` and `work:acme*`, and `memi vocab list` runs
-- **THEN** the result has `software` with `version` 3 and both bindings, and `core` with no binding
+#### Scenario: New requirements do not invent facts
+- **WHEN** a package adds a required priority field with a default to previously complete records
+- **THEN** old records lacking it become incomplete without new memory versions, new writes get the default and an agent can patch existing records incrementally
 
 ### Requirement: Fixed-width numeric keys get a safe suggestion
 
@@ -174,3 +150,27 @@ For an active type requiring exactly N decimal digits, a shorter digit-only key 
 #### Scenario: Ambiguity is not silently repaired
 - **WHEN** a type accepts either three or five digits, no matching visible entity exists and the supplied key has two digits
 - **THEN** the error shows the pattern without choosing a width or creating an entity
+
+### Requirement: Packages describe data rather than code
+
+Each kind SHALL have a description. A type SHALL name a kind, description, behavior (`record`, `current` or `event`) and named scalar fields with optional descriptions, required flags and valid defaults. Supported field types SHALL be `string`, `integer`, `number`, `boolean`, `enum` with `values`, `date` (calendar YYYY-MM-DD), `datetime` (RFC 3339) and `entity` with `accepts` alternatives. No executable expressions, inheritance or coercion of strings to numbers are supported.
+
+#### Scenario: Check a definition before use
+- **WHEN** apply receives an unknown field type, default outside an enum, duplicate field, missing kind definition or malformed derived edge
+- **THEN** it reports the definition path and reason, commits nothing and retains the prior usable package
+
+#### Scenario: A person and an agent can participate
+- **WHEN** a responsibility field accepts person, agent or org but the target scope has only person and org active
+- **THEN** these alternatives work, the catalog lists them as usable and a supplied `agent` is unresolved until available and explicitly corrected, never silently created
+
+### Requirement: Behavior and projections are explicit
+
+Only `current` SHALL declare `identity`, a nonempty ordered set of required scalar field names, and optional `on_match` (`conflict` by default, or `patch`). Optional `derive` rules SHALL specify `from` and `to` entity fields and a declared compatible relation, never an engine-managed relation. Entity references SHALL follow canonical key and alias rules.
+
+#### Scenario: Reject ambiguous ownership
+- **WHEN** a type declares `current` without an identity, uses an optional identity component or requests matching patches on an event
+- **THEN** installation fails before that type is writable
+
+#### Scenario: Portable starter definitions
+- **WHEN** the documented software, personal, infrastructure and commitments examples are applied and bound together in a fresh store
+- **THEN** software keys still validate, personal birthdays accept month and day without a year, commitments accept agents or people, and machine records are addressable by host without redefining core types

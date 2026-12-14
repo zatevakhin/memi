@@ -40,7 +40,17 @@ pub(crate) fn enqueue(
         )
         .optional()?;
     let title = (!summary_defaulted).then_some(memory.summary.as_str());
-    let fingerprint_at = |size| fingerprint(&inputs(settings, &memory.text, title, size).items);
+    let fingerprint_at = |size| {
+        fingerprint(
+            &inputs(
+                settings,
+                memory.rendered_text.as_deref().unwrap_or(&memory.text),
+                title,
+                size,
+            )
+            .items,
+        )
+    };
     let size = current
         .as_ref()
         .and_then(|(_, size)| size.and_then(|size| usize::try_from(size).ok()))

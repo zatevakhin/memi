@@ -44,15 +44,15 @@ Each memory SHALL get a public ID when it is created: a UUIDv7 string that is ne
 
 ### Requirement: Memories have one JSON representation
 
-Every operation that returns a memory SHALL return the same object. It has at least `id`, `scope`, `kind`, `summary`, `text`, `source`, `entities`, `topics`, `connections`, `importance`, `pinned`, `state`, `version`, `metadata`, `managed`, `embedding` and `usage`. It also has the timestamps `created_at`, `updated_at`, `consolidated_at`, `expires_at` and `invalidated_at`, each RFC 3339 in UTC or null.
+Full memory JSON SHALL include `id`, `scope`, `kind`, `summary`, `text`, `source`, `entities`, `topics`, `connections`, `importance`, `pinned`, `state`, `version`, `metadata`, `managed`, `embedding`, `usage`, `type`, `fields`, `validation`, `rendered_text` and `authority`. Existing attribution, references and timestamps remain; timestamps are RFC 3339 UTC or null. Typed records SHALL identify their package revision. Compact results MAY omit bodies.
 
 #### Scenario: Fields are present on a fresh memory
-- **WHEN** `memi remember "Deploys run on Fridays"` succeeds
-- **THEN** the returned memory has `kind` `note`, `state` `live`, `version` 1, `pinned` false, `consolidated_at` null, an RFC 3339 `created_at`, and `usage` with every count 0
+- **WHEN** `memi write "Deploys run on Fridays"` succeeds
+- **THEN** kind is `note`, state `live`, version 1, pinned false, consolidated time null, creation time present, usage zero, type null, fields empty and validation `untyped`
 
 #### Scenario: State reflects the lifecycle
 - **WHEN** a memory has been invalidated
-- **THEN** `memi get <id>` returns it with `state` `invalidated` and a non-null `invalidated_at`
+- **THEN** `memi get <id>` shows state `invalidated` and non-null `invalidated_at` independently of validation
 
 ### Requirement: Remember stores a memory
 
@@ -72,33 +72,31 @@ Every operation that returns a memory SHALL return the same object. It has at le
 
 ### Requirement: Remember validates its input
 
-`remember` SHALL reject the whole request with `invalid_argument` and store nothing in these cases:
-- the text is empty or longer than the configured maximum (default 256 KiB);
-- importance is outside 0.0 to 1.0;
-- `kind` is unknown, or is `insight`;
-- there are more than 32 topics or more than 32 entities, or one of them is longer than 128 characters;
-- `metadata` is not a JSON object of at most 16 KiB;
-- an entity breaks the vocabularies in effect for the scope (memory-vocabularies).
+`memi write` SHALL reject empty untyped text, excess content (default 256 KiB), importance outside 0 to 1, unknown or reserved creation kinds, more than 32 topics or entities, terms longer than 128 characters, non-object metadata or metadata larger than 16 KiB, and invalid explicit entities. No item commits on a hard failure. Missing and malformed declared field values follow typed-memory instead.
 
 #### Scenario: Importance out of range
-- **WHEN** `memi remember --importance 1.5 "x"` runs
-- **THEN** memi exits 1 with error code `invalid_argument`, and `memi stats` shows no new memory
+- **WHEN** `memi write --importance 1.5 "x"` runs
+- **THEN** it exits 1 with `invalid_argument` and no record is added
 
 #### Scenario: Insight kind is reserved
-- **WHEN** `memi remember --kind insight "x"` runs
-- **THEN** memi exits 1 with error code `invalid_argument` naming `kind`
+- **WHEN** `memi write --kind insight "x"` runs outside consolidation
+- **THEN** it exits 1 with `invalid_argument` naming `kind`
 
 #### Scenario: Entity outside the vocabulary is rejected
-- **WHEN** `memi remember --scope global --entity mr:demo!1 "x"` runs while no vocabulary defining `mr` is bound to `global`
-- **THEN** memi exits 1 with error code `invalid_argument` naming `entity_type_unknown`, and `memi stats` shows no new memory
+- **WHEN** `memi write --scope global --entity mr:demo!1 "x"` runs without an active `mr` definition
+- **THEN** it exits 1 with `entity_type_unknown` and writes nothing
 
 ### Requirement: Memory kinds classify memories
 
-`kind` SHALL be one of `note` (the default), `fact`, `preference`, `procedure`, `event` or `insight`. Only consolidation SHALL create `insight` memories. Every listing and retrieval operation SHALL accept a kind filter.
+`kind` SHALL be a kind active in the literal write scope, default `note` for free text and the declared kind for typed records. Kinds MAY exist without a corresponding type. Core `insight` creation remains reserved for consolidation. Query, recall and stats SHALL handle installed kinds without a fixed client enumeration. Evidence, not an arbitrary custom kind name, determines derived support.
 
 #### Scenario: Kind is stored and filterable
-- **WHEN** a memory is remembered with `--kind preference` and another with the default kind
-- **THEN** `memi list --kind preference` returns only the first
+- **WHEN** a preference and a default note are written
+- **THEN** `memi query --kind preference` returns only the former
+
+#### Scenario: Add meaning without a schema
+- **WHEN** a package defines `intention` and `memi write --kind intention "Visit the coast"` runs in a bound scope
+- **THEN** it stores an untyped intention, appears in its kind count and remains searchable alongside plain notes; unbound writes reject the unknown kind
 
 ### Requirement: Importance accepts named levels
 
@@ -127,15 +125,15 @@ When `remember` has an `idempotency_key` and the same scope already has a memory
 
 ### Requirement: Exact duplicates are not stored twice
 
-When a live memory in the same scope has exactly the same text, `remember` SHALL store nothing and SHALL return that memory with `created` false and `reason` `exact_duplicate`, unless the request sets `allow_duplicate`. Texts SHALL be compared after trimming surrounding whitespace.
+An untyped create whose trimmed text matches a live untyped memory in the same scope SHALL reuse it with `created:false`, `reason:exact_duplicate` and `differences`, unless `allow_duplicate` is set. Typed creates SHALL use their declared behavior, not text equality. Explicit retry keys take precedence over either rule.
 
 #### Scenario: Duplicate text is folded
-- **WHEN** `memi remember "Uses pnpm"` runs twice in one scope
-- **THEN** the second result has `created` false, `reason` `exact_duplicate`, the first memory's `id`, and empty `differences`
+- **WHEN** `memi write "Uses pnpm"` runs twice in one scope
+- **THEN** the second reports the original ID, `created:false`, `exact_duplicate` and empty differences
 
 #### Scenario: Duplicates can be forced
 - **WHEN** the second call adds `--allow-duplicate`
-- **THEN** a second memory is created
+- **THEN** a second record is created
 
 ### Requirement: Folded duplicates report what was not applied
 
@@ -555,3 +553,11 @@ The four assertion writes SHALL accept `references`, an ordered array of objects
 #### Scenario: Scope description is not a scope creator
 - **WHEN** an admin describes an unknown allowed scope or attempts a change on a read-only server
 - **THEN** the calls fail with `not_found` and `read_only` respectively, and no scope is created
+
+### Requirement: Ownership is distinct from evidence
+
+`authority` SHALL default to `local`. An explicit `external` assertion SHALL identify its authoritative locator in `references`. Other attachments alone SHALL NOT confer external authority. Results SHALL distinguish a stored observation from verification of external state. Writing or querying such a memory SHALL NOT fetch or modify any resource or override managed-source protections.
+
+#### Scenario: A bookmark is not a synchronized task
+- **WHEN** one local promise has a supporting reference and another is recorded with `authority:"external"` and `authority_locator` naming an attached issue
+- **THEN** only the second is marked externally authoritative in query and get, and neither write triggers any remote access

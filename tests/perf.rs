@@ -55,7 +55,7 @@ async fn perf_smoke() {
         let path = server.home.path().join("perf.jsonl");
         let mut file = BufWriter::new(File::create(&path).unwrap());
         let timestamp = "2025-01-01T00:00:00Z";
-        writeln!(file, "{}", json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":timestamp})).unwrap();
+        writeln!(file, "{}", json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":timestamp})).unwrap();
         for i in 0..count {
             let id = format!("01940000-0000-7000-8000-{i:012x}");
             let text = format!("benchmark concept{i}");
@@ -128,7 +128,7 @@ fn neighbours_and_check_on_10k_memories() {
     let mut file = BufWriter::new(File::create(&path).unwrap());
     let timestamp = "2025-01-01T00:00:00Z";
     let id = |i: usize| format!("01940000-0000-7000-8000-{i:012x}");
-    writeln!(file, "{}", json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":timestamp})).unwrap();
+    writeln!(file, "{}", json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":timestamp})).unwrap();
     for i in 0..COUNT {
         writeln!(file, "{}", json!({"type":"memory","id":id(i),"scope":"perf","text":format!("neighbour concept{i}"),"entities":["person:alex","project:demo"],"created_at":timestamp})).unwrap();
     }
@@ -174,7 +174,7 @@ fn neighbours_and_check_on_10k_memories() {
     assert_eq!(recall["results"].as_array().unwrap().len(), 100);
 
     let started = Instant::now();
-    let check = server.ok(&["vocab", "check", "--scope", "perf"]);
+    let check = server.ok(&["package", "check", "--scope", "perf"]);
     let checked = started.elapsed();
     assert_eq!(check["total"], 0, "{check}");
     eprintln!("list {listed:?}, recall {recalled:?}, check {checked:?}");
@@ -222,7 +222,7 @@ async fn map_labels_on_10k_memories() {
         let path = server.home.path().join("map-labels.jsonl");
         let mut file = BufWriter::new(File::create(&path).unwrap());
         let timestamp = "2025-01-01T00:00:00Z";
-        writeln!(file, "{}", json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":timestamp})).unwrap();
+        writeln!(file, "{}", json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":timestamp})).unwrap();
         let words = [
             "scheduler",
             "billing",

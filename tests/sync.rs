@@ -1020,10 +1020,7 @@ fn document_with_an_invalid_entity() {
 
 // ─── Export format 2 and import (tasks 13.1, 13.2) ───────────────────────────
 
-const SOFTWARE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/docs/vocabularies/software.json"
-);
+const SOFTWARE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
 const SESSION: &str = "session:01abcdef-0000-4000-8000-000000000001";
 
 fn lines(text: &str) -> Vec<Value> {
@@ -1051,14 +1048,14 @@ fn write_jsonl(server: &TestServer, name: &str, records: &[Value]) -> PathBuf {
 }
 
 fn header() -> Value {
-    json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2026-01-01T00:00:00Z"})
+    json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2026-01-01T00:00:00Z"})
 }
 
 /// The spec's store: `software` bound to `project:*`, a curated `host:node1` with an alias, and
 /// a memory in `project:a` that mentions it and is `about` it.
 fn software_store(server: &TestServer) -> String {
-    server.ok(&["vocab", "apply", "--in", SOFTWARE]);
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    server.ok(&["package", "apply", "--in", SOFTWARE]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     server.ok(&["entity", "add", "host:node1", "--name", "First node"]);
     server.ok(&["entity", "alias", "host:node1", "host:n1"]);
     let memory = server.ok(&[
@@ -1080,21 +1077,21 @@ fn export_holds_vocabularies_entities_and_relations() {
     let id = software_store(&server);
     let records = export_all(&server, &["--scope", "project:a"]);
     assert_eq!(records[0]["type"], "header");
-    assert_eq!(records[0]["version"], 3);
-    assert_eq!(records[0]["schema"], 3);
+    assert_eq!(records[0]["version"], 4);
+    assert_eq!(records[0]["schema"], 4);
     let of = |kind: &str| {
         records
             .iter()
             .filter(|r| r["type"] == kind)
             .collect::<Vec<_>>()
     };
-    let vocabularies = of("vocabulary");
+    let vocabularies = of("package");
     assert_eq!(vocabularies.len(), 1, "{records:?}");
     assert_eq!(vocabularies[0]["definition"]["name"], "software");
     assert_eq!(vocabularies[0]["version"], 1);
     let bindings = of("binding");
     assert_eq!(bindings.len(), 1);
-    assert_eq!(bindings[0]["vocabulary"], "software");
+    assert_eq!(bindings[0]["package"], "software");
     assert_eq!(bindings[0]["pattern"], "project:*");
     let entities = of("entity");
     let node = entities
@@ -1117,7 +1114,7 @@ fn export_holds_vocabularies_entities_and_relations() {
         .map(|r| r["type"].as_str().unwrap())
         .collect::<Vec<_>>();
     let position = |kind: &str| order.iter().position(|k| *k == kind).unwrap();
-    assert!(position("vocabulary") < position("binding"));
+    assert!(position("package") < position("binding"));
     assert!(position("binding") < position("scope"));
     assert!(position("scope") < position("entity"));
     assert!(position("entity") < position("memory"));
@@ -1212,7 +1209,7 @@ fn reserved_relations_are_refused_on_import() {
     let mut records = vec![header()];
     for name in ["supersedes", "derived_from", "mentions", "near_duplicate"] {
         records.push(
-            json!({"type":"vocabulary","version":1,"definition":{"name":format!("v_{name}"),
+            json!({"type":"package","version":1,"definition":{"name":format!("v_{name}"),
             "description":"Defines a reserved name","relations":[{"name":name,"from":["memory"],
             "to":["memory"],"description":"reserved"}]}}),
         );
@@ -1241,17 +1238,17 @@ fn reserved_relations_are_refused_on_import() {
     assert_eq!(
         rejected,
         [
-            ("vocabulary", "relation_reserved", "supersedes"),
-            ("vocabulary", "relation_reserved", "derived_from"),
-            ("vocabulary", "relation_reserved", "mentions"),
-            ("vocabulary", "relation_reserved", "near_duplicate"),
+            ("package", "relation_reserved", "supersedes"),
+            ("package", "relation_reserved", "derived_from"),
+            ("package", "relation_reserved", "mentions"),
+            ("package", "relation_reserved", "near_duplicate"),
             ("relation", "relation_reserved", "mentions"),
             ("relation", "relation_reserved", "near_duplicate"),
         ],
         "{result}"
     );
     assert_eq!(
-        server.ok(&["vocab", "list"])["vocabularies"]
+        server.ok(&["package", "list"])["packages"]
             .as_array()
             .unwrap()
             .len(),
@@ -1341,15 +1338,15 @@ fn stores_round_trip_with_vocabularies_entities_and_relations() {
     let file = write_jsonl(&to, "store.jsonl", &records);
     let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
     assert_eq!(result["rejected"], json!([]), "{result}");
-    assert_eq!(result["vocabularies_differ"], json!([]));
+    assert_eq!(result["packages_differ"], json!([]));
     let reads: Vec<Vec<&str>> = vec![
         vec!["get", &id, &newer, &event, &insight],
         vec!["graph", &id, "--depth", "2"],
         vec!["graph", SESSION, "--depth", "2"],
         vec!["graph", "host:node1"],
-        vec!["vocab", "show", "--scope", "project:a"],
-        vec!["vocab", "show", "--name", "software"],
-        vec!["vocab", "list"],
+        vec!["package", "show", "--scope", "project:a"],
+        vec!["package", "show", "--name", "software"],
+        vec!["package", "list"],
         vec!["entity", "show", "host:node1"],
         vec!["entity", "list"],
     ];
@@ -1439,8 +1436,8 @@ fn import_leaves_no_unreferenced_entities() {
 fn restricted_import_discloses_nothing_hidden() {
     let home = TestHome::new();
     support::server::ok(&home.run(&["server", "start"]));
-    support::server::ok(&home.run(&["vocab", "apply", "--in", SOFTWARE]));
-    support::server::ok(&home.run(&["vocab", "bind", "software", "secret:*"]));
+    support::server::ok(&home.run(&["package", "apply", "--in", SOFTWARE]));
+    support::server::ok(&home.run(&["package", "bind", "software", "secret:*"]));
     support::server::ok(&home.run(&[
         "remember",
         "--scope",
@@ -1456,8 +1453,8 @@ fn restricted_import_discloses_nothing_hidden() {
         "restricted.jsonl",
         &[
             header(),
-            json!({"type":"binding","vocabulary":"software","pattern":"secret:*"}),
-            json!({"type":"binding","vocabulary":"software","pattern":"other:*"}),
+            json!({"type":"binding","package":"software","pattern":"secret:*"}),
+            json!({"type":"binding","package":"software","pattern":"other:*"}),
             json!({"type":"entity","key":"host:hidden","curated":true}),
             json!({"type":"entity","key":"host:absent","curated":true}),
             json!({"type":"entity","key":"host:sneaky","curated":false,"aliases":["host:s"]}),
@@ -1483,4 +1480,270 @@ fn restricted_import_discloses_nothing_hidden() {
         ],
         "{result}"
     );
+}
+
+// ─── Typed records in export and import (change add-knowledge-packages) ───────
+
+fn inventory_package(server: &TestServer) {
+    let file = server.home.path().join("inventory.json");
+    fs::write(
+        &file,
+        json!({"name":"inventory","description":"Assets","types":{
+            "asset":{"description":"One asset per tag","kind":"fact","behavior":"current",
+                "identity":["tag"],"fields":{"tag":{"type":"string","required":true},
+                "note":{"type":"string"},"owner":{"type":"entity","accepts":["person"]},
+                "due":{"type":"date"}}},
+            "task":{"description":"A task","kind":"fact","behavior":"record",
+                "fields":{"owner":{"type":"entity","accepts":["person"]},"due":{"type":"date"}}}}})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "inventory", "*"]);
+}
+
+fn typed(server: &TestServer, ty: &str, fields: Value, extra: &[&str]) -> Value {
+    let mut args = vec!["remember", "--scope", "inv", "--type", ty, "--fields"];
+    let fields = fields.to_string();
+    args.push(&fields);
+    args.extend_from_slice(extra);
+    server.ok(&args)
+}
+
+#[test]
+fn typed_records_round_trip_through_export_and_import() {
+    let from = TestServer::new();
+    inventory_package(&from);
+    let asset = typed(
+        &from,
+        "asset",
+        json!({"tag":"a1","owner":"person:alex","note":"first"}),
+        &["Rack unit"],
+    );
+    let asset_id = asset["memory"]["id"].as_str().unwrap().to_owned();
+    from.ok(&[
+        "update",
+        &asset_id,
+        "--fields",
+        r#"{"note":"second"}"#,
+        "--expected-version",
+        "1",
+    ]);
+    let task = typed(
+        &from,
+        "task",
+        json!({"owner":"person:alex","due":"2027-02-31"}),
+        &["Pay the invoice", "--evidence", &asset_id],
+    );
+    let task_id = task["memory"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(task["memory"]["validation"]["status"], "incomplete");
+    let to = TestServer::new();
+    let records = export_all(&from, &[]);
+    let memory = records
+        .iter()
+        .find(|r| r["id"] == asset_id.as_str())
+        .unwrap();
+    assert_eq!(memory["type"], "memory");
+    assert_eq!(memory["memory_type"], "asset");
+    assert_eq!(memory["fields"]["tag"], "a1");
+    assert!(memory["rendered_text"].is_string());
+    assert_eq!(memory["definition_revision"], 1);
+    assert!(memory["explicit_entities"].is_array());
+    let file = write_jsonl(&to, "typed.jsonl", &records);
+    let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(result["rejected"], json!([]), "{result}");
+    let again = export_all(&to, &[]);
+    assert_eq!(records[1..], again[1..]);
+    // Fields, issues and the rejected input survive; the key is enforced again.
+    let imported = &to.ok(&["get", &task_id])["memories"][0];
+    assert_eq!(imported["validation"]["status"], "incomplete");
+    assert_eq!(
+        imported["validation"]["issues"][0]["rejected"],
+        "2027-02-31"
+    );
+    assert_eq!(imported["entities"], json!(["person:alex"]));
+    let error = support::server::fault(
+        &to.run(&[
+            "remember",
+            "--scope",
+            "inv",
+            "--type",
+            "asset",
+            "--fields",
+            r#"{"tag":"a1"}"#,
+        ]),
+        3,
+        "conflict",
+    );
+    assert_eq!(error["details"]["id"], asset_id.as_str(), "{error}");
+    // Typed records edit normally and keep their history.
+    let patched = to.ok(&[
+        "update",
+        &asset_id,
+        "--fields",
+        r#"{"note":"third"}"#,
+        "--expected-version",
+        "2",
+    ]);
+    assert_eq!(patched["memory"]["version"], 3);
+    assert_eq!(
+        to.ok(&["history", &asset_id])["versions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn restore_does_not_reassign_an_identity() {
+    let from = TestServer::new();
+    inventory_package(&from);
+    let imported = typed(&from, "asset", json!({"tag":"a1","note":"theirs"}), &[]);
+    let theirs = imported["memory"]["id"].as_str().unwrap().to_owned();
+    let to = TestServer::new();
+    inventory_package(&to);
+    let owner = typed(&to, "asset", json!({"tag":"a1","note":"ours"}), &[]);
+    let owner = owner["memory"]["id"].as_str().unwrap().to_owned();
+    let file = write_jsonl(&to, "theirs.jsonl", &export_all(&from, &[]));
+    for policy in ["skip", "replace"] {
+        let result = support::server::value(&to.run(&[
+            "import",
+            "--in",
+            file.to_str().unwrap(),
+            "--on-conflict",
+            policy,
+        ]));
+        assert_eq!(result["imported"], 0, "{result}");
+        assert_eq!(result["rejected"][0]["rule"], "conflict", "{result}");
+        assert_eq!(result["rejected"][0]["value"], owner.as_str(), "{result}");
+    }
+    assert!(
+        to.run(&["get", &theirs]).status.code() != Some(0),
+        "the refused record must not exist"
+    );
+    let kept = &to.ok(&["get", &owner])["memories"][0];
+    assert_eq!(kept["fields"]["note"], "ours");
+    assert_eq!(kept["version"], 1);
+    // The same ID may replace itself: its own key is not a competing owner.
+    let own = export_all(&to, &[]);
+    let file = write_jsonl(&to, "own.jsonl", &own);
+    let result = to.ok(&[
+        "import",
+        "--in",
+        file.to_str().unwrap(),
+        "--on-conflict",
+        "replace",
+    ]);
+    assert_eq!(result["rejected"], json!([]), "{result}");
+}
+
+#[test]
+fn a_synced_document_remains_authoritative_for_typed_writes() {
+    let server = TestServer::new();
+    inventory_package(&server);
+    let root = docs(&server);
+    write(&root, "inventory.md", "Desk has 64 GB");
+    sync(&server, &[]);
+    let id = listed(&server)[0]["id"].as_str().unwrap().to_owned();
+    let error = support::server::fault(
+        &server.run(&[
+            "update",
+            &id,
+            "--type",
+            "task",
+            "--fields",
+            r#"{"due":"2027-01-01"}"#,
+        ]),
+        3,
+        "managed_by_source",
+    );
+    assert_eq!(error["details"]["key"], "agentdocs:workspace:inventory");
+    assert_eq!(listed(&server)[0]["type"], Value::Null);
+    // An independent assertion citing the original is allowed.
+    let citing = server.ok(&[
+        "remember",
+        "--scope",
+        "myapp",
+        "--type",
+        "task",
+        "--fields",
+        r#"{"due":"2027-01-01"}"#,
+        "--evidence",
+        &id,
+        "Follow up",
+    ]);
+    assert_eq!(citing["memory"]["type"], "task");
+}
+
+#[test]
+fn saved_views_round_trip_with_their_scope() {
+    let to = TestServer::new();
+    let view = json!({"type":"saved_view","scope":"inv","name":"open","definition":{"filter":"x"},
+        "revision":2,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z"});
+    let file = write_jsonl(&to, "views.jsonl", &[header(), view.clone()]);
+    let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(result["rejected"], json!([]), "{result}");
+    let records = export_all(&to, &["--scope", "inv"]);
+    assert_eq!(
+        records.iter().filter(|r| **r == view).count(),
+        1,
+        "{records:?}"
+    );
+    // A restricted scope sees none of it.
+    let other = export_all(&to, &["--scope", "elsewhere"]);
+    assert!(!other.iter().any(|r| r["type"] == "saved_view"));
+}
+
+#[test]
+fn typed_import_checks_entity_fields_and_explicit_mentions() {
+    let from = TestServer::new();
+    inventory_package(&from);
+    let asset = typed(
+        &from,
+        "asset",
+        json!({"tag":"a1","owner":"person:alex"}),
+        &["Rack unit", "--entity", "person:sam"],
+    );
+    let id = asset["memory"]["id"].as_str().unwrap().to_owned();
+    let records = export_all(&from, &[]);
+    let edited = |change: &dyn Fn(&mut Value)| {
+        records
+            .iter()
+            .map(|r| {
+                let mut r = r.clone();
+                if r["type"] == "memory" && r["id"] == id.as_str() {
+                    change(&mut r);
+                }
+                r
+            })
+            .collect::<Vec<_>>()
+    };
+    // An entity field must name an entity of an accepted type, as on a write.
+    let to = TestServer::new();
+    inventory_package(&to);
+    let file = write_jsonl(
+        &to,
+        "owner.jsonl",
+        &edited(&|r| r["fields"]["owner"] = json!("project:alex")),
+    );
+    let result = support::server::value(&to.run(&["import", "--in", file.to_str().unwrap()]));
+    assert_eq!(result["rejected"][0]["rule"], "field_invalid", "{result}");
+    assert_eq!(result["rejected"][0]["value"], "owner", "{result}");
+    assert!(to.run(&["get", &id]).status.code() != Some(0));
+    // Explicit mentions follow the entity rules of the scope.
+    let file = write_jsonl(
+        &to,
+        "explicit.jsonl",
+        &edited(&|r| r["explicit_entities"] = json!(["nosuchtype:x"])),
+    );
+    let result = support::server::value(&to.run(&["import", "--in", file.to_str().unwrap()]));
+    assert_eq!(result["rejected"][0]["value"], "nosuchtype:x", "{result}");
+    assert!(to.run(&["get", &id]).status.code() != Some(0));
+    // The stored mentions are the explicit ones followed by the field mentions.
+    let file = write_jsonl(&to, "ok.jsonl", &records);
+    let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(result["rejected"], json!([]), "{result}");
+    let imported = &to.ok(&["get", &id])["memories"][0];
+    assert_eq!(imported["entities"], json!(["person:sam", "person:alex"]));
 }

@@ -257,7 +257,7 @@ fn schema_1_store_is_migrated_with_a_backup() {
     let db = v1_store(&home);
     let original = fs::read(&db).unwrap();
     let mut server = TestServer::start(home.clone(), &[], &[]);
-    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 3);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
     assert_v1_data(&server);
     // D21: `person:Alex` resolves under core to one entity; `Node1` stays unresolved.
     let entity = server.ok(&["entity", "show", "person:alex"]);
@@ -271,7 +271,7 @@ fn schema_1_store_is_migrated_with_a_backup() {
     assert!(log.contains("entities_created=1"), "{log}");
     assert!(log.contains("strings_unresolved=1"), "{log}");
     assert!(server.stop().success());
-    assert_eq!(schema_v1::user_version(&db), 3);
+    assert_eq!(schema_v1::user_version(&db), 4);
     let backups = schema_v1::backups(&db);
     assert_eq!(backups.len(), 1, "{backups:?}");
     // The backup opens as the unchanged schema 1 store.
@@ -412,13 +412,25 @@ fn schema_2_store_is_migrated_once_without_rebuilding() {
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .unwrap()
         };
+        let renamed: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name='packages')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let (vocabularies, bindings) = if renamed {
+            ("SELECT * FROM packages", "SELECT * FROM package_bindings")
+        } else {
+            ("SELECT * FROM vocabularies", "SELECT * FROM vocab_bindings")
+        };
         [
             "SELECT * FROM meta ORDER BY key",
             "SELECT id,name,created_at,updated_at FROM scopes",
             "SELECT id,public_id,scope_id,kind,summary,text,text_hash,source,version,created_at,updated_at,
                     status,idempotency_key,access_count,use_count,recall_count,managed_key,managed_fingerprint
                     FROM memories ORDER BY id",
-            "SELECT * FROM memory_versions", "SELECT * FROM vocabularies", "SELECT * FROM vocab_bindings",
+            "SELECT * FROM memory_versions", vocabularies, bindings,
             "SELECT * FROM entities", "SELECT * FROM entity_aliases", "SELECT * FROM sources",
             "SELECT from_id,to_id,relation,scope_id,created_at FROM relations",
             "SELECT * FROM events", "SELECT * FROM sqlite_sequence", "SELECT * FROM memory_embeddings ORDER BY memory_id",
@@ -430,7 +442,7 @@ fn schema_2_store_is_migrated_once_without_rebuilding() {
 
     for _ in 0..2 {
         let mut server = TestServer::start(home.clone(), &[], &[]);
-        assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 3);
+        assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
         let got = server.ok(&["get", "--no-touch", V1_A, V1_B]);
         assert_eq!(got["memories"][0]["source"], "legacy: source verbatim ");
         assert_eq!(got["memories"][0]["version"], 2);
@@ -591,7 +603,7 @@ impl Drop for Rehearsals {
     }
 }
 
-/// D21 rehearsal: the "Rehearsal on a copy" block of docs/vocabularies.md, run as written on a
+/// D21 rehearsal: the "Rehearsal on a copy" block of docs/packages.md, run as written on a
 /// synthetic schema 1 store, from a shell whose `MEMI_*` variables point at a decoy live
 /// installation. The block copies the store with `sqlite3 .backup`, migrates the copy in a
 /// temporary `MEMI_HOME`, applies and binds the software and a workspace vocabulary, and
@@ -602,7 +614,7 @@ fn store_copy_rehearsal_documented_example() {
 
     let root = TestHome::new();
     let path = |p: &str| root.path().join(p);
-    for dir in ["store", "decoy", "work/docs/vocabularies", "tmp"] {
+    for dir in ["store", "decoy", "work/docs/packages", "tmp"] {
         fs::create_dir_all(path(dir)).unwrap();
     }
     // The user's store: schema 1 with case variants and strings core cannot resolve.
@@ -670,19 +682,19 @@ fn store_copy_rehearsal_documented_example() {
     let decoys_before = decoy_listing();
     // The user's files: the documented software vocabulary and a workspace vocabulary.
     fs::write(
-        path("work/docs/vocabularies/software.json"),
-        include_str!("../docs/vocabularies/software.json"),
+        path("work/docs/packages/software.json"),
+        include_str!("../docs/packages/software.json"),
     )
     .unwrap();
     fs::write(
         path("work/workspace.json"),
-        serde_json::json!({"name":"workspace","description":"Workspace","types":[
+        serde_json::json!({"name":"workspace","description":"Workspace","entities":[
             {"name":"assignment","pattern":"^[a-z0-9-]+$","case":"lower",
              "description":"An assignment"}]})
         .to_string(),
     )
     .unwrap();
-    let doc = include_str!("../docs/vocabularies.md");
+    let doc = include_str!("../docs/packages.md");
     let (_, block) = doc
         .split_once("<!-- tested: rehearsal -->\n```sh\n")
         .expect("rehearsal block");
@@ -741,7 +753,7 @@ fn store_copy_rehearsal_documented_example() {
     assert!(!rehearsal.join("run/memi.sock").exists());
     // The copy was migrated, with a backup beside it holding the schema 1 copy.
     let copy = rehearsal.join("memi.db");
-    assert_eq!(schema_v1::user_version(&copy), 3);
+    assert_eq!(schema_v1::user_version(&copy), 4);
     let backups = schema_v1::backups(&copy);
     assert_eq!(backups.len(), 1, "{backups:?}");
     assert_eq!(schema_v1::user_version(&backups[0]), 1);
@@ -928,20 +940,20 @@ fn migrated_store_recalls_and_filters() {
 }
 
 #[test]
-fn fresh_store_starts_at_schema_3() {
+fn fresh_store_starts_at_schema_4() {
     let home = TestHome::new();
     let db = home.path().join("memi.db");
     let mut server = TestServer::start(home.clone(), &[], &[]);
-    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 3);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
     server.ok(&["remember", "x"]);
     assert!(server.stop().success());
-    assert_eq!(schema_v1::user_version(&db), 3);
+    assert_eq!(schema_v1::user_version(&db), 4);
     assert!(schema_v1::backups(&db).is_empty());
     let conn = rusqlite::Connection::open(&db).unwrap();
     let tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table'
-            AND name IN ('relations','vocabularies','entities','links','scope_references','memory_attachments')",
+            AND name IN ('relations','packages','entities','links','scope_references','memory_attachments')",
             [],
             |r| r.get(0),
         )
@@ -1046,4 +1058,495 @@ fn parallel_writers() {
         }
     });
     assert_eq!(server.ok(&["stats"])["total"], 400);
+}
+
+/// A schema 3 store with a customised vocabulary (two versions, a binding and history), a
+/// note whose metadata looks like a typed record, a forgotten record and an insight.
+fn v3_store(home: &TestHome) -> std::path::PathBuf {
+    let db = home.path().join("memi.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(include_str!("../src/store/schema.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("../src/store/schema_v3.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version=3;
+         INSERT INTO meta VALUES ('store_id','00000000-0000-7000-8000-000000000003'),
+           ('creator_version','0.1.0');
+         INSERT INTO scopes (id,name,created_at,updated_at) VALUES (1,'fleet:a','t','t');
+         INSERT INTO vocabularies VALUES ('legacy','Custom vocabulary',2,'t','t');
+         INSERT INTO vocab_types VALUES ('thing','legacy','^[a-z]+$','lower','A thing','[\"abc\"]',1);
+         INSERT INTO vocab_relations VALUES ('holds','legacy','[\"memory\"]','[\"thing\"]','[]',NULL,'Holds',2);
+         INSERT INTO vocab_bindings VALUES ('legacy','fleet:*','t');
+         INSERT INTO vocab_changes VALUES ('legacy',1,1,'apply','{}','t'),('legacy',2,2,'add_type','{}','t');
+         INSERT INTO memories (id,public_id,scope_id,kind,summary,text,text_hash,source,entities_json,
+           metadata_json,created_at,updated_at) VALUES
+           (1,'01900000-0000-7000-8000-000000000001',1,'note','Desk has 64 GB','Desk has 64 GB','h1','cli',
+            '[\"thing:abc\"]','{\"type\":\"machine\",\"ram_gb\":64}','t','t'),
+           (2,'01900000-0000-7000-8000-000000000002',1,'fact','Gone','Gone','h2','cli','[]','{}','t','t'),
+           (3,'01900000-0000-7000-8000-000000000003',1,'insight','Insight','Insight','h3','cli','[]','{}','t','t');
+         UPDATE memories SET status='forgotten',forgotten_at='t' WHERE id=2;
+         INSERT INTO memory_versions VALUES (1,1,'{}','t');
+         INSERT INTO relations (from_kind,from_id,to_kind,to_id,relation,scope_id,created_at,source_version)
+           VALUES ('memory','01900000-0000-7000-8000-000000000003','memory','01900000-0000-7000-8000-000000000001','derived_from',1,'t',1);",
+    )
+    .unwrap();
+    db
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn schema_3_upgrade_failure_in_the_last_step_rolls_back_and_keeps_the_backup() {
+    let home = TestHome::new();
+    let db = v3_store(&home);
+    let original = fs::read(&db).unwrap();
+    // A failure in the last step rolls everything back and keeps the backup.
+    let mut command = home.command(&["serve"]);
+    command
+        .env("MEMI_TEST_FAULT", "fail_migration:4")
+        .stdout(fs::File::create(home.path().join("failed.out")).unwrap())
+        .stderr(fs::File::create(home.path().join("failed.err")).unwrap());
+    let mut child = command.spawn().unwrap();
+    let status = support::server::wait_bounded(&mut child, std::time::Duration::from_secs(10))
+        .expect("serve did not exit");
+    let stderr = fs::read_to_string(home.path().join("failed.err")).unwrap();
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("rolled back"), "{stderr}");
+    assert_eq!(fs::read(&db).unwrap(), original);
+    assert_eq!(schema_v1::user_version(&db), 3);
+    let backups = schema_v1::backups(&db);
+    assert_eq!(backups.len(), 1);
+    assert_eq!(schema_v1::user_version(&backups[0]), 3);
+    // The next start upgrades once.
+    let server = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
+    assert_eq!(schema_v1::backups(&db).len(), 2);
+}
+
+#[test]
+fn schema_3_upgrade_keeps_custom_vocabularies_and_untyped_records() {
+    let home = TestHome::new();
+    let db = v3_store(&home);
+    // The first start upgrades once; a restart makes no further backup.
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
+    let shown = server.ok(&["package", "show", "--name", "legacy"]);
+    assert_eq!(shown["version"], 2);
+    assert_eq!(shown["bindings"], serde_json::json!(["fleet:*"]));
+    assert_eq!(shown["entities"][0]["name"], "thing");
+    assert_eq!(shown["relations"][0]["name"], "holds");
+    let note = server.ok(&["get", "01900000-0000-7000-8000-000000000001"]);
+    let memory = &note["memories"][0];
+    assert_eq!(memory["type"], serde_json::Value::Null);
+    assert_eq!(memory["validation"]["status"], "untyped");
+    assert_eq!(memory["fields"], serde_json::json!({}));
+    assert_eq!(memory["metadata"]["ram_gb"], 64);
+    assert_eq!(memory["entities"], serde_json::json!(["thing:abc"]));
+    let insight = server.ok(&["get", "01900000-0000-7000-8000-000000000003"]);
+    assert_eq!(insight["memories"][0]["kind"], "insight");
+    assert!(
+        insight
+            .to_string()
+            .contains("01900000-0000-7000-8000-000000000001")
+    );
+    // The migrated store accepts new kinds and typed writes like a fresh one.
+    let package = serde_json::json!({"name":"machines","description":"Machines","types":{"machine":{
+        "kind":"fact","description":"A machine","behavior":"record",
+        "fields":{"ram_gb":{"type":"integer"}}}}});
+    let file = home.path().join("machines.json");
+    fs::write(&file, package.to_string()).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "machines", "*"]);
+    let typed = server.ok(&[
+        "remember",
+        "--scope",
+        "fleet:a",
+        "--type",
+        "machine",
+        "--fields",
+        "{\"ram_gb\":128}",
+    ]);
+    assert_eq!(typed["memory"]["validation"]["status"], "complete");
+    assert!(server.stop().success());
+    assert_eq!(schema_v1::backups(&db).len(), 1);
+    let server = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
+    assert_eq!(schema_v1::backups(&db).len(), 1);
+}
+
+/// Runs the same package, typed writes, correction and evidence link on a store and returns
+/// what its reads report, without IDs or times.
+fn typed_parity_sequence(server: &TestServer, home: &std::path::Path) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let package = json!({"name":"parity","description":"Parity probe","types":{"machine":{
+        "kind":"fact","description":"One inventory per host","behavior":"current",
+        "identity":["host"],
+        "fields":{"host":{"type":"entity","accepts":["host"],"required":true},
+                  "ram_gb":{"type":"integer"}}}}});
+    let file = home.join("parity.json");
+    fs::write(&file, package.to_string()).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "parity", "parity"]);
+    let note = server.ok(&[
+        "remember",
+        "--scope",
+        "parity",
+        "Desk inventory conversation",
+    ]);
+    let note = note["memory"]["id"].as_str().unwrap().to_owned();
+    let write = |request: serde_json::Value| {
+        let file = home.join("parity-write.json");
+        fs::write(&file, request.to_string()).unwrap();
+        server.run(&["remember", "--in", file.to_str().unwrap()])
+    };
+    let created = support::server::ok(&write(json!({"scope":"parity","type":"machine",
+        "text":"Main box","fields":{"host":"host:desk","ram_gb":"lots"},"evidence":[note]})));
+    let id = created["memory"]["id"].as_str().unwrap().to_owned();
+    let fixed = server.ok(&[
+        "update",
+        &id,
+        "--expected-version",
+        "1",
+        "--fields",
+        "{\"ram_gb\":64}",
+    ]);
+    let conflict = fault(
+        &write(json!({"scope":"parity","type":"machine","fields":{"host":"host:desk"}})),
+        3,
+        "conflict",
+    );
+    let history = server.ok(&["history", &id]);
+    let found = server.ok(&["recall", "--scope", "parity", "--mode", "keyword", "64"]);
+    let got = server.ok(&["get", &id]);
+    let graph = server.ok(&["graph", "host:desk"]);
+    let memory = &got["memories"][0];
+    vec![
+        created["memory"]["validation"].clone(),
+        created["memory"]["fields"].clone(),
+        fixed["memory"]["validation"].clone(),
+        fixed["memory"]["fields"].clone(),
+        fixed["memory"]["version"].clone(),
+        fixed["memory"]["rendered_text"].clone(),
+        json!(conflict["details"]["id"] == json!(id)),
+        json!(history["versions"].as_array().unwrap().len()),
+        history["versions"][0]["snapshot"]["validation"].clone(),
+        json!(found["results"].as_array().unwrap().len()),
+        json!(found.to_string().contains(&id)),
+        memory["entities"].clone(),
+        json!(memory.to_string().contains(&note)),
+        json!(graph.to_string().contains(&id)),
+    ]
+}
+
+#[test]
+fn fresh_and_migrated_typed_behaviour_agree() {
+    let fresh = TestServer::new();
+    let expected = typed_parity_sequence(&fresh, fresh.home.path());
+    let home = TestHome::new();
+    v3_store(&home);
+    let migrated = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(migrated.ok(&["server", "status"])["store"]["schema"], 4);
+    let actual = typed_parity_sequence(&migrated, home.path());
+    assert_eq!(actual, expected);
+    // The sequence observed what it was meant to.
+    assert_eq!(expected[0]["status"], "incomplete", "{expected:?}");
+    assert_eq!(expected[2]["status"], "complete", "{expected:?}");
+    assert_eq!(expected[6], true, "{expected:?}");
+    assert_eq!(expected[10], true, "{expected:?}");
+    assert_eq!(expected[12], true, "{expected:?}");
+    assert_eq!(expected[13], true, "{expected:?}");
+}
+
+/// An existing domain survives startup: a schema 3 store with a customised software
+/// vocabulary bound over the custom one, a retry key, history, events and stored vectors is
+/// upgraded without any embedding call and keeps every row it had.
+#[test]
+fn schema_3_software_overlap_and_vectors_survive_the_upgrade() {
+    use rusqlite::{Connection, OpenFlags, auto_extension, params};
+
+    let fake = fake_embedder::FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&fake.url, "dims = 4\n");
+    unsafe {
+        let init = std::mem::transmute::<*const (), auto_extension::RawAutoExtension>(
+            sqlite_vec::sqlite3_vec_init as *const (),
+        );
+        auto_extension::register_auto_extension(init).unwrap();
+    }
+    let db = v3_store(&home);
+    let conn = Connection::open(&db).unwrap();
+    let config = memi::embed::Settings::resolve(&memi::config::EmbeddingConfig {
+        url: Some(fake.url.clone()),
+        preset: Some("embeddinggemma-2".into()),
+        dims: Some(4),
+        ..Default::default()
+    })
+    .unwrap();
+    let fingerprint = memi::embed::fingerprint(&[
+        config.model.clone(),
+        "4".into(),
+        config.query_template.clone(),
+        config.document_template.clone(),
+        "l2".into(),
+    ]);
+    conn.execute(
+        "INSERT INTO meta VALUES ('embedding.enabled','true'),('embedding.dims','4'),
+         ('embedding.generation','schema3-fixture'),('embedding.model',?1),
+         ('embedding.query_template',?2),('embedding.document_template',?3),
+         ('embedding.fingerprint',?4)",
+        params![
+            config.model,
+            config.query_template,
+            config.document_template,
+            fingerprint
+        ],
+    )
+    .unwrap();
+    conn.execute_batch(
+        "INSERT INTO vocabularies VALUES ('software','Locally edited software',3,'t','t');
+         INSERT INTO vocab_types VALUES ('mr','software','^[a-z0-9-]+![0-9]+$','lower',
+           'A merge request','[\"demo!1\"]',1);
+         INSERT INTO vocab_relations VALUES ('stacked_on','software','[\"mr\"]','[\"mr\"]','[]',
+           NULL,'Stacked on another',3);
+         INSERT INTO vocab_bindings VALUES ('software','fleet:*','t'),('legacy','fleet:a','t');
+         INSERT INTO vocab_changes VALUES ('software',1,1,'apply','{}','t'),
+           ('software',2,2,'add_type','{}','t'),('software',3,3,'add_relation','{}','t');
+         UPDATE memories SET idempotency_key='desk-1',version=2,access_count=4,use_count=2,
+           recall_count=5 WHERE id=1;
+         UPDATE memory_versions SET snapshot_json=
+           '{\"id\":\"01900000-0000-7000-8000-000000000001\",\"scope\":\"fleet:a\",\"kind\":\"note\",
+             \"summary\":\"Desk has 32 GB\",\"text\":\"Desk has 32 GB\",\"source\":\"cli\",
+             \"entities\":[\"thing:abc\"],\"topics\":[],\"connections\":[],\"importance\":0.5,
+             \"pinned\":false,\"state\":\"live\",\"status_reason\":null,\"version\":1,
+             \"metadata\":{},\"managed\":null,\"embedding\":{\"state\":\"embedded\",\"chunks\":1},
+             \"usage\":{\"access_count\":0,\"last_accessed_at\":null,\"use_count\":0,
+               \"last_used_at\":null,\"recall_count\":0,\"last_recalled_at\":null},
+             \"created_at\":\"t\",\"updated_at\":\"t\",\"consolidated_at\":null,
+             \"expires_at\":null,\"invalidated_at\":null,\"forgotten_at\":null}'
+           WHERE memory_id=1;
+         CREATE VIRTUAL TABLE memory_vectors USING vec0(scope_id INTEGER PARTITION KEY,
+           embedding FLOAT[4] distance_metric=cosine, +memory_id INTEGER, +chunk INTEGER);
+         INSERT INTO memory_vectors(scope_id,embedding,memory_id,chunk) VALUES (1,'[1,0,0,0]',1,0);
+         INSERT INTO memory_embeddings(memory_id,state,input_fingerprint,chunk_chars,chunks,updated_at)
+           VALUES (1,'embedded','desk-hash',1500,1,'t'),(2,'embedded','gone-hash',1500,0,'t'),
+                  (3,'failed','insight-hash',1500,0,'t');",
+    )
+    .unwrap();
+    // A recent event, so retention keeps it.
+    conn.execute(
+        "INSERT INTO events VALUES (41,?1,'memory.created',1,'[\"01900000-0000-7000-8000-000000000001\"]','{}')",
+        [memi::model::timestamp(memi::model::now())],
+    )
+    .unwrap();
+    let snapshot = |conn: &Connection| {
+        let renamed: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name='packages')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let prefix = |old: &str, new: &str| if renamed { new } else { old }.to_owned();
+        [
+            "SELECT * FROM meta ORDER BY key".to_owned(),
+            "SELECT id,public_id,scope_id,kind,summary,text,text_hash,source,entities_json,
+               metadata_json,status,forgotten_at,version,idempotency_key,access_count,use_count,
+               recall_count,created_at,updated_at FROM memories ORDER BY id"
+                .to_owned(),
+            "SELECT * FROM memory_versions".to_owned(),
+            format!(
+                "SELECT * FROM {} ORDER BY name",
+                prefix("vocabularies", "packages")
+            ),
+            format!(
+                "SELECT * FROM {} ORDER BY name",
+                prefix("vocab_types", "package_entities")
+            ),
+            format!(
+                "SELECT * FROM {} ORDER BY name",
+                prefix("vocab_relations", "package_relations")
+            ),
+            format!(
+                "SELECT * FROM {} ORDER BY 1,2",
+                prefix("vocab_bindings", "package_bindings")
+            ),
+            format!(
+                "SELECT * FROM {} ORDER BY 1,2",
+                prefix("vocab_changes", "package_changes")
+            ),
+            "SELECT * FROM relations".to_owned(),
+            "SELECT * FROM events".to_owned(),
+            "SELECT * FROM memory_embeddings".to_owned(),
+            "SELECT rowid,embedding,memory_id,chunk FROM memory_vectors".to_owned(),
+        ]
+        .map(|sql| {
+            let mut statement = conn.prepare(&sql).unwrap();
+            let count = statement.column_count();
+            statement
+                .query_map([], |row| {
+                    (0..count)
+                        .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        })
+    };
+    let expected = snapshot(&conn);
+    drop(conn);
+
+    const DESK: &str = "01900000-0000-7000-8000-000000000001";
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
+    let software = server.ok(&["package", "show", "--name", "software"]);
+    assert_eq!(software["version"], 3);
+    assert_eq!(software["entities"][0]["pattern"], "^[a-z0-9-]+![0-9]+$");
+    let desk = server.ok(&["get", "--no-touch", DESK]);
+    assert_eq!(desk["memories"][0]["embedding"]["state"], "embedded");
+    assert!(fake.requests().is_empty(), "{:?}", fake.requests());
+    // The overlapping bindings form a union in fleet:a.
+    server.ok(&[
+        "remember",
+        "--scope",
+        "fleet:a",
+        "--entity",
+        "mr:demo!2",
+        "--entity",
+        "thing:xyz",
+        "Both packages apply",
+    ]);
+    // The retry key still resolves to the original record.
+    let retried = server.ok(&[
+        "remember",
+        "--scope",
+        "fleet:a",
+        "--key",
+        "desk-1",
+        "Desk has 64 GB",
+    ]);
+    assert_eq!(retried["memory"]["id"], DESK);
+    assert_eq!(retried["created"], false);
+    let history = server.ok(&["history", DESK]);
+    let old = &history["versions"][0]["snapshot"];
+    assert_eq!(old["text"], "Desk has 32 GB");
+    assert_eq!(old["type"], serde_json::Value::Null);
+    assert_eq!(old["fields"], serde_json::json!({}));
+    assert_eq!(old["validation"]["status"], "untyped");
+    assert!(!server.stderr().contains("embedding configuration changed"));
+    assert!(server.stop().success());
+    // Only the new note may be embedded: no migrated record is sent again.
+    for request in fake.requests() {
+        for input in &request.input {
+            for old in ["Desk has", "Gone", "Insight"] {
+                assert!(!input.contains(old), "{input}");
+            }
+        }
+    }
+
+    let backups = schema_v1::backups(&db);
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    let open = |path: &std::path::Path| {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+    };
+    assert_eq!(schema_v1::user_version(&backups[0]), 3);
+    assert_eq!(snapshot(&open(&backups[0])), expected);
+    // Past meta and memories, every pre-existing row survives; the writes above only appended.
+    let after = snapshot(&open(&db));
+    for (table, (before, now)) in expected.iter().zip(after.iter()).enumerate().skip(2) {
+        assert!(
+            before.iter().all(|row| now.contains(row)),
+            "table query {table} lost rows: {before:?} -> {now:?}"
+        );
+    }
+    assert_eq!(after[1][0], expected[1][0], "the desk record is unchanged");
+    assert_eq!(after[11], expected[11], "vectors are untouched");
+}
+
+/// Upgrade failure is recoverable: a stored vocabulary that no longer passes the package
+/// checks stops startup before serving, and the store and its backup stay as they were.
+#[test]
+fn schema_3_conversion_that_cannot_keep_a_definition_fails() {
+    let home = TestHome::new();
+    let db = v3_store(&home);
+    // A vocabulary that reuses a core entity name cannot become a package.
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO vocabularies VALUES ('clash','Clashing vocabulary',1,'t','t');
+             INSERT INTO vocab_types VALUES ('person','clash','^[a-z]+$','lower','A person',
+               '[\"alex\"]',1);",
+        )
+        .unwrap();
+    let original = fs::read(&db).unwrap();
+    let mut command = home.command(&["serve"]);
+    command
+        .stdout(fs::File::create(home.path().join("clash.out")).unwrap())
+        .stderr(fs::File::create(home.path().join("clash.err")).unwrap());
+    let mut child = command.spawn().unwrap();
+    let status = support::server::wait_bounded(&mut child, std::time::Duration::from_secs(10))
+        .expect("serve did not exit");
+    let stderr = fs::read_to_string(home.path().join("clash.err")).unwrap();
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("rolled back"), "{stderr}");
+    assert!(stderr.contains("vocabulary `clash`"), "{stderr}");
+    assert!(!home.socket().exists());
+    assert_eq!(fs::read(&db).unwrap(), original);
+    assert_eq!(schema_v1::user_version(&db), 3);
+    let backups = schema_v1::backups(&db);
+    assert_eq!(backups.len(), 1);
+    assert_eq!(schema_v1::user_version(&backups[0]), 3);
+}
+
+#[test]
+fn simultaneous_creates_of_one_identity_yield_one_owner() {
+    let server = TestServer::new();
+    let file = server.home.path().join("inventory.json");
+    std::fs::write(
+        &file,
+        serde_json::json!({"name":"inventory","description":"Assets","types":{"asset":{
+            "description":"One asset per tag","kind":"fact","behavior":"current","identity":["tag"],
+            "fields":{"tag":{"type":"string","required":true}}}}})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "inventory", "*"]);
+    let barrier = std::sync::Barrier::new(6);
+    let outcomes: Vec<bool> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let (home, barrier) = (&server.home, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    home.run(&[
+                        "remember",
+                        "--type",
+                        "asset",
+                        "--fields",
+                        r#"{"tag":"shared"}"#,
+                    ])
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                let output = h.join().unwrap();
+                if output.status.success() {
+                    true
+                } else {
+                    let error = support::server::fault(&output, 3, "conflict");
+                    assert!(error["details"]["id"].is_string(), "{error}");
+                    false
+                }
+            })
+            .collect()
+    });
+    assert_eq!(
+        outcomes.iter().filter(|won| **won).count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert_eq!(server.ok(&["stats"])["total"], 1);
 }

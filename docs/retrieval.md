@@ -55,7 +55,7 @@ Every result carries `parts`, also without `--explain`: the `keyword`,
 contributions, which sum to `score`; a signal that did not find the result
 contributes 0. In semantic mode `score` and `parts.semantic` are the
 similarity. Every result also carries `neighbours`, the summary of its
-relations described in [vocabularies](vocabularies.md#graph).
+relations described in [packages](packages.md#graph).
 
 The keyword candidate cut uses the same weighted coverage as scoring, so a
 strong match cannot be displaced by BM25 alone. The reported keyword rank
@@ -154,7 +154,7 @@ Context includes a qualification's summary and citation after the direct
 matches if it fits and is not already cited. Otherwise it sets `truncated` and
 keeps the warning outside the Markdown budget. Neither relation changes the
 lifecycle state or decides which claim is correct. See
-[Relations](vocabularies.md#relations) for when to use a link or supersession.
+[Relations](packages.md#relations) for when to use a link or supersession.
 
 ## Compare two builds
 

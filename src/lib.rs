@@ -14,6 +14,7 @@ pub mod retrieval;
 pub mod server;
 pub mod store;
 pub mod text;
+pub mod typed;
 #[cfg(feature = "ui")]
 mod ui;
 mod usage;

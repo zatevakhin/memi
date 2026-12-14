@@ -15,6 +15,7 @@ pub mod relation;
 pub mod retention;
 pub mod sources;
 pub mod transfer;
+pub mod typed_write;
 pub mod vocab;
 pub mod wait;
 use changes::{
@@ -135,14 +136,12 @@ catalog!(
     sources::SourcesListRequest,
     transfer::ExportRequest,
     transfer::import::ImportRequest,
-    vocab::VocabShowRequest,
-    vocab::VocabListRequest,
-    vocab::VocabCheckRequest,
-    vocab::VocabApplyRequest,
-    vocab::VocabAddTypeRequest,
-    vocab::VocabAddRelationRequest,
-    vocab::VocabBindRequest,
-    vocab::VocabUnbindRequest,
+    vocab::PackageShowRequest,
+    vocab::PackageListRequest,
+    vocab::PackageCheckRequest,
+    vocab::PackageApplyRequest,
+    vocab::PackageBindRequest,
+    vocab::PackageUnbindRequest,
     entity::EntityListRequest,
     entity::EntityShowRequest,
     entity::EntityAddRequest,
@@ -288,31 +287,25 @@ pub async fn dispatch(
         method if method == FollowRequest::META.method => {
             encode(feed::follow(server, decode(params)?, context).await?)
         }
-        method if method == vocab::VocabShowRequest::META.method => {
+        method if method == vocab::PackageShowRequest::META.method => {
             encode(vocab::show(server, decode(params)?).await?)
         }
-        method if method == vocab::VocabListRequest::META.method => {
+        method if method == vocab::PackageListRequest::META.method => {
             encode(vocab::list(server, decode(params)?).await?)
         }
-        method if method == vocab::VocabCheckRequest::META.method => {
+        method if method == vocab::PackageCheckRequest::META.method => {
             encode(vocab::check(server, decode(params)?).await?)
         }
-        method if method == vocab::VocabApplyRequest::META.method => {
+        method if method == vocab::PackageApplyRequest::META.method => {
             encode(vocab::apply(server, decode(params)?).await?)
         }
-        method if method == vocab::VocabAddTypeRequest::META.method => {
-            encode(vocab::add_type(server, decode(params)?).await?)
-        }
-        method if method == vocab::VocabAddRelationRequest::META.method => {
-            encode(vocab::add_relation(server, decode(params)?).await?)
-        }
-        method if method == vocab::VocabBindRequest::META.method => {
+        method if method == vocab::PackageBindRequest::META.method => {
             encode(vocab::bind(server, decode(params)?, true).await?)
         }
-        method if method == vocab::VocabUnbindRequest::META.method => {
-            let request: vocab::VocabUnbindRequest = decode(params)?;
-            let request = vocab::VocabBindRequest {
-                vocabulary: request.vocabulary,
+        method if method == vocab::PackageUnbindRequest::META.method => {
+            let request: vocab::PackageUnbindRequest = decode(params)?;
+            let request = vocab::PackageBindRequest {
+                package: request.package,
                 pattern: request.pattern,
             };
             encode(vocab::bind(server, request, false).await?)

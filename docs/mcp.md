@@ -46,7 +46,7 @@ Successful calls return `structuredContent` and a text block, for clients that s
 `/mcp` and `/mcp/default` select the `default` profile (the 19 `agent` tools).
 `/mcp/admin` selects all tools. `/mcp/reader` offers recall, context, get, scopes
 and list, and records no usage even through resources and prompts.
-`/mcp/contributor` adds remember, supersede, update and vocabulary reads with
+`/mcp/contributor` adds remember, supersede, update and catalog reads with
 ordinary usage tracking. All profiles respect server policy. A configured
 profile replaces a built-in profile of the same name. Select it with
 `/mcp/<name>` or `memi mcp --profile <name>`:

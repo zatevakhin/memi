@@ -1,4 +1,4 @@
-//! Vocabularies: entity types and relation types, the built-in `core`, bindings to scope
+//! Packages: entity types and relation types, the built-in `core`, bindings to scope
 //! patterns, and the resolver that checks an entity string against the rules in effect
 //! (design D4 to D7, D9, D10).
 
@@ -15,9 +15,9 @@ use crate::{
     model,
 };
 
-/// The built-in vocabulary's name.
+/// The built-in package's name.
 pub const CORE: &str = "core";
-/// Relations no vocabulary may define: written by supersede, consolidate and import, or derived.
+/// Relations no package may define: written by supersede, consolidate and import, or derived.
 pub const RESERVED_RELATIONS: [&str; 4] =
     ["supersedes", "derived_from", "mentions", "near_duplicate"];
 /// The end that matches any memory.
@@ -99,26 +99,136 @@ pub struct RelationDef {
     pub roles: Vec<String>,
 }
 
-/// A vocabulary definition: the file `memi vocab apply` reads.
+/// A kind of memory: meaning only, no fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KindDef {
+    /// What memories of this kind are, at most 500 characters.
+    pub description: String,
+}
+
+/// A typed field of a memory type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FieldDef {
+    /// `string`, `integer`, `number`, `boolean`, `enum`, `date`, `datetime` or `entity`.
+    #[serde(rename = "type")]
+    pub field_type: String,
+    /// What the field holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// A missing value makes the record incomplete.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub required: bool,
+    /// Applied to new records only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    /// Allowed values of an `enum` field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<String>,
+    /// Entity type alternatives of an `entity` field (names, not dependencies).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub accepts: Vec<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+/// Deserializes a name-keyed map, refusing a name given twice instead of keeping the last.
+fn unique_keys<'de, D, V>(deserializer: D) -> std::result::Result<BTreeMap<String, V>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    V: Deserialize<'de>,
+{
+    struct Unique<V>(std::marker::PhantomData<V>);
+    impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for Unique<V> {
+        type Value = BTreeMap<String, V>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object keyed by name")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> std::result::Result<Self::Value, A::Error> {
+            let mut out = BTreeMap::new();
+            while let Some((name, value)) = map.next_entry::<String, V>()? {
+                if out.contains_key(&name) {
+                    return Err(serde::de::Error::custom(format!("duplicate name `{name}`")));
+                }
+                out.insert(name, value);
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_map(Unique(std::marker::PhantomData))
+}
+
+/// Projects `relation` between two entity fields of a live record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeriveRule {
+    /// Entity field that supplies the source end.
+    pub from: String,
+    /// Declared relation to project; never an engine-managed one.
+    pub relation: String,
+    /// Entity field that supplies the target end.
+    pub to: String,
+}
+
+/// A memory type: a kind, a behavior and named fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MemoryType {
+    /// Kind of the records of this type; defined by this or another package.
+    pub kind: String,
+    /// What the type records, at most 500 characters.
+    pub description: String,
+    /// `record`, `current` or `event`.
+    pub behavior: String,
+    /// Named scalar fields by name.
+    #[serde(default, deserialize_with = "unique_keys")]
+    pub fields: BTreeMap<String, FieldDef>,
+    /// `current` only: the ordered required fields that name one live owner per scope.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub identity: Vec<String>,
+    /// `current` only: `conflict` (default) or `patch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_match: Option<String>,
+    /// Relations projected between entity fields of live records.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derive: Vec<DeriveRule>,
+}
+
+/// A package definition: the file `memi package apply` reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
-    /// Vocabulary name: lowercase letter, then lowercase letters, digits or `_`, at most 32 characters.
+    /// Package name: lowercase letter, then lowercase letters, digits or `_`, at most 32 characters.
     pub name: String,
-    /// What the vocabulary is for, at most 500 characters.
+    /// What the package is for, at most 500 characters.
     pub description: String,
-    /// Entity types the vocabulary defines.
+    /// Entity types the package defines.
     #[serde(default)]
-    pub types: Vec<TypeDef>,
-    /// Relation types the vocabulary defines.
+    pub entities: Vec<TypeDef>,
+    /// Relation types the package defines.
     #[serde(default)]
     pub relations: Vec<RelationDef>,
+    /// Memory kinds by name.
+    #[serde(default, deserialize_with = "unique_keys")]
+    pub kinds: BTreeMap<String, KindDef>,
+    /// Memory types by name.
+    #[serde(default, deserialize_with = "unique_keys")]
+    pub types: BTreeMap<String, MemoryType>,
+    /// Named query definitions by name (validated and executed by the access layer).
+    #[serde(default)]
+    pub views: BTreeMap<String, Value>,
 }
 
 impl Definition {
-    /// Sorts types and relations by name, so that equal definitions compare equal.
+    /// Sorts entities and relations by name, so that equal definitions compare equal.
     pub fn normalized(mut self) -> Self {
-        self.types.sort_by(|a, b| a.name.cmp(&b.name));
+        self.entities.sort_by(|a, b| a.name.cmp(&b.name));
         self.relations.sort_by(|a, b| a.name.cmp(&b.name));
         self
     }
@@ -173,130 +283,19 @@ pub fn compile(pattern: &str) -> Result<Regex> {
         })
 }
 
-/// The built-in core vocabulary (design D6). It applies to every scope and is never stored.
+/// The built-in core package (design D6). It applies to every scope and is never stored. Its
+/// definition is versioned data in the package file format, read by the same parser as a
+/// local package file.
 pub fn core() -> Definition {
-    let slug = "^[a-z0-9][a-z0-9._-]*$";
-    let ty = |name: &str, pattern: &str, description: &str, example: &str| TypeDef {
-        name: name.into(),
-        pattern: Some(pattern.into()),
-        case: CaseRule::Lower,
-        description: description.into(),
-        examples: vec![example.into()],
-    };
-    let list = |items: &[&str]| {
-        items
-            .iter()
-            .map(|item| (*item).to_owned())
-            .collect::<Vec<_>>()
-    };
-    let rel = |name: &str, from: &[&str], to: &[&str], description: &str| RelationDef {
-        name: name.into(),
-        from: list(from),
-        to: list(to),
-        description: description.into(),
-        inverse: None,
-        roles: Vec::new(),
-    };
-    Definition {
-        name: CORE.into(),
-        description: "Built-in generic types and relations; applies to every scope".into(),
-        types: vec![
-            ty("device", slug, "A device", "laptop-1"),
-            ty(
-                "event",
-                "^[0-9]{4}-[0-9]{2}-[0-9]{2}(-[a-z0-9][a-z0-9._-]*)?$",
-                "An event: a date with an optional slug",
-                "2026-01-02-launch",
-            ),
-            ty("host", slug, "A host", "node1"),
-            ty("org", slug, "An organization", "acme"),
-            ty("person", slug, "A person", "alex"),
-            ty(
-                "place",
-                "^[a-z0-9][a-z0-9._/-]*$",
-                "A place; nested places use `/`",
-                "de/berlin",
-            ),
-            ty("project", slug, "A project", "demo"),
-        ],
-        relations: vec![
-            rel(
-                "about",
-                &[MEMORY],
-                &[ENTITY],
-                "The memory is about the thing (stronger than a mention)",
-            ),
-            rel(
-                "contradicts",
-                &[MEMORY],
-                &[MEMORY],
-                "The source contradicts the target",
-            ),
-            rel(
-                "depends_on",
-                &[MEMORY, ENTITY],
-                &[MEMORY, ENTITY],
-                "The source depends on, is blocked by or waits for the target",
-            ),
-            rel(
-                "derived_from",
-                &[MEMORY],
-                &[MEMORY],
-                "Reserved: the insight was consolidated from the source memory",
-            ),
-            rel(
-                "elaborates",
-                &[MEMORY],
-                &[MEMORY],
-                "The source adds detail to the target",
-            ),
-            rel(
-                "happened_at",
-                &[MEMORY, "event"],
-                &["place"],
-                "The source happened at the place",
-            ),
-            rel(
-                "located_at",
-                &[ENTITY],
-                &["place", "host"],
-                "The thing is located at the place or host",
-            ),
-            rel(
-                "member_of",
-                &[ENTITY],
-                &["org", "project"],
-                "The thing is a member of the organization or project",
-            ),
-            rel(
-                "owned_by",
-                &[ENTITY],
-                &["person", "org"],
-                "The thing is owned by the person or organization",
-            ),
-            rel(
-                "part_of",
-                &[ENTITY],
-                &[ENTITY],
-                "The thing is part of the target thing",
-            ),
-            rel(
-                "related",
-                &[MEMORY, ENTITY],
-                &[MEMORY, ENTITY],
-                "The ends are related",
-            ),
-            rel(
-                "supersedes",
-                &[MEMORY],
-                &[MEMORY],
-                "Reserved: the memory replaces the target",
-            ),
-        ],
-    }
+    static CORE_DEFINITION: std::sync::LazyLock<Definition> = std::sync::LazyLock::new(|| {
+        serde_json::from_str::<Definition>(include_str!("core.json"))
+            .expect("the embedded core package parses")
+            .normalized()
+    });
+    CORE_DEFINITION.clone()
 }
 
-/// A vocabulary with its stored state.
+/// A package with its stored state.
 #[derive(Debug, Clone)]
 pub struct Stored {
     pub definition: Definition,
@@ -306,7 +305,7 @@ pub struct Stored {
     pub bindings: Vec<String>,
 }
 
-/// Every vocabulary in the store, core first, with their bindings.
+/// Every package in the store, core first, with their bindings.
 #[derive(Debug, Clone)]
 pub struct Catalog {
     pub vocabularies: Vec<Stored>,
@@ -321,8 +320,18 @@ impl Catalog {
             updated_at: None,
             bindings: Vec::new(),
         }];
+        // Before schema 4 (the 1 -> 2 conversion) the tables carry their old names and hold
+        // nothing yet: only core is in effect.
+        let upgraded: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='packages')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !upgraded {
+            return Ok(Self { vocabularies });
+        }
         let mut statement = conn.prepare_cached(
-            "SELECT name,description,version,created_at,updated_at FROM vocabularies ORDER BY name",
+            "SELECT name,description,version,created_at,updated_at FROM packages ORDER BY name",
         )?;
         let rows = statement
             .query_map([], |r| {
@@ -336,13 +345,13 @@ impl Catalog {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut types = conn.prepare_cached(
-            "SELECT name,pattern,case_rule,description,examples_json FROM vocab_types WHERE vocabulary=?1 ORDER BY name",
+            "SELECT name,pattern,case_rule,description,examples_json FROM package_entities WHERE package=?1 ORDER BY name",
         )?;
         let mut relations = conn.prepare_cached(
-            "SELECT name,from_json,to_json,roles_json,inverse,description FROM vocab_relations WHERE vocabulary=?1 ORDER BY name",
+            "SELECT name,from_json,to_json,roles_json,inverse,description FROM package_relations WHERE package=?1 ORDER BY name",
         )?;
         let mut bindings = conn.prepare_cached(
-            "SELECT pattern FROM vocab_bindings WHERE vocabulary=?1 ORDER BY pattern",
+            "SELECT pattern FROM package_bindings WHERE package=?1 ORDER BY pattern",
         )?;
         let json = |text: String| -> rusqlite::Result<Vec<String>> {
             serde_json::from_str(&text).map_err(|error| {
@@ -384,12 +393,69 @@ impl Catalog {
             let bound = bindings
                 .query_map([&name], |r| r.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            let from_json = |text: String| -> rusqlite::Result<Value> {
+                serde_json::from_str(&text).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        0,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })
+            };
+            let kinds = {
+                let mut statement = conn.prepare_cached(
+                    "SELECT name,description FROM package_kinds WHERE package=?1 ORDER BY name",
+                )?;
+                statement
+                    .query_map([&name], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            KindDef {
+                                description: r.get(1)?,
+                            },
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<BTreeMap<_, _>>>()?
+            };
+            let memory_types = {
+                let mut statement = conn.prepare_cached(
+                    "SELECT name,definition_json FROM package_types WHERE package=?1 ORDER BY name",
+                )?;
+                let rows = statement
+                    .query_map([&name], |r| {
+                        Ok((r.get::<_, String>(0)?, from_json(r.get(1)?)?))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                let mut map = BTreeMap::new();
+                for (type_name, value) in rows {
+                    map.insert(
+                        type_name,
+                        serde_json::from_value(value).map_err(|e| {
+                            Error::new("store_unavailable", format!("invalid stored type: {e}"))
+                        })?,
+                    );
+                }
+                map
+            };
+            let views = {
+                let mut statement = conn.prepare_cached(
+                    "SELECT name,definition_json FROM package_views WHERE package=?1 ORDER BY name",
+                )?;
+                statement
+                    .query_map([&name], |r| {
+                        Ok((r.get::<_, String>(0)?, from_json(r.get(1)?)?))
+                    })?
+                    .collect::<rusqlite::Result<BTreeMap<_, _>>>()?
+            };
             vocabularies.push(Stored {
                 definition: Definition {
                     name,
                     description,
-                    types,
+                    entities: types,
                     relations,
+                    kinds,
+                    types: memory_types,
+                    views,
                 },
                 version,
                 created_at: Some(created_at),
@@ -414,13 +480,13 @@ impl Catalog {
         self.vocabularies.iter().find(|v| v.definition.name == name)
     }
 
-    /// The vocabulary that owns a type or relation name.
+    /// The package that owns a type or relation name.
     pub fn owner(&self, name: &str, relation: bool) -> Option<&str> {
         self.vocabularies.iter().find_map(|v| {
             let found = if relation {
                 v.definition.relations.iter().any(|r| r.name == name)
             } else {
-                v.definition.types.iter().any(|t| t.name == name)
+                v.definition.entities.iter().any(|t| t.name == name)
             };
             found.then_some(v.definition.name.as_str())
         })
@@ -440,6 +506,31 @@ impl Catalog {
             .collect()
     }
 
+    /// The memory type `name` in effect for `scope`, with its package.
+    pub fn memory_type(&self, scope: &str, name: &str) -> Option<(&Stored, &MemoryType)> {
+        self.in_effect(scope, None)
+            .into_iter()
+            .find_map(|v| v.definition.types.get(name).map(|ty| (v, ty)))
+    }
+
+    /// Whether `kind` is defined by a package in effect for `scope`.
+    pub fn kind_active(&self, scope: &str, kind: &str) -> bool {
+        self.in_effect(scope, None)
+            .iter()
+            .any(|v| v.definition.kinds.contains_key(kind))
+    }
+
+    /// Names of the kinds in effect for `scope`.
+    pub fn kinds(&self, scope: &str) -> Vec<String> {
+        let mut kinds = self
+            .in_effect(scope, None)
+            .iter()
+            .flat_map(|v| v.definition.kinds.keys().cloned())
+            .collect::<Vec<_>>();
+        kinds.sort();
+        kinds
+    }
+
     /// The rules in effect for `scope` (design D7).
     pub fn rules(&self, scope: &str, extra: Option<&str>) -> Result<Rules> {
         Rules::new(self.in_effect(scope, extra))
@@ -453,16 +544,16 @@ impl Catalog {
 
     /// Checks a definition against the other vocabularies (design D6). `self` must not hold it.
     pub fn validate(&self, definition: &Definition) -> Result<()> {
-        slug(&definition.name, "vocabulary")?;
+        slug(&definition.name, "package")?;
         if definition.name == CORE {
             return Err(core_is_built_in());
         }
         description(
             &definition.description,
-            &format!("vocabulary `{}`", definition.name),
+            &format!("package `{}`", definition.name),
         )?;
         let mut types = BTreeSet::new();
-        for ty in &definition.types {
+        for ty in &definition.entities {
             if !types.insert(ty.name.as_str()) {
                 return Err(Error::usage(format!("type `{}` is defined twice", ty.name)));
             }
@@ -484,16 +575,192 @@ impl Catalog {
             }
             self.validate_relation(&definition.name, relation, &known)?;
         }
+        self.validate_parts(definition)
+    }
+
+    /// The owner of a memory kind or memory type name.
+    pub fn owner_of(&self, name: &str, what: Part) -> Option<&str> {
+        self.vocabularies.iter().find_map(|v| {
+            let found = match what {
+                Part::Kind => v.definition.kinds.contains_key(name),
+                Part::MemoryType => v.definition.types.contains_key(name),
+            };
+            found.then_some(v.definition.name.as_str())
+        })
+    }
+
+    /// Kinds, memory types and views of a package: names are unique per category across the
+    /// store (a kind and a memory type may share a name).
+    fn validate_parts(&self, definition: &Definition) -> Result<()> {
+        let at = |path: String, reason: String| {
+            Error::usage(format!("{path}: {reason}"))
+                .with_details(json!({"path": path, "reason": reason}))
+        };
+        for (name, kind) in &definition.kinds {
+            slug(name, "kind")?;
+            if let Some(owner) = self.owner_of(name, Part::Kind) {
+                return Err(duplicate("kind", name, owner));
+            }
+            description(&kind.description, &format!("kind `{name}`"))?;
+        }
+        let kind_known = |name: &str| {
+            definition.kinds.contains_key(name) || self.owner_of(name, Part::Kind).is_some()
+        };
+        for (name, ty) in &definition.types {
+            let path = format!("types.{name}");
+            slug(name, "type")?;
+            if let Some(owner) = self.owner_of(name, Part::MemoryType) {
+                return Err(duplicate("type", name, owner));
+            }
+            description(&ty.description, &format!("type `{name}`"))?;
+            if !kind_known(&ty.kind) {
+                return Err(at(
+                    format!("{path}.kind"),
+                    format!(
+                        "kind `{}` is not defined by this or another package",
+                        ty.kind
+                    ),
+                ));
+            }
+            if ty.kind == "insight" {
+                return Err(at(
+                    format!("{path}.kind"),
+                    "kind `insight` is reserved for consolidation".into(),
+                ));
+            }
+            if !["record", "current", "event"].contains(&ty.behavior.as_str()) {
+                return Err(at(
+                    format!("{path}.behavior"),
+                    format!(
+                        "behavior `{}` must be record, current or event",
+                        ty.behavior
+                    ),
+                ));
+            }
+            for (field, def) in &ty.fields {
+                let path = format!("{path}.fields.{field}");
+                slug(field, "field")?;
+                validate_field(&path, def)?;
+            }
+            if ty.behavior == "current" {
+                if ty.identity.is_empty() {
+                    return Err(at(
+                        format!("{path}.identity"),
+                        "a current type needs a nonempty identity".into(),
+                    ));
+                }
+                let mut seen = BTreeSet::new();
+                for component in &ty.identity {
+                    let Some(def) = ty.fields.get(component) else {
+                        return Err(at(
+                            format!("{path}.identity"),
+                            format!("identity names undeclared field `{component}`"),
+                        ));
+                    };
+                    if !def.required {
+                        return Err(at(
+                            format!("{path}.identity"),
+                            format!("identity field `{component}` must be required"),
+                        ));
+                    }
+                    if !seen.insert(component) {
+                        return Err(at(
+                            format!("{path}.identity"),
+                            format!("identity lists `{component}` twice"),
+                        ));
+                    }
+                }
+                if let Some(on_match) = &ty.on_match
+                    && !["conflict", "patch"].contains(&on_match.as_str())
+                {
+                    return Err(at(
+                        format!("{path}.on_match"),
+                        format!("on_match `{on_match}` must be conflict or patch"),
+                    ));
+                }
+            } else if !ty.identity.is_empty() || ty.on_match.is_some() {
+                return Err(at(
+                    path.clone(),
+                    format!(
+                        "only a current type may declare identity or on_match, not {}",
+                        ty.behavior
+                    ),
+                ));
+            }
+            for (index, rule) in ty.derive.iter().enumerate() {
+                let path = format!("{path}.derive[{index}]");
+                let entity_field = |name: &str| {
+                    ty.fields
+                        .get(name)
+                        .filter(|def| def.field_type == "entity")
+                        .ok_or_else(|| {
+                            at(
+                                path.clone(),
+                                format!("`{name}` is not an entity field of this type"),
+                            )
+                        })
+                };
+                let (from, to) = (entity_field(&rule.from)?, entity_field(&rule.to)?);
+                if RESERVED_RELATIONS.contains(&rule.relation.as_str()) {
+                    return Err(at(
+                        path,
+                        format!("relation `{}` is engine-managed", rule.relation),
+                    ));
+                }
+                let relation = definition
+                    .relations
+                    .iter()
+                    .find(|r| r.name == rule.relation)
+                    .cloned()
+                    .or_else(|| {
+                        self.vocabularies
+                            .iter()
+                            .flat_map(|v| v.definition.relations.iter())
+                            .find(|r| r.name == rule.relation)
+                            .cloned()
+                    });
+                let Some(relation) = relation else {
+                    return Err(at(
+                        path,
+                        format!("relation `{}` is not declared", rule.relation),
+                    ));
+                };
+                let compatible = |ends: &[String], field: &FieldDef| {
+                    ends.iter().any(|end| end == ENTITY)
+                        || field.accepts.iter().any(|name| ends.contains(name))
+                };
+                if !compatible(&relation.from, from) || !compatible(&relation.to, to) {
+                    return Err(at(
+                        path,
+                        format!(
+                            "relation `{}` does not admit these field types",
+                            rule.relation
+                        ),
+                    ));
+                }
+            }
+        }
+        for (name, view) in &definition.views {
+            slug(name, "view")?;
+            let valid = view.get("query").is_some_and(Value::is_object)
+                && view.get("description").is_some_and(Value::is_string);
+            if !valid {
+                return Err(at(
+                    format!("views.{name}"),
+                    "a view needs a description and a query object".into(),
+                ));
+            }
+        }
         Ok(())
     }
 
-    pub fn validate_type(&self, vocabulary: &str, ty: &TypeDef) -> Result<()> {
+    pub fn validate_type(&self, package: &str, ty: &TypeDef) -> Result<()> {
         slug(&ty.name, "type")?;
         if let Some(owner) = self.owner(&ty.name, false) {
             return Err(duplicate("type", &ty.name, owner));
         }
         description(&ty.description, &format!("type `{}`", ty.name))?;
-        let rule = TypeRule::new(ty.clone(), vocabulary.to_owned())?;
+        let rule = TypeRule::new(ty.clone(), package.to_owned())?;
         if ty.examples.len() > MAX_EXAMPLES {
             return Err(Error::usage(format!(
                 "type `{}` has more than {MAX_EXAMPLES} examples",
@@ -576,12 +843,12 @@ impl Catalog {
     /// Relations of other vocabularies that name one of `types` as an end.
     pub fn ends_using(
         &self,
-        vocabulary: &str,
+        package: &str,
         types: &BTreeSet<&str>,
     ) -> Option<(String, String, String)> {
         self.vocabularies
             .iter()
-            .filter(|v| v.definition.name != vocabulary)
+            .filter(|v| v.definition.name != package)
             .flat_map(|v| v.definition.relations.iter().map(move |r| (v, r)))
             .find_map(|(v, r)| {
                 r.from
@@ -592,7 +859,7 @@ impl Catalog {
             })
     }
 
-    /// Returns a copy with `definition` in place of (or added as) its vocabulary.
+    /// Returns a copy with `definition` in place of (or added as) its package.
     pub fn with(&self, definition: Definition) -> Self {
         let mut copy = self.clone();
         match copy
@@ -612,7 +879,7 @@ impl Catalog {
         copy
     }
 
-    /// Returns a copy without `definition`'s vocabulary.
+    /// Returns a copy without `definition`'s package.
     pub fn without(&self, name: &str) -> Self {
         let mut copy = self.clone();
         copy.vocabularies.retain(|v| v.definition.name != name);
@@ -620,31 +887,80 @@ impl Catalog {
     }
 }
 
+/// Which name category of a package a lookup concerns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Kind,
+    MemoryType,
+}
+
+fn validate_field(path: &str, def: &FieldDef) -> Result<()> {
+    let at = |reason: String| {
+        Error::usage(format!("{path}: {reason}"))
+            .with_details(json!({"path": path, "reason": reason}))
+    };
+    if let Some(text) = &def.description {
+        description(text, "field")?;
+    }
+    match def.field_type.as_str() {
+        "string" | "integer" | "number" | "boolean" | "date" | "datetime" => {
+            if !def.values.is_empty() || !def.accepts.is_empty() {
+                return Err(at(
+                    "values and accepts apply to enum and entity fields only".into(),
+                ));
+            }
+        }
+        "enum" => {
+            let unique = def.values.iter().collect::<BTreeSet<_>>();
+            if def.values.is_empty() || unique.len() != def.values.len() || !def.accepts.is_empty()
+            {
+                return Err(at("an enum needs unique `values` and no `accepts`".into()));
+            }
+        }
+        "entity" => {
+            if def.accepts.is_empty() || !def.values.is_empty() {
+                return Err(at("an entity field needs `accepts` and no `values`".into()));
+            }
+            for name in &def.accepts {
+                slug(name, "accepted entity type")?;
+            }
+        }
+        other => return Err(at(format!("unknown field type `{other}`"))),
+    }
+    if let Some(default) = &def.default {
+        let probe = crate::typed::check_value(def, default);
+        if probe.is_err() || def.field_type == "entity" {
+            return Err(at("default does not match the field type".into()));
+        }
+    }
+    Ok(())
+}
+
 pub fn core_is_built_in() -> Error {
-    Error::usage("vocabulary `core` is built in and cannot be changed, bound or unbound")
+    Error::usage("package `core` is built in and cannot be changed, bound or unbound")
 }
 
 fn duplicate(what: &str, name: &str, owner: &str) -> Error {
     Error::usage(format!(
-        "{what} `{name}` already belongs to vocabulary `{owner}`"
+        "{what} `{name}` already belongs to package `{owner}`"
     ))
-    .with_details(json!({what: name, "vocabulary": owner}))
+    .with_details(json!({what: name, "package": owner}))
 }
 
 /// A type in effect, with its compiled pattern.
 #[derive(Debug, Clone)]
 pub struct TypeRule {
     pub def: TypeDef,
-    pub vocabulary: String,
+    pub package: String,
     regex: Option<Regex>,
 }
 
 impl TypeRule {
-    pub fn new(def: TypeDef, vocabulary: String) -> Result<Self> {
+    pub fn new(def: TypeDef, package: String) -> Result<Self> {
         let regex = def.pattern.as_deref().map(compile).transpose()?;
         Ok(Self {
             def,
-            vocabulary,
+            package,
             regex,
         })
     }
@@ -664,7 +980,7 @@ impl TypeRule {
         let broken = |suggestion| Violation {
             rule: "entity_key_invalid",
             type_name: Some(self.def.name.clone()),
-            vocabulary: Some(self.vocabulary.clone()),
+            package: Some(self.package.clone()),
             pattern: self.def.pattern.clone(),
             suggestion,
         };
@@ -734,7 +1050,7 @@ impl TypeRule {
 #[derive(Debug, Clone)]
 pub struct RelationRule {
     pub def: RelationDef,
-    pub vocabulary: String,
+    pub package: String,
 }
 
 /// One broken rule.
@@ -742,7 +1058,7 @@ pub struct RelationRule {
 pub struct Violation {
     pub rule: &'static str,
     pub type_name: Option<String>,
-    pub vocabulary: Option<String>,
+    pub package: Option<String>,
     pub pattern: Option<String>,
     pub suggestion: Option<String>,
 }
@@ -752,7 +1068,7 @@ impl Violation {
         Self {
             rule,
             type_name: None,
-            vocabulary: None,
+            package: None,
             pattern: None,
             suggestion: None,
         }
@@ -769,19 +1085,19 @@ pub struct Rules {
 impl Rules {
     fn new(vocabularies: Vec<&Stored>) -> Result<Self> {
         let mut rules = Self::default();
-        for vocabulary in vocabularies {
-            let name = &vocabulary.definition.name;
-            for ty in &vocabulary.definition.types {
+        for package in vocabularies {
+            let name = &package.definition.name;
+            for ty in &package.definition.entities {
                 rules
                     .types
                     .insert(ty.name.clone(), TypeRule::new(ty.clone(), name.clone())?);
             }
-            for relation in &vocabulary.definition.relations {
+            for relation in &package.definition.relations {
                 rules.relations.insert(
                     relation.name.clone(),
                     RelationRule {
                         def: relation.clone(),
-                        vocabulary: name.clone(),
+                        package: name.clone(),
                     },
                 );
             }
@@ -853,7 +1169,7 @@ impl Rules {
         let with_rule = |name: &'static str| Violation {
             rule: name,
             type_name: None,
-            vocabulary: Some(rule.vocabulary.clone()),
+            package: Some(rule.package.clone()),
             pattern: None,
             suggestion: None,
         };
@@ -890,8 +1206,8 @@ pub fn violation_json(violation: &Violation) -> Value {
     if let Some(ty) = &violation.type_name {
         item["type"] = json!(ty);
     }
-    if let Some(vocabulary) = &violation.vocabulary {
-        item["vocabulary"] = json!(vocabulary);
+    if let Some(package) = &violation.package {
+        item["package"] = json!(package);
     }
     if let Some(pattern) = &violation.pattern {
         item["pattern"] = json!(pattern);
@@ -923,6 +1239,12 @@ mod tests {
             vocabularies: Vec::new(),
         };
         let mut core = core();
+        // The embedded data file holds the six kinds, seven entity types and twelve relations.
+        assert_eq!(core.name, CORE);
+        assert_eq!(core.kinds.len(), 6);
+        assert_eq!(core.entities.len(), 7);
+        assert_eq!(core.relations.len(), 12);
+        assert!(core.types.is_empty() && core.views.is_empty());
         core.name = "copy".into();
         // Reserved relations are core's own; every other part passes the user rules.
         core.relations

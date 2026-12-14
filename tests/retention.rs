@@ -63,14 +63,14 @@ fn purge_needs_confirmation() {
 fn purge_removes_relations_and_evidence() {
     let server = TestServer::new();
     let definition = json!({"name":"software","description":"Software work",
-        "types":[{"name":"mr","pattern":"^[a-z0-9][a-z0-9._-]*![0-9]+$","case":"lower",
+        "entities":[{"name":"mr","pattern":"^[a-z0-9][a-z0-9._-]*![0-9]+$","case":"lower",
             "description":"Merge request","examples":["demo!1"]}],
         "relations":[{"name":"stacked_on","from":["mr"],"to":["mr"],
             "description":"Source is stacked on target"}]});
     let file = server.home.path().join("software.json");
     std::fs::write(&file, definition.to_string()).unwrap();
-    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     // `person:alex` is also mentioned elsewhere, so it stays a node after the purge.
     remember(&server, "other", &["--entity", "person:alex"]);
     let m = remember(&server, "evidence and subject", &[]);
@@ -301,4 +301,108 @@ fn entity_of_a_purged_memory_is_gone() {
             "{name} holds the purged key"
         );
     }
+}
+
+/// A package whose `asset` is a current record with the default conflict policy.
+fn inventory(server: &TestServer) {
+    let file = server.home.path().join("inventory.json");
+    std::fs::write(
+        &file,
+        json!({"name":"inventory","description":"Assets","types":{"asset":{
+            "description":"One asset per tag","kind":"fact","behavior":"current","identity":["tag"],
+            "fields":{"tag":{"type":"string","required":true},"note":{"type":"string"}}}}})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "inventory", "*"]);
+}
+
+fn asset(server: &TestServer, tag: &str) -> String {
+    server.ok(&[
+        "remember",
+        "--type",
+        "asset",
+        "--fields",
+        &json!({"tag": tag}).to_string(),
+    ])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn reactivation_cannot_claim_a_taken_key() {
+    let server = TestServer::new();
+    inventory(&server);
+    let first = asset(&server, "t1");
+    server.ok(&["forget", &first]);
+    let second = asset(&server, "t1");
+    // Restoring a forgotten owner and reactivating an invalidated one both need the key.
+    let error = fault(&server.run(&["restore", &first]), 3, "conflict");
+    assert_eq!(error["details"]["id"], second, "{error}");
+    let still = server.ok(&["get", &first, "--include-forgotten"]);
+    assert_eq!(still["memories"][0]["state"], "forgotten");
+    server.ok(&["invalidate", &second]);
+    server.ok(&["restore", &first]);
+    let error = fault(&server.run(&["restore", &second]), 3, "conflict");
+    assert_eq!(error["details"]["id"], first, "{error}");
+    // Neither record was merged or edited by the refusals.
+    assert_eq!(server.ok(&["get", &first])["memories"][0]["version"], 1);
+}
+
+#[test]
+fn an_explicit_same_key_replacement_transfers_ownership() {
+    let server = TestServer::new();
+    inventory(&server);
+    let old = server.ok(&[
+        "remember",
+        "--type",
+        "asset",
+        "--fields",
+        r#"{"tag":"t1"}"#,
+        "--topic",
+        "racks",
+    ])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // A plain create is refused, but superseding the owner hands the key over atomically.
+    fault(
+        &server.run(&["remember", "--type", "asset", "--fields", r#"{"tag":"t1"}"#]),
+        3,
+        "conflict",
+    );
+    let replaced = server.ok(&[
+        "supersede",
+        &old,
+        "Replaced asset",
+        "--type",
+        "asset",
+        "--fields",
+        r#"{"tag":"t1","note":"new"}"#,
+    ]);
+    let new = replaced["memory"]["id"].as_str().unwrap();
+    assert_eq!(replaced["memory"]["type"], "asset");
+    assert_eq!(replaced["previous"]["state"], "superseded");
+    assert_eq!(replaced["memory"]["fields"]["note"], "new");
+    // As on an untyped supersede, fields the call does not set are inherited.
+    assert_eq!(replaced["memory"]["topics"], json!(["racks"]));
+    // A replacement for a key held by someone else changes nothing.
+    let other = asset(&server, "t2");
+    let error = fault(
+        &server.run(&[
+            "supersede",
+            &other,
+            "Steal",
+            "--type",
+            "asset",
+            "--fields",
+            r#"{"tag":"t1"}"#,
+        ]),
+        3,
+        "conflict",
+    );
+    assert_eq!(error["details"]["id"], new, "{error}");
+    assert_eq!(server.ok(&["get", &other])["memories"][0]["state"], "live");
 }

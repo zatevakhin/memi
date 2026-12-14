@@ -6,7 +6,7 @@ use support::server::{TestHome, TestServer};
 mod fake_embedder;
 
 #[test]
-fn schema_3_rehearsal_and_stopped_restore_examples() {
+fn schema_4_rehearsal_and_stopped_restore_examples() {
     use std::fs;
     use support::schema_v1::{self, V1Memory};
 
@@ -38,7 +38,7 @@ fn schema_3_rehearsal_and_stopped_restore_examples() {
     let out = home.run_script(&format!(
         "export TMPDIR=\"$HOME/tmp\" MEMI_DB=\"$HOME/source.db\" MEMI_SOCKET=\"$HOME/live.sock\"\n\
          store=\"$MEMI_DB\"\ncandidate=\"$MEMI_BIN\"\n{}",
-        block("schema-3-rehearsal"),
+        block("schema-4-rehearsal"),
     ));
     assert!(out.status.success(), "{out:?}");
     assert_eq!(fs::read(&source).unwrap(), original);
@@ -49,11 +49,11 @@ fn schema_3_rehearsal_and_stopped_restore_examples() {
     let backups = schema_v1::backups(&db);
     assert_eq!(backups.len(), 1);
     assert_eq!(schema_v1::user_version(&backups[0]), 1);
-    assert_eq!(schema_v1::user_version(&db), 3);
+    assert_eq!(schema_v1::user_version(&db), 4);
     assert!(!rehearsal.join("run/memi.sock").exists());
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(rehearsal.join("status.json")).unwrap()).unwrap();
-    assert_eq!(report["store"]["schema"], 3);
+    assert_eq!(report["store"]["schema"], 4);
     assert!(
         fs::read_to_string(rehearsal.join("after.jsonl"))
             .unwrap()
@@ -69,7 +69,7 @@ fn schema_3_rehearsal_and_stopped_restore_examples() {
         "store='{}'\nbackup='{}'\n{}",
         db.display(),
         backups[0].display(),
-        block("schema-3-restore"),
+        block("schema-4-restore"),
     ));
     assert!(out.status.success(), "{out:?}");
     assert_eq!(fs::read(&db).unwrap(), fs::read(&backups[0]).unwrap());
@@ -173,7 +173,7 @@ fn documented_relationship_follow_ups_do_not_replace_direct_results() {
         "## Relationship follow-ups",
     );
     let qualification = block(
-        include_str!("../docs/vocabularies.md"),
+        include_str!("../docs/packages.md"),
         "The exception does not revoke the rule:",
     );
     let output = server.home.run_script(&format!(
@@ -579,16 +579,16 @@ fn readme_links_resolve() {
 fn software_vocabulary_documented_example() {
     let server = TestServer::new();
     let file: serde_json::Value =
-        serde_json::from_str(include_str!("../docs/vocabularies/software.json")).unwrap();
-    let docs = server.home.path().join("docs/vocabularies");
+        serde_json::from_str(include_str!("../docs/packages/software.json")).unwrap();
+    let docs = server.home.path().join("docs/packages");
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(
         docs.join("software.json"),
-        include_str!("../docs/vocabularies/software.json"),
+        include_str!("../docs/packages/software.json"),
     )
     .unwrap();
-    // The "Defining and binding" block of docs/vocabularies.md, run as written.
-    let doc = include_str!("../docs/vocabularies.md");
+    // The "Defining and binding" block of docs/packages.md, run as written.
+    let doc = include_str!("../docs/packages.md");
     let (_, block) = doc.split_once("```sh\n").unwrap();
     let (commands, _) = block.split_once("```").unwrap();
     let script =
@@ -599,9 +599,9 @@ fn software_vocabulary_documented_example() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let shown = server.ok(&["vocab", "show", "--name", "software"]);
-    // apply (1), add-type (2), add-relation (3); binding keeps the version.
-    assert_eq!(shown["version"], 3);
+    let shown = server.ok(&["package", "show", "--name", "software"]);
+    // One apply; binding keeps the version.
+    assert_eq!(shown["version"], 1);
     assert_eq!(shown["bindings"], serde_json::json!(["project:*"]));
     let names = |value: &serde_json::Value, key: &str| -> Vec<String> {
         value[key]
@@ -611,8 +611,8 @@ fn software_vocabulary_documented_example() {
             .map(|item| item["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    for ty in file["types"].as_array().unwrap() {
-        let stored = shown["types"]
+    for ty in file["entities"].as_array().unwrap() {
+        let stored = shown["entities"]
             .as_array()
             .unwrap()
             .iter()
@@ -629,22 +629,19 @@ fn software_vocabulary_documented_example() {
             .unwrap();
         assert_eq!(stored, relation);
     }
-    assert!(names(&shown, "types").contains(&"ticket".to_owned()));
+    assert!(names(&shown, "entities").contains(&"ticket".to_owned()));
     assert!(names(&shown, "relations").contains(&"backports".to_owned()));
-    let effective = server.ok(&["vocab", "show", "--scope", "project:demo"]);
-    assert!(names(&effective, "types").contains(&"mr".to_owned()));
-    assert!(names(&effective, "types").contains(&"person".to_owned()));
+    let effective = server.ok(&["package", "show", "--scope", "project:demo"]);
+    assert!(names(&effective, "entities").contains(&"mr".to_owned()));
+    assert!(names(&effective, "entities").contains(&"person".to_owned()));
 }
 
 #[test]
 fn work_history_documented_example() {
     let server = TestServer::new();
-    let vocabulary = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/docs/vocabularies/software.json"
-    );
-    server.ok(&["vocab", "apply", "--in", vocabulary]);
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    let vocabulary = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
+    server.ok(&["package", "apply", "--in", vocabulary]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     let event = server.ok(&[
         "remember",
         "--scope",
@@ -656,8 +653,8 @@ fn work_history_documented_example() {
         .as_str()
         .unwrap()
         .to_owned();
-    // The work history block of docs/vocabularies.md, run as written.
-    let doc = include_str!("../docs/vocabularies.md");
+    // The work history block of docs/packages.md, run as written.
+    let doc = include_str!("../docs/packages.md");
     let (_, section) = doc.split_once("Work history, with the").unwrap();
     let (_, block) = section.split_once("```sh\n").unwrap();
     let (commands, _) = block.split_once("```").unwrap();
@@ -679,8 +676,8 @@ fn work_history_documented_example() {
 #[test]
 fn entity_alias_documented_example() {
     let server = TestServer::new();
-    // The "Entities" block of docs/vocabularies.md, run as written.
-    let doc = include_str!("../docs/vocabularies.md");
+    // The "Entities" block of docs/packages.md, run as written.
+    let doc = include_str!("../docs/packages.md");
     let (_, section) = doc.split_once("## Entities\n").unwrap();
     let (_, block) = section.split_once("```sh\n").unwrap();
     let (commands, _) = block.split_once("```").unwrap();
@@ -711,4 +708,225 @@ fn entity_alias_documented_example() {
             .iter()
             .all(|m| m["entities"] == serde_json::json!(["host:node1"]))
     );
+}
+
+// ─── The formalization guide on two unrelated disposable stores ──────────────
+
+/// One approved disposition per source record, in the order of the inventory.
+enum Plan<'a> {
+    Promote(&'a str, serde_json::Value),
+    Split(Vec<(&'a str, &'a str, serde_json::Value)>),
+    Leave,
+    Defer,
+}
+
+fn starter(server: &TestServer, name: &str, pattern: &str) {
+    let file = format!("{}/docs/packages/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", name, pattern]);
+}
+
+/// Steps 2 to 5 of `docs/formalization.md`, through the commands this build has: inventory
+/// every page, record IDs and versions, apply the approved mapping with version guards and
+/// retry keys, replay, verify and report. Returns the report line.
+fn formalize(server: &TestServer, scope: &str, texts: &[&str], plan: Vec<Plan<'_>>) -> String {
+    // Inventory: follow every cursor before editing anything.
+    let mut inventory = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut args = vec!["--no-touch", "list", "--scope", scope, "--limit", "2"];
+        if let Some(cursor) = cursor.as_deref() {
+            args.extend(["--cursor", cursor]);
+        }
+        let page = server.ok(&args);
+        for memory in page["memories"].as_array().unwrap() {
+            if memory["type"].is_null() {
+                inventory.push((
+                    memory["id"].as_str().unwrap().to_owned(),
+                    memory["version"].as_i64().unwrap(),
+                    memory["text"].as_str().unwrap().to_owned(),
+                ));
+            }
+        }
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(inventory.len(), texts.len());
+    let (mut promoted, mut split, mut children, mut plain, mut deferred) = (0, 0, 0, 0, 0);
+    for (text, plan) in texts.iter().zip(plan) {
+        let (id, version, original) = inventory
+            .iter()
+            .find(|(_, _, found)| found == text)
+            .unwrap()
+            .clone();
+        match plan {
+            Plan::Promote(ty, fields) => {
+                let done = server.ok(&[
+                    "update",
+                    &id,
+                    "--expected-version",
+                    &version.to_string(),
+                    "--type",
+                    ty,
+                    "--text",
+                    "",
+                    "--fields",
+                    &fields.to_string(),
+                ]);
+                assert_eq!(done["memory"]["id"], id.as_str());
+                // The original assertion stays in history and no stale prose remains.
+                let history = server.ok(&["history", &id]);
+                assert_eq!(
+                    history["versions"][0]["snapshot"]["text"],
+                    original.as_str()
+                );
+                assert!(done["memory"].get("text").is_none());
+                promoted += 1;
+            }
+            Plan::Split(items) => {
+                let writes: Vec<_> = items
+                    .iter()
+                    .map(|(ty, role, fields)| {
+                        serde_json::json!({"type": ty, "fields": fields, "evidence": [id],
+                            "idempotency_key": format!("{id}:mapping-v1:{role}")})
+                    })
+                    .collect();
+                let request = serde_json::json!({"scope": scope, "writes": writes});
+                let file = server.home.path().join("split.json");
+                std::fs::write(&file, request.to_string()).unwrap();
+                let first = server.ok(&["remember", "--in", file.to_str().unwrap()]);
+                assert!(
+                    first["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|i| i["created"] == true)
+                );
+                // A replay creates nothing twice.
+                let again = server.ok(&["remember", "--in", file.to_str().unwrap()]);
+                assert!(
+                    again["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|i| i["created"] == false)
+                );
+                // The source is kept, untyped and unconsolidated.
+                let source = &server.ok(&["--no-touch", "get", &id])["memories"][0];
+                assert!(source["type"].is_null() && source["consolidated_at"].is_null());
+                split += 1;
+                children += items.len();
+            }
+            Plan::Leave => plain += 1,
+            Plan::Defer => deferred += 1,
+        }
+    }
+    // A stale version is never retried as a blind patch.
+    if let Some((id, version, _)) = inventory.first() {
+        let stale = server.run(&[
+            "update",
+            id,
+            "--expected-version",
+            &(version - 1).max(0).to_string(),
+            "--pin",
+        ]);
+        assert!(!stale.status.success());
+    }
+    format!(
+        "{} sources inspected = {promoted} promoted + {split} split ({children} children) + {plain} left plain + {deferred} deferred",
+        inventory.len()
+    )
+}
+
+#[test]
+fn the_formalization_guide_works_on_two_unrelated_stores() {
+    use serde_json::json;
+    // Store one: a home lab inventory.
+    let lab = TestServer::new();
+    starter(&lab, "infrastructure", "*");
+    let notes = [
+        "Desk has 64 GB",
+        "Rack has 32 GB of RAM",
+        "Prefers quiet fans",
+    ];
+    for note in notes {
+        lab.ok(&["remember", "--scope", "lab", note]);
+    }
+    let before = lab.ok(&["stats"])["total"].as_i64().unwrap();
+    let report = formalize(
+        &lab,
+        "lab",
+        &notes,
+        vec![
+            Plan::Promote("machine", json!({"host":"host:desk","ram_gb":64})),
+            Plan::Promote("machine", json!({"host":"host:rack","ram_gb":32})),
+            Plan::Leave,
+        ],
+    );
+    assert_eq!(
+        report,
+        "3 sources inspected = 2 promoted + 0 split (0 children) + 1 left plain + 0 deferred"
+    );
+    assert_eq!(
+        lab.ok(&["stats"])["total"],
+        before,
+        "promotion adds no rows"
+    );
+    let machines = lab.ok(&["list", "--scope", "lab", "--kind", "fact"]);
+    assert_eq!(machines["memories"].as_array().unwrap().len(), 2);
+    // A second typed claim for the same host is a conflict-free patch for this type.
+    let again = lab.ok(&[
+        "remember",
+        "--scope",
+        "lab",
+        "--type",
+        "machine",
+        "--fields",
+        r#"{"host":"host:desk","ram_gb":128}"#,
+    ]);
+    assert_eq!(again["created"], false);
+    assert_eq!(again["memory"]["fields"]["ram_gb"], 128);
+
+    // Store two: personal commitments, with a note that holds two claims.
+    let personal = TestServer::new();
+    starter(&personal, "personal", "*");
+    starter(&personal, "commitments", "*");
+    let notes = [
+        "Sam's birthday is April 2 and I promised to send the notes",
+        "Maybe read about gardening",
+        "Something about Jo, details unknown",
+    ];
+    for note in notes {
+        personal.ok(&["remember", "--scope", "home", note]);
+    }
+    let report = formalize(
+        &personal,
+        "home",
+        &notes,
+        vec![
+            Plan::Split(vec![
+                (
+                    "birthday",
+                    "birthday",
+                    json!({"person":"person:sam","month":4,"day":2}),
+                ),
+                ("commitment", "promise", json!({"responsible":"person:me"})),
+            ]),
+            Plan::Leave,
+            Plan::Defer,
+        ],
+    );
+    assert_eq!(
+        report,
+        "3 sources inspected = 0 promoted + 1 split (2 children) + 1 left plain + 1 deferred"
+    );
+    // The promise stays findable as incomplete, and no private text leaks into the report.
+    let incomplete = personal.ok(&["list", "--scope", "home", "--kind", "commitment"]);
+    assert_eq!(
+        incomplete["memories"][0]["validation"]["status"],
+        "incomplete"
+    );
+    assert!(!report.contains("Sam") && !report.contains("Jo"));
 }
