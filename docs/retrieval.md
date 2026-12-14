@@ -17,7 +17,7 @@ see [Records](records.md).
 | Mode | Finds | Ranking |
 | --- | --- | --- |
 | `hybrid` (default) | Literal matches, topic/entity matches, and paraphrases | Fuses the signals and applies ranking weights |
-| `keyword` | Literal matches through SQLite FTS5 (BM25), plus topic/entity matches | Fuses keyword and structured signals; never calls the embedding endpoint |
+| `keyword` | Literal matches through SQLite FTS5 (BM25), plus topic/entity matches | Fuses keyword and structured signals; never calls the [embedding endpoint](embeddings.md) |
 | `semantic` | Memories with vectors close to the query vector | Cosine similarity of the best matching chunk per memory; no ranking weights |
 
 With a configured embedding endpoint and a running server, try:
