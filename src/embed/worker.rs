@@ -142,7 +142,7 @@ fn ready(conn: &Connection, max: i64, size: usize) -> Result<Ready> {
     // Read the generation and work in one snapshot so a concurrent reindex cannot mix them.
     let tx = conn.unchecked_transaction()?;
     let generation = meta(&tx, "embedding.generation")?;
-    let mut stmt = tx.prepare("SELECT m.id,m.scope_id,m.public_id,m.text,
+    let mut stmt = tx.prepare("SELECT m.id,m.scope_id,m.public_id,COALESCE(m.rendered_text,m.text),
         CASE WHEN NOT m.summary_defaulted THEN m.summary END,e.input_fingerprint,e.chunk_chars,e.attempts
         FROM memory_embeddings e JOIN memories m ON m.id=e.memory_id
         WHERE e.state='pending' AND (e.next_attempt_at IS NULL OR e.next_attempt_at<=?1)

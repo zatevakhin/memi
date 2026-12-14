@@ -29,7 +29,7 @@ use crate::{
         feed::{EventsRequest, FollowRequest},
         graph::GraphRequest,
         read::{Filters, GetRequest, ListRequest, Order, ScopesRequest, UsedRequest},
-        records::{ConsolidateRequest, RememberRequest},
+        records::{ConsolidateRequest, RememberRequest, WriteItem},
         retention::{ForgetRequest, PurgeRequest},
         sources::{SourcesListRequest, SyncRequest},
         transfer::{
@@ -235,10 +235,10 @@ enum Cmd {
         #[command(subcommand)]
         action: LinkAction,
     },
-    /// Read and change vocabularies of entity types and relations.
-    Vocab {
+    /// Read and change knowledge packages: entity, relation, kind and type definitions.
+    Package {
         #[command(subcommand)]
-        action: VocabAction,
+        action: PackageAction,
     },
     /// List, show and curate entities (things named `type:key`).
     Entity {
@@ -412,7 +412,7 @@ struct ConsolidateArgs {
 }
 
 #[derive(Subcommand)]
-enum VocabAction {
+enum PackageAction {
     /// Show the types and relations in effect for a scope (--scope, default the default
     /// scope), or one vocabulary's definition (--name).
     Show {
@@ -436,38 +436,10 @@ enum VocabAction {
         #[arg(long = "in")]
         input: PathBuf,
     },
-    /// Add an entity type to a vocabulary.
-    AddType {
-        vocabulary: String,
-        name: String,
-        #[arg(long)]
-        pattern: Option<String>,
-        #[arg(long, value_parser = parse_case, default_value = "lower")]
-        case: crate::vocab::CaseRule,
-        #[arg(long)]
-        description: String,
-        #[arg(long = "example")]
-        examples: Vec<String>,
-    },
-    /// Add a relation type to a vocabulary.
-    AddRelation {
-        vocabulary: String,
-        name: String,
-        #[arg(long, required = true, value_delimiter = ',')]
-        from: Vec<String>,
-        #[arg(long, required = true, value_delimiter = ',')]
-        to: Vec<String>,
-        #[arg(long)]
-        description: String,
-        #[arg(long)]
-        inverse: Option<String>,
-        #[arg(long = "role")]
-        roles: Vec<String>,
-    },
     /// Bind a vocabulary to a scope pattern (an exact scope, `*` or `prefix*`).
-    Bind { vocabulary: String, pattern: String },
+    Bind { package: String, pattern: String },
     /// Remove a binding; refused while stored data would break.
-    Unbind { vocabulary: String, pattern: String },
+    Unbind { package: String, pattern: String },
 }
 
 #[derive(Subcommand)]
@@ -513,14 +485,6 @@ enum EntityAction {
     Unalias { entity: String, alias: String },
     /// Clear an entity's curated attributes and aliases; deletes it if nothing references it.
     Remove { entity: String },
-}
-
-fn parse_case(input: &str) -> Result<crate::vocab::CaseRule> {
-    match input {
-        "lower" => Ok(crate::vocab::CaseRule::Lower),
-        "exact" => Ok(crate::vocab::CaseRule::Exact),
-        _ => Err(Error::usage("case must be lower or exact")),
-    }
 }
 
 #[derive(Subcommand)]
@@ -643,11 +607,28 @@ struct RememberArgs {
     #[arg(long, value_parser = positive_duration)]
     wait: Option<Duration>,
     #[arg(id = "memory_text", value_name = "TEXT")]
-    text: String,
+    text: Option<String>,
     #[arg(long = "key")]
     idempotency_key: Option<String>,
     #[arg(long)]
     allow_duplicate: bool,
+    /// Memory type active in the scope.
+    #[arg(long = "type")]
+    type_name: Option<String>,
+    /// Typed field values as a JSON object.
+    #[arg(long = "fields", value_parser = parse_object)]
+    typed_fields: Option<serde_json::Map<String, Value>>,
+    /// Memory ID cited as evidence (repeatable).
+    #[arg(long)]
+    evidence: Vec<String>,
+    /// `local` (default) or `external`.
+    #[arg(long)]
+    authority: Option<String>,
+    #[arg(long)]
+    authority_locator: Option<String>,
+    /// Read one JSON write object, or a `writes` envelope, from a file or `-`.
+    #[arg(long = "in", value_name = "FILE")]
+    input: Option<String>,
     #[command(flatten)]
     fields: FieldsArgs,
 }
@@ -664,6 +645,15 @@ struct UpdateArgs {
     force: bool,
     #[arg(long = "text", id = "update_text")]
     memory_text: Option<String>,
+    /// Give an untyped memory this type.
+    #[arg(long = "type")]
+    type_name: Option<String>,
+    /// Typed field values to merge, as a JSON object; null clears a field.
+    #[arg(long = "fields", value_parser = parse_object)]
+    typed_fields: Option<serde_json::Map<String, Value>>,
+    /// Memory ID cited as evidence (repeatable).
+    #[arg(long)]
+    evidence: Vec<String>,
     #[arg(long, conflicts_with = "pin")]
     unpin: bool,
     #[command(flatten)]
@@ -735,6 +725,13 @@ fn parse_references(input: &str) -> Result<ReferenceList> {
             "references must be a JSON array of attachments: {error}"
         ))
     })
+}
+
+fn parse_object(input: &str) -> Result<serde_json::Map<String, Value>> {
+    match serde_json::from_str(input) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(Error::usage("expected a JSON object")),
+    }
 }
 
 fn parse_kind(input: &str) -> Result<Kind> {
@@ -1300,25 +1297,10 @@ impl Cli {
                 .await?,
             ),
             Cmd::Remember(args) => {
-                let mut text = args.text.clone();
-                let mut fields = args.fields.clone();
-                let mut stdin_args = vec![&mut text];
-                stdin_args.extend(fields.summary.as_mut());
-                substitute_stdin(&mut stdin_args)?;
+                let request = self.remember_request(&config, args)?;
                 (
                     RememberRequest::META.method,
-                    self.writing_operation(
-                        &config,
-                        args.wait,
-                        RememberRequest {
-                            text,
-                            scope: Some(config.default_scope.value.clone()),
-                            fields: fields.into(),
-                            idempotency_key: args.idempotency_key.clone(),
-                            allow_duplicate: args.allow_duplicate,
-                        },
-                    )
-                    .await?,
+                    self.writing_operation(&config, args.wait, request).await?,
                 )
             }
             Cmd::Consolidate(args) => {
@@ -1422,6 +1404,9 @@ impl Cli {
                             force: args.force,
                             text,
                             fields,
+                            type_name: args.type_name.clone(),
+                            typed_fields: args.typed_fields.clone(),
+                            evidence: args.evidence.clone(),
                         },
                     )
                     .await?,
@@ -1534,7 +1519,7 @@ impl Cli {
                     ),
                 }
             }
-            Cmd::Vocab { action } => self.vocab(&config, action).await?,
+            Cmd::Package { action } => self.package(&config, action).await?,
             Cmd::Entity { action } => self.entity(&config, action).await?,
             Cmd::Graph {
                 node,
@@ -1756,126 +1741,127 @@ impl Cli {
         })
     }
 
-    async fn vocab(&self, config: &Config, action: &VocabAction) -> Result<(&'static str, Value)> {
+    fn remember_request(&self, config: &Config, args: &RememberArgs) -> Result<RememberRequest> {
+        let scope = Some(config.default_scope.value.clone());
+        if let Some(input) = &args.input {
+            let literal = args.text.is_some()
+                || args.type_name.is_some()
+                || args.typed_fields.is_some()
+                || !args.evidence.is_empty();
+            if literal {
+                return Err(Error::usage(
+                    "--in cannot be combined with TEXT, --type, --fields or --evidence",
+                ));
+            }
+            let text = if input == "-" {
+                let mut text = String::new();
+                io::stdin()
+                    .read_to_string(&mut text)
+                    .map_err(|_| Error::usage("cannot read UTF-8 input from stdin"))?;
+                text
+            } else {
+                std::fs::read_to_string(input)
+                    .map_err(|error| Error::usage(format!("cannot read {input}: {error}")))?
+            };
+            let mut request: RememberRequest = serde_json::from_str(&text)
+                .map_err(|error| Error::usage(format!("invalid write input: {error}")))?;
+            request.scope = request.scope.or(scope);
+            return Ok(request);
+        }
+        let mut text = args.text.clone();
+        let mut fields = args.fields.clone();
+        let mut stdin_args = text.as_mut().into_iter().collect::<Vec<_>>();
+        stdin_args.extend(fields.summary.as_mut());
+        substitute_stdin(&mut stdin_args)?;
+        Ok(RememberRequest {
+            scope,
+            writes: None,
+            item: WriteItem {
+                text,
+                idempotency_key: args.idempotency_key.clone(),
+                allow_duplicate: args.allow_duplicate,
+                type_name: args.type_name.clone(),
+                typed_fields: args.typed_fields.clone(),
+                evidence: args.evidence.clone(),
+                authority: args.authority.clone(),
+                authority_locator: args.authority_locator.clone(),
+                label: None,
+                fields: fields.into(),
+            },
+        })
+    }
+
+    async fn package(
+        &self,
+        config: &Config,
+        action: &PackageAction,
+    ) -> Result<(&'static str, Value)> {
         use ops::vocab::*;
         Ok(match action {
-            VocabAction::Show { name } => {
+            PackageAction::Show { name } => {
                 // MEMI_SCOPE is read here; without it the server uses its default scope.
                 let scope = self.scope.last().cloned().or_else(|| {
                     (name.is_none() && config.default_scope.source == "env")
                         .then(|| config.default_scope.value.clone())
                 });
-                let request = VocabShowRequest {
+                let request = PackageShowRequest {
                     scope,
                     name: name.clone(),
                 };
                 (
-                    VocabShowRequest::META.method,
+                    PackageShowRequest::META.method,
                     self.operation(config, request).await?,
                 )
             }
-            VocabAction::List => (
-                VocabListRequest::META.method,
-                self.operation(config, VocabListRequest {}).await?,
+            PackageAction::List => (
+                PackageListRequest::META.method,
+                self.operation(config, PackageListRequest {}).await?,
             ),
-            VocabAction::Check { name, limit } => {
-                let request = VocabCheckRequest {
+            PackageAction::Check { name, limit } => {
+                let request = PackageCheckRequest {
                     scopes: self.scope.clone(),
                     name: name.clone(),
                     limit: *limit,
                 };
                 (
-                    VocabCheckRequest::META.method,
+                    PackageCheckRequest::META.method,
                     self.operation(config, request).await?,
                 )
             }
-            VocabAction::Apply { input } => {
+            PackageAction::Apply { input } => {
                 // memory-cli: the CLI reads the vocabulary file itself.
                 let text = std::fs::read_to_string(input).map_err(|error| {
                     Error::usage(format!(
-                        "cannot read vocabulary file {}: {error}",
+                        "cannot read package file {}: {error}",
                         input.display()
                     ))
                 })?;
                 let definition = serde_json::from_str(&text).map_err(|error| {
-                    Error::usage(format!(
-                        "invalid vocabulary file {}: {error}",
-                        input.display()
-                    ))
+                    Error::usage(format!("invalid package file {}: {error}", input.display()))
                 })?;
                 (
-                    VocabApplyRequest::META.method,
-                    self.operation(config, VocabApplyRequest { definition })
+                    PackageApplyRequest::META.method,
+                    self.operation(config, PackageApplyRequest { definition })
                         .await?,
                 )
             }
-            VocabAction::AddType {
-                vocabulary,
-                name,
-                pattern,
-                case,
-                description,
-                examples,
-            } => {
-                let request = VocabAddTypeRequest {
-                    vocabulary: vocabulary.clone(),
-                    name: name.clone(),
-                    pattern: pattern.clone(),
-                    case: *case,
-                    description: description.clone(),
-                    examples: examples.clone(),
-                };
-                (
-                    VocabAddTypeRequest::META.method,
-                    self.operation(config, request).await?,
-                )
-            }
-            VocabAction::AddRelation {
-                vocabulary,
-                name,
-                from,
-                to,
-                description,
-                inverse,
-                roles,
-            } => {
-                let request = VocabAddRelationRequest {
-                    vocabulary: vocabulary.clone(),
-                    name: name.clone(),
-                    from: from.clone(),
-                    to: to.clone(),
-                    description: description.clone(),
-                    inverse: inverse.clone(),
-                    roles: roles.clone(),
-                };
-                (
-                    VocabAddRelationRequest::META.method,
-                    self.operation(config, request).await?,
-                )
-            }
-            VocabAction::Bind {
-                vocabulary,
-                pattern,
-            } => {
-                let request = VocabBindRequest {
-                    vocabulary: vocabulary.clone(),
+            PackageAction::Bind { package, pattern } => {
+                let request = PackageBindRequest {
+                    package: package.clone(),
                     pattern: pattern.clone(),
                 };
                 (
-                    VocabBindRequest::META.method,
+                    PackageBindRequest::META.method,
                     self.operation(config, request).await?,
                 )
             }
-            VocabAction::Unbind {
-                vocabulary,
-                pattern,
-            } => {
-                let request = VocabUnbindRequest {
-                    vocabulary: vocabulary.clone(),
+            PackageAction::Unbind { package, pattern } => {
+                let request = PackageUnbindRequest {
+                    package: package.clone(),
                     pattern: pattern.clone(),
                 };
                 (
-                    VocabUnbindRequest::META.method,
+                    PackageUnbindRequest::META.method,
                     self.operation(config, request).await?,
                 )
             }

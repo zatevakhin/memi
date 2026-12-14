@@ -43,27 +43,33 @@ pub(crate) fn scope_matches(pattern: &str, scope: &str) -> bool {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Kind {
-    Note,
-    Fact,
-    Preference,
-    Procedure,
-    Event,
-    Insight,
-}
+/// A memory kind. Core defines note, fact, preference, procedure, event and insight; packages
+/// add more, so the value is validated against the kinds active in the write scope.
+#[derive(
+    Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct Kind(String);
 
 impl Kind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Note => "note",
-            Self::Fact => "fact",
-            Self::Preference => "preference",
-            Self::Procedure => "procedure",
-            Self::Event => "event",
-            Self::Insight => "insight",
-        }
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    pub fn note() -> Self {
+        Self::new("note")
+    }
+
+    pub fn insight() -> Self {
+        Self::new("insight")
+    }
+
+    pub fn is_insight(&self) -> bool {
+        self.0 == "insight"
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
 }
 
@@ -234,6 +240,56 @@ pub struct Fields {
     pub metadata: Option<Value>,
 }
 
+/// One unresolved problem with a declared field. The rejected input stays here and never
+/// becomes an authoritative value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Issue {
+    pub field: String,
+    /// `missing_required`, `invalid_value` or `unresolved_entity`.
+    pub code: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejected: Option<Value>,
+}
+
+/// `untyped`, `complete` or `incomplete`, with the open issues of an incomplete record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Validation {
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<Issue>,
+}
+
+impl Validation {
+    pub fn untyped() -> Self {
+        Self {
+            status: "untyped".into(),
+            issues: Vec::new(),
+        }
+    }
+
+    pub fn of(issues: Vec<Issue>) -> Self {
+        Self {
+            status: if issues.is_empty() {
+                "complete"
+            } else {
+                "incomplete"
+            }
+            .into(),
+            issues,
+        }
+    }
+}
+
+impl Default for Validation {
+    fn default() -> Self {
+        Self::untyped()
+    }
+}
+
+fn local() -> String {
+    "local".into()
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Memory {
     pub id: String,
@@ -267,6 +323,25 @@ pub struct Memory {
     pub expires_at: Option<String>,
     pub invalidated_at: Option<String>,
     pub forgotten_at: Option<String>,
+    /// The memory type, or null for an untyped record.
+    #[serde(rename = "type", default)]
+    pub type_name: Option<String>,
+    /// Valid typed field values by name.
+    #[serde(default)]
+    pub fields: std::collections::BTreeMap<String, Value>,
+    #[serde(default)]
+    pub validation: Validation,
+    /// Deterministic rendering of valid fields and the authored text; null when untyped.
+    #[serde(default)]
+    pub rendered_text: Option<String>,
+    /// Revision of the owning package when the record was last written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_revision: Option<i64>,
+    /// `local` (default) or `external`.
+    #[serde(default = "local")]
+    pub authority: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authority_locator: Option<String>,
 }
 
 impl Memory {

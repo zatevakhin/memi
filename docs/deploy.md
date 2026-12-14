@@ -47,7 +47,7 @@ Run CLI commands inside the container with the same `MEMI_HOME`. TCP carries onl
 
 ## Upgrade to store schema 3
 
-The new server upgrades schema 1 or 2 to schema 3 before listening. It creates a consistent backup beside the database (`memi.db.schema1-<UTC time>.bak` or `memi.db.schema2-<UTC time>.bak` for the default name) and runs all steps in one transaction. Schema 1 goes through the [vocabulary conversion](vocabularies.md#schema-2-migration) in that transaction. If the backup or migration fails, the server refuses to listen and the original store stays at its starting schema. A completed backup is kept even if migration fails. A successful restart on schema 3 creates no new backup. Older binaries cannot open schema 3.
+The new server upgrades schema 1 or 2 to schema 3 before listening. It creates a consistent backup beside the database (`memi.db.schema1-<UTC time>.bak` or `memi.db.schema2-<UTC time>.bak` for the default name) and runs all steps in one transaction. Schema 1 goes through the [vocabulary conversion](packages.md#schema-2-migration) in that transaction. If the backup or migration fails, the server refuses to listen and the original store stays at its starting schema. A completed backup is kept even if migration fails. A successful restart on schema 3 creates no new backup. Older binaries cannot open schema 3.
 
 ### Rehearse on an isolated copy
 
@@ -62,7 +62,7 @@ umask 077
 rehearsal=$(mktemp -d)
 printf 'Rehearsal: %s\n' "$rehearsal"
 before=$(sqlite3 -readonly "$store" 'PRAGMA user_version;')
-case "$before" in 1|2) ;; *) echo 'Expected schema 1 or 2' >&2; exit 1 ;; esac
+case "$before" in 1|2|3) ;; *) echo 'Expected schema 1, 2 or 3' >&2; exit 1 ;; esac
 sqlite3 -readonly "$store" ".backup '$rehearsal/memi.db'"
 rehearse() { env -i PATH="$PATH" HOME="$rehearsal" MEMI_HOME="$rehearsal" "$candidate" "$@"; }
 rehearse server start
@@ -72,7 +72,7 @@ rehearse stats > "$rehearsal/stats.json"
 rehearse export --include-forgotten --include-vectors --out "$rehearsal/after.jsonl"
 rehearse server stop
 trap - EXIT
-test "$(sqlite3 -readonly "$rehearsal/memi.db" 'PRAGMA user_version;')" = 3
+test "$(sqlite3 -readonly "$rehearsal/memi.db" 'PRAGMA user_version;')" = 4
 set -- "$rehearsal"/memi.db.schema"$before"-*.bak
 test "$#" -eq 1
 test -f "$1"

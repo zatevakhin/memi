@@ -63,14 +63,14 @@ fn purge_needs_confirmation() {
 fn purge_removes_relations_and_evidence() {
     let server = TestServer::new();
     let definition = json!({"name":"software","description":"Software work",
-        "types":[{"name":"mr","pattern":"^[a-z0-9][a-z0-9._-]*![0-9]+$","case":"lower",
+        "entities":[{"name":"mr","pattern":"^[a-z0-9][a-z0-9._-]*![0-9]+$","case":"lower",
             "description":"Merge request","examples":["demo!1"]}],
         "relations":[{"name":"stacked_on","from":["mr"],"to":["mr"],
             "description":"Source is stacked on target"}]});
     let file = server.home.path().join("software.json");
     std::fs::write(&file, definition.to_string()).unwrap();
-    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     // `person:alex` is also mentioned elsewhere, so it stays a node after the purge.
     remember(&server, "other", &["--entity", "person:alex"]);
     let m = remember(&server, "evidence and subject", &[]);

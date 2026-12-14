@@ -1,0 +1,20 @@
+{
+  "name": "commitments",
+  "description": "Promises and obligations",
+  "kinds": {
+    "commitment": {"description": "An agreed responsibility"}
+  },
+  "types": {
+    "commitment": {
+      "kind": "commitment",
+      "description": "An obligation to another party",
+      "behavior": "record",
+      "fields": {
+        "responsible": {"type": "entity", "accepts": ["person", "agent", "org"], "required": true},
+        "beneficiary": {"type": "entity", "accepts": ["person", "agent", "org"], "required": true},
+        "status": {"type": "enum", "values": ["open", "waiting", "done", "cancelled"], "default": "open"},
+        "due": {"type": "date"}
+      }
+    }
+  }
+}

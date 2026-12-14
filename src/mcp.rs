@@ -121,7 +121,7 @@ impl Profiles {
                             "memory_remember",
                             "memory_supersede",
                             "memory_update",
-                            "memory_vocab",
+                            "memory_catalog",
                         ])
                         .map(str::to_owned)
                         .collect(),
@@ -721,7 +721,7 @@ fn tool_description(name: &str) -> &'static str {
             "Mark memories as no longer true. They are kept but excluded from normal recall."
         }
         "memory_link" => {
-            "Add or remove a typed, directed relation between memories or entities (type:key), with an optional role, since/until and evidence memory. Relations and ends follow the scope's vocabulary (memory_vocab)."
+            "Add or remove a typed, directed relation between memories or entities (type:key), with an optional role, since/until and evidence memory. Relations and ends follow the scope's vocabulary (memory_catalog)."
         }
         "memory_list" => "List memories by filters, not relevance, with cursor paging.",
         "memory_purge" => {
@@ -745,11 +745,11 @@ fn tool_description(name: &str) -> &'static str {
         }
         "memory_update" => "Edit a memory in place. The prior version is kept in history.",
         "memory_used" => "Mark memories that helped with a task, boosting them in future recall.",
-        "memory_vocab" => {
-            "Read the entity types and relations in effect for a scope (show), list vocabularies (list), or list stored entities and relations that break them (check). Read it before writing type:key entities in a new scope."
+        "memory_catalog" => {
+            "Read the packages in effect for a scope (show): entity types, relations, kinds and memory types with their fields; list packages (list); or list stored items that break them (check). Read it before writing type:key entities or typed memories in a new scope."
         }
-        "memory_vocab_admin" => {
-            "Change vocabularies: apply a definition, add a type or relation, bind or unbind a scope pattern. Needs an unrestricted scope policy; narrowing is refused while stored data would break."
+        "memory_package" => {
+            "Change packages: apply a definition, bind or unbind a scope pattern. Needs an unrestricted scope policy; narrowing is refused while stored data would break."
         }
         "memory_wait" => {
             "Wait until embeddings for the given memories or pending jobs finish, or the timeout passes."

@@ -24,19 +24,28 @@ pub(crate) struct Report {
 type Step = fn(&Transaction<'_>, &mut Report) -> Result<()>;
 
 /// Steps by the version they produce. Later bumps append a step.
-const STEPS: &[(u32, Step)] = &[(2, to_2), (3, to_3)];
+const STEPS: &[(u32, Step)] = &[(2, to_2), (3, to_3), (4, to_4)];
 
 pub(crate) fn create(conn: &mut Connection) -> Result<()> {
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let created = create_in(conn);
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    created?;
+    tracing::info!(schema = SCHEMA, "store created");
+    Ok(())
+}
+
+fn create_in(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(include_str!("schema.sql"))?;
     to_3(&tx, &mut Report::default())?;
+    to_4(&tx, &mut Report::default())?;
     tx.execute(
         "INSERT INTO meta (key,value) VALUES ('store_id',?1), ('creator_version',?2)",
         (uuid::Uuid::now_v7().to_string(), crate::VERSION),
     )?;
     tx.pragma_update(None, "user_version", SCHEMA)?;
     tx.commit()?;
-    tracing::info!(schema = SCHEMA, "store created");
     Ok(())
 }
 
@@ -70,6 +79,14 @@ pub(crate) fn upgrade(conn: &mut Connection, path: &Path, from: u32) -> Result<(
 }
 
 fn run_steps(conn: &mut Connection, from: u32) -> Result<Report> {
+    // Schema 4 rebuilds `memories`; foreign keys cannot be switched inside a transaction.
+    conn.pragma_update(None, "foreign_keys", "OFF")?;
+    let done = run_steps_in(conn, from);
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    done
+}
+
+fn run_steps_in(conn: &mut Connection, from: u32) -> Result<Report> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut report = Report::default();
     for (version, step) in STEPS {
@@ -77,6 +94,15 @@ fn run_steps(conn: &mut Connection, from: u32) -> Result<Report> {
             step(&tx, &mut report)?;
             fault(*version)?;
         }
+    }
+    let broken: i64 = tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+        r.get(0)
+    })?;
+    if broken > 0 {
+        return Err(Error::new(
+            "store_unavailable",
+            format!("{broken} foreign key violation(s) after conversion"),
+        ));
     }
     tx.pragma_update(None, "user_version", SCHEMA)?;
     tx.commit()?;
@@ -181,6 +207,13 @@ fn to_2(tx: &Transaction<'_>, report: &mut Report) -> Result<()> {
 /// Schema 2 -> 3: leave the old values in place and add nullable evidence fields.
 fn to_3(tx: &Transaction<'_>, _: &mut Report) -> Result<()> {
     tx.execute_batch(include_str!("schema_v3.sql"))?;
+    Ok(())
+}
+
+/// Schema 3 -> 4: packages replace vocabularies, memories gain optional typed columns and
+/// an open kind. No record is typed and no vector is touched.
+fn to_4(tx: &Transaction<'_>, _: &mut Report) -> Result<()> {
+    tx.execute_batch(include_str!("schema_v4.sql"))?;
     Ok(())
 }
 

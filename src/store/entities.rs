@@ -105,8 +105,8 @@ thread_local! {
 fn stamp(conn: &Connection) -> Result<Stamp> {
     Ok(conn.query_row(
         "SELECT COALESCE((SELECT value FROM meta WHERE key='store_id'),''),
-            (SELECT count(*) FROM vocab_changes), (SELECT COALESCE(max(rowid),0) FROM vocab_changes),
-            (SELECT count(*) FROM vocab_bindings), (SELECT count(*) FROM entity_aliases),
+            (SELECT count(*) FROM package_changes), (SELECT COALESCE(max(rowid),0) FROM package_changes),
+            (SELECT count(*) FROM package_bindings), (SELECT count(*) FROM entity_aliases),
             COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key='aliases.version'),0)",
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
@@ -214,12 +214,24 @@ fn index_with(
 
 /// Deletes those of `ids` that are uncurated and referenced by no memory or relation.
 pub(crate) fn prune(tx: &Transaction<'_>, ids: &[i64]) -> Result<usize> {
-    let mut statement = tx.prepare_cached(
+    // The 1 -> 2 conversion prunes before schema 4 creates the projection table.
+    let projections = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_projections')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )?;
+    let mut statement = tx.prepare_cached(if projections {
+        "DELETE FROM entities WHERE id=?1 AND curated=0
+        AND NOT EXISTS (SELECT 1 FROM memory_entities WHERE entity_id=?1)
+        AND NOT EXISTS (SELECT 1 FROM memory_projections WHERE from_entity=?1 OR to_entity=?1)
+        AND NOT EXISTS (SELECT 1 FROM relations WHERE from_kind='entity' AND from_id=entities.public_id)
+        AND NOT EXISTS (SELECT 1 FROM relations WHERE to_kind='entity' AND to_id=entities.public_id)"
+    } else {
         "DELETE FROM entities WHERE id=?1 AND curated=0
         AND NOT EXISTS (SELECT 1 FROM memory_entities WHERE entity_id=?1)
         AND NOT EXISTS (SELECT 1 FROM relations WHERE from_kind='entity' AND from_id=entities.public_id)
-        AND NOT EXISTS (SELECT 1 FROM relations WHERE to_kind='entity' AND to_id=entities.public_id)",
-    )?;
+        AND NOT EXISTS (SELECT 1 FROM relations WHERE to_kind='entity' AND to_id=entities.public_id)"
+    })?;
     let mut removed = 0;
     for id in ids {
         removed += statement.execute([id])?;
@@ -606,7 +618,7 @@ fn violation_error(
     if let Some(ty) = &first.type_name {
         message.push_str(&format!(" of type `{ty}`"));
     }
-    if let Some(vocabulary) = &first.vocabulary {
+    if let Some(vocabulary) = &first.package {
         message.push_str(&format!(" (vocabulary `{vocabulary}`)"));
     }
     if let Some(pattern) = &first.pattern {
@@ -615,7 +627,7 @@ fn violation_error(
     match &first.suggestion {
         Some(form) => message.push_str(&format!("; closest valid form `{form}`")),
         None => message.push_str(&format!(
-            "; see `memi vocab show --scope {scope}` for the types in effect"
+            "; see `memi package show --scope {scope}` for the types in effect"
         )),
     }
     let mut suggestions = BTreeMap::new();
@@ -645,7 +657,7 @@ fn violation_error(
         .with_details(json!({"violations": items}))
         .with_recovery(json!({
             "suggestions": suggestions,
-            "vocabulary": format!("memi vocab show --scope {scope}"),
+            "package": format!("memi package show --scope {scope}"),
         }))
 }
 

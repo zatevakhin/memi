@@ -49,11 +49,11 @@ fn schema_3_rehearsal_and_stopped_restore_examples() {
     let backups = schema_v1::backups(&db);
     assert_eq!(backups.len(), 1);
     assert_eq!(schema_v1::user_version(&backups[0]), 1);
-    assert_eq!(schema_v1::user_version(&db), 3);
+    assert_eq!(schema_v1::user_version(&db), 4);
     assert!(!rehearsal.join("run/memi.sock").exists());
     let report: serde_json::Value =
         serde_json::from_slice(&fs::read(rehearsal.join("status.json")).unwrap()).unwrap();
-    assert_eq!(report["store"]["schema"], 3);
+    assert_eq!(report["store"]["schema"], 4);
     assert!(
         fs::read_to_string(rehearsal.join("after.jsonl"))
             .unwrap()
@@ -173,7 +173,7 @@ fn documented_relationship_follow_ups_do_not_replace_direct_results() {
         "## Relationship follow-ups",
     );
     let qualification = block(
-        include_str!("../docs/vocabularies.md"),
+        include_str!("../docs/packages.md"),
         "The exception does not revoke the rule:",
     );
     let output = server.home.run_script(&format!(
@@ -579,16 +579,16 @@ fn readme_links_resolve() {
 fn software_vocabulary_documented_example() {
     let server = TestServer::new();
     let file: serde_json::Value =
-        serde_json::from_str(include_str!("../docs/vocabularies/software.json")).unwrap();
-    let docs = server.home.path().join("docs/vocabularies");
+        serde_json::from_str(include_str!("../docs/packages/software.json")).unwrap();
+    let docs = server.home.path().join("docs/packages");
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(
         docs.join("software.json"),
-        include_str!("../docs/vocabularies/software.json"),
+        include_str!("../docs/packages/software.json"),
     )
     .unwrap();
-    // The "Defining and binding" block of docs/vocabularies.md, run as written.
-    let doc = include_str!("../docs/vocabularies.md");
+    // The "Defining and binding" block of docs/packages.md, run as written.
+    let doc = include_str!("../docs/packages.md");
     let (_, block) = doc.split_once("```sh\n").unwrap();
     let (commands, _) = block.split_once("```").unwrap();
     let script =
@@ -599,9 +599,9 @@ fn software_vocabulary_documented_example() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let shown = server.ok(&["vocab", "show", "--name", "software"]);
-    // apply (1), add-type (2), add-relation (3); binding keeps the version.
-    assert_eq!(shown["version"], 3);
+    let shown = server.ok(&["package", "show", "--name", "software"]);
+    // One apply; binding keeps the version.
+    assert_eq!(shown["version"], 1);
     assert_eq!(shown["bindings"], serde_json::json!(["project:*"]));
     let names = |value: &serde_json::Value, key: &str| -> Vec<String> {
         value[key]
@@ -611,8 +611,8 @@ fn software_vocabulary_documented_example() {
             .map(|item| item["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    for ty in file["types"].as_array().unwrap() {
-        let stored = shown["types"]
+    for ty in file["entities"].as_array().unwrap() {
+        let stored = shown["entities"]
             .as_array()
             .unwrap()
             .iter()
@@ -629,22 +629,19 @@ fn software_vocabulary_documented_example() {
             .unwrap();
         assert_eq!(stored, relation);
     }
-    assert!(names(&shown, "types").contains(&"ticket".to_owned()));
+    assert!(names(&shown, "entities").contains(&"ticket".to_owned()));
     assert!(names(&shown, "relations").contains(&"backports".to_owned()));
-    let effective = server.ok(&["vocab", "show", "--scope", "project:demo"]);
-    assert!(names(&effective, "types").contains(&"mr".to_owned()));
-    assert!(names(&effective, "types").contains(&"person".to_owned()));
+    let effective = server.ok(&["package", "show", "--scope", "project:demo"]);
+    assert!(names(&effective, "entities").contains(&"mr".to_owned()));
+    assert!(names(&effective, "entities").contains(&"person".to_owned()));
 }
 
 #[test]
 fn work_history_documented_example() {
     let server = TestServer::new();
-    let vocabulary = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/docs/vocabularies/software.json"
-    );
-    server.ok(&["vocab", "apply", "--in", vocabulary]);
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    let vocabulary = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
+    server.ok(&["package", "apply", "--in", vocabulary]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     let event = server.ok(&[
         "remember",
         "--scope",
@@ -656,8 +653,8 @@ fn work_history_documented_example() {
         .as_str()
         .unwrap()
         .to_owned();
-    // The work history block of docs/vocabularies.md, run as written.
-    let doc = include_str!("../docs/vocabularies.md");
+    // The work history block of docs/packages.md, run as written.
+    let doc = include_str!("../docs/packages.md");
     let (_, section) = doc.split_once("Work history, with the").unwrap();
     let (_, block) = section.split_once("```sh\n").unwrap();
     let (commands, _) = block.split_once("```").unwrap();
@@ -679,8 +676,8 @@ fn work_history_documented_example() {
 #[test]
 fn entity_alias_documented_example() {
     let server = TestServer::new();
-    // The "Entities" block of docs/vocabularies.md, run as written.
-    let doc = include_str!("../docs/vocabularies.md");
+    // The "Entities" block of docs/packages.md, run as written.
+    let doc = include_str!("../docs/packages.md");
     let (_, section) = doc.split_once("## Entities\n").unwrap();
     let (_, block) = section.split_once("```sh\n").unwrap();
     let (commands, _) = block.split_once("```").unwrap();

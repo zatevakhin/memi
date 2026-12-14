@@ -19,6 +19,8 @@ pub(crate) const SELECT_MEMORY: &str =
     e.chunks, CASE WHEN e.chunks IS NOT NULL THEN e.truncated END,
     e.attempts, e.error_code, e.error_message,
     m.recorded_by, m.origin, m.observed_at, m.change_reason,
+    m.type AS type_name, m.fields_json, m.issues_json, m.rendered_text, m.type_revision,
+    m.authority, m.authority_locator,
     (SELECT json_group_array(json_object('locator', r.locator, 'description', a.description) ORDER BY a.position)
         FROM memory_attachments a JOIN scope_references r ON r.id=a.reference_id AND r.scope_id=m.scope_id
         WHERE a.memory_id=m.id) AS references_json
@@ -32,15 +34,7 @@ pub(crate) struct Stored {
 
 impl Stored {
     pub fn from_row(row: &Row<'_>, now: &str) -> rusqlite::Result<Self> {
-        let kind = match row.get_ref(3)?.as_str()? {
-            "note" => Kind::Note,
-            "fact" => Kind::Fact,
-            "preference" => Kind::Preference,
-            "procedure" => Kind::Procedure,
-            "event" => Kind::Event,
-            "insight" => Kind::Insight,
-            _ => return Err(rusqlite::Error::InvalidQuery),
-        };
+        let kind = Kind::new(row.get_ref(3)?.as_str()?);
         let expires_at: Option<String> = row.get(23)?;
         let state = model::effective_state(row.get_ref(12)?.as_str()?, expires_at.as_deref(), now);
         let managed = match row.get::<_, Option<String>>(16)? {
@@ -95,6 +89,21 @@ impl Stored {
                 expires_at,
                 invalidated_at: row.get(24)?,
                 forgotten_at: row.get(25)?,
+                type_name: row.get("type_name")?,
+                fields: json_column(row, row.as_ref().column_index("fields_json")?)?,
+                validation: {
+                    let issues: Vec<model::Issue> =
+                        json_column(row, row.as_ref().column_index("issues_json")?)?;
+                    if row.get::<_, Option<String>>("type_name")?.is_none() {
+                        model::Validation::untyped()
+                    } else {
+                        model::Validation::of(issues)
+                    }
+                },
+                rendered_text: row.get("rendered_text")?,
+                definition_revision: row.get("type_revision")?,
+                authority: row.get("authority")?,
+                authority_locator: row.get("authority_locator")?,
                 usage: Usage {
                     access_count: row.get(26)?,
                     last_accessed_at: row.get(27)?,
@@ -169,6 +178,7 @@ pub(crate) fn insert(
         key, now, memory.expires_at, memory.attribution.recorded_by, memory.attribution.origin.map(Origin::as_str),
         memory.attribution.observed_at, memory.change_reason.map(ChangeReason::as_str)])?;
     let rowid = tx.last_insert_rowid();
+    update_typed(tx, rowid, memory)?;
     insert_references(tx, rowid, scope_id, &memory.references)?;
     write_index(tx, rowid, memory)?;
     if let Some(embed) = embed {
@@ -239,7 +249,7 @@ pub(crate) fn write_index(tx: &Transaction<'_>, rowid: i64, memory: &Memory) -> 
     }
     tx.execute("DELETE FROM memories_fts WHERE rowid=?1", [rowid])?;
     tx.execute("INSERT INTO memories_fts(rowid,summary,text,topics,entities,source) VALUES (?1,?2,?3,?4,?5,?6)",
-        params![rowid, fts_column(&memory.summary), fts_column(&memory.text), fts_column(&memory.topics.join(" ")), fts_column(&memory.entities.join(" ")), fts_column(&memory.source)])?;
+        params![rowid, fts_column(&memory.summary), fts_column(memory.rendered_text.as_deref().unwrap_or(&memory.text)), fts_column(&memory.topics.join(" ")), fts_column(&memory.entities.join(" ")), fts_column(&memory.source)])?;
     // Design D8, D13: every writer of `entities_json` passes here, so no path skips the index.
     super::entities::index(tx, rowid, memory)
 }
@@ -280,4 +290,24 @@ fn fts_column(text: &str) -> std::borrow::Cow<'_, str> {
         indexed.push_str(&stem);
     }
     indexed.into()
+}
+
+/// Writes the typed columns of a memory: type, revision, valid fields, open issues, rendering
+/// and authority. Untyped memories keep the column defaults.
+pub(crate) fn update_typed(tx: &Transaction<'_>, rowid: i64, memory: &Memory) -> Result<()> {
+    tx.execute(
+        "UPDATE memories SET type=?2, type_revision=?3, fields_json=?4, issues_json=?5,
+        rendered_text=?6, authority=?7, authority_locator=?8 WHERE id=?1",
+        params![
+            rowid,
+            memory.type_name,
+            memory.definition_revision,
+            serde_json::json!(memory.fields).to_string(),
+            serde_json::json!(memory.validation.issues).to_string(),
+            memory.rendered_text,
+            memory.authority,
+            memory.authority_locator
+        ],
+    )?;
+    Ok(())
 }

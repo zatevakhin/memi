@@ -322,12 +322,12 @@ pub(crate) fn view(
         let catalog = crate::vocab::Catalog::load(conn)?;
         view.type_definition = catalog.vocabularies.iter().find_map(|v| {
             v.definition
-                .types
+                .entities
                 .iter()
                 .find(|t| t.name == row.type_name)
                 .map(|t| TypeView {
                     name: t.name.clone(),
-                    vocabulary: Some(v.definition.name.clone()),
+                    package: Some(v.definition.name.clone()),
                     pattern: t.pattern.clone(),
                     case: t.case,
                     description: t.description.clone(),

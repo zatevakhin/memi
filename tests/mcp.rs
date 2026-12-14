@@ -452,6 +452,7 @@ async fn contributor_can_correct_but_not_administer() {
     assert_eq!(
         names,
         [
+            "memory_catalog",
             "memory_context",
             "memory_get",
             "memory_list",
@@ -459,8 +460,7 @@ async fn contributor_can_correct_but_not_administer() {
             "memory_remember",
             "memory_scopes",
             "memory_supersede",
-            "memory_update",
-            "memory_vocab"
+            "memory_update"
         ]
     );
     let result = call(
@@ -962,8 +962,8 @@ async fn vocabulary_and_entity_changes_are_admin_tools() {
         let client = unix(&server.home, path).await;
         let listed = tools(&client).await;
         let has = |name: &str| listed.iter().any(|tool| tool.name == name);
-        assert!(has("memory_vocab") && has("memory_graph"), "{path}");
-        assert_eq!(has("memory_vocab_admin"), admin, "{path}");
+        assert!(has("memory_catalog") && has("memory_graph"), "{path}");
+        assert_eq!(has("memory_package"), admin, "{path}");
         assert_eq!(has("memory_entity"), admin, "{path}");
         cancel(client).await;
     }
@@ -974,7 +974,7 @@ async fn admin_tool_annotations() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp/admin").await;
     let listed = tools(&client).await;
-    for (name, destructive) in [("memory_vocab_admin", false), ("memory_entity", true)] {
+    for (name, destructive) in [("memory_package", false), ("memory_entity", true)] {
         let tool = listed.iter().find(|tool| tool.name == name).unwrap();
         let annotation = tool.annotations.as_ref().unwrap();
         assert_eq!(annotation.read_only_hint, Some(false), "{name}");
@@ -1028,7 +1028,7 @@ async fn read_only_tools_for_plan_modes() {
         let annotation = tool.annotations.unwrap();
         let readonly = [
             "recall", "context", "get", "list", "history", "used", "similar", "stats", "scopes",
-            "vocab", "graph",
+            "catalog", "graph",
         ]
         .contains(&name);
         assert_eq!(annotation.read_only_hint, Some(readonly), "{name}");
@@ -1467,7 +1467,7 @@ async fn skill_explains_vocabularies() {
         .unwrap()
         .unwrap();
     let (text, _) = read_resource(&client, &skills[0].uri).await;
-    for name in ["`memory_vocab`", "`memory_graph`", "`memory_link`"] {
+    for name in ["`memory_catalog`", "`memory_graph`", "`memory_link`"] {
         assert!(text.contains(name), "{name} in {text}");
     }
     assert!(text.contains("`type:key`"), "{text}");
@@ -1714,8 +1714,8 @@ async fn imported_submicrosecond_boundary() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let header = json!({"type":"header", "format":"memi-export", "version":3,
-        "schema":3,"exported_at":short});
+    let header = json!({"type":"header", "format":"memi-export", "version":4,
+        "schema":4,"exported_at":short});
     let jsonl = format!("{header}\n{jsonl}");
     let imported = call(&client, "memory_import", json!({"jsonl":jsonl}))
         .await
@@ -2462,12 +2462,9 @@ async fn get_text_shows_the_whole_memory() {
 #[tokio::test]
 async fn get_text_shows_relations_to_things() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    let software = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/docs/vocabularies/software.json"
-    );
-    server.ok(&["vocab", "apply", "--in", software]);
-    server.ok(&["vocab", "bind", "software", "s"]);
+    let software = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
+    server.ok(&["package", "apply", "--in", software]);
+    server.ok(&["package", "bind", "software", "s"]);
     let id = remember_in(&server, "s", "release planning", &[]);
     let session = "session:01abcdef-0000-4000-8000-000000000001";
     server.ok(&["link", "add", &id, "person:alex", "--relation", "about"]);
@@ -2523,15 +2520,15 @@ async fn vocabulary_width_errors_explain_the_pattern_without_rewriting() {
     let ambiguous = "^([0-9]{3}|[0-9]{5})$";
     std::fs::write(
         &file,
-        json!({"name":"workspace","description":"Workspace decisions","types":[
+        json!({"name":"workspace","description":"Workspace decisions","entities":[
             {"name":"decision","description":"Decision ID","pattern":fixed},
             {"name":"ticket","description":"Ticket ID","pattern":ambiguous}
         ]})
         .to_string(),
     )
     .unwrap();
-    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
-    server.ok(&["vocab", "bind", "workspace", "*"]);
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "workspace", "*"]);
     let client = unix(&server.home, "/mcp").await;
     for (key, pattern, suggestion) in [
         ("decision:101", fixed, Some("decision:0101")),
@@ -2582,20 +2579,20 @@ async fn vocabulary_width_errors_explain_the_pattern_without_rewriting() {
 #[tokio::test]
 async fn agents_cannot_extend_a_vocabulary() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    let before = server.ok(&["vocab", "list"]);
+    let before = server.ok(&["package", "list"]);
     let client = unix(&server.home, "/mcp/default").await;
     let listed = tools(&client).await;
-    assert!(listed.iter().all(|tool| tool.name != "memory_vocab_admin"));
-    assert!(listed.iter().any(|tool| tool.name == "memory_vocab"));
+    assert!(listed.iter().all(|tool| tool.name != "memory_package"));
+    assert!(listed.iter().any(|tool| tool.name == "memory_catalog"));
     let args = json!({"action":"apply","definition":{"name":"extra","description":"x"}});
-    let params = CallToolRequestParams::new("memory_vocab_admin")
+    let params = CallToolRequestParams::new("memory_package")
         .with_arguments(args.as_object().unwrap().clone());
     let reply = timeout(BOUND, client.call_tool(params)).await.unwrap();
     assert!(
         reply.is_err() || reply.as_ref().unwrap().is_error == Some(true),
         "{reply:?}"
     );
-    assert_eq!(server.ok(&["vocab", "list"]), before);
+    assert_eq!(server.ok(&["package", "list"]), before);
     cancel(client).await;
 }
 
@@ -2605,41 +2602,44 @@ async fn split_groups_map_to_two_tools() {
     let file = server.home.path().join("software.json");
     fs::write(
         &file,
-        json!({"name":"software","description":"Software work","types":[
+        json!({"name":"software","description":"Software work","entities":[
             {"name":"mr","pattern":"^[a-z0-9][a-z0-9._-]*![0-9]+$","description":"Merge request"}]})
         .to_string(),
     )
     .unwrap();
-    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
     let client = unix(&server.home, "/mcp/admin").await;
     let listed = tools(&client).await;
     let read = listed
         .iter()
-        .find(|tool| tool.name == "memory_vocab")
+        .find(|tool| tool.name == "memory_catalog")
         .unwrap();
-    assert!(listed.iter().any(|tool| tool.name == "memory_vocab_admin"));
+    assert!(listed.iter().any(|tool| tool.name == "memory_package"));
     let schema = serde_json::to_string(&*read.input_schema).unwrap();
     assert!(!schema.contains("\"bind\""), "{schema}");
     for action in ["show", "list", "check"] {
         assert!(schema.contains(&format!("\"{action}\"")), "{schema}");
     }
-    let list = call(&client, "memory_vocab", json!({"action":"list"})).await;
+    let list = call(&client, "memory_catalog", json!({"action":"list"})).await;
     assert_eq!(
         list.structured_content.unwrap(),
-        server.ok(&["vocab", "list"])
+        server.ok(&["package", "list"])
     );
-    let bind = json!({"action":"bind","vocabulary":"software","pattern":"project:*"});
-    let tool = call(&client, "memory_vocab_admin", bind)
+    let bind = json!({"action":"bind","package":"software","pattern":"project:*"});
+    let tool = call(&client, "memory_package", bind)
         .await
         .structured_content
         .unwrap();
     assert_eq!(tool["changed"], true);
-    server.ok(&["vocab", "unbind", "software", "project:*"]);
-    assert_eq!(tool, server.ok(&["vocab", "bind", "software", "project:*"]));
+    server.ok(&["package", "unbind", "software", "project:*"]);
+    assert_eq!(
+        tool,
+        server.ok(&["package", "bind", "software", "project:*"])
+    );
     let wrong = call(
         &client,
-        "memory_vocab",
-        json!({"action":"bind","vocabulary":"software","pattern":"x"}),
+        "memory_catalog",
+        json!({"action":"bind","package":"software","pattern":"x"}),
     )
     .await;
     assert_eq!(wrong.is_error, Some(true));

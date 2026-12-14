@@ -1020,10 +1020,7 @@ fn document_with_an_invalid_entity() {
 
 // ─── Export format 2 and import (tasks 13.1, 13.2) ───────────────────────────
 
-const SOFTWARE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/docs/vocabularies/software.json"
-);
+const SOFTWARE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
 const SESSION: &str = "session:01abcdef-0000-4000-8000-000000000001";
 
 fn lines(text: &str) -> Vec<Value> {
@@ -1051,14 +1048,14 @@ fn write_jsonl(server: &TestServer, name: &str, records: &[Value]) -> PathBuf {
 }
 
 fn header() -> Value {
-    json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2026-01-01T00:00:00Z"})
+    json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2026-01-01T00:00:00Z"})
 }
 
 /// The spec's store: `software` bound to `project:*`, a curated `host:node1` with an alias, and
 /// a memory in `project:a` that mentions it and is `about` it.
 fn software_store(server: &TestServer) -> String {
-    server.ok(&["vocab", "apply", "--in", SOFTWARE]);
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    server.ok(&["package", "apply", "--in", SOFTWARE]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     server.ok(&["entity", "add", "host:node1", "--name", "First node"]);
     server.ok(&["entity", "alias", "host:node1", "host:n1"]);
     let memory = server.ok(&[
@@ -1080,21 +1077,21 @@ fn export_holds_vocabularies_entities_and_relations() {
     let id = software_store(&server);
     let records = export_all(&server, &["--scope", "project:a"]);
     assert_eq!(records[0]["type"], "header");
-    assert_eq!(records[0]["version"], 3);
-    assert_eq!(records[0]["schema"], 3);
+    assert_eq!(records[0]["version"], 4);
+    assert_eq!(records[0]["schema"], 4);
     let of = |kind: &str| {
         records
             .iter()
             .filter(|r| r["type"] == kind)
             .collect::<Vec<_>>()
     };
-    let vocabularies = of("vocabulary");
+    let vocabularies = of("package");
     assert_eq!(vocabularies.len(), 1, "{records:?}");
     assert_eq!(vocabularies[0]["definition"]["name"], "software");
     assert_eq!(vocabularies[0]["version"], 1);
     let bindings = of("binding");
     assert_eq!(bindings.len(), 1);
-    assert_eq!(bindings[0]["vocabulary"], "software");
+    assert_eq!(bindings[0]["package"], "software");
     assert_eq!(bindings[0]["pattern"], "project:*");
     let entities = of("entity");
     let node = entities
@@ -1117,7 +1114,7 @@ fn export_holds_vocabularies_entities_and_relations() {
         .map(|r| r["type"].as_str().unwrap())
         .collect::<Vec<_>>();
     let position = |kind: &str| order.iter().position(|k| *k == kind).unwrap();
-    assert!(position("vocabulary") < position("binding"));
+    assert!(position("package") < position("binding"));
     assert!(position("binding") < position("scope"));
     assert!(position("scope") < position("entity"));
     assert!(position("entity") < position("memory"));
@@ -1212,7 +1209,7 @@ fn reserved_relations_are_refused_on_import() {
     let mut records = vec![header()];
     for name in ["supersedes", "derived_from", "mentions", "near_duplicate"] {
         records.push(
-            json!({"type":"vocabulary","version":1,"definition":{"name":format!("v_{name}"),
+            json!({"type":"package","version":1,"definition":{"name":format!("v_{name}"),
             "description":"Defines a reserved name","relations":[{"name":name,"from":["memory"],
             "to":["memory"],"description":"reserved"}]}}),
         );
@@ -1241,17 +1238,17 @@ fn reserved_relations_are_refused_on_import() {
     assert_eq!(
         rejected,
         [
-            ("vocabulary", "relation_reserved", "supersedes"),
-            ("vocabulary", "relation_reserved", "derived_from"),
-            ("vocabulary", "relation_reserved", "mentions"),
-            ("vocabulary", "relation_reserved", "near_duplicate"),
+            ("package", "relation_reserved", "supersedes"),
+            ("package", "relation_reserved", "derived_from"),
+            ("package", "relation_reserved", "mentions"),
+            ("package", "relation_reserved", "near_duplicate"),
             ("relation", "relation_reserved", "mentions"),
             ("relation", "relation_reserved", "near_duplicate"),
         ],
         "{result}"
     );
     assert_eq!(
-        server.ok(&["vocab", "list"])["vocabularies"]
+        server.ok(&["package", "list"])["packages"]
             .as_array()
             .unwrap()
             .len(),
@@ -1341,15 +1338,15 @@ fn stores_round_trip_with_vocabularies_entities_and_relations() {
     let file = write_jsonl(&to, "store.jsonl", &records);
     let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
     assert_eq!(result["rejected"], json!([]), "{result}");
-    assert_eq!(result["vocabularies_differ"], json!([]));
+    assert_eq!(result["packages_differ"], json!([]));
     let reads: Vec<Vec<&str>> = vec![
         vec!["get", &id, &newer, &event, &insight],
         vec!["graph", &id, "--depth", "2"],
         vec!["graph", SESSION, "--depth", "2"],
         vec!["graph", "host:node1"],
-        vec!["vocab", "show", "--scope", "project:a"],
-        vec!["vocab", "show", "--name", "software"],
-        vec!["vocab", "list"],
+        vec!["package", "show", "--scope", "project:a"],
+        vec!["package", "show", "--name", "software"],
+        vec!["package", "list"],
         vec!["entity", "show", "host:node1"],
         vec!["entity", "list"],
     ];
@@ -1439,8 +1436,8 @@ fn import_leaves_no_unreferenced_entities() {
 fn restricted_import_discloses_nothing_hidden() {
     let home = TestHome::new();
     support::server::ok(&home.run(&["server", "start"]));
-    support::server::ok(&home.run(&["vocab", "apply", "--in", SOFTWARE]));
-    support::server::ok(&home.run(&["vocab", "bind", "software", "secret:*"]));
+    support::server::ok(&home.run(&["package", "apply", "--in", SOFTWARE]));
+    support::server::ok(&home.run(&["package", "bind", "software", "secret:*"]));
     support::server::ok(&home.run(&[
         "remember",
         "--scope",
@@ -1456,8 +1453,8 @@ fn restricted_import_discloses_nothing_hidden() {
         "restricted.jsonl",
         &[
             header(),
-            json!({"type":"binding","vocabulary":"software","pattern":"secret:*"}),
-            json!({"type":"binding","vocabulary":"software","pattern":"other:*"}),
+            json!({"type":"binding","package":"software","pattern":"secret:*"}),
+            json!({"type":"binding","package":"software","pattern":"other:*"}),
             json!({"type":"entity","key":"host:hidden","curated":true}),
             json!({"type":"entity","key":"host:absent","curated":true}),
             json!({"type":"entity","key":"host:sneaky","curated":false,"aliases":["host:s"]}),

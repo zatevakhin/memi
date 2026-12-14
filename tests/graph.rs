@@ -20,7 +20,7 @@ fn software() -> Value {
     json!({
         "name": "software",
         "description": "Software work",
-        "types": [
+        "entities": [
             {"name": "mr", "pattern": "^[a-z0-9][a-z0-9._-]*![0-9]+$", "case": "lower",
              "description": "Merge request", "examples": ["webapp!61"]},
             {"name": "pr", "pattern": "^[a-z0-9][a-z0-9._-]*#[0-9]+$", "case": "lower",
@@ -64,7 +64,7 @@ fn agents() -> Value {
     json!({
         "name": "agents",
         "description": "Agent work",
-        "types": [
+        "entities": [
             {"name": "session",
              "pattern": "^01[0-9a-f]{6}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
              "case": "lower", "description": "An agent session ID", "examples": []}
@@ -77,8 +77,8 @@ fn apply_and_bind(server: &TestServer, definition: &Value, pattern: &str) {
     let name = definition["name"].as_str().unwrap();
     let file = server.home.path().join(format!("{name}.json"));
     fs::write(&file, definition.to_string()).unwrap();
-    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
-    server.ok(&["vocab", "bind", name, pattern]);
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", name, pattern]);
 }
 
 fn remember(server: &TestServer, args: &[&str]) -> Value {
@@ -193,12 +193,12 @@ fn binding_re_resolves_stored_strings() {
     let full = format!("session:{FULL}");
     let file = server.home.path().join("agents.json");
     fs::write(&file, agents().to_string()).unwrap();
-    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
-    server.ok(&["vocab", "bind", "agents", "project:a"]);
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "agents", "project:a"]);
     remember(&server, &["--scope", "project:a", "--entity", &full, "x"]);
     assert_eq!(server.ok(&["entity", "show", &full])["memories"], 1);
-    server.ok(&["vocab", "bind", "agents", "project:*"]);
-    server.ok(&["vocab", "unbind", "agents", "project:a"]);
+    server.ok(&["package", "bind", "agents", "project:*"]);
+    server.ok(&["package", "unbind", "agents", "project:a"]);
     assert_eq!(server.ok(&["entity", "show", &full])["memories"], 1);
 }
 
@@ -661,22 +661,15 @@ fn filters_no_longer_stem_keys() {
 fn entity_type_filter() {
     let server = TestServer::new();
     let mut definition = software();
-    definition["types"]
+    definition["entities"]
         .as_array_mut()
         .unwrap()
         .retain(|t| t["name"] != "mr");
     definition["relations"] = json!([]);
     apply_and_bind(&server, &definition, "*");
-    server.ok(&[
-        "vocab",
-        "add-type",
-        "software",
-        "mr",
-        "--pattern",
-        "^[a-z0-9][a-z0-9._-]*![0-9]+$",
-        "--description",
-        "Merge request",
-    ]);
+    let mut with_mr = software();
+    with_mr["relations"] = json!([]);
+    apply_and_bind(&server, &with_mr, "*");
     let pr = remember(&server, &["--entity", "pr:demo#1", "first"]);
     let mr = remember(&server, &["--entity", "mr:demo!2", "second"]);
     remember(&server, &["--entity", "person:alex", "third"]);
@@ -874,12 +867,9 @@ fn memory_gets_its_relations_to_things() {
 fn work_history_is_written_and_read_back() {
     // Owner item 9: the documented software vocabulary, as shipped.
     let server = TestServer::new();
-    let file = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/docs/vocabularies/software.json"
-    );
-    server.ok(&["vocab", "apply", "--in", file]);
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
+    server.ok(&["package", "apply", "--in", file]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     let session = session();
     let event = remember(
         &server,

@@ -13,12 +13,12 @@ use support::{
     server::{TestHome, TestServer, fault, ok},
 };
 
-/// A small software vocabulary for tests (the documented example is `docs/vocabularies/`).
+/// A small software vocabulary for tests (the documented example is `docs/packages/`).
 fn software() -> Value {
     json!({
         "name": "software",
         "description": "Software work",
-        "types": [
+        "entities": [
             {"name": "ci", "pattern": "^[a-z0-9._/-]*[0-9]+$", "case": "lower",
              "description": "CI run", "examples": ["build/12"]},
             {"name": "commit", "pattern": "^([a-z0-9._-]+@)?[0-9a-f]{7,40}$", "case": "lower",
@@ -46,7 +46,7 @@ fn apply(server: &TestServer, definition: &Value) -> Value {
             .as_nanos()
     ));
     fs::write(&file, definition.to_string()).unwrap();
-    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()])
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()])
 }
 
 /// A server on a migrated schema 1 store holding one memory `LEGACY` with `entities`.
@@ -79,12 +79,28 @@ fn restricted(home: &TestHome) {
 fn a_duplicate_name_across_vocabularies_is_refused() {
     let server = TestServer::new();
     apply(&server, &software());
-    apply(
-        &server,
-        &json!({"name":"infra","description":"Infrastructure"}),
-    );
     let error = fault(
-        &server.run(&["vocab", "add-type", "infra", "mr", "--description", "x"]),
+        &server.run(
+            &{
+                let file = server.home.path().join("infra.json");
+                fs::write(
+                    &file,
+                    json!({"name":"infra","description":"Infrastructure","entities":[
+                    {"name":"mr","description":"x"}]})
+                    .to_string(),
+                )
+                .unwrap();
+                vec![
+                    "package".to_owned(),
+                    "apply".into(),
+                    "--in".into(),
+                    file.to_str().unwrap().into(),
+                ]
+            }
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ),
         1,
         "invalid_argument",
     );
@@ -93,37 +109,33 @@ fn a_duplicate_name_across_vocabularies_is_refused() {
         message.contains("`mr`") && message.contains("`software`"),
         "{message}"
     );
-    let infra = server.ok(&["vocab", "show", "--name", "infra"]);
-    assert_eq!(infra["version"], 1);
-    assert_eq!(infra["types"], json!([]));
+    let missing = fault(
+        &server.run(&["package", "show", "--name", "infra"]),
+        3,
+        "not_found",
+    );
+    assert!(missing["message"].as_str().unwrap().contains("infra"));
 }
 
 #[test]
 fn an_example_that_breaks_its_type_is_refused() {
     let server = TestServer::new();
     apply(&server, &software());
+    let mut broken = software();
+    broken["entities"].as_array_mut().unwrap().push(json!({
+        "name":"pr","pattern":"^[a-z0-9-]+#[0-9]+$","case":"exact","description":"x",
+        "examples":["Repo#1"]}));
+    let file = server.home.path().join("broken.json");
+    fs::write(&file, broken.to_string()).unwrap();
     let error = fault(
-        &server.run(&[
-            "vocab",
-            "add-type",
-            "software",
-            "pr",
-            "--pattern",
-            "^[a-z0-9-]+#[0-9]+$",
-            "--example",
-            "Repo#1",
-            "--case",
-            "exact",
-            "--description",
-            "x",
-        ]),
+        &server.run(&["package", "apply", "--in", file.to_str().unwrap()]),
         1,
         "invalid_argument",
     );
     assert!(error["message"].as_str().unwrap().contains("Repo#1"));
-    let shown = server.ok(&["vocab", "show", "--name", "software"]);
+    let shown = server.ok(&["package", "show", "--name", "software"]);
     assert!(
-        shown["types"]
+        shown["entities"]
             .as_array()
             .unwrap()
             .iter()
@@ -135,9 +147,11 @@ fn an_example_that_breaks_its_type_is_refused() {
 #[test]
 fn core_cannot_be_changed() {
     let server = TestServer::new();
+    let file = server.home.path().join("core.json");
+    fs::write(&file, json!({"name":"core","description":"x"}).to_string()).unwrap();
     for args in [
-        vec!["vocab", "add-type", "core", "thing", "--description", "x"],
-        vec!["vocab", "unbind", "core", "*"],
+        vec!["package", "apply", "--in", file.to_str().unwrap()],
+        vec!["package", "unbind", "core", "*"],
     ] {
         let error = fault(&server.run(&args), 1, "invalid_argument");
         assert!(
@@ -145,9 +159,9 @@ fn core_cannot_be_changed() {
             "{error}"
         );
     }
-    let core = server.ok(&["vocab", "show", "--name", "core"]);
+    let core = server.ok(&["package", "show", "--name", "core"]);
     assert!(
-        core["types"]
+        core["entities"]
             .as_array()
             .unwrap()
             .iter()
@@ -166,9 +180,9 @@ fn a_vocabulary_is_applied_and_shown() {
         (applied["version"].clone(), applied["changed"].clone()),
         (json!(1), json!(true))
     );
-    let shown = server.ok(&["vocab", "show", "--name", "software"]);
+    let shown = server.ok(&["package", "show", "--name", "software"]);
     assert_eq!(shown["version"], 1);
-    assert_eq!(shown["types"], definition["types"]);
+    assert_eq!(shown["entities"], definition["entities"]);
     assert_eq!(shown["relations"], definition["relations"]);
     assert_eq!(shown["description"], "Software work");
     // Applying the same definition again is a no-op.
@@ -177,12 +191,12 @@ fn a_vocabulary_is_applied_and_shown() {
         (again["version"].clone(), again["changed"].clone()),
         (json!(1), json!(false))
     );
-    // D16: one vocabulary.changed event, with no definition in it.
-    let events = server.ok(&["events", "--kind", "vocabulary.changed"])["events"].clone();
+    // D16: one package.changed event, with no definition in it.
+    let events = server.ok(&["events", "--kind", "package.changed"])["events"].clone();
     assert_eq!(events.as_array().unwrap().len(), 1, "{events}");
     assert_eq!(
         events[0]["data"],
-        json!({"vocabulary":"software","version":1,"action":"apply"})
+        json!({"package":"software","version":1,"action":"apply"})
     );
 }
 
@@ -190,32 +204,19 @@ fn a_vocabulary_is_applied_and_shown() {
 fn additive_change_bumps_the_version() {
     let server = TestServer::new();
     apply(&server, &software());
-    let args = [
-        "vocab",
-        "add-relation",
-        "software",
-        "backports",
-        "--from",
-        "commit",
-        "--to",
-        "release",
-        "--description",
-        "x",
-    ];
-    let first = server.ok(&args);
+    let mut extended = software();
+    extended["relations"].as_array_mut().unwrap().push(json!({
+        "name":"backports","from":["commit"],"to":["release"],"description":"x"}));
+    let first = apply(&server, &extended);
     assert_eq!(
         (first["version"].clone(), first["changed"].clone()),
         (json!(2), json!(true))
     );
-    let second = server.ok(&args);
+    let second = apply(&server, &extended);
     assert_eq!(
         (second["version"].clone(), second["changed"].clone()),
         (json!(2), json!(false))
     );
-    // A different definition under the same name conflicts.
-    let mut changed = args.to_vec();
-    changed[9] = "y";
-    fault(&server.run(&changed), 3, "conflict");
 }
 
 #[test]
@@ -228,12 +229,12 @@ fn restricted_session_cannot_change_vocabularies() {
     restricted(&home);
     let server = TestServer::start(home, &[], &[]);
     fault(
-        &server.run(&["vocab", "bind", "software", "work:*"]),
+        &server.run(&["package", "bind", "software", "work:*"]),
         3,
         "permission_denied",
     );
-    let listed = server.ok(&["vocab", "list"]);
-    let software = listed["vocabularies"]
+    let listed = server.ok(&["package", "list"]);
+    let software = listed["packages"]
         .as_array()
         .unwrap()
         .iter()
@@ -251,28 +252,28 @@ fn restricted_reads_hide_disallowed_bindings() {
         let server = TestServer::start(home.clone(), &[], &[]);
         apply(&server, &software());
         for pattern in ["home:secret", "ho*", "work:a", "wo*", "*"] {
-            server.ok(&["vocab", "bind", "software", pattern]);
+            server.ok(&["package", "bind", "software", pattern]);
         }
     }
     restricted(&home);
     let server = TestServer::start(home, &[], &[]);
     let visible = json!(["*", "wo*", "work:a"]);
-    let listed = server.ok(&["vocab", "list"]);
-    let software = listed["vocabularies"]
+    let listed = server.ok(&["package", "list"]);
+    let software = listed["packages"]
         .as_array()
         .unwrap()
         .iter()
         .find(|v| v["name"] == "software")
         .unwrap();
     assert_eq!(software["bindings"], visible);
-    let named = server.ok(&["vocab", "show", "--name", "software"]);
+    let named = server.ok(&["package", "show", "--name", "software"]);
     assert_eq!(named["bindings"], visible);
-    let shown = server.ok(&["vocab", "show", "--scope", "work:a"]);
-    let refs = shown["vocabularies"].as_array().unwrap();
+    let shown = server.ok(&["package", "show", "--scope", "work:a"]);
+    let refs = shown["packages"].as_array().unwrap();
     let software = refs.iter().find(|v| v["name"] == "software").unwrap();
     assert_eq!(software["bindings"], visible);
     fault(
-        &server.run(&["vocab", "show", "--scope", "home:secret"]),
+        &server.run(&["package", "show", "--scope", "home:secret"]),
         3,
         "permission_denied",
     );
@@ -284,25 +285,25 @@ fn restricted_reads_hide_disallowed_bindings() {
 async fn show_returns_the_union_for_a_scope() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     apply(&server, &software());
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     let client = mcp_client::connect(&server.home, "/mcp").await;
     let result = mcp_client::call(
         &client,
-        "memory_vocab",
+        "memory_catalog",
         json!({"action":"show","scope":"project:a"}),
     )
     .await;
     assert_ne!(result.is_error, Some(true), "{result:?}");
     let tool = result.structured_content.unwrap();
-    let cli = server.ok(&["vocab", "show", "--scope", "project:a"]);
+    let cli = server.ok(&["package", "show", "--scope", "project:a"]);
     assert_eq!(tool, cli);
     let vocabulary = |name: &str| -> Vec<String> {
-        cli["types"]
+        cli["entities"]
             .as_array()
             .unwrap()
             .iter()
             .chain(cli["relations"].as_array().unwrap())
-            .filter(|item| item["vocabulary"] == name)
+            .filter(|item| item["package"] == name)
             .map(|item| item["name"].as_str().unwrap().to_owned())
             .collect()
     };
@@ -311,16 +312,16 @@ async fn show_returns_the_union_for_a_scope() {
     assert!(vocabulary("software").contains(&"mr".to_owned()));
     assert!(vocabulary("software").contains(&"stacked_on".to_owned()));
     assert!(
-        cli["types"]
+        cli["entities"]
             .as_array()
             .unwrap()
             .iter()
             .chain(cli["relations"].as_array().unwrap())
-            .all(|item| item["vocabulary"].is_string())
+            .all(|item| item["package"].is_string())
     );
     // An unbound scope gets core only.
-    let global = server.ok(&["vocab", "show", "--scope", "global"]);
-    assert_eq!(global["vocabularies"].as_array().unwrap().len(), 1);
+    let global = server.ok(&["package", "show", "--scope", "global"]);
+    assert_eq!(global["packages"].as_array().unwrap().len(), 1);
     mcp_client::cancel(client).await;
 }
 
@@ -332,21 +333,17 @@ fn list_shows_bindings_and_versions() {
         ("pr", "^[a-z0-9][a-z0-9._-]*#[0-9]+$"),
         ("issue", "^[a-z0-9][a-z0-9._-]*#[0-9]+$"),
     ] {
-        server.ok(&[
-            "vocab",
-            "add-type",
-            "software",
-            name,
-            "--pattern",
-            pattern,
-            "--description",
-            "x",
-        ]);
+        let mut next = software();
+        let known = server.ok(&["package", "show", "--name", "software"])["entities"].clone();
+        let mut entities: Vec<Value> = serde_json::from_value(known).unwrap();
+        entities.push(json!({"name": name, "pattern": pattern, "description": "x"}));
+        next["entities"] = json!(entities);
+        apply(&server, &next);
     }
-    server.ok(&["vocab", "bind", "software", "project:*"]);
-    server.ok(&["vocab", "bind", "software", "work:acme*"]);
-    let listed = server.ok(&["vocab", "list"]);
-    let vocabularies = listed["vocabularies"].as_array().unwrap();
+    server.ok(&["package", "bind", "software", "project:*"]);
+    server.ok(&["package", "bind", "software", "work:acme*"]);
+    let listed = server.ok(&["package", "list"]);
+    let vocabularies = listed["packages"].as_array().unwrap();
     let software = vocabularies
         .iter()
         .find(|v| v["name"] == "software")
@@ -375,7 +372,7 @@ fn check_lists_legacy_strings() {
         &[],
     );
     let server = TestServer::start(home, &[], &[]);
-    let checked = server.ok(&["vocab", "check"]);
+    let checked = server.ok(&["package", "check"]);
     let items = checked["items"].as_array().unwrap();
     let rule = |value: &str| {
         items
@@ -401,7 +398,7 @@ fn check_tries_a_binding_first() {
     let server = legacy_server("project:a", &["mr:WebApp!61"]);
     apply(&server, &software());
     let checked = server.ok(&[
-        "vocab",
+        "package",
         "check",
         "--name",
         "software",
@@ -415,12 +412,12 @@ fn check_tries_a_binding_first() {
     assert_eq!(item["suggestion"], "mr:webapp!61");
     // Without --name the string is checked as it is bound now: unknown type.
     assert_eq!(
-        server.ok(&["vocab", "check"])["items"][0]["rule"],
+        server.ok(&["package", "check"])["items"][0]["rule"],
         "entity_type_unknown"
     );
-    let listed = server.ok(&["vocab", "list"]);
+    let listed = server.ok(&["package", "list"]);
     assert!(
-        listed["vocabularies"]
+        listed["packages"]
             .as_array()
             .unwrap()
             .iter()
@@ -449,7 +446,7 @@ fn check_reads_only_allowed_scopes() {
         schema_v1::build(&home.path().join("memi.db"), &memories, &[]);
         restricted(&home);
         let server = TestServer::start(home, &[], &[]);
-        server.ok(&["vocab", "check"])
+        server.ok(&["package", "check"])
     };
     let with = run(true);
     let without = run(false);
@@ -463,7 +460,7 @@ fn check_reads_only_allowed_scopes() {
 fn unbind_refused_while_in_use() {
     let server = TestServer::new();
     apply(&server, &software());
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     let memory = server.ok(&[
         "remember",
         "--scope",
@@ -474,7 +471,7 @@ fn unbind_refused_while_in_use() {
     ]);
     let id = memory["memory"]["id"].as_str().unwrap();
     let error = fault(
-        &server.run(&["vocab", "unbind", "software", "project:*"]),
+        &server.run(&["package", "unbind", "software", "project:*"]),
         3,
         "invalid_state",
     );
@@ -484,8 +481,8 @@ fn unbind_refused_while_in_use() {
         error["details"]["violations"][0]["rule"],
         "entity_type_unknown"
     );
-    let listed = server.ok(&["vocab", "list"]);
-    let software = listed["vocabularies"]
+    let listed = server.ok(&["package", "list"]);
+    let software = listed["packages"]
         .as_array()
         .unwrap()
         .iter()
@@ -500,7 +497,7 @@ fn unused_type_can_be_removed() {
     let server = TestServer::new();
     let mut definition = software();
     apply(&server, &definition);
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     server.ok(&[
         "remember",
         "--scope",
@@ -509,7 +506,7 @@ fn unused_type_can_be_removed() {
         "mr:demo!1",
         "x",
     ]);
-    definition["types"]
+    definition["entities"]
         .as_array_mut()
         .unwrap()
         .retain(|t| t["name"] != "ci");
@@ -518,16 +515,16 @@ fn unused_type_can_be_removed() {
         (applied["version"].clone(), applied["changed"].clone()),
         (json!(2), json!(true))
     );
-    let shown = server.ok(&["vocab", "show", "--name", "software"]);
+    let shown = server.ok(&["package", "show", "--name", "software"]);
     assert!(
-        shown["types"]
+        shown["entities"]
             .as_array()
             .unwrap()
             .iter()
             .all(|t| t["name"] != "ci")
     );
     // Removing a type in use is a narrowing that breaks stored data: refused, nothing written.
-    definition["types"]
+    definition["entities"]
         .as_array_mut()
         .unwrap()
         .retain(|t| t["name"] != "mr");
@@ -535,7 +532,7 @@ fn unused_type_can_be_removed() {
     let error = fault(&ok_or_fault(&server, &definition), 3, "invalid_state");
     assert_eq!(error["details"]["violations"][0]["value"], "mr:demo!1");
     assert_eq!(
-        server.ok(&["vocab", "show", "--name", "software"])["version"],
+        server.ok(&["package", "show", "--name", "software"])["version"],
         2
     );
 }
@@ -548,19 +545,19 @@ fn narrowing_refuses_a_listed_item_that_breaks_anew() {
     let server = legacy_server("project:a", &["mr:WebApp!612"]);
     let mut definition = software();
     apply(&server, &definition);
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     assert_eq!(
-        server.ok(&["vocab", "check"])["items"][0]["rule"],
+        server.ok(&["package", "check"])["items"][0]["rule"],
         "entity_not_canonical"
     );
     // Unrelated narrowing: the listed item keeps its rule, so it does not block.
-    definition["types"]
+    definition["entities"]
         .as_array_mut()
         .unwrap()
         .retain(|t| t["name"] != "ci");
     apply(&server, &definition);
     // The new pattern makes `mr:webapp!612` invalid: refused.
-    for ty in definition["types"].as_array_mut().unwrap() {
+    for ty in definition["entities"].as_array_mut().unwrap() {
         if ty["name"] == "mr" {
             ty["pattern"] = json!("^[a-z]+![0-9]{2}$");
         }
@@ -576,7 +573,7 @@ fn narrowing_refuses_a_listed_item_that_breaks_anew() {
 fn ok_or_fault(server: &TestServer, definition: &Value) -> std::process::Output {
     let file = server.home.path().join("narrowed.json");
     fs::write(&file, definition.to_string()).unwrap();
-    server.run(&["vocab", "apply", "--in", file.to_str().unwrap()])
+    server.run(&["package", "apply", "--in", file.to_str().unwrap()])
 }
 
 #[test]
@@ -589,11 +586,11 @@ fn vocabulary_changes_in_read_only_mode_are_refused() {
     .unwrap();
     let server = TestServer::start(home, &[], &[]);
     fault(
-        &server.run(&["vocab", "bind", "software", "project:*"]),
+        &server.run(&["package", "bind", "software", "project:*"]),
         3,
         "read_only",
     );
-    ok(&server.run(&["vocab", "list"]));
+    ok(&server.run(&["package", "list"]));
 }
 
 // ─── Enforcement (task 6.1) ──────────────────────────────────────────────────
@@ -605,7 +602,7 @@ fn rule(error: &Value) -> &str {
 fn bound_server(pattern: &str) -> TestServer {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     apply(&server, &software());
-    server.ok(&["vocab", "bind", "software", pattern]);
+    server.ok(&["package", "bind", "software", pattern]);
     server
 }
 
@@ -654,11 +651,11 @@ fn the_union_of_bindings_applies() {
     let server = bound_server("project:*");
     apply(
         &server,
-        &json!({"name":"workspace","description":"Workspace records","types":[
+        &json!({"name":"workspace","description":"Workspace records","entities":[
             {"name":"decision","pattern":"^[0-9]{4}$","case":"lower",
              "description":"Decision record","examples":["0067"]}]}),
     );
-    server.ok(&["vocab", "bind", "workspace", "project:a"]);
+    server.ok(&["package", "bind", "workspace", "project:a"]);
     let memory = server.ok(&[
         "remember",
         "--scope",
@@ -776,12 +773,12 @@ fn numeric_width_suggestions_are_deterministic_and_writes_stay_atomic() {
     let ambiguous = "^([0-9]{3}|[0-9]{5})$";
     apply(
         &server,
-        &json!({"name":"workspace","description":"Workspace decisions","types":[
+        &json!({"name":"workspace","description":"Workspace decisions","entities":[
             {"name":"decision","description":"Decision ID","pattern":fixed},
             {"name":"ticket","description":"Ticket ID","pattern":ambiguous}
         ]}),
     );
-    server.ok(&["vocab", "bind", "workspace", "*"]);
+    server.ok(&["package", "bind", "workspace", "*"]);
     for (key, pattern, suggestion) in [
         ("decision:101", fixed, Some("decision:0101")),
         ("ticket:12", ambiguous, None),
@@ -903,7 +900,7 @@ fn work() -> Value {
     json!({
         "name": "work",
         "description": "Work history",
-        "types": [
+        "entities": [
             {"name": "pr", "pattern": "^[a-z0-9][a-z0-9._-]*#[0-9]+$", "case": "lower",
              "description": "Pull request", "examples": ["demo#1"]},
             {"name": "session", "case": "lower", "description": "Agent session", "examples": []}
@@ -945,7 +942,7 @@ fn ends_must_be_allowed() {
 fn unknown_relations_and_roles_are_refused() {
     let server = bound_server("project:*");
     apply(&server, &work());
-    server.ok(&["vocab", "bind", "work", "project:*"]);
+    server.ok(&["package", "bind", "work", "project:*"]);
     let a = server.ok(&["remember", "--scope", "project:a", "a"])["memory"]["id"].clone();
     let b = server.ok(&["remember", "--scope", "project:a", "b"])["memory"]["id"].clone();
     let (a, b) = (a.as_str().unwrap(), b.as_str().unwrap());
@@ -972,7 +969,7 @@ fn unknown_relations_and_roles_are_refused() {
         "invalid_argument",
     );
     assert_eq!(rule(&error), "relation_role_not_allowed", "{error}");
-    assert_eq!(error["details"]["violations"][0]["vocabulary"], "work");
+    assert_eq!(error["details"]["violations"][0]["package"], "work");
 }
 
 #[test]

@@ -11,19 +11,17 @@ The built-in vocabulary `core` applies to every scope. It cannot be changed, bou
 Every other vocabulary is data, changed only by admin operations in a session whose scope policy allows every scope; a restricted session gets `permission_denied`. The MCP tool for changes is `memory_vocab_admin`, in the `admin` toolset only. A read-only server refuses changes with `read_only`.
 
 ```sh
-memi vocab apply --in docs/vocabularies/software.json
-memi vocab bind software 'project:*'
-memi vocab add-type software ticket --pattern '^[a-z]+-[0-9]+$' --description 'Tracker ticket' --example abc-12
-memi vocab add-relation software backports --from commit --to release --description 'Backported into the release'
-memi vocab show --scope project:demo
-memi vocab list
+memi package apply --in docs/packages/software.json
+memi package bind software 'project:*'
+memi package show --scope project:demo
+memi package list
 ```
 
 `memi vocab apply --in FILE` reads the file in the CLI, so a relative path is resolved where the command runs. Apply is declarative: the stored definition becomes the file's, and a type or relation missing from the file is removed. Applying the same definition again is a no-op (`changed` false, the same `version`). `add-type` and `add-relation` add one definition; repeating an identical one is a no-op, and a different one under an existing name fails with `conflict`. Each change of a definition increments the vocabulary's `version` and is kept in its history; binding and unbinding are recorded without changing the version. Every change appends a `vocabulary.changed` event with the vocabulary, version and action, never the definition.
 
 `memi vocab bind <vocabulary> <pattern>` binds a vocabulary to an exact scope, `*`, or `prefix*`, with the scope policy's syntax. The rules in effect for a scope are `core` plus every vocabulary bound to a matching pattern. A binding does not need the scope to exist, and binding twice is a no-op.
 
-[`vocabularies/software.json`](vocabularies/software.json) is an example vocabulary for software work (repositories, pull and merge requests, commits, releases, agent sessions, CI runs). It is not built in: apply it, or your own file, to the stores that need it.
+[`vocabularies/software.json`](packages/software.json) is an example vocabulary for software work (repositories, pull and merge requests, commits, releases, agent sessions, CI runs). It is not built in: apply it, or your own file, to the stores that need it.
 
 ## Reading the rules
 
@@ -93,7 +91,7 @@ memi link add "$exception" "$rule" --relation elaborates
 memi --no-touch context --scope demo --scope shared --query 'release procedure'
 ```
 
-Work history, with the [software vocabulary](vocabularies/software.json) bound to `project:*`:
+Work history, with the [software vocabulary](packages/software.json) bound to `project:*`:
 
 ```sh
 memi link add session:01abcdef-0000-4000-8000-000000000001 pr:webapp#1286 --relation worked_on --role worker --since 2026-12-01 --until 2026-12-03 --scope project:webapp
@@ -116,10 +114,10 @@ Every `recall` result and `list` item carries `neighbours`, a summary of its vis
 
 ## Check
 
-`memi vocab check [--scope PATTERN]... [--name V] [--limit N]` (`memory_vocab`, action `check`) lists every stored entity string of a memory that is not forgotten, and every relation, that breaks the rules in effect for its scope, with its scope, value, rule and, where one exists, the closest valid form in `suggestion`. Rules are `entity_untyped`, `entity_type_unknown`, `entity_key_invalid`, `entity_not_canonical` (it resolves, but is stored in another form, such as `mr:WebApp!61` for `mr:webapp!61`), `relation_unknown`, `relation_end_not_allowed` and `relation_role_not_allowed`. The result has `total`, `counts` per rule and at most `limit` items (default 100, at most 1000). Only scopes the session may read are checked. With `--name V`, check evaluates as if V were also bound to the selected scopes, which tries a binding before making it:
+`memi package check [--scope PATTERN]... [--name V] [--limit N]` (`memory_vocab`, action `check`) lists every stored entity string of a memory that is not forgotten, and every relation, that breaks the rules in effect for its scope, with its scope, value, rule and, where one exists, the closest valid form in `suggestion`. Rules are `entity_untyped`, `entity_type_unknown`, `entity_key_invalid`, `entity_not_canonical` (it resolves, but is stored in another form, such as `mr:WebApp!61` for `mr:webapp!61`), `relation_unknown`, `relation_end_not_allowed` and `relation_role_not_allowed`. The result has `total`, `counts` per rule and at most `limit` items (default 100, at most 1000). Only scopes the session may read are checked. With `--name V`, check evaluates as if V were also bound to the selected scopes, which tries a binding before making it:
 
 ```sh
-memi vocab check --name software --scope 'project:*'
+memi package check --name software --scope 'project:*'
 ```
 
 ## Narrowing
@@ -128,7 +126,7 @@ Adding is always allowed: a new type, relation, end, role or example, a changed 
 
 ## Schema 2 migration
 
-Schema 2 introduced vocabularies. When the current `memi serve` upgrades a schema 1 store, the schema 2 conversion creates vocabulary, entity and relation tables, moves links into relations (a link whose two ends are both unknown is dropped), lowercases the entity filter index instead of stemming it and resolves stored strings under `core`. The log reports relations moved and dropped, entities created and strings left unresolved. Strings that do not resolve are kept and listed by `memi vocab check`; applying or binding a vocabulary later re-resolves them.
+Schema 2 introduced vocabularies. When the current `memi serve` upgrades a schema 1 store, the schema 2 conversion creates vocabulary, entity and relation tables, moves links into relations (a link whose two ends are both unknown is dropped), lowercases the entity filter index instead of stemming it and resolves stored strings under `core`. The log reports relations moved and dropped, entities created and strings left unresolved. Strings that do not resolve are kept and listed by `memi package check`; applying or binding a vocabulary later re-resolves them.
 
 The conversion now runs within the transaction that finishes at schema 3. See [the upgrade guide](deploy.md#upgrade-to-store-schema-3) for backups, failure handling and recovery.
 
@@ -139,7 +137,7 @@ Rehearse on a copy of your store before you restart on the new binary. The rehea
 - Install the new version as you usually do. Your running server keeps the old binary until it restarts, so leave it running until the rehearsal is clean; anything that would start a stopped server (`memi mcp --start-server`, a service manager) would start the new binary on your live store.
 - Or build it to a path and put that path first on `PATH` in the shell that runs the block, for example `nix build --out-link /tmp/memi-new` in a memi checkout, then `PATH=/tmp/memi-new/bin:$PATH`.
 
-`memi version` shows which binary the shell finds. The rehearsal reads your store once, to copy it, and never writes to it. Your store is the path that `memi config show` reports as `server.db.value` while your server runs. Set `store` to that path, list your own vocabulary files and bindings after the software example, and run the block from the root of a memi checkout (for `docs/vocabularies/software.json`) or adjust that path:
+`memi version` shows which binary the shell finds. The rehearsal reads your store once, to copy it, and never writes to it. Your store is the path that `memi config show` reports as `server.db.value` while your server runs. Set `store` to that path, list your own vocabulary files and bindings after the software example, and run the block from the root of a memi checkout (for `docs/packages/software.json`) or adjust that path:
 
 <!-- tested: rehearsal -->
 ```sh
@@ -150,12 +148,12 @@ rehearse() { env -i PATH="$PATH" MEMI_HOME="$rehearsal" memi "$@"; }
 rehearse server start
 ls "$rehearsal"/memi.db.schema1-*.bak
 grep -E 'store (backed up|migrated)' "$rehearsal/state/server.log"
-rehearse vocab apply --in docs/vocabularies/software.json
-rehearse vocab bind software 'project:*'
+rehearse package apply --in docs/packages/software.json
+rehearse package bind software 'project:*'
 # Your own vocabularies and bindings, for example:
-rehearse vocab apply --in workspace.json
-rehearse vocab bind workspace 'work:*'
-rehearse vocab check --limit 1000 | tee "$rehearsal/check.json"
+rehearse package apply --in workspace.json
+rehearse package bind workspace 'work:*'
+rehearse package check --limit 1000 | tee "$rehearsal/check.json"
 rehearse server stop
 ```
 

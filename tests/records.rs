@@ -533,8 +533,8 @@ fn imported_submicrosecond_boundary() {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let header = serde_json::json!({"type":"header", "format":"memi-export", "version":3,
-        "schema":3, "exported_at":short});
+    let header = serde_json::json!({"type":"header", "format":"memi-export", "version":4,
+        "schema":4, "exported_at":short});
     std::fs::write(&path, format!("{header}\n{fixture}")).unwrap();
     assert_eq!(
         server.ok(&["import", "--in", path.to_str().unwrap()])["imported"],
@@ -1737,7 +1737,7 @@ fn vocabulary_and_entity_changes_in_read_only_mode() {
             serde_json::json!({"name":"software","description":"Software work"}).to_string(),
         )
         .unwrap();
-        server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
+        server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
         server.ok(&["remember", "--entity", "host:node1", "x"]);
     }
     std::fs::write(
@@ -1747,11 +1747,11 @@ fn vocabulary_and_entity_changes_in_read_only_mode() {
     .unwrap();
     let server = TestServer::start(home, &[], &[]);
     let before = (
-        server.ok(&["vocab", "list"]),
+        server.ok(&["package", "list"]),
         server.ok(&["entity", "show", "host:node1"]),
     );
     fault(
-        &server.run(&["vocab", "bind", "software", "project:*"]),
+        &server.run(&["package", "bind", "software", "project:*"]),
         3,
         "read_only",
     );
@@ -1760,9 +1760,9 @@ fn vocabulary_and_entity_changes_in_read_only_mode() {
         3,
         "read_only",
     );
-    ok(&server.run(&["vocab", "show"]));
+    ok(&server.run(&["package", "show"]));
     let after = (
-        server.ok(&["vocab", "list"]),
+        server.ok(&["package", "list"]),
         server.ok(&["entity", "show", "host:node1"]),
     );
     assert_eq!(before, after);

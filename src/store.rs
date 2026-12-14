@@ -11,7 +11,7 @@ use events::{Event, Outbox};
 
 use crate::error::{Error, Result};
 
-pub const SCHEMA: u32 = 3;
+pub const SCHEMA: u32 = 4;
 const READERS: usize = 4;
 type Job = Box<dyn FnOnce(&mut Connection) + Send>;
 

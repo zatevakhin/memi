@@ -358,7 +358,7 @@ impl Scan {
             text,
             &fields,
             self.scope.clone(),
-            fields.kind.unwrap_or(Kind::Note),
+            fields.kind.clone().unwrap_or(Kind::note()),
             self.now,
             max_text,
         ) {

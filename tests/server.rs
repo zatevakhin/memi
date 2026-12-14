@@ -257,7 +257,7 @@ fn schema_1_store_is_migrated_with_a_backup() {
     let db = v1_store(&home);
     let original = fs::read(&db).unwrap();
     let mut server = TestServer::start(home.clone(), &[], &[]);
-    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 3);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
     assert_v1_data(&server);
     // D21: `person:Alex` resolves under core to one entity; `Node1` stays unresolved.
     let entity = server.ok(&["entity", "show", "person:alex"]);
@@ -271,7 +271,7 @@ fn schema_1_store_is_migrated_with_a_backup() {
     assert!(log.contains("entities_created=1"), "{log}");
     assert!(log.contains("strings_unresolved=1"), "{log}");
     assert!(server.stop().success());
-    assert_eq!(schema_v1::user_version(&db), 3);
+    assert_eq!(schema_v1::user_version(&db), 4);
     let backups = schema_v1::backups(&db);
     assert_eq!(backups.len(), 1, "{backups:?}");
     // The backup opens as the unchanged schema 1 store.
@@ -412,13 +412,25 @@ fn schema_2_store_is_migrated_once_without_rebuilding() {
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .unwrap()
         };
+        let renamed: bool = conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name='packages')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let (vocabularies, bindings) = if renamed {
+            ("SELECT * FROM packages", "SELECT * FROM package_bindings")
+        } else {
+            ("SELECT * FROM vocabularies", "SELECT * FROM vocab_bindings")
+        };
         [
             "SELECT * FROM meta ORDER BY key",
             "SELECT id,name,created_at,updated_at FROM scopes",
             "SELECT id,public_id,scope_id,kind,summary,text,text_hash,source,version,created_at,updated_at,
                     status,idempotency_key,access_count,use_count,recall_count,managed_key,managed_fingerprint
                     FROM memories ORDER BY id",
-            "SELECT * FROM memory_versions", "SELECT * FROM vocabularies", "SELECT * FROM vocab_bindings",
+            "SELECT * FROM memory_versions", vocabularies, bindings,
             "SELECT * FROM entities", "SELECT * FROM entity_aliases", "SELECT * FROM sources",
             "SELECT from_id,to_id,relation,scope_id,created_at FROM relations",
             "SELECT * FROM events", "SELECT * FROM sqlite_sequence", "SELECT * FROM memory_embeddings ORDER BY memory_id",
@@ -430,7 +442,7 @@ fn schema_2_store_is_migrated_once_without_rebuilding() {
 
     for _ in 0..2 {
         let mut server = TestServer::start(home.clone(), &[], &[]);
-        assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 3);
+        assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
         let got = server.ok(&["get", "--no-touch", V1_A, V1_B]);
         assert_eq!(got["memories"][0]["source"], "legacy: source verbatim ");
         assert_eq!(got["memories"][0]["version"], 2);
@@ -591,7 +603,7 @@ impl Drop for Rehearsals {
     }
 }
 
-/// D21 rehearsal: the "Rehearsal on a copy" block of docs/vocabularies.md, run as written on a
+/// D21 rehearsal: the "Rehearsal on a copy" block of docs/packages.md, run as written on a
 /// synthetic schema 1 store, from a shell whose `MEMI_*` variables point at a decoy live
 /// installation. The block copies the store with `sqlite3 .backup`, migrates the copy in a
 /// temporary `MEMI_HOME`, applies and binds the software and a workspace vocabulary, and
@@ -602,7 +614,7 @@ fn store_copy_rehearsal_documented_example() {
 
     let root = TestHome::new();
     let path = |p: &str| root.path().join(p);
-    for dir in ["store", "decoy", "work/docs/vocabularies", "tmp"] {
+    for dir in ["store", "decoy", "work/docs/packages", "tmp"] {
         fs::create_dir_all(path(dir)).unwrap();
     }
     // The user's store: schema 1 with case variants and strings core cannot resolve.
@@ -670,19 +682,19 @@ fn store_copy_rehearsal_documented_example() {
     let decoys_before = decoy_listing();
     // The user's files: the documented software vocabulary and a workspace vocabulary.
     fs::write(
-        path("work/docs/vocabularies/software.json"),
-        include_str!("../docs/vocabularies/software.json"),
+        path("work/docs/packages/software.json"),
+        include_str!("../docs/packages/software.json"),
     )
     .unwrap();
     fs::write(
         path("work/workspace.json"),
-        serde_json::json!({"name":"workspace","description":"Workspace","types":[
+        serde_json::json!({"name":"workspace","description":"Workspace","entities":[
             {"name":"assignment","pattern":"^[a-z0-9-]+$","case":"lower",
              "description":"An assignment"}]})
         .to_string(),
     )
     .unwrap();
-    let doc = include_str!("../docs/vocabularies.md");
+    let doc = include_str!("../docs/packages.md");
     let (_, block) = doc
         .split_once("<!-- tested: rehearsal -->\n```sh\n")
         .expect("rehearsal block");
@@ -741,7 +753,7 @@ fn store_copy_rehearsal_documented_example() {
     assert!(!rehearsal.join("run/memi.sock").exists());
     // The copy was migrated, with a backup beside it holding the schema 1 copy.
     let copy = rehearsal.join("memi.db");
-    assert_eq!(schema_v1::user_version(&copy), 3);
+    assert_eq!(schema_v1::user_version(&copy), 4);
     let backups = schema_v1::backups(&copy);
     assert_eq!(backups.len(), 1, "{backups:?}");
     assert_eq!(schema_v1::user_version(&backups[0]), 1);
@@ -928,20 +940,20 @@ fn migrated_store_recalls_and_filters() {
 }
 
 #[test]
-fn fresh_store_starts_at_schema_3() {
+fn fresh_store_starts_at_schema_4() {
     let home = TestHome::new();
     let db = home.path().join("memi.db");
     let mut server = TestServer::start(home.clone(), &[], &[]);
-    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 3);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
     server.ok(&["remember", "x"]);
     assert!(server.stop().success());
-    assert_eq!(schema_v1::user_version(&db), 3);
+    assert_eq!(schema_v1::user_version(&db), 4);
     assert!(schema_v1::backups(&db).is_empty());
     let conn = rusqlite::Connection::open(&db).unwrap();
     let tables: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table'
-            AND name IN ('relations','vocabularies','entities','links','scope_references','memory_attachments')",
+            AND name IN ('relations','packages','entities','links','scope_references','memory_attachments')",
             [],
             |r| r.get(0),
         )

@@ -122,7 +122,7 @@ pub struct ImportResult {
     pub rejected: Vec<Rejected>,
     /// Vocabularies that exist with another definition; they are left unchanged.
     #[serde(default)]
-    pub vocabularies_differ: Vec<String>,
+    pub packages_differ: Vec<String>,
 }
 
 impl ImportResult {
@@ -135,9 +135,9 @@ impl ImportResult {
         self.skipped_ids.extend(other.skipped_ids);
         self.conflicting_versions.extend(other.conflicting_versions);
         self.rejected.extend(other.rejected);
-        for name in other.vocabularies_differ {
-            if !self.vocabularies_differ.contains(&name) {
-                self.vocabularies_differ.push(name);
+        for name in other.packages_differ {
+            if !self.packages_differ.contains(&name) {
+                self.packages_differ.push(name);
             }
         }
     }
@@ -207,14 +207,14 @@ enum Record {
         updated_at: Option<String>,
     },
     Memory(Box<PortableMemory>),
-    Vocabulary {
+    Package {
         definition: Box<Definition>,
         version: i64,
         created_at: Option<String>,
         updated_at: Option<String>,
     },
     Binding {
-        vocabulary: String,
+        package: String,
         pattern: String,
         created_at: Option<String>,
     },
@@ -452,17 +452,17 @@ impl Batch<'_, '_> {
             self.reindex()?;
         }
         match record {
-            Record::Vocabulary {
+            Record::Package {
                 definition,
                 version,
                 created_at,
                 updated_at,
             } => return self.vocabulary(*definition, version, created_at, updated_at),
             Record::Binding {
-                vocabulary,
+                package,
                 pattern,
                 created_at,
-            } => return self.binding(vocabulary, pattern, created_at),
+            } => return self.binding(package, pattern, created_at),
             Record::Entity(entity) => return self.entity(*entity),
             Record::Relation(relation) => return self.relation(*relation),
             Record::Scope {
@@ -860,7 +860,7 @@ impl Batch<'_, '_> {
         }
         timestamps(&[created_at.as_deref(), updated_at.as_deref()])?;
         if name == CORE {
-            self.refuse("vocabulary", name.clone(), "vocabulary_core", Some(name));
+            self.refuse("package", name.clone(), "vocabulary_core", Some(name));
             return Ok(());
         }
         // Reserved relations are written by memi itself or derived (design D12).
@@ -870,43 +870,39 @@ impl Batch<'_, '_> {
             .find(|r| RESERVED_RELATIONS.contains(&r.name.as_str()))
         {
             let value = relation.name.clone();
-            self.refuse("vocabulary", name, "relation_reserved", Some(value));
+            self.refuse("package", name, "relation_reserved", Some(value));
             return Ok(());
         }
         let catalog = Catalog::load(tx)?;
         match catalog.get(&name) {
             Some(stored) if stored.definition == definition => {}
             Some(_) => {
-                if !self.result.vocabularies_differ.contains(&name) {
-                    self.result.vocabularies_differ.push(name);
+                if !self.result.packages_differ.contains(&name) {
+                    self.result.packages_differ.push(name);
                 }
             }
             None if self.policy.restricted() => {
-                self.refuse("vocabulary", name, "permission_denied", None);
+                self.refuse("package", name, "permission_denied", None);
                 return Ok(());
             }
             None => {
                 if let Err(error) = catalog.validate(&definition) {
-                    self.refuse(
-                        "vocabulary",
-                        name,
-                        "vocabulary_invalid",
-                        Some(error.message),
-                    );
+                    self.refuse("package", name, "vocabulary_invalid", Some(error.message));
                     return Ok(());
                 }
                 let created_at = created_at.unwrap_or_else(|| self.now.to_owned());
                 let updated_at = updated_at.unwrap_or_else(|| created_at.clone());
                 tx.execute(
-                    "INSERT INTO vocabularies (name,description,version,created_at,updated_at) VALUES (?1,?2,?3,?4,?5)",
+                    "INSERT INTO packages (name,description,version,created_at,updated_at) VALUES (?1,?2,?3,?4,?5)",
                     params![name, definition.description, version, created_at, updated_at],
                 )?;
-                for ty in &definition.types {
+                for ty in &definition.entities {
                     crate::ops::vocab::insert_type(tx, &name, ty, 1)?;
                 }
                 for relation in &definition.relations {
                     crate::ops::vocab::insert_relation(tx, &name, relation, 1)?;
                 }
+                crate::ops::vocab::replace_parts(tx, &name, &definition, 1)?;
                 crate::ops::vocab::record(
                     tx,
                     self.outbox,
@@ -926,7 +922,7 @@ impl Batch<'_, '_> {
 
     fn binding(
         &mut self,
-        vocabulary: String,
+        package: String,
         pattern: String,
         created_at: Option<String>,
     ) -> Result<()> {
@@ -934,32 +930,28 @@ impl Batch<'_, '_> {
         model::validate_scope_pattern(&pattern)?;
         timestamps(&[created_at.as_deref()])?;
         let catalog = Catalog::load(tx)?;
-        let Some(stored) = catalog.get(&vocabulary).filter(|_| vocabulary != CORE) else {
-            self.refuse("binding", vocabulary, "vocabulary_not_found", Some(pattern));
+        let Some(stored) = catalog.get(&package).filter(|_| package != CORE) else {
+            self.refuse("binding", package, "vocabulary_not_found", Some(pattern));
             return Ok(());
         };
         let exists = stored.bindings.contains(&pattern);
         // D15: a restricted session gets the same answer for a binding it cannot see as for one
         // that does not exist.
         if self.policy.restricted() && !(exists && self.policy.may_match(&pattern)) {
-            self.refuse("binding", vocabulary, "permission_denied", Some(pattern));
+            self.refuse("binding", package, "permission_denied", Some(pattern));
             return Ok(());
         }
         if !exists {
             let version = stored.version;
             tx.execute(
-                "INSERT INTO vocab_bindings (vocabulary,pattern,created_at) VALUES (?1,?2,?3)",
-                params![
-                    vocabulary,
-                    pattern,
-                    created_at.as_deref().unwrap_or(self.now)
-                ],
+                "INSERT INTO package_bindings (package,pattern,created_at) VALUES (?1,?2,?3)",
+                params![package, pattern, created_at.as_deref().unwrap_or(self.now)],
             )?;
             crate::ops::vocab::record(
                 tx,
                 self.outbox,
                 self.now,
-                &vocabulary,
+                &package,
                 version,
                 "bind",
                 json!({"pattern": pattern}),
@@ -1214,7 +1206,7 @@ impl Batch<'_, '_> {
                 let violation = Violation {
                     rule: "relation_end_not_allowed",
                     type_name: None,
-                    vocabulary: None,
+                    package: None,
                     pattern: None,
                     suggestion: None,
                 };

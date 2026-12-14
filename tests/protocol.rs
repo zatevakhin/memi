@@ -118,7 +118,7 @@ fn catalog_protocol_and_cli_parity() {
     let memory_id = remembered["memory"]["id"].as_str().unwrap();
     let source = server.home.path().join("parity-notes");
     std::fs::create_dir(&source).unwrap();
-    let header = serde_json::json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2025-01-01T00:00:00Z"});
+    let header = serde_json::json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2025-01-01T00:00:00Z"});
     std::fs::write(
         server.home.path().join("parity-import.jsonl"),
         format!("{header}\n"),
@@ -246,16 +246,16 @@ fn catalog_protocol_and_cli_parity() {
                     serde_json::json!({"from":memory_id,"to":missing,"relation":"related"}),
                 )
             }
-            "vocab.show" => (
-                vec!["vocab", "show", "--scope", "parity"],
+            "package.show" => (
+                vec!["package", "show", "--scope", "parity"],
                 serde_json::json!({"scope":"parity"}),
             ),
-            "vocab.list" => (vec!["vocab", "list"], serde_json::json!({})),
-            "vocab.check" => (
-                vec!["vocab", "check", "--limit", "5"],
+            "package.list" => (vec!["package", "list"], serde_json::json!({})),
+            "package.check" => (
+                vec!["package", "check", "--limit", "5"],
                 serde_json::json!({"limit":5}),
             ),
-            "vocab.apply" => {
+            "package.apply" => {
                 let definition =
                     serde_json::json!({"name":"parity","description":"Parity fixture"});
                 std::fs::write(
@@ -263,44 +263,17 @@ fn catalog_protocol_and_cli_parity() {
                     definition.to_string(),
                 )
                 .unwrap();
-                let args = vec!["vocab", "apply", "--in", "parity-vocab.json"];
+                let args = vec!["package", "apply", "--in", "parity-vocab.json"];
                 server.ok(&args); // Seed it so both outputs are the same no-op.
                 (args, serde_json::json!({"definition":definition}))
             }
-            "vocab.add_type" => {
-                let args = vec!["vocab", "add-type", "parity", "ptype", "--description", "x"];
-                server.ok(&args);
-                (
-                    args,
-                    serde_json::json!({"vocabulary":"parity","name":"ptype","description":"x"}),
-                )
-            }
-            "vocab.add_relation" => {
-                let args = vec![
-                    "vocab",
-                    "add-relation",
-                    "parity",
-                    "prel",
-                    "--from",
-                    "memory",
-                    "--to",
-                    "ptype",
-                    "--description",
-                    "x",
-                ];
-                server.ok(&args);
-                (
-                    args,
-                    serde_json::json!({"vocabulary":"parity","name":"prel","from":["memory"],"to":["ptype"],"description":"x"}),
-                )
-            }
-            method @ ("vocab.bind" | "vocab.unbind") => {
+            method @ ("package.bind" | "package.unbind") => {
                 let (_, action) = method.split_once('.').unwrap();
-                let args = vec!["vocab", action, "parity", "parity:*"];
+                let args = vec!["package", action, "parity", "parity:*"];
                 server.ok(&args);
                 (
                     args,
-                    serde_json::json!({"vocabulary":"parity","pattern":"parity:*"}),
+                    serde_json::json!({"package":"parity","pattern":"parity:*"}),
                 )
             }
             "entity.list" => (vec!["entity", "list"], serde_json::json!({})),
@@ -470,7 +443,7 @@ fn export_stream() {
     assert_eq!(reply["id"], 2);
     assert_eq!(
         reply["result"],
-        serde_json::json!({"vocabularies":0,"bindings":0,"scopes":1,"entities":0,"memories":3,"versions":0,"relations":1,"vectors":0})
+        serde_json::json!({"packages":0,"bindings":0,"scopes":1,"entities":0,"memories":3,"versions":0,"relations":1,"vectors":0})
     );
     writeln!(
         stream.get_mut(),
@@ -548,14 +521,14 @@ async fn cli_and_mcp_report_the_same_violation() {
     let file = server.home.path().join("software.json");
     std::fs::write(
         &file,
-        serde_json::json!({"name":"software","description":"Software work","types":[
+        serde_json::json!({"name":"software","description":"Software work","entities":[
             {"name":"mr","pattern":"^[a-z0-9][a-z0-9._-]*![0-9]+$","case":"lower",
              "description":"Merge request","examples":["webapp!61"]}]})
         .to_string(),
     )
     .unwrap();
-    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     let cli = fault(
         &server.run(&[
             "remember",

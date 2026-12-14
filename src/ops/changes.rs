@@ -1,3 +1,6 @@
+use super::typed_write;
+use crate::store::events::Outbox;
+use rusqlite::Transaction;
 use rusqlite::{Connection, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -11,7 +14,7 @@ use crate::{
     store::{entities, records},
 };
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UpdateRequest {
     /// ID of the memory to edit.
     pub id: String,
@@ -22,6 +25,15 @@ pub struct UpdateRequest {
     pub force: bool,
     /// Replacement text; omit to keep the current text.
     pub text: Option<String>,
+    /// Give an untyped memory this type; a typed memory keeps its type.
+    #[serde(rename = "type")]
+    pub type_name: Option<String>,
+    /// Typed field values merged by name; `null` clears a field.
+    #[serde(rename = "fields")]
+    pub typed_fields: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Live same-scope memory IDs to cite as evidence.
+    #[serde(default)]
+    pub evidence: Vec<String>,
     #[serde(flatten)]
     pub fields: Fields,
 }
@@ -122,87 +134,260 @@ impl Operation for UpdateRequest {
 }
 
 pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<MemoryResult> {
+    let policy = server.policy.clone();
+    let embed = server.embed.clone();
+    let max_text = server.max_text_bytes;
+    let instant = model::now();
+    server
+        .store
+        .write(move |tx, outbox| {
+            update_in(
+                tx,
+                outbox,
+                &policy,
+                embed.as_deref(),
+                max_text,
+                request,
+                instant,
+            )
+        })
+        .await
+}
+
+pub(crate) fn update_in(
+    tx: &Transaction<'_>,
+    outbox: &mut Outbox,
+    policy: &ScopePolicy,
+    embed: Option<&crate::embed::EmbedClient>,
+    max_text: usize,
+    mut request: UpdateRequest,
+    instant: chrono::DateTime<chrono::Utc>,
+) -> Result<MemoryResult> {
     request.fields.validate()?;
-    if let Some(text) = &request.text {
-        model::validate_text(text, server.max_text_bytes)?;
-    }
-    let now = model::now();
     let clear_expiry = request.fields.expires_at.as_deref() == Some("none");
     let expiry = if clear_expiry {
         None
     } else {
-        request.fields.expiry(now)?
+        request.fields.expiry(instant)?
     };
-    let now = model::timestamp(now);
-    let policy = server.policy.clone();
-    let embed = server.embed.clone();
-    server.store.write(move |tx, outbox| {
-        let mut request = request;
-        let mut memory = get_required(tx, &request.id, &now, &policy)?;
-        // D8: entities are checked when the call sets them (a full replace).
-        if let Some(values) = &request.fields.entities {
-            request.fields.entities = Some(entities::enforce(tx, &policy, &memory.scope, "entities", values)?);
+    let now = model::timestamp(instant);
+    let mut memory = get_required(tx, &request.id, &now, policy)?;
+    // D8: entities are checked when the call sets them (a full replace).
+    if let Some(values) = &request.fields.entities {
+        request.fields.entities = Some(entities::enforce(
+            tx,
+            policy,
+            &memory.scope,
+            "entities",
+            values,
+        )?);
+    }
+    let typed_request = request.type_name.is_some()
+        || request.typed_fields.is_some()
+        || !request.evidence.is_empty();
+    if request.text.is_some() || has_non_pin_fields(&request.fields) || typed_request {
+        check_managed(&memory, request.force)?;
+    }
+    if let Some(expected) = request.expected_version
+        && expected != memory.version
+    {
+        return Err(Error::new("conflict", "memory version changed").with_details(json!({"expected_version":expected, "version":memory.version, "fields": memory.fields})));
+    }
+    if let Some(kind) = &request.fields.kind
+        && (*kind == Kind::insight()) != (memory.kind == Kind::insight())
+    {
+        return Err(Error::usage("kind cannot become or stop being insight"));
+    }
+    let target = match (&memory.type_name, &request.type_name) {
+        (Some(current), Some(requested)) if current != requested => {
+            return Err(Error::usage(format!(
+                "a `{current}` record cannot become `{requested}`; write a new record of that type"
+            )));
         }
-        if request.text.is_some() || has_non_pin_fields(&request.fields) {
-            check_managed(&memory, request.force)?;
+        (Some(name), _) | (None, Some(name)) => Some(typed_write::lookup(tx, &memory.scope, name)?),
+        (None, None) => None,
+    };
+    if target.is_none() && request.typed_fields.is_some() {
+        return Err(Error::usage("`fields` need a `type`; name one with `type`"));
+    }
+    if let Some(text) = &request.text {
+        if target.is_none() {
+            model::validate_text(text, max_text)?;
+        } else if text.len() > max_text {
+            return Err(Error::usage(format!(
+                "text must be at most {max_text} bytes"
+            )));
         }
-        if let Some(expected) = request.expected_version && expected != memory.version {
-            return Err(Error::new("conflict", "memory version changed").with_details(json!({"expected_version":expected, "version":memory.version})));
+    }
+    let (rowid, scope_id, mut summary_defaulted): (i64, i64, bool) = tx.query_row(
+        "SELECT id,scope_id,summary_defaulted FROM memories WHERE public_id=?1",
+        [&memory.id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let evidence = typed_write::resolve_evidence(
+        tx,
+        &memory.scope,
+        &request.evidence,
+        &Default::default(),
+        &now,
+    )?;
+    if evidence.iter().any(|(id, _)| *id == memory.id) {
+        return Err(Error::usage("a memory cannot be its own evidence"));
+    }
+    tx.execute("INSERT INTO memory_versions (memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)",
+        params![rowid, memory.version, json!(memory).to_string(), now])?;
+    let promote = target.is_some() && memory.type_name.is_none();
+    let explicit = match (&target, request.fields.entities.clone()) {
+        (_, Some(values)) => values,
+        (Some(_), None) => typed_write::explicit_entities(tx, rowid, &memory)?,
+        (None, None) => Vec::new(),
+    };
+    let old_rendered = memory.rendered_text.clone();
+    let merged = match &target {
+        Some(typed) => {
+            let input = request.typed_fields.take().unwrap_or_default();
+            Some(typed_write::merge(
+                tx,
+                &memory.scope,
+                typed,
+                &memory.fields,
+                &memory.validation.issues,
+                &input,
+                false,
+            )?)
         }
-        if let Some(kind) = request.fields.kind && (kind == Kind::Insight) != (memory.kind == Kind::Insight) {
-            return Err(Error::usage("kind cannot become or stop being insight"));
-        }
-        let (rowid, scope_id, mut summary_defaulted): (i64, i64, bool) = tx.query_row(
-            "SELECT id,scope_id,summary_defaulted FROM memories WHERE public_id=?1", [&memory.id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-        tx.execute("INSERT INTO memory_versions (memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)",
-            params![rowid, memory.version, json!(memory).to_string(), now])?;
-        let mut fields = request.fields;
-        let check_inputs = request.text.is_some() || fields.summary.is_some() || memory.embedding.state == "disabled";
-        let content_changed = request.text.as_ref().is_some_and(|text| text != &memory.text)
-            || fields.summary.as_ref().is_some_and(|summary| summary_defaulted || summary != &memory.summary);
-        if let Some(text) = request.text { memory.text = text; }
-        if let Some(summary) = fields.summary.take() {
-            memory.summary = summary;
-            summary_defaulted = false;
-        }
-        macro_rules! apply { ($field:ident) => { if let Some(value) = fields.$field { memory.$field = value; } }; }
-        apply!(source); apply!(kind); apply!(entities); apply!(topics); apply!(connections); apply!(pinned); apply!(metadata);
-        memory.attribution.apply(fields.attribution);
-        if let Some(references) = fields.references {
-            records::replace_references(tx, rowid, scope_id, &references)?;
-            memory.references = references;
-        }
-        if let Some(importance) = fields.importance { memory.importance = importance.score()?; }
-        if expiry.is_some() || clear_expiry {
-            memory.expires_at = expiry;
-            if memory.state == "expired" { memory.state = "live".into(); }
-            memory.state = model::effective_state(&memory.state, memory.expires_at.as_deref(), &now);
-        }
-        memory.updated_at = now.clone();
-        memory.version += 1;
-        tx.execute("UPDATE memories SET kind=?1,summary=?2,summary_defaulted=?3,text=?4,text_hash=?5,source=?6,
-            entities_json=?7,topics_json=?8,connections_json=?9,metadata_json=?10,importance=?11,pinned=?12,
-            updated_at=?13,expires_at=?14,version=?15,recorded_by=?17,origin=?18,observed_at=?19 WHERE id=?16",
-            params![memory.kind.as_str(), memory.summary,
-            summary_defaulted, memory.text, model::text_hash(&memory.text), memory.source, json!(memory.entities).to_string(),
-            json!(memory.topics).to_string(), json!(memory.connections).to_string(), memory.metadata.to_string(),
-            memory.importance, memory.pinned, now, memory.expires_at, memory.version, rowid,
-            memory.attribution.recorded_by, memory.attribution.origin.map(model::Origin::as_str),
-            memory.attribution.observed_at])?;
-        if let Some(embed) = embed {
-            if check_inputs {
-                crate::embed::queue::enqueue(tx, rowid, &mut memory, summary_defaulted, &embed.settings)?;
+        None => None,
+    };
+    let mut fields = request.fields;
+    let check_inputs = request.text.is_some()
+        || fields.summary.is_some()
+        || memory.embedding.state == "disabled"
+        || target.is_some();
+    let mut content_changed = request
+        .text
+        .as_ref()
+        .is_some_and(|text| text != &memory.text)
+        || fields
+            .summary
+            .as_ref()
+            .is_some_and(|summary| summary_defaulted || summary != &memory.summary);
+    if let Some(text) = request.text {
+        memory.text = text;
+    }
+    if let Some(summary) = fields.summary.take() {
+        memory.summary = summary;
+        summary_defaulted = false;
+    }
+    macro_rules! apply {
+        ($field:ident) => {
+            if let Some(value) = fields.$field {
+                memory.$field = value;
             }
-        } else if content_changed && tx.execute("DELETE FROM memory_embeddings WHERE memory_id=?1", [rowid])? > 0 {
-            crate::embed::queue::delete_vectors(tx, rowid)?;
-            tx.execute("DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1", [&memory.id])?;
+        };
+    }
+    apply!(source);
+    apply!(kind);
+    apply!(entities);
+    apply!(topics);
+    apply!(connections);
+    apply!(pinned);
+    apply!(metadata);
+    memory.attribution.apply(fields.attribution);
+    if let Some(references) = fields.references {
+        records::replace_references(tx, rowid, scope_id, &references)?;
+        memory.references = references;
+    }
+    if let Some(importance) = fields.importance {
+        memory.importance = importance.score()?;
+    }
+    if expiry.is_some() || clear_expiry {
+        memory.expires_at = expiry;
+        if memory.state == "expired" {
+            memory.state = "live".into();
         }
-        tx.execute("UPDATE scopes SET updated_at=?2 WHERE id=?1", params![scope_id, now])?;
-        records::write_index(tx, rowid, &memory)?;
-        outbox.append(tx, &now, "memory.updated", Some(scope_id), vec![memory.id.clone()], json!({"version":memory.version}))?;
-        Ok(MemoryResult { memory })
-    }).await
+        memory.state = model::effective_state(&memory.state, memory.expires_at.as_deref(), &now);
+    }
+    let mut identity_key = None;
+    if let (Some(typed), Some(merged)) = (&target, merged) {
+        memory.type_name = Some(typed.name.clone());
+        memory.definition_revision = Some(typed.revision);
+        if promote {
+            memory.kind = Kind::new(typed.ty.kind.clone());
+        }
+        memory.fields = merged.fields;
+        memory.validation = model::Validation::of(merged.issues);
+        let rendered = crate::typed::render(&memory.fields, &memory.text);
+        if summary_defaulted {
+            memory.summary = model::default_summary(&rendered);
+        }
+        content_changed |= old_rendered.as_deref() != Some(rendered.as_str());
+        memory.rendered_text = Some(rendered);
+        memory.entities = typed_write::mentions(&explicit, &typed.ty, &memory.fields);
+        identity_key = crate::typed::identity_key(&typed.ty, &memory.fields);
+        if let Some(key) = &identity_key
+            && memory.state == "live"
+            && let Some(owner) = typed_write::find_owner(
+                tx,
+                &memory.scope,
+                &typed.name,
+                key,
+                Some(&memory.id),
+                &now,
+            )?
+        {
+            return Err(typed_write::conflict(&owner));
+        }
+    }
+    memory.updated_at = now.clone();
+    memory.version += 1;
+    tx.execute("UPDATE memories SET kind=?1,summary=?2,summary_defaulted=?3,text=?4,text_hash=?5,source=?6,
+        entities_json=?7,topics_json=?8,connections_json=?9,metadata_json=?10,importance=?11,pinned=?12,
+        updated_at=?13,expires_at=?14,version=?15,recorded_by=?17,origin=?18,observed_at=?19 WHERE id=?16",
+        params![memory.kind.as_str(), memory.summary,
+        summary_defaulted, memory.text, model::text_hash(&memory.text), memory.source, json!(memory.entities).to_string(),
+        json!(memory.topics).to_string(), json!(memory.connections).to_string(), memory.metadata.to_string(),
+        memory.importance, memory.pinned, now, memory.expires_at, memory.version, rowid,
+        memory.attribution.recorded_by, memory.attribution.origin.map(model::Origin::as_str),
+        memory.attribution.observed_at])?;
+    if let Some(typed) = &target {
+        records::update_typed(tx, rowid, &memory)?;
+        typed_write::save_state(tx, rowid, identity_key.as_deref(), &explicit)?;
+        typed_write::project(tx, rowid, Some(&typed.ty), &memory.fields, &now)?;
+    }
+    typed_write::link_evidence(tx, &memory.id, scope_id, &evidence, &now)?;
+    if let Some(embed) = embed {
+        if check_inputs {
+            crate::embed::queue::enqueue(
+                tx,
+                rowid,
+                &mut memory,
+                summary_defaulted,
+                &embed.settings,
+            )?;
+        }
+    } else if content_changed
+        && tx.execute("DELETE FROM memory_embeddings WHERE memory_id=?1", [rowid])? > 0
+    {
+        crate::embed::queue::delete_vectors(tx, rowid)?;
+        tx.execute(
+            "DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1",
+            [&memory.id],
+        )?;
+    }
+    tx.execute(
+        "UPDATE scopes SET updated_at=?2 WHERE id=?1",
+        params![scope_id, now],
+    )?;
+    records::write_index(tx, rowid, &memory)?;
+    outbox.append(
+        tx,
+        &now,
+        "memory.updated",
+        Some(scope_id),
+        vec![memory.id.clone()],
+        json!({"version":memory.version}),
+    )?;
+    Ok(MemoryResult { memory })
 }
 
 fn has_non_pin_fields(fields: &Fields) -> bool {
@@ -382,7 +567,7 @@ pub(crate) async fn supersede(
             let text = request
                 .text
                 .ok_or_else(|| Error::usage("replacement text is required"))?;
-            if request.fields.kind == Some(Kind::Insight) {
+            if request.fields.kind == Some(Kind::insight()) {
                 return Err(Error::usage("kind insight is reserved for consolidation"));
             }
             let scope = request.scope.unwrap_or_else(|| previous.scope.clone());
@@ -408,7 +593,7 @@ pub(crate) async fn supersede(
             fields
                 .metadata
                 .get_or_insert_with(|| previous.metadata.clone());
-            let kind = *fields.kind.get_or_insert(previous.kind);
+            let kind = fields.kind.get_or_insert(previous.kind.clone()).clone();
             let mut memory = super::records::prepare_memory(
                 text,
                 &fields,
@@ -593,7 +778,7 @@ pub struct LinkRequest {
     pub from: String,
     /// End of the directed relation: a memory ID, or an entity as `type:key`, alias or ID.
     pub to: String,
-    /// Lowercase snake_case relation in effect for the relation's scope (`memi vocab show`).
+    /// Lowercase snake_case relation in effect for the relation's scope (`memi package show`).
     pub relation: String,
     /// Role, one of the relation's declared roles.
     #[serde(default, skip_serializing_if = "Option::is_none")]

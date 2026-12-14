@@ -37,7 +37,7 @@ pub struct ExportRequest {
 
 #[derive(Default, Serialize, Deserialize, JsonSchema)]
 pub struct ExportResult {
-    vocabularies: usize,
+    packages: usize,
     bindings: usize,
     scopes: usize,
     entities: usize,
@@ -48,7 +48,7 @@ pub struct ExportResult {
 }
 
 /// The export format version this memi writes and the only one it imports (design D18).
-pub(crate) const FORMAT_VERSION: u32 = 3;
+pub(crate) const FORMAT_VERSION: u32 = 4;
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct InlineExport {
@@ -319,13 +319,13 @@ fn write_export(
         .filter(|v| v.definition.name != CORE)
     {
         emit(
-            json!({"type":"vocabulary","definition":stored.definition,"version":stored.version,
+            json!({"type":"package","definition":stored.definition,"version":stored.version,
             "created_at":stored.created_at,"updated_at":stored.updated_at}),
         )?;
-        result.vocabularies += 1;
+        result.packages += 1;
     }
     let mut bindings = tx.prepare(
-        "SELECT vocabulary,pattern,created_at FROM vocab_bindings ORDER BY vocabulary,pattern",
+        "SELECT package,pattern,created_at FROM package_bindings ORDER BY package,pattern",
     )?;
     let mut rows = bindings.query([])?;
     while let Some(row) = rows.next()? {
@@ -336,7 +336,7 @@ fn write_export(
             .is_none_or(|scope| model::scope_matches(&pattern, scope));
         if selected && policy.may_match(&pattern) {
             emit(
-                json!({"type":"binding","vocabulary":row.get::<_, String>(0)?,"pattern":pattern,
+                json!({"type":"binding","package":row.get::<_, String>(0)?,"pattern":pattern,
                 "created_at":row.get::<_, String>(2)?}),
             )?;
             result.bindings += 1;

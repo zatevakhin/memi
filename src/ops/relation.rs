@@ -132,11 +132,11 @@ pub(crate) fn validity(value: &str, field: &str) -> Result<DateTime<Utc>> {
 
 fn relation_error(scope: &str, relation: &str, request: &Ends<'_>, violation: &Violation) -> Error {
     let mut message = format!("relation `{relation}` breaks `{}`", violation.rule);
-    if let Some(vocabulary) = &violation.vocabulary {
+    if let Some(vocabulary) = &violation.package {
         message.push_str(&format!(" (vocabulary `{vocabulary}`)"));
     }
     message.push_str(&format!(
-        "; see `memi vocab show --scope {scope}` for the relations in effect"
+        "; see `memi package show --scope {scope}` for the relations in effect"
     ));
     let mut item = crate::vocab::violation_json(violation);
     item["field"] = json!("relation");
@@ -148,7 +148,7 @@ fn relation_error(scope: &str, relation: &str, request: &Ends<'_>, violation: &V
     }
     Error::usage(message)
         .with_details(json!({"violations": [item]}))
-        .with_recovery(json!({"vocabulary": format!("memi vocab show --scope {scope}")}))
+        .with_recovery(json!({"package": format!("memi package show --scope {scope}")}))
 }
 
 /// The end kinds of a relation write, for the violation details.

@@ -392,24 +392,29 @@ fn vocabulary_and_entity_events() {
         json!({"name":"software","description":"Software work"}).to_string(),
     )
     .unwrap();
-    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
     server.ok(&["remember", "--entity", "host:node1", "x"]);
     let prev = server.ok(&["events"])["next_since"].to_string();
-    server.ok(&["vocab", "add-type", "software", "ci", "--description", "x"]);
-    server.ok(&["vocab", "bind", "software", "project:*"]);
+    std::fs::write(
+        &file,
+        json!({"name":"software","description":"Software work","entities":[{"name":"ci","description":"x"}]}).to_string(),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "software", "project:*"]);
     server.ok(&["entity", "set", "host:node1", "--name", "Node1"]);
     let id = server.ok(&["entity", "show", "host:node1"])["id"].clone();
     let events = server.ok(&["events", "--since", &prev])["events"].clone();
     let events = events.as_array().unwrap();
     let vocabulary = events
         .iter()
-        .filter(|e| e["kind"] == "vocabulary.changed")
-        .map(|e| (e["data"]["vocabulary"].clone(), e["data"]["action"].clone()))
+        .filter(|e| e["kind"] == "package.changed")
+        .map(|e| (e["data"]["package"].clone(), e["data"]["action"].clone()))
         .collect::<Vec<_>>();
     assert_eq!(
         vocabulary,
         vec![
-            (json!("software"), json!("add_type")),
+            (json!("software"), json!("apply")),
             (json!("software"), json!("bind"))
         ]
     );

@@ -2,14 +2,14 @@
 
 `memi export --scope notes --out notes.jsonl` writes a portable UTF-8 dump. Omit `--out` to stream JSONL to stdout, and omit `--scope` to export every allowed scope. Use `--include-forgotten` to include forgotten memories and `--include-vectors` to include stored vectors. Treat the dump as sensitive: it contains the selected memories' text, metadata and history, and the vocabularies, entities and relations they use. It contains no local SQLite row IDs or server credentials.
 
-`memi import` reads only this format: version 3 with schema 3. A file with another version or schema, such as a version 2 export of an older memi, is refused with `invalid_argument` before anything is written. There is no conversion of older exports.
+`memi import` reads only this format: version 4 with schema 4. A file with another version or schema, such as a version 2 export of an older memi, is refused with `invalid_argument` before anything is written. There is no conversion of older exports.
 
 ## Writing a converter
 
 Write one JSON object per line, starting with exactly one header. Use canonical lowercase UUIDv7 strings for public memory IDs. Keep referenced IDs stable across runs. Use RFC 3339 UTC timestamps; for timestamps you generate, use a consistent precision. Escape text with a JSON encoder instead of interpolating it into strings. The CLI accepts stdin or `--in FILE`, so no memi database access is needed in a converter.
 
 ```jsonl
-{"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2025-01-01T00:00:00Z"}
+{"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2025-01-01T00:00:00Z"}
 {"type":"scope","name":"notes","created_at":"2025-01-01T00:00:00Z"}
 {"type":"memory","id":"01940000-0000-7000-8000-000000000001","scope":"notes","kind":"preference","text":"Use short, focused commits.","entities":["person:alex"],"created_at":"2025-01-01T00:00:00Z"}
 {"type":"relation","from":{"memory":"01940000-0000-7000-8000-000000000001"},"to":{"entity":"person:alex"},"relation":"about","created_at":"2025-01-01T00:00:00Z"}

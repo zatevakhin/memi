@@ -1169,19 +1169,19 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
     let mut lines = vec![
         serde_json::json!({"type": "header", "format": "memi-export", "version": 3, "schema": 3, "exported_at": "2026-11-30T00:00:00Z"}),
         // The fixture's custom relations, as in an export of a store that defined them.
-        serde_json::json!({"type": "vocabulary", "version": 1, "created_at": "2026-08-01T00:00:00Z", "definition": {
+        serde_json::json!({"type": "package", "version": 1, "created_at": "2026-08-01T00:00:00Z", "definition": {
         "name": "fixture", "description": "Relations of the browser fixture.", "relations": [
             {"name": "monitors", "from": ["memory"], "to": ["memory"], "description": "One memory's subject monitors another's."},
             {"name": "runs_on", "from": ["memory"], "to": ["memory"], "description": "A service runs on a host."},
             {"name": "split_from", "from": ["memory"], "to": ["memory"], "description": "A memory split from a larger one."},
             {"name": "worked_on", "from": ["session", "person"], "to": ["entity", "memory"], "description": "The source worked on the thing, in a role.",
              "roles": ["operator", "worker", "reviewer"]}
-        ], "types": [
+        ], "entities": [
             {"name": "pr", "pattern": "^[a-z0-9][a-z0-9._-]*#[0-9]+$", "case": "lower", "description": "Pull request", "examples": ["demo#1"]},
             {"name": "session", "pattern": "^01[0-9a-f]{6}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "case": "lower",
              "description": "An agent session ID", "examples": []}
         ]}}),
-        serde_json::json!({"type": "binding", "vocabulary": "fixture", "pattern": "*", "created_at": "2026-08-01T00:00:00Z"}),
+        serde_json::json!({"type": "binding", "package": "fixture", "pattern": "*", "created_at": "2026-08-01T00:00:00Z"}),
     ];
     lines.extend(scopes.map(|name| serde_json::json!({"type": "scope", "name": name, "created_at": "2026-08-01T00:00:00Z"})));
     lines.extend(g.memories);

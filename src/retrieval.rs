@@ -623,7 +623,7 @@ async fn search_in_scopes(
             let query = fts_query(&fts_terms);
             // Apply the scoring coverage before the candidate cut, not only after BM25.
             let literal_count = if literals.is_empty() { "0".to_owned() } else {
-                vec!["(instr(lower(m.summary),?)>0 OR instr(lower(m.text),?)>0)"; literals.len()].join("+")
+                vec!["(instr(lower(m.summary),?)>0 OR instr(lower(COALESCE(m.rendered_text,m.text)),?)>0)"; literals.len()].join("+")
             };
             let sql = format!("WITH coverage AS MATERIALIZED (
                   SELECT memories_fts.rowid AS id, count(*) AS matched
@@ -1204,7 +1204,7 @@ impl<'a> SupportReader<'a> {
     }
 
     pub(crate) fn read(&mut self, memory: &Memory) -> Result<Option<InsightSupport>> {
-        if memory.kind != Kind::Insight {
+        if memory.kind != Kind::insight() {
             return Ok(None);
         }
         self.insight(&memory.id).map(Some)
@@ -1290,7 +1290,7 @@ impl<'a> SupportReader<'a> {
             let state = source
                 .as_ref()
                 .map_or_else(|| "purged".into(), |m| m.state.clone());
-            let is_insight = source.as_ref().is_some_and(|m| m.kind == Kind::Insight);
+            let is_insight = source.as_ref().is_some_and(|m| m.kind == Kind::insight());
             let reason = match (source.as_ref(), captured_version) {
                 (Some(memory), Some(version)) if memory.state == "live" => {
                     self.compare(memory, version)?
@@ -1445,7 +1445,7 @@ pub(crate) async fn context_in_scopes(
                 continue;
             }
             if memory.pinned { pinned.push(memory); }
-            else if memory.kind == Kind::Insight {
+            else if memory.kind == Kind::insight() {
                 let score = 0.6 * memory.importance + 0.4 * activation(&memory, instant, count_recall).value;
                 insights.push((score, memory));
             } else { recent.push(memory); }

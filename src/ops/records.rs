@@ -4,7 +4,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Metadata, Operation, Toolset};
+use std::collections::HashMap;
+
+use super::{Metadata, Operation, Toolset, typed_write};
 use crate::{
     error::{Error, Result},
     model::{self, Embedding, Fields, Kind, Memory},
@@ -12,19 +14,44 @@ use crate::{
     store::{entities, records},
 };
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct RememberRequest {
-    /// Full text to store and index.
-    pub text: String,
-    /// Destination scope; defaults to the session scope.
-    pub scope: Option<String>,
+/// One memory to write: plain text, or a typed record with fields and evidence.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct WriteItem {
+    /// Full text to store and index. Optional for a typed record that has field data.
+    pub text: Option<String>,
     /// Reuse this key within the scope to retry without creating another memory.
     pub idempotency_key: Option<String>,
-    /// Store a new record even if the scope already has identical text.
+    /// Store a new record even if the scope already has identical text (untyped only).
     #[serde(default)]
     pub allow_duplicate: bool,
+    /// A memory type active in the scope; it supplies the kind, behavior and field rules.
+    #[serde(rename = "type")]
+    pub type_name: Option<String>,
+    /// Typed field values by declared name.
+    #[serde(rename = "fields")]
+    pub typed_fields: Option<serde_json::Map<String, Value>>,
+    /// Live same-scope memory IDs (or `$label` of an earlier item in `writes`) cited as evidence.
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    /// `local` (default) or `external`; external needs `authority_locator`.
+    pub authority: Option<String>,
+    /// The locator, among `references`, that holds the external authority.
+    pub authority_locator: Option<String>,
+    /// In `writes`: a local label that later items can cite as `$label` in `evidence`.
+    #[serde(rename = "as")]
+    pub label: Option<String>,
     #[serde(flatten)]
     pub fields: Fields,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct RememberRequest {
+    /// Destination scope; defaults to the session scope.
+    pub scope: Option<String>,
+    /// Several items committed together in one literal scope: all or none.
+    pub writes: Option<Vec<WriteItem>>,
+    #[serde(flatten)]
+    pub item: WriteItem,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -37,6 +64,9 @@ pub struct RememberResult {
     pub differences: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content_matches: Option<bool>,
+    /// For `writes`: the ordered results; `memory` is the first item's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<RememberResult>>,
 }
 
 impl Operation for RememberRequest {
@@ -61,7 +91,27 @@ pub(crate) fn prepare_memory(
     now: DateTime<Utc>,
     max_text_bytes: usize,
 ) -> Result<Memory> {
-    model::validate_text(&text, max_text_bytes)?;
+    prepare_memory_with(text, fields, scope, kind, now, max_text_bytes, false)
+}
+
+pub(crate) fn prepare_memory_with(
+    text: String,
+    fields: &Fields,
+    scope: String,
+    kind: Kind,
+    now: DateTime<Utc>,
+    max_text_bytes: usize,
+    typed: bool,
+) -> Result<Memory> {
+    if typed {
+        if text.len() > max_text_bytes {
+            return Err(Error::usage(format!(
+                "text must be at most {max_text_bytes} bytes"
+            )));
+        }
+    } else {
+        model::validate_text(&text, max_text_bytes)?;
+    }
     model::validate_scope(&scope)?;
     fields.validate()?;
     let expires_at = fields.expiry(now)?;
@@ -107,6 +157,13 @@ pub(crate) fn prepare_memory(
         expires_at,
         invalidated_at: None,
         forgotten_at: None,
+        type_name: None,
+        fields: Default::default(),
+        validation: model::Validation::untyped(),
+        rendered_text: None,
+        definition_revision: None,
+        authority: "local".into(),
+        authority_locator: None,
     })
 }
 
@@ -116,42 +173,311 @@ pub(crate) async fn remember(server: &Server, request: RememberRequest) -> Resul
         .unwrap_or_else(|| server.default_scope.clone());
     model::validate_scope(&scope)?;
     server.policy.check(&scope)?;
-    let kind = request.fields.kind.unwrap_or(Kind::Note);
-    if kind == Kind::Insight {
+    let policy = server.policy.clone();
+    let embed = server.embed.clone();
+    let max_text = server.max_text_bytes;
+    let instant = model::now();
+    let (single, writes) = (request.item, request.writes);
+    if writes.is_some()
+        && (single.text.is_some()
+            || single.type_name.is_some()
+            || single.typed_fields.is_some()
+            || !single.evidence.is_empty())
+    {
+        return Err(Error::usage(
+            "`writes` cannot be combined with single-item fields such as `text` or `type`",
+        ));
+    }
+    server
+        .store
+        .write(move |tx, outbox| {
+            let ctx = Ctx {
+                policy: &policy,
+                embed: embed.as_deref(),
+                max_text,
+                instant,
+            };
+            let Some(items) = writes else {
+                return write_one(tx, outbox, &ctx, &scope, single, &HashMap::new());
+            };
+            if items.is_empty() {
+                return Err(Error::usage("`writes` needs at least one item"));
+            }
+            let mut labels = HashMap::new();
+            let mut results: Vec<RememberResult> = Vec::new();
+            for (index, item) in items.into_iter().enumerate() {
+                let label = item.label.clone();
+                if let Some(label) = &label
+                    && (label.is_empty() || labels.contains_key(label))
+                {
+                    return Err(indexed(
+                        index,
+                        Error::usage(format!("label `{label}` is empty or reused")),
+                    ));
+                }
+                let result = write_one(tx, outbox, &ctx, &scope, item, &labels)
+                    .map_err(|error| indexed(index, error))?;
+                if let Some(label) = label {
+                    labels.insert(label, result.memory.id.clone());
+                }
+                results.push(result);
+            }
+            Ok(RememberResult {
+                created: results.iter().any(|r| r.created),
+                memory: results[0].memory.clone(),
+                reason: None,
+                differences: None,
+                content_matches: None,
+                items: Some(results),
+            })
+        })
+        .await
+}
+
+fn indexed(index: usize, mut error: Error) -> Error {
+    error.message = format!("writes[{index}]: {}", error.message);
+    let mut details = match error.details.take() {
+        Some(Value::Object(map)) => map,
+        Some(other) => serde_json::Map::from_iter([("details".to_owned(), other)]),
+        None => serde_json::Map::new(),
+    };
+    details.insert("index".into(), json!(index));
+    error.with_details(Value::Object(details))
+}
+
+struct Ctx<'a> {
+    policy: &'a crate::server::ScopePolicy,
+    embed: Option<&'a crate::embed::EmbedClient>,
+    max_text: usize,
+    instant: DateTime<Utc>,
+}
+
+fn write_one(
+    tx: &rusqlite::Transaction<'_>,
+    outbox: &mut crate::store::events::Outbox,
+    ctx: &Ctx<'_>,
+    scope: &str,
+    item: WriteItem,
+    labels: &HashMap<String, String>,
+) -> Result<RememberResult> {
+    let WriteItem {
+        text,
+        idempotency_key,
+        allow_duplicate,
+        type_name,
+        typed_fields,
+        evidence,
+        authority,
+        authority_locator,
+        label: _,
+        mut fields,
+    } = item;
+    let now = model::timestamp(ctx.instant);
+    let typed = type_name
+        .as_deref()
+        .map(|name| typed_write::lookup(tx, scope, name))
+        .transpose()?;
+    if typed.is_none() && typed_fields.is_some() {
+        return Err(Error::usage("`fields` need a `type`; name one with `type`"));
+    }
+    let kind = match (&typed, fields.kind.take()) {
+        (Some(typed), Some(kind)) if kind.as_str() != typed.ty.kind => {
+            return Err(Error::usage(format!(
+                "kind `{}` conflicts with type `{}`, whose kind is `{}`",
+                kind.as_str(),
+                typed.name,
+                typed.ty.kind
+            ))
+            .with_details(json!({"field": "kind"})));
+        }
+        (Some(typed), _) => Kind::new(typed.ty.kind.clone()),
+        (None, Some(kind)) => kind,
+        (None, None) => Kind::note(),
+    };
+    if kind == Kind::insight() {
         return Err(Error::usage("kind insight is reserved for consolidation"));
     }
-    let embed = server.embed.clone();
-    let policy = server.policy.clone();
-    let mut prepared = prepare_memory(
-        request.text,
-        &request.fields,
-        scope,
+    typed_write::check_kind(tx, scope, kind.as_str())?;
+    let supplied = typed_fields.as_ref().is_some_and(|map| !map.is_empty());
+    let supplied_fields = typed_fields.clone();
+    let text = text.unwrap_or_default();
+    let has_text = !text.trim().is_empty();
+    if typed.is_some() && !has_text && !supplied {
+        return Err(Error::usage(
+            "a typed capture needs authored `text` or some `fields`",
+        ));
+    }
+    match authority.as_deref() {
+        None | Some("local") if authority_locator.is_none() => {}
+        Some("external") => {
+            let locator = authority_locator.as_deref().unwrap_or_default();
+            if !fields
+                .references
+                .iter()
+                .flatten()
+                .any(|r| r.locator == locator)
+            {
+                return Err(Error::usage(
+                    "an external authority needs `authority_locator` naming one of the `references`",
+                ));
+            }
+        }
+        _ => {
+            return Err(Error::usage(
+                "authority is `local` or `external` (with `authority_locator`)",
+            ));
+        }
+    }
+    let mut prepared = prepare_memory_with(
+        text,
+        &fields,
+        scope.to_owned(),
         kind,
-        model::now(),
-        server.max_text_bytes,
+        ctx.instant,
+        ctx.max_text,
+        typed.is_some(),
     )?;
-    server.store.write(move |tx, outbox| {
-        let now = prepared.created_at.clone();
-        // D8: entities are checked before the idempotency and duplicate lookups.
-        prepared.entities = entities::enforce(tx, &policy, &prepared.scope, "entities", &prepared.entities)?;
-        if let Some(key) = &request.idempotency_key
-            && let Some(stored) = records::find(tx, &now, "WHERE s.name=?1 AND m.idempotency_key=?2", params![prepared.scope, key])?
-        {
-            return Ok(RememberResult { created: false, content_matches: Some(stored.memory.text == prepared.text), memory: stored.memory, reason: None, differences: None });
+    if authority.as_deref() == Some("external") {
+        prepared.authority = "external".into();
+        prepared.authority_locator = authority_locator;
+    }
+    // D8: entities are checked before the idempotency and duplicate lookups.
+    let explicit = entities::enforce(tx, ctx.policy, scope, "entities", &prepared.entities)?;
+    let mut key = None;
+    if let Some(typed) = &typed {
+        let merged = typed_write::merge(
+            tx,
+            scope,
+            typed,
+            &Default::default(),
+            &[],
+            &typed_fields.unwrap_or_default(),
+            true,
+        )?;
+        prepared.type_name = Some(typed.name.clone());
+        prepared.definition_revision = Some(typed.revision);
+        let rendered = crate::typed::render(&merged.fields, &prepared.text);
+        if fields.summary.is_none() {
+            prepared.summary = model::default_summary(&rendered);
         }
-        if !request.allow_duplicate
-            && let Some(stored) = records::find(tx, &now,
-                "WHERE s.name=?1 AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at > ?2) AND m.text_hash=?3 ORDER BY m.id LIMIT 1",
-                params![prepared.scope, now, model::text_hash(&prepared.text)])?
-            && prepared.text.trim() == stored.memory.text.trim()
-        {
-            let differences = request.fields.differences(&prepared, &stored.memory);
-            return Ok(RememberResult { created: false, memory: stored.memory, reason: Some("exact_duplicate".into()), differences: Some(differences), content_matches: None });
+        prepared.fields = merged.fields;
+        prepared.validation = model::Validation::of(merged.issues);
+        prepared.rendered_text = Some(rendered);
+        key = crate::typed::identity_key(&typed.ty, &prepared.fields);
+    }
+    prepared.entities = match &typed {
+        Some(typed) => typed_write::mentions(&explicit, &typed.ty, &prepared.fields),
+        None => explicit.clone(),
+    };
+    if let Some(idem) = &idempotency_key
+        && let Some(stored) = records::find(
+            tx,
+            &now,
+            "WHERE s.name=?1 AND m.idempotency_key=?2",
+            params![scope, idem],
+        )?
+    {
+        let same = stored.memory.text == prepared.text
+            && stored.memory.type_name == prepared.type_name
+            && stored.memory.fields == prepared.fields;
+        return Ok(RememberResult {
+            created: false,
+            content_matches: Some(same),
+            memory: stored.memory,
+            reason: None,
+            differences: None,
+            items: None,
+        });
+    }
+    if typed.is_none()
+        && !allow_duplicate
+        && let Some(stored) = records::find(
+            tx,
+            &now,
+            "WHERE s.name=?1 AND m.status='live' AND m.type IS NULL AND (m.expires_at IS NULL OR m.expires_at > ?2) AND m.text_hash=?3 ORDER BY m.id LIMIT 1",
+            params![scope, now, model::text_hash(&prepared.text)],
+        )?
+        && prepared.text.trim() == stored.memory.text.trim()
+    {
+        let differences = fields.differences(&prepared, &stored.memory);
+        return Ok(RememberResult {
+            created: false,
+            memory: stored.memory,
+            reason: Some("exact_duplicate".into()),
+            differences: Some(differences),
+            content_matches: None,
+            items: None,
+        });
+    }
+    let linked = typed_write::resolve_evidence(tx, scope, &evidence, labels, &now)?;
+    if let (Some(typed), Some(key)) = (&typed, &key)
+        && let Some(owner) = typed_write::find_owner(tx, scope, &typed.name, key, None, &now)?
+    {
+        if typed.ty.on_match.as_deref() != Some("patch") {
+            return Err(typed_write::conflict(&owner));
         }
-        let scope_id = records::insert(tx, &mut prepared, request.fields.summary.is_none(), request.idempotency_key.as_deref(), embed.as_deref())?;
-        outbox.append(tx, &now, "memory.created", Some(scope_id), vec![prepared.id.clone()], json!({}))?;
-        Ok(RememberResult { created: true, memory: prepared, reason: None, differences: None, content_matches: None })
-    }).await
+        // Matching patch: the last committed supplied values win.
+        let request = super::changes::UpdateRequest {
+            id: owner.id,
+            expected_version: None,
+            force: false,
+            text: has_text.then(|| prepared.text.clone()),
+            fields: fields.clone(),
+            type_name: None,
+            typed_fields: supplied_fields,
+            evidence: linked.iter().map(|(id, _)| id.clone()).collect(),
+        };
+        let updated = super::changes::update_in(
+            tx,
+            outbox,
+            ctx.policy,
+            ctx.embed,
+            ctx.max_text,
+            request,
+            ctx.instant,
+        )?;
+        return Ok(RememberResult {
+            created: false,
+            memory: updated.memory,
+            reason: Some("current_patched".into()),
+            differences: None,
+            content_matches: None,
+            items: None,
+        });
+    }
+    let scope_id = records::insert(
+        tx,
+        &mut prepared,
+        fields.summary.is_none(),
+        idempotency_key.as_deref(),
+        ctx.embed,
+    )?;
+    let rowid: i64 = tx.query_row(
+        "SELECT id FROM memories WHERE public_id=?1",
+        [&prepared.id],
+        |r| r.get(0),
+    )?;
+    if let Some(typed) = &typed {
+        typed_write::save_state(tx, rowid, key.as_deref(), &explicit)?;
+        typed_write::project(tx, rowid, Some(&typed.ty), &prepared.fields, &now)?;
+    }
+    typed_write::link_evidence(tx, &prepared.id, scope_id, &linked, &now)?;
+    outbox.append(
+        tx,
+        &now,
+        "memory.created",
+        Some(scope_id),
+        vec![prepared.id.clone()],
+        json!({}),
+    )?;
+    Ok(RememberResult {
+        created: true,
+        memory: prepared,
+        reason: None,
+        differences: None,
+        content_matches: None,
+        items: None,
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -231,7 +557,7 @@ pub(crate) async fn consolidate(
         if let Some(key) = &request.idempotency_key
             && let Some(stored) = records::find(tx, &now, "WHERE s.name=?1 AND m.idempotency_key=?2", params![scope, key])?
         {
-            if stored.memory.kind != Kind::Insight {
+            if stored.memory.kind != Kind::insight() {
                 return Err(Error::new("conflict", "idempotency key already belongs to a non-insight memory"));
             }
             return Ok(ConsolidateResult { created: false, memory: stored.memory });
@@ -254,7 +580,7 @@ pub(crate) async fn consolidate(
             attribution: request.attribution, references: request.references,
             ..Default::default()
         };
-        let mut memory = prepare_memory(request.insight, &fields, scope, Kind::Insight, instant, max_text_bytes)?;
+        let mut memory = prepare_memory(request.insight, &fields, scope, Kind::insight(), instant, max_text_bytes)?;
         let scope_id = records::insert(tx, &mut memory, false, request.idempotency_key.as_deref(), embed.as_deref())?;
         let mut ids = Vec::with_capacity(sources.len());
         for (id, source) in sources {

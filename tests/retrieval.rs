@@ -300,7 +300,7 @@ fn semantic_filters_apply_after_the_knn() {
         .find(|record| record["type"] == "vectors")
         .unwrap()["embedding"]
         .clone();
-    let mut jsonl = json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
+    let mut jsonl = json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
     let mut record = |id: String, kind: &str, text: &str, created_at: &str| {
         // The server truncates the endpoint's 768-d vectors to 256 and normalizes them (D10).
         let mut vector = fake_embedder::vector(text, 768);
@@ -1356,7 +1356,7 @@ fn task_briefing_can_fit_a_semantic_match_beyond_the_candidate_cut() {
         .find(|record| record["type"] == "vectors")
         .unwrap()["embedding"]
         .clone();
-    let mut jsonl = json!({"type":"header","format":"memi-export","version":3,"schema":3,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
+    let mut jsonl = json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
     for i in 0..=400 {
         let id = format!("01940000-0000-7000-8000-{i:012x}");
         let (text, vector) = if i < 400 {
@@ -1610,14 +1610,14 @@ fn entity_type_filter_in_recall() {
     let file = server.home.path().join("software.json");
     std::fs::write(
         &file,
-        json!({"name":"software","description":"Software work","types":[
+        json!({"name":"software","description":"Software work","entities":[
             {"name":"pr","pattern":"^[a-z0-9][a-z0-9._-]*#[0-9]+$","case":"lower",
              "description":"Pull request","examples":["webapp#1"]}]})
         .to_string(),
     )
     .unwrap();
-    server.ok(&["vocab", "apply", "--in", file.to_str().unwrap()]);
-    server.ok(&["vocab", "bind", "software", "*"]);
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "software", "*"]);
     let mut prs = Vec::new();
     for n in 0..15 {
         let entity = format!("pr:demo#{n}");

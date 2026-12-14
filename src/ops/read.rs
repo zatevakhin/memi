@@ -600,7 +600,7 @@ pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListRe
         // SQLite's built-in lower() folds ASCII only; instr() treats '%' and '_' literally.
         let needle = text.to_ascii_lowercase();
         conditions.add(
-            "(instr(lower(m.summary), ?) > 0 OR instr(lower(m.text), ?) > 0)",
+            "(instr(lower(m.summary), ?) > 0 OR instr(lower(COALESCE(m.rendered_text,m.text)), ?) > 0)",
             [needle.clone().into(), needle.into()],
         );
     }
