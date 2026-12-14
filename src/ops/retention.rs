@@ -32,7 +32,12 @@ impl Operation for ForgetRequest {
     type Output = MemoriesResult;
     const META: Metadata = Metadata {
         destructive: true,
-        ..write_meta("forget", &["forget"], "memory_forget", false)
+        ..write_meta(
+            "maintenance.forget",
+            &["maintenance", "forget"],
+            "memory_forget",
+            false,
+        )
     };
 }
 
@@ -89,7 +94,12 @@ impl Operation for PurgeRequest {
     const META: Metadata = Metadata {
         destructive: true,
         toolset: Toolset::Admin,
-        ..write_meta("purge", &["purge"], "memory_purge", false)
+        ..write_meta(
+            "maintenance.purge",
+            &["maintenance", "purge"],
+            "memory_purge",
+            false,
+        )
     };
 }
 

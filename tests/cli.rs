@@ -805,7 +805,7 @@ fn connection_lost_after_sending() {
     let crashed = TestServer::start(
         TestHome::new(),
         &args,
-        &[("MEMI_TEST_FAULT", "crash_after_commit:remember")],
+        &[("MEMI_TEST_FAULT", "crash_after_commit:write")],
     );
     let command = ["remember", "--key", "k1", "x"];
     let error = fault(&crashed.run(&command), 2, "connection_lost");

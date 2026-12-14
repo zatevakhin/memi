@@ -99,11 +99,12 @@ impl Profiles {
             ..Profile::default()
         });
         let reader = [
-            "memory_recall",
             "memory_context",
+            "memory_recall",
             "memory_get",
-            "memory_scopes",
-            "memory_list",
+            "memory_query",
+            "memory_catalog",
+            "memory_history",
         ];
         profiles.entry("reader".into()).or_insert_with(|| Profile {
             toolset: Selection::List(reader.into_iter().map(str::to_owned).collect()),
@@ -117,12 +118,7 @@ impl Profiles {
                 toolset: Selection::List(
                     reader
                         .into_iter()
-                        .chain([
-                            "memory_remember",
-                            "memory_supersede",
-                            "memory_update",
-                            "memory_catalog",
-                        ])
+                        .chain(["memory_write"])
                         .map(str::to_owned)
                         .collect(),
                 ),
@@ -479,12 +475,12 @@ impl ServerHandler for Session {
                     "Use memory_recall for lookup before relying on past knowledge. ",
                 ),
                 (
-                    "memory_remember",
-                    "Use memory_remember to store durable facts. ",
+                    "memory_query",
+                    "Use memory_catalog to discover types and views, then memory_query for complete ordered sets. ",
                 ),
                 (
-                    "memory_supersede",
-                    "Use memory_supersede to correct knowledge that changed. ",
+                    "memory_write",
+                    "Use memory_write to store durable facts, patch by id or replace by supersede. ",
                 ),
                 (
                     "memory_used",
@@ -723,16 +719,20 @@ fn tool_description(name: &str) -> &'static str {
         "memory_link" => {
             "Add or remove a typed, directed relation between memories or entities (type:key), with an optional role, since/until and evidence memory. Relations and ends follow the scope's vocabulary (memory_catalog)."
         }
-        "memory_list" => "List memories by filters, not relevance, with cursor paging.",
+        "memory_query" => {
+            "Find memories by value, not relevance: filters, typed conditions on a type's fields, or a named view; exact, stably ordered, cursor-paged. Rows carry id and version."
+        }
+        "memory_view" => {
+            "Save or remove a local view: a named, data-only question kept in one existing scope (local.NAME). Run it with memory_query; read it with memory_catalog."
+        }
         "memory_purge" => {
             "Permanently delete forgotten memories. Requires confirm: true; cannot be undone."
         }
         "memory_recall" => "Search memories by keyword or meaning, ranked by relevance.",
-        "memory_remember" => {
-            "Store a memory. An exact duplicate in the same scope returns the existing record instead."
+        "memory_write" => {
+            "Create (no target), patch (id) or replace (supersede) a memory, or commit several creations atomically (writes). An exact duplicate returns the existing record; a stale expected_version is a conflict."
         }
         "memory_restore" => "Undo memory_forget or memory_invalidate.",
-        "memory_scopes" => "List memory scopes.",
         "memory_similar" => {
             "Find memories similar to a memory or text by embedding. Requires embeddings."
         }
@@ -740,16 +740,12 @@ fn tool_description(name: &str) -> &'static str {
             "List managed Markdown sources, or sync one from an absolute directory on the server."
         }
         "memory_stats" => "Report memory counts and embedding coverage.",
-        "memory_supersede" => {
-            "Replace a stale memory with a new one. The old record is kept and linked."
-        }
-        "memory_update" => "Edit a memory in place. The prior version is kept in history.",
         "memory_used" => "Mark memories that helped with a task, boosting them in future recall.",
         "memory_catalog" => {
-            "Read the packages in effect for a scope (show): entity types, relations, kinds and memory types with their fields; list packages (list); or list stored items that break them (check). Read it before writing type:key entities or typed memories in a new scope."
+            "Discover what is active: packages, memory types with fields and accepted values, named views with parameters, scopes (section scopes). Use search, package, type, view or scope. With check: true, preview what a binding would break. Read-only; call it before writing typed records in a new scope."
         }
         "memory_package" => {
-            "Change packages: apply a definition, bind or unbind a scope pattern. Needs an unrestricted scope policy; narrowing is refused while stored data would break."
+            "Change packages (action apply, bind, unbind): apply a definition, bind or unbind a scope pattern. Needs an unrestricted scope policy; narrowing is refused while stored data would break."
         }
         "memory_wait" => {
             "Wait until embeddings for the given memories or pending jobs finish, or the timeout passes."
@@ -1090,7 +1086,7 @@ fn tool_error(error: &Error) -> CallToolResult {
 }
 
 fn render_tool(method: &str, value: &Value) -> String {
-    if method != "remember"
+    if method != "write"
         && let (Some(id), Some(summary)) = (
             value["memory"]["id"].as_str(),
             value["memory"]["summary"].as_str(),

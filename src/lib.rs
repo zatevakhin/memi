@@ -18,6 +18,7 @@ pub mod typed;
 #[cfg(feature = "ui")]
 mod ui;
 mod usage;
+pub mod views;
 pub mod vocab;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

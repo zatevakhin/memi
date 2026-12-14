@@ -6,9 +6,9 @@ use super::{Metadata, Operation, Toolset};
 use crate::{
     error::{Error, Result},
     model::{self, Kind, Memory},
-    retrieval::{InsightSupport, ScopeSelection, SupportReader, add_scopes},
+    retrieval::{InsightSupport, ScopeSelection, SupportReader},
     server::{ScopePolicy, Server},
-    store::records::{self, SELECT_MEMORY, Stored},
+    store::records::{self},
     text::normalize_term,
     usage::Signal,
 };
@@ -73,7 +73,10 @@ pub struct Link {
 
 impl Operation for GetRequest {
     type Output = GetResult;
-    const META: Metadata = read_meta("get", &["get"], "memory_get");
+    const META: Metadata = Metadata {
+        toolset: Toolset::Agent,
+        ..read_meta("get", &["get"], "memory_get")
+    };
 }
 
 pub(crate) const fn read_meta(
@@ -85,7 +88,7 @@ pub(crate) const fn read_meta(
         method,
         cli_path,
         tool,
-        toolset: Toolset::Agent,
+        toolset: Toolset::Admin,
         read_only: true,
         destructive: false,
         idempotent: true,
@@ -248,7 +251,7 @@ impl Operation for UsedRequest {
     type Output = UsedResult;
     const META: Metadata = Metadata {
         idempotent: false,
-        ..read_meta("used", &["used"], "memory_used")
+        ..read_meta("maintenance.used", &["maintenance", "used"], "memory_used")
     };
 }
 
@@ -324,72 +327,8 @@ pub enum Order {
     LastUsed,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct ListRequest {
-    /// Scopes or patterns (`*`, `prefix*`) to list, as a union; empty uses the default scope.
-    #[serde(default)]
-    pub scopes: Vec<String>,
-    /// Refused: `list` takes `scopes` (design V0.1). Kept only to name the right field.
-    /// Any value, `null` included, marks the field present.
-    #[serde(default, skip_serializing, deserialize_with = "present")]
-    #[schemars(skip)]
-    pub scope: Option<serde::de::IgnoredAny>,
-    /// Override the session's default scope when scopes is empty.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_scope: Option<String>,
-    #[serde(flatten)]
-    pub filters: Filters,
-    /// True selects unconsolidated non-insights; false selects consolidated entries.
-    pub unconsolidated: Option<bool>,
-    /// Live by default; also accepts expired, superseded, invalidated, inactive, or forgotten.
-    pub state: Option<String>,
-    /// Match the exact provenance label.
-    pub source: Option<String>,
-    /// Match the exact Markdown sync source name.
-    pub managed_source: Option<String>,
-    /// Literal substring of summary or text, matching ASCII letters case-insensitively.
-    pub text_contains: Option<String>,
-    /// Match an exact attached locator.
-    pub reference: Option<String>,
-    /// Page only insights whose evidence needs review or is unsupported.
-    #[serde(default)]
-    pub needs_review: bool,
-    /// Restrict to memories with a live near-duplicate.
-    #[serde(default)]
-    pub has_near_duplicates: bool,
-    /// Sort order; defaults to newest first.
-    #[serde(default)]
-    pub order: Order,
-    /// Minimum time since last use, expressed as a duration with a unit.
-    pub stale: Option<String>,
-    /// Page size, from 1 to 100; defaults to 20.
-    pub limit: Option<u32>,
-    /// Cursor from the previous page with the same filters and order.
-    pub cursor: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct ListResult {
-    pub memories: Vec<ListItem>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_cursor: Option<String>,
-    /// The scopes searched, sorted, after defaults, patterns and the policy.
-    pub searched_scopes: Vec<String>,
-    pub warnings: Vec<Warning>,
-}
-
-/// A listed memory with its neighbour summary (design D14).
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct ListItem {
-    #[serde(flatten)]
-    pub memory: Memory,
-    pub neighbours: super::graph::Neighbours,
-    #[serde(flatten)]
-    pub insight: Option<InsightSupport>,
-}
-
 /// A field that is `Some` whenever its key is present, even with a `null` value.
-fn present<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn present<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> std::result::Result<Option<serde::de::IgnoredAny>, D::Error> {
     serde::de::IgnoredAny::deserialize(deserializer).map(Some)
@@ -453,11 +392,6 @@ pub(crate) fn scope_warnings(
             ),
         }]
     })
-}
-
-impl Operation for ListRequest {
-    type Output = ListResult;
-    const META: Metadata = read_meta("list", &["list"], "memory_list");
 }
 
 #[derive(Default)]
@@ -562,202 +496,6 @@ pub(crate) async fn entity_filter(
 
 pub(crate) fn placeholders(count: usize) -> String {
     vec!["?"; count].join(",")
-}
-
-pub(crate) async fn list(server: &Server, request: ListRequest) -> Result<ListResult> {
-    if request.scope.is_some() {
-        return Err(
-            Error::usage("list takes `scopes`, a list of scopes or patterns, not `scope`")
-                .with_details(serde_json::json!({"field":"scopes"})),
-        );
-    }
-    let selection = ScopeSelection::new(
-        server,
-        &request.scopes,
-        request.default_scope.as_deref(),
-        false,
-    )?;
-    let instant = model::now();
-    let now = model::timestamp(instant);
-    let limit = request.limit.unwrap_or(20);
-    if !(1..=100).contains(&limit) {
-        return Err(Error::usage("limit must be from 1 to 100"));
-    }
-    let entity_filter = entity_filter(server, &request.filters.entities).await?;
-    let mut conditions = Conditions::default();
-    conditions.filters(request.filters, &entity_filter)?;
-    match request.state.as_deref().unwrap_or("live") {
-        "live" => conditions.add(
-            "m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)",
-            [now.clone().into()],
-        ),
-        "expired" => conditions.add("m.status='live' AND m.expires_at<=?", [now.clone().into()]),
-        state @ ("superseded" | "invalidated" | "inactive" | "forgotten") => {
-            conditions.add("m.status=?", [state.to_owned().into()])
-        }
-        _ => return Err(Error::usage("unknown memory state")),
-    }
-    if let Some(source) = request.source {
-        conditions.add("m.source=?", [source.into()]);
-    }
-    if let Some(source) = request.managed_source {
-        conditions.add("m.managed_source=?", [source.into()]);
-    }
-    if let Some(text) = request.text_contains {
-        // SQLite's built-in lower() folds ASCII only; instr() treats '%' and '_' literally.
-        let needle = text.to_ascii_lowercase();
-        conditions.add(
-            "(instr(lower(m.summary), ?) > 0 OR instr(lower(COALESCE(m.rendered_text,m.text)), ?) > 0)",
-            [needle.clone().into(), needle.into()],
-        );
-    }
-    if let Some(locator) = request.reference {
-        conditions.add(
-            "EXISTS(SELECT 1 FROM scope_references r JOIN memory_attachments a ON a.reference_id=r.id
-             WHERE r.scope_id=m.scope_id AND r.locator=? AND a.memory_id=m.id)",
-            [locator.into()],
-        );
-    }
-    if request.needs_review {
-        conditions.add("(m.kind='insight' OR m.type IS NOT NULL)", []);
-    }
-    if request.has_near_duplicates {
-        conditions.add(
-            "EXISTS(SELECT 1 FROM near_duplicates d JOIN memories other
-          ON other.public_id=CASE WHEN d.a_id=m.public_id THEN d.b_id ELSE d.a_id END
-          WHERE (d.a_id=m.public_id OR d.b_id=m.public_id) AND other.status='live'
-          AND (other.expires_at IS NULL OR other.expires_at>?))",
-            [now.clone().into()],
-        );
-    }
-    if let Some(unconsolidated) = request.unconsolidated {
-        conditions.add(
-            if unconsolidated {
-                "m.consolidated_at IS NULL AND m.kind<>'insight'"
-            } else {
-                "m.consolidated_at IS NOT NULL"
-            },
-            [],
-        );
-    }
-    let appearances = if server.recall_counts_as_use {
-        ",coalesce(m.last_recalled_at,'')"
-    } else {
-        ""
-    };
-    let last_use = format!(
-        "max(m.created_at,m.updated_at,coalesce(m.last_accessed_at,''),coalesce(m.last_used_at,''){appearances})"
-    );
-    if let Some(stale) = request.stale {
-        let duration = chrono::Duration::from_std(crate::config::parse_duration(&stale)?)
-            .map_err(|_| Error::usage("stale duration is out of range"))?;
-        let cutoff = instant
-            .checked_sub_signed(duration)
-            .ok_or_else(|| Error::usage("stale duration is out of range"))?;
-        conditions.add(
-            &format!("{last_use} < ?"),
-            [model::timestamp(cutoff).into()],
-        );
-    }
-    let (direction, operator, order_by) = match request.order {
-        Order::Newest => ("DESC", "<", "m.created_at"),
-        Order::Oldest => ("ASC", ">", "m.created_at"),
-        Order::LastUsed => ("DESC", "<", last_use.as_str()),
-    };
-    if let Some(cursor) = request.cursor {
-        let (time, id) = cursor
-            .split_once('|')
-            .ok_or_else(|| Error::usage("invalid list cursor"))?;
-        // SQLite compares the stored timestamp text, which import preserves verbatim.
-        if chrono::DateTime::parse_from_rfc3339(time).is_err() || uuid::Uuid::parse_str(id).is_err()
-        {
-            return Err(Error::usage("invalid list cursor"));
-        }
-        conditions.add(
-            &format!("({order_by},m.public_id) {operator} (?,?)"),
-            [time.to_owned().into(), id.to_owned().into()],
-        );
-    }
-    let order_by = order_by.to_owned();
-    let server_recall = server.recall_counts_as_use;
-    let policy = server.policy.clone();
-    server
-        .store
-        .read(move |conn| {
-            let tx = conn.unchecked_transaction()?;
-            let conn = &*tx;
-            let searched_scopes = selection.resolve(conn)?;
-            let warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
-            add_scopes(&mut conditions, &searched_scopes);
-            let mut sql = format!(
-                "{SELECT_MEMORY} WHERE {} ORDER BY {order_by} {direction},m.public_id {direction}",
-                conditions.where_sql()
-            );
-            if !request.needs_review {
-                sql.push_str(" LIMIT ?");
-                conditions.values.push(i64::from(limit + 1).into());
-            }
-            let mut statement = conn.prepare(&sql)?;
-            let mut support = SupportReader::new(conn, &policy, &now);
-            let mut memories = Vec::new();
-            for row in statement.query_map(params_from_iter(conditions.values), |row| {
-                Ok(Stored::from_row(row, &now)?.memory)
-            })? {
-                let mut memory = row?;
-                super::typed_write::revalidate(conn, &mut memory)?;
-                let insight = support.read(&memory)?;
-                if request.needs_review && !insight.as_ref().is_some_and(|s| s.support.affected()) {
-                    continue;
-                }
-                memories.push((memory, insight));
-                if memories.len() > limit as usize {
-                    break;
-                }
-            }
-            let next_cursor = if memories.len() > limit as usize {
-                memories.pop();
-                let (last, _) = memories.last().expect("nonempty result page");
-                let mut time = last.created_at.as_str();
-                if matches!(request.order, Order::LastUsed) {
-                    time = [
-                        Some(time),
-                        Some(last.updated_at.as_str()),
-                        last.usage.last_accessed_at.as_deref(),
-                        last.usage.last_used_at.as_deref(),
-                        server_recall
-                            .then_some(last.usage.last_recalled_at.as_deref())
-                            .flatten(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .max()
-                    .expect("created_at");
-                }
-                Some(format!("{}|{}", time, last.id))
-            } else {
-                None
-            };
-            let ids = memories
-                .iter()
-                .map(|(m, _)| m.id.as_str())
-                .collect::<Vec<_>>();
-            let mut neighbours = super::graph::neighbours(conn, &policy, &now, &ids)?;
-            let memories = memories
-                .into_iter()
-                .map(|(memory, insight)| ListItem {
-                    neighbours: neighbours.remove(&memory.id).unwrap_or_default(),
-                    insight,
-                    memory,
-                })
-                .collect();
-            Ok(ListResult {
-                memories,
-                next_cursor,
-                searched_scopes,
-                warnings,
-            })
-        })
-        .await
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -932,11 +670,6 @@ pub struct ScopeInfo {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ScopesResult {
     pub scopes: Vec<ScopeInfo>,
-}
-
-impl Operation for ScopesRequest {
-    type Output = ScopesResult;
-    const META: Metadata = read_meta("scopes", &["scopes"], "memory_scopes");
 }
 
 pub(crate) async fn scopes(server: &Server, request: ScopesRequest) -> Result<ScopesResult> {

@@ -1,0 +1,85 @@
+# Deviations
+
+## DEV-1: View names may contain `-`
+- Ref: design.md "One data-only query shape" (`commitments.by-person`); change 1 `slug()` for view names
+- Planned: package view names follow the change-1 slug rule (lowercase letters, digits, `_`).
+- Implemented: view names (package and `local.NAME`) are a lowercase letter followed by lowercase letters, digits, `_` or `-`, at most 64 (`views::name`). Package, type, kind and field names keep the slug rule.
+- Why: the design's own example view is `by-person`; the old rule would reject it.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## DEV-2: Saved views are stored under their short name
+- Ref: knowledge-query "Local views need no package fork"; schema 4 `saved_views`
+- Planned: local views are named `local.<name>`.
+- Implemented: the `local.` owner prefix is syntax; `saved_views.name`, the export record `name` and `view.changed` events (`name`) carry `local.NAME` only in events/results, the table and export keep `NAME`. Import still accepts the change-1 shape.
+- Why: the scope column already names the owner, and change 1 fixed the export format.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## DEV-3: `unchanged` is returned only for an empty patch
+- Ref: memory-cli "Shared write outcomes support recovery"
+- Planned: `result` distinguishes created, updated, formalized, superseded, reused and unchanged.
+- Implemented: `unchanged` is returned when `write --id` supplies no change at all (no version bump, no history); every other no-op write keeps its existing reporting (`reused` for duplicates and idempotent retries).
+- Why: the engine has no other no-change path; a real change always bumps the version.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## DEV-4: `writes` batches hold creations only
+- Ref: memory-cli "A write distinguishes intent by its target"
+- Planned: `--in` supplies the whole request, including `writes`.
+- Implemented: `writes` items are creations (as `remember` batches were); `id`/`supersede` are not allowed inside items and are refused together with `writes`.
+- Why: keeps the atomic batch semantics unchanged; a patch inside a batch was not requested.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## DEV-5: `memi view remove` needs `--expected-version`
+- Ref: knowledge-query "Local views need no package fork" (CLI example without it)
+- Planned: the example `memi view remove --scope S local.NAME`; the same requirement says removal requires the current `expected_version`.
+- Implemented: `--expected-version N` is a required flag of `view remove`.
+- Why: the requirement text wins over the abbreviated example.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## DEV-6: Query cursors are a new opaque format
+- Ref: knowledge-query "Typed order is stable across pages"
+- Planned: cursors bound to policy, scope set, sort, view and definition revision and parameters.
+- Implemented: `<16 hex of a SHA-256 over the request, searched scopes, policy, view revision, bound query and type revision>.<JSON position>`. Position is `[created-or-used time, id]` for ordinary orders and `[0|1, value, id]` for typed `order_by` (1 = missing value). Clients must treat it as opaque; old `time|id` cursors are refused with `invalid_argument`.
+- Why: one scheme for ordinary and typed ordering.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## DEV-7: UI read routes switch in this change (orchestrator decision)
+- Ref: change 3 proposal "Ship the minimum HTTP and existing-client route switch with change 2"; task 3.2
+- Planned: task 3.2 ports existing UI reads.
+- Implemented (to do in task 3.2): `/api/list` -> `POST /api/query` and `/api/scopes` -> `POST /api/catalog` (section scopes) in `src/ui*.rs` and the web callers (Memories list, scope picker), with the allowlist updated; no new UI features.
+- Why: orchestrator instruction.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## Breaking changes (running list for the PR body and migration table)
+
+### CLI
+- `remember`, `update`, `supersede` -> `write [TEXT]`, `write --id ID`, `write --supersede ID` (`update --text T` is now the positional TEXT; `--unpin` stays).
+- `list` -> `query`; output key `memories` -> `items`; `--order` has no default flag value (omit for newest); new `--type`, `--validation`, `--where`, `--order-by`, `--view`, `--parameters`, `--in`.
+- `scopes` -> `catalog --scopes [--prefix P] [--all]`.
+- `package show`, `package list` -> `catalog [--scope S] [--package P] [--type T] [--view V] [--search TEXT]`; `package check` keeps its name and now runs `catalog` with `check:true` (result under `.check`).
+- `used`, `consolidate`, `invalidate`, `restore`, `forget`, `purge`, `describe-scope` -> `maintenance <command>`.
+- New: `view save`, `view remove`.
+- Retired names fail with exit 1 as unknown subcommands (no aliases).
+
+### Control protocol (version 2; protocol 1 peers are refused at hello with `protocol_mismatch`)
+- Methods removed: `remember`, `update`, `supersede`, `list`, `scopes`, `package.show`, `package.list`, `package.check`, `used`, `consolidate`, `invalidate`, `restore`, `forget`, `purge`, `scope.describe`.
+- Methods added: `write`, `query`, `catalog`, `view.save`, `view.remove`, `maintenance.used`, `maintenance.consolidate`, `maintenance.invalidate`, `maintenance.restore`, `maintenance.forget`, `maintenance.purge`, `maintenance.describe_scope`. `package.apply|bind|unbind` are unchanged.
+- Fault hook `crash_after_commit:remember` -> `crash_after_commit:write`.
+
+### MCP
+- Tools removed: `memory_remember`, `memory_update`, `memory_supersede`, `memory_list`, `memory_scopes`.
+- Tools added: `memory_write`, `memory_query`, `memory_view` (admin). `memory_catalog` now also covers scopes and `check`; `memory_package` unchanged.
+- `agent` toolset is exactly `memory_context`, `memory_recall`, `memory_get`, `memory_write`, `memory_query`, `memory_catalog`, `memory_history`. `memory_used`, `memory_consolidate`, `memory_invalidate`, `memory_restore`, `memory_forget`, `memory_purge`, `memory_describe_scope`, `memory_link`, `memory_stats`, `memory_similar`, `memory_events`, `memory_wait` and the rest are admin only.
+- Built-in `reader`: `memory_context`, `memory_recall`, `memory_get`, `memory_query`, `memory_catalog`, `memory_history`. `contributor`: reader plus `memory_write`.
+
+### Output fields
+- `query`: `memories` -> `items`; adds `view` (`name`, `revision`, `columns`); items carry `id`, `version`, `scope`, `validation`.
+- `write`: adds `result` (`created|updated|formalized|superseded|reused|unchanged`) and, for `supersede`, `previous`; `update` and `supersede` results no longer have their own shapes.
+- `catalog` replaces `package.show` (`memory_types` -> `types`, `entities`, `relations`, `kinds` stay) and `package.list` (`packages` entries gain `views`).
+- Events: new `view.changed` (content-free: scope, name, revision, action).

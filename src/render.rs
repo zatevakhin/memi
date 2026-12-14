@@ -19,7 +19,7 @@ pub fn text(method: &str, result: &Value) -> String {
     if !body.is_empty() {
         lines.push(body.to_owned());
     }
-    if method == "remember" && result["created"] == false {
+    if method == "write" && result["created"] == false && result["result"] == "reused" {
         let id = result["memory"]["id"].as_str().unwrap_or_default();
         let reason = result["reason"].as_str().unwrap_or("idempotency_key");
         let mut outcome = format!("reused: {id} ({reason})");
@@ -83,7 +83,7 @@ pub(crate) fn degradation(result: &Value) -> impl Iterator<Item = String> + '_ {
 }
 
 fn body(method: &str, result: &Value) -> String {
-    if method == "remember"
+    if method == "write"
         && let (Some(id), Some(summary)) = (
             result["memory"]["id"].as_str(),
             result["memory"]["summary"].as_str(),
@@ -104,17 +104,18 @@ fn body(method: &str, result: &Value) -> String {
     }
     let records = result["results"]
         .as_array()
+        .or_else(|| result["items"].as_array())
         .or_else(|| result["memories"].as_array());
     if let Some(records) = records {
         // Design D6: recall, list and similar rows carry scope and kind.
-        let rows = matches!(method, "recall" | "list" | "similar");
+        let rows = matches!(method, "recall" | "query" | "similar");
         return records
             .iter()
             .filter_map(|record| {
                 let memory = record.get("memory").unwrap_or(record);
                 let id = memory["id"].as_str()?;
                 let mut summary = one_line(memory["summary"].as_str()?);
-                if method == "list"
+                if method == "query"
                     && let Some(status @ ("needs_review" | "unsupported")) =
                         record["support"].as_str()
                 {
@@ -351,7 +352,7 @@ mod tests {
     fn rows_stay_one_line() {
         let memory = json!({"id":"m1","scope":"a","kind":"note","summary":"first\tline\nsecond",
             "state":"live","importance":0.5,"pinned":false,"text":"first\tline\nsecond"});
-        let list = super::text("list", &json!({"memories":[memory.clone()]}));
+        let list = super::text("query", &json!({"items":[memory.clone()]}));
         assert_eq!(list, "m1\ta\tnote\tfirst line second");
         let get = super::text("get", &json!({"memories":[memory],"missing":[]}));
         assert!(get.contains("\nsummary: first line second\n"), "{get}");
