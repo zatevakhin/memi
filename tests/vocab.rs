@@ -1166,3 +1166,75 @@ fn check_a_definition_before_use() {
     );
     assert_eq!(apply(&server, &good)["version"], 1);
 }
+
+fn inventory(required: bool) -> Value {
+    let mut fields = json!({
+        "tag": {"type": "string", "required": true},
+        "note": {"type": "string"}
+    });
+    if required {
+        fields["priority"] = json!({"type": "enum", "values": ["low", "normal"],
+            "required": true, "default": "normal"});
+    }
+    json!({"name": "inventory", "description": "Assets", "types": {"asset": {
+        "description": "One asset", "kind": "fact", "behavior": "record", "fields": fields}}})
+}
+
+#[test]
+fn new_requirements_do_not_invent_facts() {
+    let server = TestServer::new();
+    apply(&server, &inventory(false));
+    server.ok(&["package", "bind", "inventory", "*"]);
+    let old = server.ok(&["remember", "--type", "asset", "--fields", r#"{"tag":"a1"}"#])["memory"]
+        ["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        server.ok(&["get", &old])["memories"][0]["validation"]["status"],
+        "complete"
+    );
+    let changed = apply(&server, &inventory(true));
+    assert_eq!(changed["changed"], true, "{changed}");
+    // The old record is incomplete when read, with no new version and no invented value.
+    let read = &server.ok(&["get", &old])["memories"][0];
+    assert_eq!(read["validation"]["status"], "incomplete", "{read}");
+    assert_eq!(read["validation"]["issues"][0]["field"], "priority");
+    assert_eq!(read["validation"]["issues"][0]["code"], "missing_required");
+    assert_eq!(read["version"], 1);
+    assert!(read["fields"].get("priority").is_none());
+    assert_eq!(server.ok(&["history", &old])["versions"], json!([]));
+    let checked = server.ok(&["package", "check"]);
+    let field = checked["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["kind"] == "field")
+        .unwrap_or_else(|| panic!("{checked}"));
+    assert_eq!(field["memory"], old.as_str());
+    assert_eq!(field["value"], "priority");
+    assert_eq!(field["rule"], "missing_required");
+    // A new write gets the default; the old record can be completed in place.
+    let fresh = server.ok(&["remember", "--type", "asset", "--fields", r#"{"tag":"a2"}"#]);
+    assert_eq!(fresh["memory"]["fields"]["priority"], "normal");
+    assert_eq!(fresh["memory"]["validation"]["status"], "complete");
+    let patched = server.ok(&[
+        "update",
+        &old,
+        "--fields",
+        r#"{"priority":"low"}"#,
+        "--expected-version",
+        "1",
+    ]);
+    assert_eq!(patched["memory"]["validation"]["status"], "complete");
+    assert_eq!(patched["memory"]["version"], 2);
+    assert_eq!(
+        server.ok(&["package", "check"])["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "field")
+            .count(),
+        0
+    );
+}

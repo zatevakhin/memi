@@ -55,6 +55,22 @@ pub(crate) fn check_kind(conn: &rusqlite::Connection, scope: &str, kind: &str) -
     })
 }
 
+/// Judges a typed memory against the definition in effect now (read time): a required field
+/// added after the last write makes it incomplete, without a new version. A type that is no
+/// longer active leaves the stored issues as they are.
+pub(crate) fn revalidate(conn: &rusqlite::Connection, memory: &mut Memory) -> Result<()> {
+    let Some(name) = memory.type_name.clone() else {
+        return Ok(());
+    };
+    entities::with_resolver(conn, |resolver| {
+        if let Some((_, ty)) = resolver.catalog.memory_type(&memory.scope, &name) {
+            let issues = typed::current_issues(ty, &memory.fields, &memory.validation.issues);
+            memory.validation = crate::model::Validation::of(issues);
+        }
+        Ok(())
+    })
+}
+
 /// Merges supplied field values (see `typed::merge`), resolving entity references under the
 /// rules and aliases of `scope`.
 pub(crate) fn merge(
@@ -137,6 +153,25 @@ pub(crate) fn find_owner(
         version,
         fields: serde_json::from_str(&fields).unwrap_or_default(),
     }))
+}
+
+/// Refuses with `conflict` when the stored record `id` would become a second live owner of its
+/// current identity (restore or reactivation).
+pub(crate) fn ensure_unowned(tx: &Transaction<'_>, id: &str, now: &str) -> Result<()> {
+    let row: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT s.name,m.type,m.identity_key FROM memories m JOIN scopes s ON s.id=m.scope_id
+            WHERE m.public_id=?1 AND m.type IS NOT NULL AND m.identity_key IS NOT NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((scope, ty, key)) = row
+        && let Some(owner) = find_owner(tx, &scope, &ty, &key, Some(id), now)?
+    {
+        return Err(conflict(&owner));
+    }
+    Ok(())
 }
 
 pub(crate) fn conflict(owner: &Owner) -> Error {

@@ -142,7 +142,7 @@ pub struct PackageCheckRequest {
 /// A stored entity string or relation that breaks the rules of its scope.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CheckItem {
-    /// `entity` or `relation`.
+    /// `entity`, `relation` or `field` (a typed record's unresolved issue).
     pub kind: String,
     pub scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -401,6 +401,9 @@ pub(crate) async fn check(
                             .any(|pattern| model::scope_matches(pattern, scope)))
             };
             let mut items = collect(conn, &catalog, request.name.as_deref(), &selected, &policy)?;
+            // Field diagnostics are reported, never used to refuse a definition change: a new
+            // required field must not block its own package.
+            items.extend(field_items(conn, &catalog, &selected)?);
             // D5 rule 1, as on writes: an untyped string matching one visible entity suggests it.
             let mut matches = HashMap::<String, Option<String>>::new();
             for item in &mut items {
@@ -418,6 +421,67 @@ pub(crate) async fn check(
             Ok(summarize(items, limit))
         })
         .await
+}
+
+/// Typed records of selected scopes whose fields break the active definition: rejected or
+/// unresolved values, required fields without a value, and types that are no longer active.
+fn field_items(
+    conn: &Connection,
+    catalog: &Catalog,
+    selected: &dyn Fn(&str) -> bool,
+) -> Result<Vec<CheckItem>> {
+    let mut statement = conn.prepare(
+        "SELECT m.public_id,s.name,m.type,m.fields_json,m.issues_json FROM memories m
+        JOIN scopes s ON s.id=m.scope_id WHERE m.type IS NOT NULL AND m.status<>'forgotten'
+        ORDER BY s.name,m.public_id",
+    )?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let invalid = || Error::new("store_unavailable", "invalid stored fields");
+    let mut items = Vec::new();
+    for (id, scope, type_name, fields, issues) in rows {
+        if !selected(&scope) {
+            continue;
+        }
+        let item = |value: String, rule: &str, package: Option<String>| CheckItem {
+            kind: "field".into(),
+            scope: scope.clone(),
+            memory: Some(id.clone()),
+            index: None,
+            from: None,
+            to: None,
+            role: None,
+            value,
+            rule: rule.into(),
+            type_name: Some(type_name.clone()),
+            package,
+            pattern: None,
+            suggestion: None,
+        };
+        let Some((package, ty)) = catalog.memory_type(&scope, &type_name) else {
+            items.push(item(type_name.clone(), "type_inactive", None));
+            continue;
+        };
+        let fields = serde_json::from_str(&fields).map_err(|_| invalid())?;
+        let stored: Vec<model::Issue> = serde_json::from_str(&issues).map_err(|_| invalid())?;
+        for issue in crate::typed::current_issues(ty, &fields, &stored) {
+            items.push(item(
+                issue.field,
+                &issue.code,
+                Some(package.definition.name.clone()),
+            ));
+        }
+    }
+    Ok(items)
 }
 
 fn summarize(items: Vec<CheckItem>, limit: usize) -> PackageCheckResult {

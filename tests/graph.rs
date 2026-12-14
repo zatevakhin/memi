@@ -1396,3 +1396,147 @@ fn neighbours_honour_the_policy() {
     };
     assert_eq!(run(true), run(false));
 }
+
+// ─── Projections of typed records (change add-knowledge-packages) ────────────
+
+fn employment() -> Value {
+    json!({
+        "name": "employment",
+        "description": "Who works where",
+        "relations": [
+            {"name": "works_at", "from": ["person"], "to": ["org"], "description": "Employment"}
+        ],
+        "types": {"employment": {
+            "description": "A claim that a person works at an organisation",
+            "kind": "fact", "behavior": "record",
+            "fields": {
+                "person": {"type": "entity", "accepts": ["person"], "required": true},
+                "employer": {"type": "entity", "accepts": ["org"], "required": true}
+            },
+            "derive": [{"from": "person", "relation": "works_at", "to": "employer"}]
+        }}
+    })
+}
+
+fn employed(server: &TestServer, scope: &str, employer: &str, extra: &[&str]) -> String {
+    let fields = json!({"person": "person:alex", "employer": employer}).to_string();
+    let mut args = vec![
+        "remember",
+        "--scope",
+        scope,
+        "--type",
+        "employment",
+        "--fields",
+        &fields,
+    ];
+    args.extend_from_slice(extra);
+    server.ok(&args)["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// The `works_at` edges of the graph around `person:alex`: derived ones with their supports.
+fn works_at(server: &TestServer, extra: &[&str]) -> (Vec<Value>, Vec<Value>) {
+    let mut args = vec!["graph", "person:alex", "--depth", "1"];
+    args.extend_from_slice(extra);
+    let graph = server.ok(&args);
+    let edges: Vec<Value> = graph["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["relation"] == "works_at")
+        .cloned()
+        .collect();
+    let (derived, manual) = edges
+        .into_iter()
+        .partition(|e| e.get("supported_by").is_some());
+    (derived, manual)
+}
+
+#[test]
+fn one_changed_job_cannot_erase_another_claim() {
+    let server = TestServer::new();
+    apply_and_bind(&server, &employment(), "*");
+    let first = employed(&server, "work:a", "org:acme", &["--entity", "place:oslo"]);
+    let second = employed(&server, "work:a", "org:acme", &[]);
+    server.ok(&[
+        "link",
+        "add",
+        "person:alex",
+        "org:acme",
+        "--relation",
+        "works_at",
+        "--scope",
+        "work:a",
+    ]);
+    let elsewhere = employed(&server, "other:x", "org:acme", &[]);
+    let (derived, manual) = works_at(&server, &[]);
+    assert_eq!(manual.len(), 1, "{manual:?}");
+    let mut support = vec![first.clone(), second.clone()];
+    support.sort();
+    let acme = derived
+        .iter()
+        .find(|e| e["scope"] == "work:a")
+        .unwrap_or_else(|| panic!("{derived:?}"));
+    assert_eq!(acme["supported_by"], json!(support));
+    // A reader limited to one scope sees no support from another.
+    let (limited, _) = works_at(&server, &["--scope", "work:a"]);
+    assert!(
+        limited
+            .iter()
+            .all(|e| !e["supported_by"].to_string().contains(&elsewhere)),
+        "{limited:?}"
+    );
+    // One record moves to another employer: only its own projection changes.
+    server.ok(&[
+        "update",
+        &first,
+        "--fields",
+        r#"{"employer":"org:globex"}"#,
+        "--expected-version",
+        "1",
+    ]);
+    let (derived, manual) = works_at(&server, &["--scope", "work:a"]);
+    assert_eq!(manual.len(), 1);
+    let by_target = |name: &str| {
+        derived
+            .iter()
+            .find(|e| e["supported_by"] == json!([name]))
+            .cloned()
+    };
+    assert!(by_target(&second).is_some(), "{derived:?}");
+    assert!(by_target(&first).is_some(), "{derived:?}");
+    let shown = &server.ok(&["get", &first])["memories"][0];
+    assert_eq!(shown["derived_relations"][0]["relation"], "works_at");
+    assert_eq!(shown["derived_relations"][0]["to"], "org:globex");
+    assert_eq!(
+        shown["derived_relations"][0]["supported_by"],
+        json!([first])
+    );
+    // Explicit mentions survive field edits.
+    assert!(
+        shown["entities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("place:oslo"))
+    );
+    assert!(
+        shown["entities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("org:globex"))
+    );
+    assert!(
+        !shown["entities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("org:acme"))
+    );
+    // Forgetting the other claim removes its support and nothing else.
+    server.ok(&["forget", &second]);
+    let (derived, manual) = works_at(&server, &["--scope", "work:a"]);
+    assert_eq!(manual.len(), 1, "the manual link stays");
+    assert_eq!(derived.len(), 1, "{derived:?}");
+    assert_eq!(derived[0]["supported_by"], json!([first]));
+}

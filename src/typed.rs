@@ -149,6 +149,24 @@ pub fn merge(
             }
         }
     }
+    let issues = current_issues(ty, &fields, &issues);
+    Ok(Merged { fields, issues })
+}
+
+/// The issues of a record judged against `ty` as it is now: the stored rejections of declared
+/// values, plus a `missing_required` for each required field that has neither a value nor a
+/// rejected input. Used on every write and on read, so a field added to a definition later
+/// makes older records incomplete without new versions.
+pub fn current_issues(
+    ty: &MemoryType,
+    fields: &BTreeMap<String, Value>,
+    stored: &[Issue],
+) -> Vec<Issue> {
+    let mut issues = stored
+        .iter()
+        .filter(|issue| issue.code != "missing_required")
+        .cloned()
+        .collect::<Vec<_>>();
     for (name, def) in &ty.fields {
         if def.required
             && !fields.contains_key(name)
@@ -163,7 +181,7 @@ pub fn merge(
         }
     }
     issues.sort_by(|a, b| a.field.cmp(&b.field));
-    Ok(Merged { fields, issues })
+    issues
 }
 
 fn display(value: &Value) -> String {

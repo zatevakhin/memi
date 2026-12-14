@@ -1481,3 +1481,216 @@ fn restricted_import_discloses_nothing_hidden() {
         "{result}"
     );
 }
+
+// ─── Typed records in export and import (change add-knowledge-packages) ───────
+
+fn inventory_package(server: &TestServer) {
+    let file = server.home.path().join("inventory.json");
+    fs::write(
+        &file,
+        json!({"name":"inventory","description":"Assets","types":{
+            "asset":{"description":"One asset per tag","kind":"fact","behavior":"current",
+                "identity":["tag"],"fields":{"tag":{"type":"string","required":true},
+                "note":{"type":"string"},"owner":{"type":"entity","accepts":["person"]},
+                "due":{"type":"date"}}},
+            "task":{"description":"A task","kind":"fact","behavior":"record",
+                "fields":{"owner":{"type":"entity","accepts":["person"]},"due":{"type":"date"}}}}})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "inventory", "*"]);
+}
+
+fn typed(server: &TestServer, ty: &str, fields: Value, extra: &[&str]) -> Value {
+    let mut args = vec!["remember", "--scope", "inv", "--type", ty, "--fields"];
+    let fields = fields.to_string();
+    args.push(&fields);
+    args.extend_from_slice(extra);
+    server.ok(&args)
+}
+
+#[test]
+fn typed_records_round_trip_through_export_and_import() {
+    let from = TestServer::new();
+    inventory_package(&from);
+    let asset = typed(
+        &from,
+        "asset",
+        json!({"tag":"a1","owner":"person:alex","note":"first"}),
+        &["Rack unit"],
+    );
+    let asset_id = asset["memory"]["id"].as_str().unwrap().to_owned();
+    from.ok(&[
+        "update",
+        &asset_id,
+        "--fields",
+        r#"{"note":"second"}"#,
+        "--expected-version",
+        "1",
+    ]);
+    let task = typed(
+        &from,
+        "task",
+        json!({"owner":"person:alex","due":"2027-02-31"}),
+        &["Pay the invoice", "--evidence", &asset_id],
+    );
+    let task_id = task["memory"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(task["memory"]["validation"]["status"], "incomplete");
+    let to = TestServer::new();
+    let records = export_all(&from, &[]);
+    let memory = records
+        .iter()
+        .find(|r| r["id"] == asset_id.as_str())
+        .unwrap();
+    assert_eq!(memory["type"], "memory");
+    assert_eq!(memory["memory_type"], "asset");
+    assert_eq!(memory["fields"]["tag"], "a1");
+    assert!(memory["rendered_text"].is_string());
+    assert_eq!(memory["definition_revision"], 1);
+    assert!(memory["explicit_entities"].is_array());
+    let file = write_jsonl(&to, "typed.jsonl", &records);
+    let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(result["rejected"], json!([]), "{result}");
+    let again = export_all(&to, &[]);
+    assert_eq!(records[1..], again[1..]);
+    // Fields, issues and the rejected input survive; the key is enforced again.
+    let imported = &to.ok(&["get", &task_id])["memories"][0];
+    assert_eq!(imported["validation"]["status"], "incomplete");
+    assert_eq!(
+        imported["validation"]["issues"][0]["rejected"],
+        "2027-02-31"
+    );
+    assert_eq!(imported["entities"], json!(["person:alex"]));
+    let error = support::server::fault(
+        &to.run(&[
+            "remember",
+            "--scope",
+            "inv",
+            "--type",
+            "asset",
+            "--fields",
+            r#"{"tag":"a1"}"#,
+        ]),
+        3,
+        "conflict",
+    );
+    assert_eq!(error["details"]["id"], asset_id.as_str(), "{error}");
+    // Typed records edit normally and keep their history.
+    let patched = to.ok(&[
+        "update",
+        &asset_id,
+        "--fields",
+        r#"{"note":"third"}"#,
+        "--expected-version",
+        "2",
+    ]);
+    assert_eq!(patched["memory"]["version"], 3);
+    assert_eq!(
+        to.ok(&["history", &asset_id])["versions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn restore_does_not_reassign_an_identity() {
+    let from = TestServer::new();
+    inventory_package(&from);
+    let imported = typed(&from, "asset", json!({"tag":"a1","note":"theirs"}), &[]);
+    let theirs = imported["memory"]["id"].as_str().unwrap().to_owned();
+    let to = TestServer::new();
+    inventory_package(&to);
+    let owner = typed(&to, "asset", json!({"tag":"a1","note":"ours"}), &[]);
+    let owner = owner["memory"]["id"].as_str().unwrap().to_owned();
+    let file = write_jsonl(&to, "theirs.jsonl", &export_all(&from, &[]));
+    for policy in ["skip", "replace"] {
+        let result = support::server::value(&to.run(&[
+            "import",
+            "--in",
+            file.to_str().unwrap(),
+            "--on-conflict",
+            policy,
+        ]));
+        assert_eq!(result["imported"], 0, "{result}");
+        assert_eq!(result["rejected"][0]["rule"], "conflict", "{result}");
+        assert_eq!(result["rejected"][0]["value"], owner.as_str(), "{result}");
+    }
+    assert!(
+        to.run(&["get", &theirs]).status.code() != Some(0),
+        "the refused record must not exist"
+    );
+    let kept = &to.ok(&["get", &owner])["memories"][0];
+    assert_eq!(kept["fields"]["note"], "ours");
+    assert_eq!(kept["version"], 1);
+    // The same ID may replace itself: its own key is not a competing owner.
+    let own = export_all(&to, &[]);
+    let file = write_jsonl(&to, "own.jsonl", &own);
+    let result = to.ok(&[
+        "import",
+        "--in",
+        file.to_str().unwrap(),
+        "--on-conflict",
+        "replace",
+    ]);
+    assert_eq!(result["rejected"], json!([]), "{result}");
+}
+
+#[test]
+fn a_synced_document_remains_authoritative_for_typed_writes() {
+    let server = TestServer::new();
+    inventory_package(&server);
+    let root = docs(&server);
+    write(&root, "inventory.md", "Desk has 64 GB");
+    sync(&server, &[]);
+    let id = listed(&server)[0]["id"].as_str().unwrap().to_owned();
+    let error = support::server::fault(
+        &server.run(&[
+            "update",
+            &id,
+            "--type",
+            "task",
+            "--fields",
+            r#"{"due":"2027-01-01"}"#,
+        ]),
+        3,
+        "managed_by_source",
+    );
+    assert_eq!(error["details"]["key"], "agentdocs:workspace:inventory");
+    assert_eq!(listed(&server)[0]["type"], Value::Null);
+    // An independent assertion citing the original is allowed.
+    let citing = server.ok(&[
+        "remember",
+        "--scope",
+        "myapp",
+        "--type",
+        "task",
+        "--fields",
+        r#"{"due":"2027-01-01"}"#,
+        "--evidence",
+        &id,
+        "Follow up",
+    ]);
+    assert_eq!(citing["memory"]["type"], "task");
+}
+
+#[test]
+fn saved_views_round_trip_with_their_scope() {
+    let to = TestServer::new();
+    let view = json!({"type":"saved_view","scope":"inv","name":"open","definition":{"filter":"x"},
+        "revision":2,"created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-02T00:00:00Z"});
+    let file = write_jsonl(&to, "views.jsonl", &[header(), view.clone()]);
+    let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(result["rejected"], json!([]), "{result}");
+    let records = export_all(&to, &["--scope", "inv"]);
+    assert_eq!(
+        records.iter().filter(|r| **r == view).count(),
+        1,
+        "{records:?}"
+    );
+    // A restricted scope sees none of it.
+    let other = export_all(&to, &["--scope", "elsewhere"]);
+    assert!(!other.iter().any(|r| r["type"] == "saved_view"));
+}

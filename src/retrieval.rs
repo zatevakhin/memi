@@ -821,9 +821,10 @@ async fn search_in_scopes(
             if signals.structured > 0 && !entities.is_empty() { matched_by.push("entity".into()); }
             let snippet_text = if let Some((_, hit)) = &signals.semantic && signals.keyword.is_none() {
                 let size: Option<i64> = tx.query_row("SELECT chunk_chars FROM memory_embeddings WHERE memory_id=?1", [hit.id], |r| r.get(0))?;
-                crate::embed::chunk(&memory.text, size.map(|n| n as usize).or(chunk_chars).unwrap_or(1500))
-                    .parts.get(hit.chunk).copied().unwrap_or(&memory.text)
-            } else { &memory.text };
+                let body = memory.rendered_text.as_deref().unwrap_or(&memory.text);
+                crate::embed::chunk(body, size.map(|n| n as usize).or(chunk_chars).unwrap_or(1500))
+                    .parts.get(hit.chunk).copied().unwrap_or(body)
+            } else { memory.rendered_text.as_deref().unwrap_or(&memory.text) };
             let snippet = snippet(snippet_text, &fts_terms);
             if let Some(details) = &insight && details.support.affected() {
                 warnings.push(details.support.warning(&memory.id, false));
@@ -839,6 +840,7 @@ async fn search_in_scopes(
                 topics, entities, fused: relevance, importance: parts.importance,
                 activation, pinned: parts.pinned, weights,
             });
+            crate::ops::typed_write::revalidate(&tx, &mut memory)?;
             let neighbours = neighbours.remove(&memory.id).unwrap_or_default();
             let (preview, truncated) = leads.remove(&memory.id).unwrap_or_default();
             Ok(RecallMatch { memory, snippet, score, matched_by, parts, neighbours, insight, explain,
@@ -1205,9 +1207,21 @@ impl<'a> SupportReader<'a> {
 
     pub(crate) fn read(&mut self, memory: &Memory) -> Result<Option<InsightSupport>> {
         if memory.kind != Kind::insight() {
-            return Ok(None);
+            // A typed record that cites evidence is judged like a derivative, without
+            // becoming an insight; one without evidence has nothing to support or doubt.
+            if memory.type_name.is_none() || !self.has_evidence(&memory.id)? {
+                return Ok(None);
+            }
         }
         self.insight(&memory.id).map(Some)
+    }
+
+    fn has_evidence(&self, id: &str) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM relations WHERE from_kind='memory' AND from_id=?1
+             AND to_kind='memory' AND relation='derived_from')",
+        )?;
+        Ok(stmt.query_row([id], |row| row.get(0))?)
     }
 
     fn insight(&mut self, id: &str) -> Result<InsightSupport> {

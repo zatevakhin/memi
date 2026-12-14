@@ -352,6 +352,7 @@ impl Memory {
             && self.attribution == other.attribution
             && self.change_reason == other.change_reason
             && self.references == other.references
+            && self.fields == other.fields
     }
 }
 

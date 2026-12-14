@@ -673,6 +673,15 @@ struct SupersedeArgs {
     change_reason: Option<ChangeReason>,
     #[arg(long)]
     force: bool,
+    /// Make the replacement a typed record; a same-key replacement takes over the identity.
+    #[arg(long = "type")]
+    type_name: Option<String>,
+    /// Typed field values of the replacement, as a JSON object.
+    #[arg(long = "fields", value_parser = parse_object)]
+    typed_fields: Option<serde_json::Map<String, Value>>,
+    /// Memory ID cited as evidence (repeatable).
+    #[arg(long)]
+    evidence: Vec<String>,
     #[command(flatten)]
     fields: FieldsArgs,
 }
@@ -1439,6 +1448,9 @@ impl Cli {
                             text,
                             fields: fields.into(),
                             change_reason: args.change_reason,
+                            type_name: args.type_name.clone(),
+                            typed_fields: args.typed_fields.clone(),
+                            evidence: args.evidence.clone(),
                         },
                     )
                     .await?,

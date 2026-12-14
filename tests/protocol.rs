@@ -443,7 +443,7 @@ fn export_stream() {
     assert_eq!(reply["id"], 2);
     assert_eq!(
         reply["result"],
-        serde_json::json!({"packages":0,"bindings":0,"scopes":1,"entities":0,"memories":3,"versions":0,"relations":1,"vectors":0})
+        serde_json::json!({"packages":0,"bindings":0,"scopes":1,"saved_views":0,"entities":0,"memories":3,"versions":0,"relations":1,"vectors":0})
     );
     writeln!(
         stream.get_mut(),

@@ -92,6 +92,71 @@ pub struct GraphEdge {
     /// The scope of a typed relation (part of its identity, design D12); unset on derived edges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// A relation derived from typed records: the live, visible records that support it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_by: Vec<String>,
+}
+
+/// A relation projected from the entity fields of typed records, with its supporting records.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct DerivedRelation {
+    pub relation: String,
+    /// Entity keys (`type:key`).
+    pub from: String,
+    pub to: String,
+    pub scope: String,
+    pub supported_by: Vec<String>,
+}
+
+/// The derived relations supported by memory `id` (all its visible co-supporters included).
+pub(crate) fn derived_relations(
+    conn: &Connection,
+    id: &str,
+    now: &str,
+    policy: &ScopePolicy,
+) -> Result<Vec<DerivedRelation>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT p.relation,e1.type||':'||e1.key,e2.type||':'||e2.key,s.name,m2.public_id
+        FROM memories m JOIN memory_projections p ON p.memory_id=m.id
+        JOIN entities e1 ON e1.id=p.from_entity JOIN entities e2 ON e2.id=p.to_entity
+        JOIN memory_projections q ON q.relation=p.relation AND q.from_entity=p.from_entity
+            AND q.to_entity=p.to_entity
+        JOIN memories m2 ON m2.id=q.memory_id AND m2.scope_id=m.scope_id
+        JOIN scopes s ON s.id=m.scope_id
+        WHERE m.public_id=?1 AND m.status='live' AND m2.status='live' AND (m2.expires_at IS NULL OR m2.expires_at>?2)
+        ORDER BY p.relation,e1.key,e2.key,m2.public_id",
+    )?;
+    let rows = statement
+        .query_map([id, now], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut out: Vec<DerivedRelation> = Vec::new();
+    for (relation, from, to, scope, support) in rows {
+        if !policy.allows(&scope) {
+            continue;
+        }
+        match out
+            .iter_mut()
+            .find(|d| d.relation == relation && d.from == from && d.to == to)
+        {
+            Some(found) => found.supported_by.push(support),
+            None => out.push(DerivedRelation {
+                relation,
+                from,
+                to,
+                scope,
+                supported_by: vec![support],
+            }),
+        }
+    }
+    Ok(out)
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -220,6 +285,7 @@ impl Walk<'_> {
                             evidence: r.get(8)?,
                             similarity: None,
                             scope: None,
+                            supported_by: Vec::new(),
                         },
                         r.get::<_, String>(9)?,
                         r.get::<_, String>(10)?,
@@ -254,6 +320,9 @@ impl Walk<'_> {
                 edge,
                 other,
             });
+        }
+        if *kind != "memory" {
+            self.derived_edges(id, &mut found)?;
         }
         if *kind == "memory" {
             let rows = {
@@ -333,6 +402,70 @@ impl Walk<'_> {
     }
 }
 
+impl Walk<'_> {
+    /// Relations projected from typed records onto this entity, each with the live records
+    /// that support it. Only supports in selected, visible scopes count.
+    fn derived_edges(&mut self, id: &str, found: &mut Vec<Candidate>) -> Result<()> {
+        let rows = {
+            let mut statement = self.conn.prepare_cached(
+                "SELECT p.relation,e1.public_id,e2.public_id,s.name,m.public_id,m.created_at
+                FROM memory_projections p JOIN memories m ON m.id=p.memory_id
+                JOIN scopes s ON s.id=m.scope_id
+                JOIN entities e1 ON e1.id=p.from_entity JOIN entities e2 ON e2.id=p.to_entity
+                WHERE (e1.public_id=?1 OR e2.public_id=?1) AND m.status='live'
+                AND (m.expires_at IS NULL OR m.expires_at>?2)
+                ORDER BY p.relation,e1.public_id,e2.public_id,s.name,m.public_id",
+            )?;
+            statement
+                .query_map(rusqlite::params![id, self.now], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut grouped: Vec<(String, String, String, String, String, Vec<String>)> = Vec::new();
+        for (relation, from, to, scope, memory, time) in rows {
+            if !self.selected_scope(&scope) || self.memory(&memory)?.is_none() {
+                continue;
+            }
+            match grouped
+                .iter_mut()
+                .find(|g| g.0 == relation && g.1 == from && g.2 == to && g.3 == scope)
+            {
+                Some(group) => {
+                    group.5.push(memory);
+                    if time > group.4 {
+                        group.4 = time;
+                    }
+                }
+                None => grouped.push((relation, from, to, scope, time, vec![memory])),
+            }
+        }
+        for (relation, from, to, scope, time, supported_by) in grouped {
+            let other_id = if from == id { &to } else { &from };
+            let Some(other) = self.entity(other_id)? else {
+                continue;
+            };
+            let mut edge = derived(&from, &to, &relation, None);
+            edge.scope = Some(scope);
+            edge.supported_by = supported_by;
+            found.push(Candidate {
+                category: 0,
+                time,
+                edge,
+                other,
+            });
+        }
+        Ok(())
+    }
+}
+
 struct Candidate {
     /// 0 typed relations, 1 mentions, 2 near-duplicates (design D14).
     category: u8,
@@ -352,6 +485,7 @@ fn derived(from: &str, to: &str, relation: &str, similarity: Option<f64>) -> Gra
         evidence: None,
         similarity,
         scope: None,
+        supported_by: Vec::new(),
     }
 }
 
@@ -480,6 +614,7 @@ fn read(
                 edge.relation.clone(),
                 edge.role.clone(),
                 edge.scope.clone(),
+                !edge.supported_by.is_empty(),
             );
             if edge_keys.contains(&edge_key) {
                 continue;

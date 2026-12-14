@@ -1648,3 +1648,142 @@ fn entity_type_filter_in_recall() {
         assert!(prs.contains(&hit["id"].as_str().unwrap().to_owned()));
     }
 }
+
+// ─── Typed records with evidence (change add-knowledge-packages) ─────────────
+
+fn package(name: &str) -> String {
+    format!("{}/docs/packages/{name}.json", env!("CARGO_MANIFEST_DIR"))
+}
+
+fn typed_id(server: &TestServer, ty: &str, fields: Value, extra: &[&str]) -> String {
+    let fields = fields.to_string();
+    let mut args = vec![
+        "remember", "--scope", "personal", "--type", ty, "--fields", &fields,
+    ];
+    args.extend_from_slice(extra);
+    server.ok(&args)["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
+fn two_claims_share_one_conversation() {
+    let server = TestServer::new();
+    for name in ["personal", "commitments"] {
+        server.ok(&["package", "apply", "--in", &package(name)]);
+        server.ok(&["package", "bind", name, "*"]);
+    }
+    let talk = server.ok(&[
+        "remember",
+        "--scope",
+        "personal",
+        "--kind",
+        "event",
+        "At lunch Alex shared her birthday and I agreed to review a proposal.",
+    ])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let birthday = typed_id(
+        &server,
+        "birthday",
+        json!({"person":"person:alex","month":3,"day":14}),
+        &["--evidence", &talk],
+    );
+    let promise = typed_id(
+        &server,
+        "commitment",
+        json!({"responsible":"person:me","beneficiary":"person:alex"}),
+        &["Review the proposal.", "--evidence", &talk],
+    );
+    for id in [&birthday, &promise] {
+        let read = &server.ok(&["get", id])["memories"][0];
+        assert_eq!(read["support"], "supported", "{read}");
+        assert_eq!(read["derived_from"][0]["id"], talk.as_str());
+        assert_ne!(read["kind"], "insight");
+    }
+    assert!(server.ok(&["get", &talk])["memories"][0]["consolidated_at"].is_null());
+    // The original assertion is materially edited.
+    server.ok(&[
+        "update",
+        &talk,
+        "--text",
+        "At lunch Alex declined the proposal.",
+    ]);
+    for id in [&birthday, &promise] {
+        let read = &server.ok(&["get", id])["memories"][0];
+        assert_eq!(read["support"], "needs_review", "{read}");
+        assert_eq!(read["derived_from"][0]["reason"], "evidence_edited");
+    }
+    // Recall warns, and the automatic briefing leaves them out.
+    let recalled = server.ok(&["recall", "review proposal", "--scope", "personal"]);
+    let hit = recalled["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == promise.as_str())
+        .unwrap_or_else(|| panic!("{recalled}"));
+    assert_eq!(hit["support"], "needs_review");
+    assert!(recalled["warnings"].to_string().contains(promise.as_str()));
+    let context = server.ok(&[
+        "context",
+        "--scope",
+        "personal",
+        "--query",
+        "review proposal",
+    ]);
+    assert!(
+        !context["items"].to_string().contains(&promise),
+        "{context}"
+    );
+    // Needs-review typed records can be paged, and each stays independently editable.
+    let listed = server.ok(&["list", "--scope", "personal", "--needs-review"]);
+    assert_eq!(listed["memories"].as_array().unwrap().len(), 2, "{listed}");
+    let done = server.ok(&[
+        "update",
+        &promise,
+        "--fields",
+        r#"{"status":"done"}"#,
+        "--expected-version",
+        "1",
+    ]);
+    assert_eq!(done["memory"]["version"], 2);
+    assert_eq!(server.ok(&["get", &birthday])["memories"][0]["version"], 1);
+}
+
+#[test]
+fn a_record_made_only_of_fields_is_searchable() {
+    let server = TestServer::new();
+    server.ok(&["package", "apply", "--in", &package("infrastructure")]);
+    server.ok(&["package", "bind", "infrastructure", "*"]);
+    let machine = typed_id(
+        &server,
+        "machine",
+        json!({"host":"host:desk","ram_gb":64,"os":"NixOS"}),
+        &[],
+    );
+    let found = server.ok(&["recall", "NixOS", "--scope", "personal"]);
+    assert_eq!(found["results"][0]["id"], machine.as_str(), "{found}");
+    assert!(
+        found["results"][0]["snippet"]
+            .as_str()
+            .unwrap()
+            .contains("NixOS")
+    );
+    server.ok(&[
+        "update",
+        &machine,
+        "--fields",
+        r#"{"ram_gb":128}"#,
+        "--expected-version",
+        "1",
+    ]);
+    let old = server.ok(&["recall", "64", "--scope", "personal"]);
+    assert!(
+        !old["results"].to_string().contains(&machine),
+        "the old capacity must not match: {old}"
+    );
+    let new = server.ok(&["recall", "128", "--scope", "personal"]);
+    assert_eq!(new["results"][0]["id"], machine.as_str());
+}

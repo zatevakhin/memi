@@ -1245,3 +1245,56 @@ fn fresh_and_migrated_typed_behaviour_agree() {
     assert_eq!(expected[12], true, "{expected:?}");
     assert_eq!(expected[13], true, "{expected:?}");
 }
+
+#[test]
+fn simultaneous_creates_of_one_identity_yield_one_owner() {
+    let server = TestServer::new();
+    let file = server.home.path().join("inventory.json");
+    std::fs::write(
+        &file,
+        serde_json::json!({"name":"inventory","description":"Assets","types":{"asset":{
+            "description":"One asset per tag","kind":"fact","behavior":"current","identity":["tag"],
+            "fields":{"tag":{"type":"string","required":true}}}}})
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "inventory", "*"]);
+    let barrier = std::sync::Barrier::new(6);
+    let outcomes: Vec<bool> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let (home, barrier) = (&server.home, &barrier);
+                scope.spawn(move || {
+                    barrier.wait();
+                    home.run(&[
+                        "remember",
+                        "--type",
+                        "asset",
+                        "--fields",
+                        r#"{"tag":"shared"}"#,
+                    ])
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                let output = h.join().unwrap();
+                if output.status.success() {
+                    true
+                } else {
+                    let error = support::server::fault(&output, 3, "conflict");
+                    assert!(error["details"]["id"].is_string(), "{error}");
+                    false
+                }
+            })
+            .collect()
+    });
+    assert_eq!(
+        outcomes.iter().filter(|won| **won).count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert_eq!(server.ok(&["stats"])["total"], 1);
+}

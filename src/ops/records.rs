@@ -245,11 +245,22 @@ fn indexed(index: usize, mut error: Error) -> Error {
     error.with_details(Value::Object(details))
 }
 
-struct Ctx<'a> {
-    policy: &'a crate::server::ScopePolicy,
-    embed: Option<&'a crate::embed::EmbedClient>,
-    max_text: usize,
-    instant: DateTime<Utc>,
+pub(crate) struct Ctx<'a> {
+    pub(crate) policy: &'a crate::server::ScopePolicy,
+    pub(crate) embed: Option<&'a crate::embed::EmbedClient>,
+    pub(crate) max_text: usize,
+    pub(crate) instant: DateTime<Utc>,
+}
+
+/// Writes one item for another operation (a typed replacement in `supersede`).
+pub(crate) fn write_item(
+    tx: &rusqlite::Transaction<'_>,
+    outbox: &mut crate::store::events::Outbox,
+    ctx: &Ctx<'_>,
+    scope: &str,
+    item: WriteItem,
+) -> Result<RememberResult> {
+    write_one(tx, outbox, ctx, scope, item, &HashMap::new())
 }
 
 fn write_one(

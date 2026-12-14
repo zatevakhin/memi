@@ -40,6 +40,7 @@ pub struct ExportResult {
     packages: usize,
     bindings: usize,
     scopes: usize,
+    saved_views: usize,
     entities: usize,
     memories: usize,
     versions: usize,
@@ -358,6 +359,24 @@ fn write_export(
             result.scopes += 1;
         }
     }
+    let mut views = tx.prepare(
+        "SELECT s.name,v.name,v.definition_json,v.revision,v.created_at,v.updated_at
+        FROM saved_views v JOIN scopes s ON s.id=v.scope_id ORDER BY s.name,v.name",
+    )?;
+    let mut rows = views.query([])?;
+    while let Some(row) = rows.next()? {
+        let scope: String = row.get(0)?;
+        if visible(&scope) {
+            let definition: Value = serde_json::from_str(&row.get::<_, String>(2)?)
+                .map_err(|_| Error::new("store_unavailable", "invalid saved view"))?;
+            emit(
+                json!({"type":"saved_view","scope":scope,"name":row.get::<_, String>(1)?,
+                "definition":definition,"revision":row.get::<_, i64>(3)?,
+                "created_at":row.get::<_, String>(4)?,"updated_at":row.get::<_, String>(5)?}),
+            )?;
+            result.saved_views += 1;
+        }
+    }
     let relations = exported_relations(&tx, request, policy, &visible)?;
     for record in entity_records(&tx, request, &visible, &relations)? {
         emit(record)?;
@@ -368,7 +387,7 @@ fn write_export(
     } else {
         None
     };
-    let mut memories = tx.prepare(&format!("SELECT mem.*, raw.summary_defaulted,raw.status_before_forget,raw.managed_fingerprint,raw.idempotency_key
+    let mut memories = tx.prepare(&format!("SELECT mem.*, raw.summary_defaulted,raw.status_before_forget,raw.managed_fingerprint,raw.idempotency_key,raw.explicit_entities_json
         FROM ({SELECT_MEMORY}) mem JOIN memories raw ON raw.id=mem.id
         WHERE (?1 OR raw.status<>'forgotten') ORDER BY raw.public_id"))?;
     let mut versions = tx.prepare("SELECT version,snapshot_json,replaced_at FROM memory_versions WHERE memory_id=?1 ORDER BY version")?;
@@ -381,12 +400,20 @@ fn write_export(
         let rowid: i64 = row.get(0)?;
         let mut record = super::encode(&memory)?;
         record.as_object_mut().unwrap().remove("embedding");
+        // `type` names the record kind in the stream; the memory's own type moves aside.
+        record["memory_type"] = json!(memory.type_name);
         record["type"] = json!("memory");
         record["summary_defaulted"] = json!(row.get::<_, bool>("summary_defaulted")?);
         record["status_before_forget"] =
             json!(row.get::<_, Option<String>>("status_before_forget")?);
         record["managed_fingerprint"] = json!(row.get::<_, Option<String>>("managed_fingerprint")?);
         record["idempotency_key"] = json!(row.get::<_, Option<String>>("idempotency_key")?);
+        if memory.type_name.is_some() {
+            let explicit: Option<String> = row.get("explicit_entities_json")?;
+            record["explicit_entities"] = explicit
+                .and_then(|text| serde_json::from_str(&text).ok())
+                .unwrap_or(Value::Null);
+        }
         emit(record)?;
         result.memories += 1;
         let mut prior = versions.query([rowid])?;

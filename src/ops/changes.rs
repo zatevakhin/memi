@@ -527,6 +527,16 @@ pub struct SupersedeRequest {
     pub scope: Option<String>,
     /// Why the original assertion was replaced.
     pub change_reason: Option<model::ChangeReason>,
+    /// Make the replacement a typed record. A same-key replacement takes over the identity of
+    /// the record it supersedes atomically.
+    #[serde(rename = "type")]
+    pub type_name: Option<String>,
+    /// Typed field values of the replacement.
+    #[serde(rename = "fields")]
+    pub typed_fields: Option<serde_json::Map<String, serde_json::Value>>,
+    /// Live same-scope memory IDs cited as evidence by a typed replacement.
+    #[serde(default)]
+    pub evidence: Vec<String>,
     #[serde(flatten)]
     pub fields: Fields,
 }
@@ -585,6 +595,59 @@ pub(crate) async fn supersede(
                 return Err(Error::usage("kind insight is reserved for consolidation"));
             }
             let scope = request.scope.unwrap_or_else(|| previous.scope.clone());
+            if request.type_name.is_some() || request.typed_fields.is_some() {
+                // A typed replacement: the superseded record releases its identity first, so
+                // a same-key replacement takes the key over in this one transaction. Any other
+                // owner of the key still refuses with `conflict` and nothing changes.
+                let scope_id = set_state(tx, &previous.id, &now, "superseded", None, None)?;
+                let item = super::records::WriteItem {
+                    text: Some(text),
+                    type_name: request.type_name,
+                    typed_fields: request.typed_fields,
+                    evidence: request.evidence,
+                    fields: request.fields,
+                    ..Default::default()
+                };
+                let ctx = super::records::Ctx {
+                    policy: &policy,
+                    embed: embed.as_deref(),
+                    max_text: max_text_bytes,
+                    instant,
+                };
+                let written = super::records::write_item(tx, outbox, &ctx, &scope, item)?;
+                if !written.created {
+                    return Err(Error::new(
+                        "conflict",
+                        "another live record already owns this identity",
+                    )
+                    .with_details(json!({"id": written.memory.id})));
+                }
+                let mut memory = written.memory;
+                memory.change_reason = request.change_reason;
+                if let Some(reason) = request.change_reason {
+                    tx.execute(
+                        "UPDATE memories SET change_reason=?2 WHERE public_id=?1",
+                        params![memory.id, reason.as_str()],
+                    )?;
+                }
+                let new_scope: i64 = tx.query_row(
+                    "SELECT scope_id FROM memories WHERE public_id=?1",
+                    [&memory.id],
+                    |r| r.get(0),
+                )?;
+                records::add_link(tx, &memory.id, &previous.id, "supersedes", new_scope, &now)?;
+                outbox.append(
+                    tx,
+                    &now,
+                    "memory.superseded",
+                    Some(scope_id),
+                    vec![previous.id.clone(), memory.id.clone()],
+                    json!({}),
+                )?;
+                previous.state = "superseded".into();
+                previous.updated_at = now;
+                return Ok(SupersedeResult { previous, memory });
+            }
             let mut fields = request.fields;
             // D8: only entities the call sets are checked; inherited ones are not set by it.
             if let Some(values) = &fields.entities {
@@ -710,6 +773,14 @@ pub(crate) async fn transition(
                     check_managed(&memory, force)?;
                 }
                 if !invalidate && memory.state == "forgotten" {
+                    let before: Option<String> = tx.query_row(
+                        "SELECT status_before_forget FROM memories WHERE public_id=?1",
+                        [&id],
+                        |r| r.get(0),
+                    )?;
+                    if before.as_deref().is_none_or(|s| s == "live") {
+                        typed_write::ensure_unowned(tx, &id, &now)?;
+                    }
                     let scope = tx.query_row(
                         "UPDATE memories SET status=COALESCE(status_before_forget,'live'),
                         status_before_forget=NULL,forgotten_at=NULL,status_reason=NULL,updated_at=?2
@@ -750,6 +821,9 @@ pub(crate) async fn transition(
                         format!("memory {id} must be {before}"),
                     )
                     .with_details(json!({"id":id,"state":memory.state})));
+                }
+                if !invalidate {
+                    typed_write::ensure_unowned(tx, &id, &now)?;
                 }
                 let scope = set_state(tx, &id, &now, after, reason.as_deref(), invalidated_at)?;
                 if !invalidate {
