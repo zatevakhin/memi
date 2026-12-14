@@ -793,18 +793,81 @@ impl Batch<'_, '_> {
                 );
                 return Ok(());
             }
-            for (field, value) in &memory.fields {
-                let valid = found
-                    .ty
-                    .fields
-                    .get(field)
-                    .is_some_and(|def| crate::typed::check_value(def, value).is_ok());
-                if !valid {
-                    self.rejected.insert(id.clone());
-                    self.refuse("memory", id, "field_invalid", Some(field.clone()));
-                    return Ok(());
+            // Entity fields follow the rules and aliases of the scope, as on a write, and are
+            // stored in canonical form so the identity key and mentions match.
+            let scope = memory.scope.clone();
+            let mut invalid = None;
+            for (field, value) in memory.fields.iter_mut() {
+                let Some(def) = found.ty.fields.get(field) else {
+                    invalid = Some(field.clone());
+                    break;
+                };
+                if crate::typed::check_value(def, value).is_err() {
+                    invalid = Some(field.clone());
+                    break;
+                }
+                if def.field_type == "entity" {
+                    let text = value.as_str().unwrap_or_default().to_owned();
+                    let resolved =
+                        entities::with_resolver(tx, |resolver| resolver.resolve(&scope, &text))?;
+                    match resolved {
+                        Ok(canonical)
+                            if def.accepts.iter().any(|accepted| {
+                                canonical.split(':').next() == Some(accepted.as_str())
+                            }) =>
+                        {
+                            *value = Value::String(canonical);
+                        }
+                        _ => {
+                            invalid = Some(field.clone());
+                            break;
+                        }
+                    }
                 }
             }
+            if let Some(field) = invalid {
+                self.rejected.insert(id.clone());
+                self.refuse("memory", id, "field_invalid", Some(field));
+                return Ok(());
+            }
+            // Explicit mentions follow the same rules as `entities`; the stored mentions are
+            // the explicit ones followed by the field mentions, as on a write.
+            let explicit = match portable.explicit_entities.take() {
+                Some(values) => {
+                    let resolved = entities::with_resolver(tx, |resolver| {
+                        let mut canonical = Vec::with_capacity(values.len());
+                        for value in &values {
+                            match resolver.resolve(&scope, value)? {
+                                Ok(form) => {
+                                    if !canonical.contains(&form) {
+                                        canonical.push(form);
+                                    }
+                                }
+                                Err(violation) => return Ok(Err((value.clone(), violation))),
+                            }
+                        }
+                        Ok(Ok(canonical))
+                    })?;
+                    match resolved {
+                        Ok(canonical) => canonical,
+                        Err((value, violation)) => {
+                            self.rejected.insert(id.clone());
+                            self.reject("memory", id, &violation, Some(value));
+                            return Ok(());
+                        }
+                    }
+                }
+                None => {
+                    let derived = crate::typed::field_mentions(&found.ty, &memory.fields);
+                    memory
+                        .entities
+                        .iter()
+                        .filter(|e| !derived.contains(e))
+                        .cloned()
+                        .collect()
+                }
+            };
+            memory.entities = typed_write::mentions(&explicit, &found.ty, &memory.fields);
             let key = crate::typed::identity_key(&found.ty, &memory.fields);
             if status == "live"
                 && let Some(key) = &key
@@ -821,11 +884,11 @@ impl Batch<'_, '_> {
                 self.refuse("memory", id, "conflict", Some(owner.id));
                 return Ok(());
             }
-            typed = Some((found, key));
+            typed = Some((found, key, explicit));
         } else if !memory.fields.is_empty() {
             return Err(Error::usage("import record has `fields` but no `type`"));
         }
-        if let Some((found, _)) = &typed {
+        if let Some((found, _, _)) = &typed {
             memory.rendered_text = Some(crate::typed::render(&memory.fields, &memory.text));
             memory.definition_revision.get_or_insert(found.revision);
         } else {
@@ -890,17 +953,8 @@ impl Batch<'_, '_> {
         let rowid = tx.last_insert_rowid();
         records::insert_references(tx, rowid, scope_id, &memory.references)?;
         records::update_typed(tx, rowid, memory)?;
-        if let Some((found, key)) = &typed {
-            let explicit = portable.explicit_entities.take().unwrap_or_else(|| {
-                let derived = crate::typed::field_mentions(&found.ty, &memory.fields);
-                memory
-                    .entities
-                    .iter()
-                    .filter(|e| !derived.contains(e))
-                    .cloned()
-                    .collect()
-            });
-            typed_write::save_state(tx, rowid, key.as_deref(), &explicit)?;
+        if let Some((found, key, explicit)) = &typed {
+            typed_write::save_state(tx, rowid, key.as_deref(), explicit)?;
             typed_write::project(tx, rowid, Some(&found.ty), &memory.fields, self.now)?;
         }
         records::write_index(tx, rowid, memory)?;

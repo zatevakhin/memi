@@ -1694,3 +1694,56 @@ fn saved_views_round_trip_with_their_scope() {
     let other = export_all(&to, &["--scope", "elsewhere"]);
     assert!(!other.iter().any(|r| r["type"] == "saved_view"));
 }
+
+#[test]
+fn typed_import_checks_entity_fields_and_explicit_mentions() {
+    let from = TestServer::new();
+    inventory_package(&from);
+    let asset = typed(
+        &from,
+        "asset",
+        json!({"tag":"a1","owner":"person:alex"}),
+        &["Rack unit", "--entity", "person:sam"],
+    );
+    let id = asset["memory"]["id"].as_str().unwrap().to_owned();
+    let records = export_all(&from, &[]);
+    let edited = |change: &dyn Fn(&mut Value)| {
+        records
+            .iter()
+            .map(|r| {
+                let mut r = r.clone();
+                if r["type"] == "memory" && r["id"] == id.as_str() {
+                    change(&mut r);
+                }
+                r
+            })
+            .collect::<Vec<_>>()
+    };
+    // An entity field must name an entity of an accepted type, as on a write.
+    let to = TestServer::new();
+    inventory_package(&to);
+    let file = write_jsonl(
+        &to,
+        "owner.jsonl",
+        &edited(&|r| r["fields"]["owner"] = json!("project:alex")),
+    );
+    let result = support::server::value(&to.run(&["import", "--in", file.to_str().unwrap()]));
+    assert_eq!(result["rejected"][0]["rule"], "field_invalid", "{result}");
+    assert_eq!(result["rejected"][0]["value"], "owner", "{result}");
+    assert!(to.run(&["get", &id]).status.code() != Some(0));
+    // Explicit mentions follow the entity rules of the scope.
+    let file = write_jsonl(
+        &to,
+        "explicit.jsonl",
+        &edited(&|r| r["explicit_entities"] = json!(["nosuchtype:x"])),
+    );
+    let result = support::server::value(&to.run(&["import", "--in", file.to_str().unwrap()]));
+    assert_eq!(result["rejected"][0]["value"], "nosuchtype:x", "{result}");
+    assert!(to.run(&["get", &id]).status.code() != Some(0));
+    // The stored mentions are the explicit ones followed by the field mentions.
+    let file = write_jsonl(&to, "ok.jsonl", &records);
+    let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(result["rejected"], json!([]), "{result}");
+    let imported = &to.ok(&["get", &id])["memories"][0];
+    assert_eq!(imported["entities"], json!(["person:sam", "person:alex"]));
+}
