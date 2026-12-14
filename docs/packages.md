@@ -1,14 +1,18 @@
-# Vocabularies
+# Packages
 
-A vocabulary is a named, versioned set of entity types and relation types. Entities are written as `<type>:<key>`, such as `person:alex` or `mr:webapp!61`. A type has a name, an optional anchored key pattern (`^...$`, matched with the `regex` crate in linear time), a case rule (`lower` lowercases the key, `exact` keeps it), a description and up to five examples that must pass its rules. A relation type has a name, the allowed `from` and `to` ends (`memory`, `entity` for any type, or type names), a description, an optional `inverse` label for the incoming direction and an optional closed list of `roles`. Type and relation names are unique across the store, so vocabularies never disagree about a name. `supersedes`, `derived_from`, `mentions` and `near_duplicate` are reserved.
+A package is a named, versioned set of definitions for one store: entity types, relation types, memory kinds and memory types. It is data (JSON), never code, and it only applies to the scopes it is bound to. All packages share one store, one set of scopes and one set of entities, so `person:alex` is the same Alex in every domain. Nothing requires a package: plain text with `memi remember` works without one.
+
+Entities are written as `<type>:<key>`, such as `person:alex` or `mr:webapp!61`. A type has a name, an optional anchored key pattern (`^...$`, matched with the `regex` crate in linear time), a case rule (`lower` lowercases the key, `exact` keeps it), a description and up to five examples that must pass its rules. A relation type has a name, the allowed `from` and `to` ends (`memory`, `entity` for any type, or type names), a description, an optional `inverse` label for the incoming direction and an optional closed list of `roles`. Names are unique per category across the store (entity types, relations, kinds and memory types), so packages never disagree about a name; a kind and a memory type may share a name. `supersedes`, `derived_from`, `mentions` and `near_duplicate` are reserved.
+
+A package file has `name`, `description` and any of `entities`, `relations`, `kinds` and `types`; the starter files in [`packages/`](packages/) show each section. The documented starters (`software`, `personal`, `infrastructure`, `commitments`) are not built in: apply the ones you want, or your own.
 
 ## Core
 
-The built-in vocabulary `core` applies to every scope. It cannot be changed, bound, unbound or exported, and `memi vocab show --name core` shows it. Its types are `person`, `org`, `host`, `device` and `project` (a lowercase slug such as `alex` or `node1`), `place` (a slug that may nest with `/`, such as `de/berlin`) and `event` (a date with an optional slug, such as `2026-12-06-launch`). Its relations are `about`, `part_of`, `related`, `contradicts`, `elaborates`, `depends_on`, `owned_by`, `member_of`, `happened_at`, `located_at`, and the reserved `supersedes` and `derived_from`.
+The built-in package `core` applies to every scope. It is embedded data in the same format as a local package, and it cannot be changed, bound, unbound or exported; `memi package show --name core` shows it. Its kinds are `note`, `fact`, `preference`, `procedure`, `event` and `insight` (reserved for consolidation). Its entity types are `person`, `org`, `host`, `device` and `project` (a lowercase slug such as `alex` or `node1`), `place` (a slug that may nest with `/`, such as `de/berlin`) and `event` (a date with an optional slug, such as `2026-12-06-launch`). Its relations are `about`, `part_of`, `related`, `contradicts`, `elaborates`, `depends_on`, `owned_by`, `member_of`, `happened_at`, `located_at`, and the reserved `supersedes` and `derived_from`.
 
 ## Defining and binding
 
-Every other vocabulary is data, changed only by admin operations in a session whose scope policy allows every scope; a restricted session gets `permission_denied`. The MCP tool for changes is `memory_vocab_admin`, in the `admin` toolset only. A read-only server refuses changes with `read_only`.
+Every other package is data, changed only by admin operations in a session whose scope policy allows every scope; a restricted session gets `permission_denied`. The MCP tool for changes is `memory_package`, in the `admin` toolset only; agents read definitions with `memory_catalog`. A read-only server refuses changes with `read_only`.
 
 ```sh
 memi package apply --in docs/packages/software.json
@@ -17,17 +21,45 @@ memi package show --scope project:demo
 memi package list
 ```
 
-`memi vocab apply --in FILE` reads the file in the CLI, so a relative path is resolved where the command runs. Apply is declarative: the stored definition becomes the file's, and a type or relation missing from the file is removed. Applying the same definition again is a no-op (`changed` false, the same `version`). `add-type` and `add-relation` add one definition; repeating an identical one is a no-op, and a different one under an existing name fails with `conflict`. Each change of a definition increments the vocabulary's `version` and is kept in its history; binding and unbinding are recorded without changing the version. Every change appends a `vocabulary.changed` event with the vocabulary, version and action, never the definition.
+`memi package apply --in FILE` reads the file in the CLI, so a relative path is resolved where the command runs. Apply is declarative: the stored definition becomes the file's, and anything missing from the file is removed, if no stored data uses it. Applying the same definition again is a no-op (`changed` false, the same `version`). Each change of a definition increments the package's `version` and is kept in its history; binding and unbinding are recorded without changing the version. Every change appends a `package.changed` event with the package, version and action, never the definition. A file is checked as a whole before anything is stored: an unknown field type, a default outside an enum, a duplicate name, a type whose kind no package defines or a malformed `derive` rule is refused with the path of the problem and nothing changes.
 
-`memi vocab bind <vocabulary> <pattern>` binds a vocabulary to an exact scope, `*`, or `prefix*`, with the scope policy's syntax. The rules in effect for a scope are `core` plus every vocabulary bound to a matching pattern. A binding does not need the scope to exist, and binding twice is a no-op.
+`memi package bind <package> <pattern>` binds a package to an exact scope, `*`, or `prefix*`, with the scope policy's syntax. The rules in effect for a scope are `core` plus the union of every package bound to a matching pattern, with no inheritance, overriding or separate identity spaces. A binding does not need the scope to exist, and binding twice is a no-op. Software, for example, supplies the `agent` entity type; a field that accepts `person` or `agent` works with `person` alone and leaves an `agent` value as an unresolved issue until a package that supplies it is bound.
 
-[`vocabularies/software.json`](packages/software.json) is an example vocabulary for software work (repositories, pull and merge requests, commits, releases, agent sessions, CI runs). It is not built in: apply it, or your own file, to the stores that need it.
+## Kinds, types and fields
+
+A **kind** classifies a memory by meaning and needs only a description: a package that defines `intention` lets `memi remember --kind intention "Visit the coast"` work in its bound scopes, with no fields and no schema. Writing a kind that no bound package defines fails with `invalid_argument`. `insight` is created only by consolidation.
+
+A **memory type** adds optional structure to a kind. It names a `kind`, a `description`, a `behavior` and named scalar `fields`. A field has a `type` (`string`, `integer`, `number`, `boolean`, `enum` with `values`, `date` as `YYYY-MM-DD`, `datetime` as RFC 3339, or `entity` with `accepts` alternatives), an optional `description`, `required` flag and `default`. Strings are not coerced to numbers, and there are no expressions or inheritance. Defaults apply to new records, never to historical ones.
+
+- `record` (the default): every write creates an independent memory, even when the text and fields are identical.
+- `event`: like `record` for a thing that happened; an idempotency key suppresses retries.
+- `current`: at most one live memory per literal scope, type and `identity` (a nonempty ordered list of required scalar fields). A matching create is refused with `conflict` and the owner's ID, version and fields, unless the type declares `on_match: patch`, in which case the supplied fields patch the owner. A version guard (`expected_version`) always wins over that setting. Entity values are matched by canonical key, so an alias finds the same owner.
+
+`derive` rules (`{"from": "person", "relation": "works_at", "to": "employer"}`) project a declared relation between two entity fields of live records. Derived relations are not written by anyone: they appear in `memi get` as `derived_relations` and in `memi graph` as edges with `supported_by`, one supporting memory ID per contributing record, so changing or forgetting one record removes only its own contribution and never a hand-written link.
+
+## Typed writes
+
+Typed records are written through the ordinary write operations (`memi remember`, `memory_remember`) and changed through `memi update`, `memory_update`:
+
+```sh
+memi remember --scope fleet:home --type machine --fields '{"host":"host:desk","ram_gb":64,"os":"NixOS"}' "Primary development machine."
+memi update <id> --expected-version 1 --fields '{"ram_gb":128}'
+memi remember --in write.json     # one JSON object, or {"scope": ..., "writes": [...]}
+```
+
+`type` supplies the kind and the field rules; `fields` are validated against it; `text` is the only authored body and is optional when fields are supplied. An unknown type, a field the type does not declare (a typo such as `statuz`) or a kind that conflicts with the type fails before anything is written and names the offending value and how to list what is active (`memi package show --scope S`). A declared field with a wrong value is not an error: the record is stored with `validation.status` `incomplete`, the bad input stays visible under `validation.issues` (field, code, reason and rejected value) and is never used as a fact, as an identity, as a mention or as a relation. A required field without a value is an issue too. Supplying a valid value later clears the issue on the same ID. A patch merges `fields` by name, clears a field on explicit `null` (an empty date stays unknown) and cannot erase a valid value with an invalid one. Each change advances the version, and history keeps the previous data, issues, rendering and definition revision.
+
+Validation is judged against the definition in effect when a record is read, so a package that adds a required field makes older records `incomplete` without writing new versions; patch them one by one, or list them with `memi package check`, which reports each field issue (`kind` `field`). `rendered_text` is a deterministic description built from the valid fields (in name order) and the authored text; search, snippets, briefings and embedding inputs use it, so changing `ram_gb` from 64 to 128 never leaves the old value in the current description.
+
+`evidence` lists live memory IDs of the same scope. Each link keeps the captured version and uses the same support rules as insights (`support` and `derived_from` in `get`, `list` and `recall`: a source that was edited, forgotten or purged makes the record `needs_review` or `unsupported`, and such a record is left out of briefings) without marking the source consolidated or changing its kind. `writes` commits several items in one literal scope as one transaction; `as` labels an item and `$label` in a later item's `evidence` refers to it. A failing item aborts the batch with its index and nothing is written, including events, entities and idempotency keys. `memi exec` stays a separate, non-atomic stream.
+
+`authority` is `local` by default. `external` with an `authority_locator` naming one of the record's `references` records that another system owns the fact. It is only a label: memi never contacts that system, and a reference alone never makes a record external. To give an existing owner of a key to a replacement, use `memi supersede <id> TEXT --type T --fields JSON`: the old record releases its key and the replacement takes it in one transaction. A restore, reactivation, edit, import or key completion that would create a second live owner of a key is refused with `conflict`.
 
 ## Reading the rules
 
-`memi vocab show [--scope S]` (the MCP tool `memory_vocab`, action `show`) returns the types and relations in effect for a literal scope, default the default scope, each naming its vocabulary, and the vocabularies in effect with their versions and bindings. `memi vocab show --name V` returns V's definition in the `apply` format with its `version`, `updated_at` and `bindings`. `memi vocab list` lists every vocabulary with its version, bindings and counts.
+`memi package show [--scope S]` (the MCP tool `memory_catalog`, action `show`) returns the types and relations in effect for a literal scope, default the default scope, each naming its package, and the packages in effect with their versions and bindings. `memi package show --name V` returns V's definition in the `apply` format with its `version`, `updated_at` and `bindings`. `memi package list` lists every vocabulary with its version, bindings and counts.
 
-Under a restricted scope policy, `vocab show --scope S` of a scope outside the policy fails with `permission_denied`, and every read lists only the bindings that can match an allowed scope (a binding to `home:a` or `home:*` is hidden from a session allowed only `work:*`; `*` stays). The rules in effect for an allowed scope are the same either way.
+Under a restricted scope policy, `package show --scope S` of a scope outside the policy fails with `permission_denied`, and every read lists only the bindings that can match an allowed scope (a binding to `home:a` or `home:*` is hidden from a session allowed only `work:*`; `*` stays). The rules in effect for an allowed scope are the same either way.
 
 ## Writing entities
 
@@ -36,10 +68,10 @@ Every write that sets entities checks them against the rules in effect for its s
 A violation fails the whole write with `invalid_argument` and writes nothing; the check runs before the idempotency and duplicate lookups. The message names the first violation, its rule, type and vocabulary, and the closest valid form when there is one:
 
 ```text
-entity `decision:101` breaks `entity_key_invalid` of type `decision` (vocabulary `workspace`); expected key pattern `^[0-9]{4}$`; closest valid form `decision:0101`
+entity `decision:101` breaks `entity_key_invalid` of type `decision` (package `workspace`); expected key pattern `^[0-9]{4}$`; closest valid form `decision:0101`
 ```
 
-`details.violations` lists every violation with `field`, `index`, `value`, `rule`, the type and vocabulary, and its `suggestion`, or the type's `examples` when there is none. `recovery.suggestions` maps each value to its closest valid form, and `recovery.vocabulary` names the `memi vocab show --scope` command for the scope. The closest valid form is computed from the rules and from entities the session may see: an untyped `Node1` suggests the visible entity whose key or alias without its type equals it ignoring case (`host:node1`; several matches are listed as `candidates`), an unknown type suggests a type in effect within two edits, and an invalid key suggests the key cased and without whitespace when that passes. An entity known only from scopes outside the session's policy is never suggested. Sources sync skips a document whose entities break the rules with an error diagnostic naming the file and the rule; its memory keeps its previous version, and the sync exits 3.
+`details.violations` lists every violation with `field`, `index`, `value`, `rule`, the type and package, and its `suggestion`, or the type's `examples` when there is none. `recovery.suggestions` maps each value to its closest valid form, and `recovery.package` names the `memi package show --scope` command for the scope. The closest valid form is computed from the rules and from entities the session may see: an untyped `Node1` suggests the visible entity whose key or alias without its type equals it ignoring case (`host:node1`; several matches are listed as `candidates`), an unknown type suggests a type in effect within two edits, and an invalid key suggests the key cased and without whitespace when that passes. An entity known only from scopes outside the session's policy is never suggested. Sources sync skips a document whose entities break the rules with an error diagnostic naming the file and the rule; its memory keeps its previous version, and the sync exits 3.
 
 For `entity_key_invalid`, the message shows the active pattern even if there is
 no suggestion. A literal fixed width such as `^[0-9]{4}$` can suggest padding a
@@ -51,7 +83,7 @@ not apply the correction or store any part of the rejected write.
 
 Each canonical `type:key` is one entity in the store, with a public UUID `id`, whatever scope mentions it. The first write that resolves a new key creates its entity, with no extra call. An entity created this way is uncurated: it has no name, description, metadata or aliases, and it exists only while a memory (in any state) or relation references it; the update or purge that removes its last mention deletes it.
 
-Curation is admin data, like vocabularies: `memi entity add|set|alias|unalias|remove` (the MCP tool `memory_entity`, in the `admin` toolset only) set an entity's display name, description, metadata (a JSON object) and aliases, in a session whose policy allows every scope; a read-only server refuses them with `read_only`. `entity add` creates the entity if needed and checks its key against its type in any vocabulary; `entity remove` clears the curated attributes and aliases and deletes the entity when nothing references it. Names, aliases and descriptions are never taken from memory text. Each change appends an `entity.changed` event with the entity's ID and the action, never its key or name; creating and deleting uncurated entities emits no event.
+Curation is admin data, like packages: `memi entity add|set|alias|unalias|remove` (the MCP tool `memory_entity`, in the `admin` toolset only) set an entity's display name, description, metadata (a JSON object) and aliases, in a session whose policy allows every scope; a read-only server refuses them with `read_only`. `entity add` creates the entity if needed and checks its key against its type in any vocabulary; `entity remove` clears the curated attributes and aliases and deletes the entity when nothing references it. Names, aliases and descriptions are never taken from memory text. Each change appends an `entity.changed` event with the entity's ID and the action, never its key or name; creating and deleting uncurated entities emits no event.
 
 An alias is another key of the same type, cased by the type's rule and not checked against its pattern, such as a short session ID. It may not equal a canonical key or another alias of its type (`invalid_argument`). A write naming an alias stores the canonical key, and adding or removing an alias re-resolves the stored strings equal to it without rewriting the memories or changing their versions, so a legacy short ID becomes findable under its entity:
 
@@ -72,12 +104,12 @@ The `--entity` filter of `list` and `recall` matches memories whose stored strin
 
 A relation is a typed, directed edge between two memories, a memory and a thing (an entity), or two things. `memi link add <from> <to> --relation R` (the MCP tool `memory_link`, action `add`) takes at each end a memory ID or an entity: a `type:key`, an alias, or an entity ID. Options:
 
-- `--role ROLE`: one of R's declared roles. Roles are a closed list per relation; the documented software vocabulary gives `worked_on` the roles `operator`, `worker` and `reviewer`, so "reviewed" is `worked_on` with role `reviewer`, not a separate relation.
+- `--role ROLE`: one of R's declared roles. Roles are a closed list per relation; the documented software package gives `worked_on` the roles `operator`, `worker` and `reviewer`, so "reviewed" is `worked_on` with role `reviewer`, not a separate relation.
 - `--since` and `--until`: validity, each an RFC 3339 time or a `YYYY-MM-DD` date, stored as given; `since` may not be after `until`. Graph and neighbour reads do not filter by them; retrieval leads and qualifications require a link to be current.
 - `--evidence ID`: a memory that is not forgotten, in a scope the session may read, that supports the relation.
 - `--scope S` (or `MEMI_SCOPE`): the relation's scope when both ends are entities.
 
-A relation lives in the scope of its `from` memory, else of its `to` memory, else in the request's scope, like any write. Its name must be a relation in effect for that scope, each end's kind (`memory`) or type must be listed in the relation's `from` and `to` (`entity` allows any type), and its role must be declared. A violation fails with `invalid_argument` and writes nothing; `details.violations[0].rule` is `relation_unknown`, `relation_end_not_allowed` or `relation_role_not_allowed`, with the relation's vocabulary and the ends' kinds, and `recovery.vocabulary` names `memi vocab show --scope`. An entity end is resolved in the relation's scope like an entity of a memory (its type must be in effect there) and is created by the write that first names it. `supersedes` and `derived_from` are written only by supersede, consolidate and import, and `mentions` and `near_duplicate` are derived edges that no vocabulary may define.
+A relation lives in the scope of its `from` memory, else of its `to` memory, else in the request's scope, like any write. Its name must be a relation in effect for that scope, each end's kind (`memory`) or type must be listed in the relation's `from` and `to` (`entity` allows any type), and its role must be declared. A violation fails with `invalid_argument` and writes nothing; `details.violations[0].rule` is `relation_unknown`, `relation_end_not_allowed` or `relation_role_not_allowed`, with the relation's package and the ends' kinds, and `recovery.package` names `memi package show --scope`. An entity end is resolved in the relation's scope like an entity of a memory (its type must be in effect there) and is created by the write that first names it. `supersedes` and `derived_from` are written only by supersede, consolidate and import, and `mentions` and `near_duplicate` are derived edges that no vocabulary may define.
 
 A relation is identified by its ends, relation, role and scope. A relation with a memory end always has that memory's scope, so only a relation between two things can exist once per scope; `link add` and `link remove` act on the relation in the request's scope only, and their result never depends on relations in other scopes. Adding it again with the same `since`, `until` and `evidence` returns `changed` false; with other values it fails with `conflict` and `details` holding the stored `scope`, `since`, `until` and (when visible) `evidence`, and nothing changes. To change a relation, remove it and add it again. `memi link remove <from> <to> --relation R [--role ROLE]` needs no vocabulary, so a relation that no vocabulary defines any more (such as a migrated `split_from` link) can always be removed.
 
@@ -91,7 +123,7 @@ memi link add "$exception" "$rule" --relation elaborates
 memi --no-touch context --scope demo --scope shared --query 'release procedure'
 ```
 
-Work history, with the [software vocabulary](packages/software.json) bound to `project:*`:
+Work history, with the [software package](packages/software.json) bound to `project:*`:
 
 ```sh
 memi link add session:01abcdef-0000-4000-8000-000000000001 pr:webapp#1286 --relation worked_on --role worker --since 2026-12-01 --until 2026-12-03 --scope project:webapp
@@ -114,7 +146,7 @@ Every `recall` result and `list` item carries `neighbours`, a summary of its vis
 
 ## Check
 
-`memi package check [--scope PATTERN]... [--name V] [--limit N]` (`memory_vocab`, action `check`) lists every stored entity string of a memory that is not forgotten, and every relation, that breaks the rules in effect for its scope, with its scope, value, rule and, where one exists, the closest valid form in `suggestion`. Rules are `entity_untyped`, `entity_type_unknown`, `entity_key_invalid`, `entity_not_canonical` (it resolves, but is stored in another form, such as `mr:WebApp!61` for `mr:webapp!61`), `relation_unknown`, `relation_end_not_allowed` and `relation_role_not_allowed`. The result has `total`, `counts` per rule and at most `limit` items (default 100, at most 1000). Only scopes the session may read are checked. With `--name V`, check evaluates as if V were also bound to the selected scopes, which tries a binding before making it:
+`memi package check [--scope PATTERN]... [--name V] [--limit N]` (`memory_catalog`, action `check`) lists every stored entity string of a memory that is not forgotten, and every relation, that breaks the rules in effect for its scope, with its scope, value, rule and, where one exists, the closest valid form in `suggestion`. Rules are `entity_untyped`, `entity_type_unknown`, `entity_key_invalid`, `entity_not_canonical` (it resolves, but is stored in another form, such as `mr:WebApp!61` for `mr:webapp!61`), `relation_unknown`, `relation_end_not_allowed` and `relation_role_not_allowed`. The result has `total`, `counts` per rule and at most `limit` items (default 100, at most 1000). Only scopes the session may read are checked. With `--name V`, check evaluates as if V were also bound to the selected scopes, which tries a binding before making it:
 
 ```sh
 memi package check --name software --scope 'project:*'
@@ -126,9 +158,9 @@ Adding is always allowed: a new type, relation, end, role or example, a changed 
 
 ## Schema 2 migration
 
-Schema 2 introduced vocabularies. When the current `memi serve` upgrades a schema 1 store, the schema 2 conversion creates vocabulary, entity and relation tables, moves links into relations (a link whose two ends are both unknown is dropped), lowercases the entity filter index instead of stemming it and resolves stored strings under `core`. The log reports relations moved and dropped, entities created and strings left unresolved. Strings that do not resolve are kept and listed by `memi package check`; applying or binding a vocabulary later re-resolves them.
+Schema 2 introduced vocabularies (now packages). When the current `memi serve` upgrades a schema 1 store, the schema 2 conversion creates vocabulary (now package), entity and relation tables, moves links into relations (a link whose two ends are both unknown is dropped), lowercases the entity filter index instead of stemming it and resolves stored strings under `core`. The log reports relations moved and dropped, entities created and strings left unresolved. Strings that do not resolve are kept and listed by `memi package check`; applying or binding a vocabulary later re-resolves them.
 
-The conversion now runs within the transaction that finishes at schema 3. See [the upgrade guide](deploy.md#upgrade-to-store-schema-3) for backups, failure handling and recovery.
+The conversion now runs within the transaction that finishes at schema 4. See [the upgrade guide](deploy.md#upgrade-to-store-schema-4) for backups, failure handling and recovery.
 
 ### Rehearsal on a copy
 
@@ -150,7 +182,7 @@ ls "$rehearsal"/memi.db.schema1-*.bak
 grep -E 'store (backed up|migrated)' "$rehearsal/state/server.log"
 rehearse package apply --in docs/packages/software.json
 rehearse package bind software 'project:*'
-# Your own vocabularies and bindings, for example:
+# Your own packages and bindings, for example:
 rehearse package apply --in workspace.json
 rehearse package bind workspace 'work:*'
 rehearse package check --limit 1000 | tee "$rehearsal/check.json"
@@ -166,6 +198,6 @@ What to read:
 
 - `ls` shows the `memi.db.schema1-<UTC time>.bak` copy the migration wrote beside the rehearsal store. On a store already at schema 2 nothing is migrated: there is no `.bak` and no `store migrated` line.
 - The `store migrated` log line gives `relations_moved`, `relations_dropped`, `entities_created` and `strings_unresolved`.
-- `check.json` holds the `vocab check` result: `total` (0 when every stored string and relation follows the rules), `counts` per rule, and one item per breaking value with its `scope`, `value`, `rule` and, where one exists, the closest valid form in `suggestion`. Fix them on the live store after the upgrade with `memi update --entity` and `memi link`, add aliases with `memi entity alias`, or adjust your vocabularies and rehearse again.
+- `check.json` holds the `package check` result: `total` (0 when every stored string and relation follows the rules), `counts` per rule, and one item per breaking value with its `scope`, `value`, `rule` and, where one exists, the closest valid form in `suggestion`. Fix them on the live store after the upgrade with `memi update --entity` and `memi link`, add aliases with `memi entity alias`, or adjust your vocabularies and rehearse again.
 
-`rm -rf "$rehearsal"` removes the rehearsal. When it is clean, stop the old server, start the new one on the live store, and apply and bind the same vocabularies right away.
+`rm -rf "$rehearsal"` removes the rehearsal. When it is clean, stop the old server, start the new one on the live store, and apply and bind the same packages right away.

@@ -112,3 +112,11 @@
 - Why: Adding required fields must be allowed without rewriting records.
 - Contradicts a requirement or design decision: no
 - Status: open
+
+## DEV-14: The formalization guide targets change 2's commands and is exercised through today's
+- Ref: design.md Stage 2; typed-memory spec, Generic agent migration instructions, Promote a note without rewriting history; tasks 3.2
+- Planned: The guide ships with the simplified interface (`memi catalog`, `memi query`, `memi write`); scenarios run in `tests/docs.rs` and `tests/records.rs`.
+- Implemented: `docs/formalization.md` is written for `catalog`, `query` and `write` and ends with a table of stand-ins for this build (`package show`, `list`, `update --type` and `remember --in`). `tests/docs.rs::the_formalization_guide_works_on_two_unrelated_stores` follows the guide's steps on two unrelated disposable stores through the stand-ins (inventory over every cursor, version-guarded promotion with the original in history, a split with stable retry keys and a replay that creates nothing twice, and the report line). Promotion by ID is also covered in `tests/typed.rs` (DEV-8). The commands themselves (`--validation untyped` queries, `catalog --scopes`, `write`) can only be verified in change 2.
+- Why: Cross-change policy (DEV-1, DEV-2): public command cutover is change 2's.
+- Contradicts a requirement or design decision: no
+- Status: open

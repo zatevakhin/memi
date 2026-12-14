@@ -55,7 +55,7 @@ Every result carries `parts`, also without `--explain`: the `keyword`,
 contributions, which sum to `score`; a signal that did not find the result
 contributes 0. In semantic mode `score` and `parts.semantic` are the
 similarity. Every result also carries `neighbours`, the summary of its
-relations described in [vocabularies](packages.md#graph).
+relations described in [packages](packages.md#graph).
 
 The keyword candidate cut uses the same weighted coverage as scoring, so a
 strong match cannot be displaced by BM25 alone. The reported keyword rank
