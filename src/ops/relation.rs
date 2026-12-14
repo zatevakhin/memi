@@ -136,7 +136,7 @@ fn relation_error(scope: &str, relation: &str, request: &Ends<'_>, violation: &V
         message.push_str(&format!(" (vocabulary `{vocabulary}`)"));
     }
     message.push_str(&format!(
-        "; see `memi package show --scope {scope}` for the relations in effect"
+        "; see `memi catalog --scope {scope}` for the relations in effect"
     ));
     let mut item = crate::vocab::violation_json(violation);
     item["field"] = json!("relation");
@@ -148,7 +148,7 @@ fn relation_error(scope: &str, relation: &str, request: &Ends<'_>, violation: &V
     }
     Error::usage(message)
         .with_details(json!({"violations": [item]}))
-        .with_recovery(json!({"package": format!("memi package show --scope {scope}")}))
+        .with_recovery(json!({"package": format!("memi catalog --scope {scope}")}))
 }
 
 /// The end kinds of a relation write, for the violation details.

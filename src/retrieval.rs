@@ -12,7 +12,7 @@ use crate::{
     error::{Error, Result},
     model::{self, Kind, Memory},
     ops::{
-        Metadata, Operation,
+        Metadata, Operation, Toolset,
         read::{
             Conditions, Filters, Qualification, Warning, placeholders, read_meta, scope_warnings,
         },
@@ -274,7 +274,10 @@ pub struct Activation {
 
 impl Operation for RecallRequest {
     type Output = RecallResult;
-    const META: Metadata = read_meta("recall", &["recall"], "memory_recall");
+    const META: Metadata = Metadata {
+        toolset: Toolset::Agent,
+        ..read_meta("recall", &["recall"], "memory_recall")
+    };
 }
 
 /// The scopes a read asked for, validated and checked against the access policy, before the
@@ -1393,7 +1396,10 @@ pub struct ContextItem {
 
 impl Operation for ContextRequest {
     type Output = ContextResult;
-    const META: Metadata = read_meta("context", &["context"], "memory_context");
+    const META: Metadata = Metadata {
+        toolset: Toolset::Agent,
+        ..read_meta("context", &["context"], "memory_context")
+    };
 }
 
 pub(crate) async fn context(server: &Server, request: ContextRequest) -> Result<ContextResult> {

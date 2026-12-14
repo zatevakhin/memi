@@ -23,7 +23,7 @@ fn fixture(extra: &str) -> (TestHome, FakeEmbedder) {
 async fn sse_sends_only_change_events() {
     let (home, _endpoint) = fixture("");
     let seed = TestServer::start(home.clone(), &[], &[]);
-    let history = seed.ok(&["remember", "historical record"]);
+    let history = seed.ok(&["write", "historical record"]);
     seed.wait_embedding(history["memory"]["id"].as_str().unwrap(), "embedded");
     drop(seed);
     let server = TestServer::start(
@@ -36,10 +36,10 @@ async fn sse_sends_only_change_events() {
     assert_eq!(ready.name, "ready");
     let head = ready.id.unwrap();
     assert!(head >= 2);
-    let entry = server.ok(&["remember", "private text sentinel", "--scope", "work:test"]);
+    let entry = server.ok(&["write", "private text sentinel", "--scope", "work:test"]);
     let id = entry["memory"]["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
-    server.ok(&["update", id, "--pin"]);
+    server.ok(&["write", "--id", id, "--pin"]);
     server.ok(&["get", id]);
     for (offset, kind) in [
         (1, "memory.created"),
@@ -77,7 +77,7 @@ async fn sse_resumes_after_the_last_sequence() {
     assert_eq!(ready.id, Some(0));
     // Reconnect once before the first message; the ready frame carries the cursor.
     drop(stream);
-    server.ok(&["remember", "first change"]);
+    server.ok(&["write", "first change"]);
     let mut stream = TestSse::connect(&url, ready.id).await;
     assert_eq!(stream.recv().await.unwrap().id, Some(0));
     let first = stream.recv().await.unwrap();
@@ -85,7 +85,7 @@ async fn sse_resumes_after_the_last_sequence() {
     assert_eq!(first.id, Some(1));
     drop(stream);
     for text in ["second change", "third change"] {
-        let record = server.ok(&["remember", text]);
+        let record = server.ok(&["write", text]);
         server.wait_embedding(record["memory"]["id"].as_str().unwrap(), "embedded");
     }
     let backlog = server.ok(&["events", "--since", "1"]);
@@ -109,7 +109,7 @@ async fn sse_reports_a_retention_gap() {
         &[("MEMI_TEST_SCALE", "0.001")],
     );
     for n in 0..5 {
-        let record = server.ok(&["remember", &format!("retained event {n}")]);
+        let record = server.ok(&["write", &format!("retained event {n}")]);
         server.wait_embedding(record["memory"]["id"].as_str().unwrap(), "embedded");
     }
     let oldest = tokio::time::timeout(Duration::from_secs(3), async {

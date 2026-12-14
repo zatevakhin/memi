@@ -20,22 +20,25 @@ use crate::{
     model::{Attribution, ChangeReason, Fields, Importance, Kind, Reference},
     ops::{
         self, Operation, StatsRequest,
+        catalog::CatalogRequest,
         changes::{
             DescribeScopeRequest, HistoryRequest, InvalidateRequest, LinkAddRequest,
-            LinkRemoveRequest, LinkRequest, RestoreRequest, SupersedeRequest, UpdateRequest,
+            LinkRemoveRequest, LinkRequest, RestoreRequest,
         },
         doctor::{Check, DoctorRequest, DoctorResult},
         embeddings::{ReindexRequest, RetryRequest, StatusRequest},
         feed::{EventsRequest, FollowRequest},
         graph::GraphRequest,
-        read::{Filters, GetRequest, ListRequest, Order, ScopesRequest, UsedRequest},
-        records::{ConsolidateRequest, RememberRequest, WriteItem},
+        query::QueryRequest,
+        read::{Filters, GetRequest, Order, UsedRequest},
+        records::{ConsolidateRequest, WriteItem, WriteRequest},
         retention::{ForgetRequest, PurgeRequest},
         sources::{SourcesListRequest, SyncRequest},
         transfer::{
             ExportRequest,
             import::{BATCH_SIZE, Conflict, Header, ImportRequest, ImportResult, parse_record},
         },
+        view::{ViewRemoveRequest, ViewSaveRequest},
         wait::{self, WaitRequest},
     },
     paths::{Paths, absolute},
@@ -77,6 +80,9 @@ struct Cli {
     command: Cmd,
     #[arg(skip)]
     batch: Option<std::sync::Arc<tokio::sync::Mutex<client::Client>>>,
+    /// The `--scope` was copied from `memi exec`, not given on this line.
+    #[arg(skip)]
+    inherited_scope: bool,
 }
 
 /// The long help of `memi exec`: the batch format and an example (design V0).
@@ -88,11 +94,11 @@ leading `memi`, shell-quoted as on a command line. Blank lines and lines startin
 without their own. The output is NDJSON: one result per command with its `line`
 number, then a {\"type\":\"done\",...} line with the `succeeded` and `failed` counts.
 
-Example batch file that remembers two memories:
+Example batch file that writes two memories:
 
-    # Remember two facts in one connection.
-    remember --scope notes:batch --kind fact 'Builds run on every push'
-    remember --scope notes:batch --kind fact --topic reviews \"Reviews need one approval\"";
+    # Write two facts in one connection.
+    write --scope notes:batch --kind fact 'Builds run on every push'
+    write --scope notes:batch --kind fact --topic reviews \"Reviews need one approval\"";
 
 #[derive(Clone, Copy, ValueEnum)]
 enum LogFormat {
@@ -138,24 +144,13 @@ enum Cmd {
         #[command(subcommand)]
         action: SourcesAction,
     },
-    /// List scopes with live memories and their live memory counts.
-    Scopes {
-        #[arg(long)]
-        prefix: Option<String>,
-        /// Also list scopes whose memories are all superseded, invalidated, expired or inactive.
-        #[arg(long)]
-        all: bool,
-    },
-    /// Set an existing scope's description, or clear it with an empty string.
-    DescribeScope {
-        name: String,
-        #[arg(long)]
-        description: String,
-    },
-    /// Store a memory. Requires a running memi server.
-    Remember(Box<RememberArgs>),
-    /// Consolidate source memories into an insight.
-    Consolidate(Box<ConsolidateArgs>),
+    /// Create, patch or replace a memory. Requires a running memi server.
+    ///
+    /// `write [TEXT]` creates, `write --id ID` patches (only what you give changes; `--entity`
+    /// and `--topic` replace the whole list) and `write --supersede ID` replaces. `--in FILE`
+    /// or `--in -` supplies the whole request as JSON, including `writes` for an atomic batch.
+    /// `write -` reads plain text from standard input.
+    Write(Box<WriteArgs>),
     /// Fetch memories by ID. Requires a running memi server.
     Get {
         #[arg(required = true)]
@@ -163,58 +158,23 @@ enum Cmd {
         #[arg(long)]
         include_forgotten: bool,
     },
-    /// Mark memories as used.
-    Used {
-        #[arg(required = true)]
-        ids: Vec<String>,
-    },
-    /// List matching memories. Requires a running memi server.
-    List(Box<ListArgs>),
-    /// Update a memory in place. Requires a running memi server.
-    ///
-    /// `--entity` and `--topic` replace the whole list: repeat the option for every value to
-    /// keep. Options that are not given leave their field unchanged.
-    Update(Box<UpdateArgs>),
+    /// Find memories by value, not relevance: filters, typed conditions or a named view.
+    /// Requires a running memi server.
+    Query(Box<QueryArgs>),
+    /// Discover packages, types, views and scopes, or preview a binding with `package check`.
+    Catalog(Box<CatalogArgs>),
     /// Read previous memory versions. Requires a running memi server.
     History { id: String },
-    /// Replace a memory with a new assertion. Requires a running memi server.
-    Supersede(Box<SupersedeArgs>),
-    /// Mark memories as no longer true. Requires a running memi server.
-    Invalidate {
-        #[arg(required = true)]
-        ids: Vec<String>,
-        #[arg(long)]
-        reason: Option<String>,
-        #[arg(long)]
-        force: bool,
+    /// Retention, usage and consolidation: used, consolidate, invalidate, restore, forget,
+    /// purge and describe-scope.
+    Maintenance {
+        #[command(subcommand)]
+        action: MaintenanceAction,
     },
-    /// Return invalidated memories to use. Requires a running memi server.
-    Restore {
-        #[arg(required = true)]
-        ids: Vec<String>,
-    },
-    /// Reversibly forget memories.
-    Forget {
-        #[arg(required = true)]
-        ids: Vec<String>,
-        #[arg(long)]
-        reason: Option<String>,
-        #[arg(long)]
-        force: bool,
-    },
-    /// Permanently remove forgotten memories.
-    Purge {
-        #[arg(
-            required_unless_present = "forgotten_before",
-            conflicts_with = "forgotten_before"
-        )]
-        ids: Vec<String>,
-        #[arg(long)]
-        forgotten_before: Option<String>,
-        #[arg(long)]
-        yes: bool,
-        #[arg(long)]
-        vacuum: bool,
+    /// Save and remove local views: named questions kept in one scope.
+    View {
+        #[command(subcommand)]
+        action: ViewAction,
     },
     /// Read the neighbourhood of a memory or entity: relations, mentions and near-duplicates.
     /// `--scope` patterns restrict memory nodes and relation scopes (default: every allowed scope).
@@ -235,7 +195,7 @@ enum Cmd {
         #[command(subcommand)]
         action: LinkAction,
     },
-    /// Read and change knowledge packages: entity, relation, kind and type definitions.
+    /// Change knowledge packages (apply, bind, unbind) or preview a binding (check).
     Package {
         #[command(subcommand)]
         action: PackageAction,
@@ -413,33 +373,96 @@ struct ConsolidateArgs {
 
 #[derive(Subcommand)]
 enum PackageAction {
-    /// Show the types and relations in effect for a scope (--scope, default the default
-    /// scope), or one vocabulary's definition (--name).
-    Show {
-        #[arg(long)]
-        name: Option<String>,
-    },
-    /// List vocabularies with their versions, bindings and counts.
-    List,
-    /// List stored entity strings and relations that break the vocabularies in effect.
+    /// Preview a binding: list stored entity strings, relations and typed fields that break
+    /// the rules in effect, without changing anything.
     ///
-    /// `--scope` (repeatable, patterns allowed) limits the scopes checked; `--name V` checks as
-    /// if V were also bound to them.
+    /// `--scope` (repeatable, patterns allowed) limits the scopes checked; `--name P` checks as
+    /// if package P were also bound to them.
     Check {
         #[arg(long)]
         name: Option<String>,
         #[arg(long)]
         limit: Option<u32>,
     },
-    /// Apply a vocabulary definition file; the stored definition becomes the file's.
+    /// Apply a package definition file; the stored definition becomes the file's.
     Apply {
         #[arg(long = "in")]
         input: PathBuf,
     },
-    /// Bind a vocabulary to a scope pattern (an exact scope, `*` or `prefix*`).
+    /// Bind a package to a scope pattern (an exact scope, `*` or `prefix*`).
     Bind { package: String, pattern: String },
     /// Remove a binding; refused while stored data would break.
     Unbind { package: String, pattern: String },
+}
+
+#[derive(Subcommand)]
+enum ViewAction {
+    /// Save a local view from a JSON file or `-` in the scope given by --scope. To replace an
+    /// existing view, include its current `expected_version`.
+    Save {
+        #[arg(long = "in", value_name = "FILE")]
+        input: String,
+    },
+    /// Remove a local view (`local.NAME`) from the scope given by --scope.
+    Remove {
+        name: String,
+        #[arg(long)]
+        expected_version: i64,
+    },
+}
+
+#[derive(Subcommand)]
+enum MaintenanceAction {
+    /// Set an existing scope's description, or clear it with an empty string.
+    DescribeScope {
+        name: String,
+        #[arg(long)]
+        description: String,
+    },
+    /// Consolidate source memories into an insight.
+    Consolidate(Box<ConsolidateArgs>),
+    /// Mark memories as used.
+    Used {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// Mark memories as no longer true.
+    Invalidate {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Return invalidated memories to use.
+    Restore {
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// Reversibly forget memories.
+    Forget {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long)]
+        reason: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Permanently remove forgotten memories.
+    Purge {
+        #[arg(
+            required_unless_present = "forgotten_before",
+            conflicts_with = "forgotten_before"
+        )]
+        ids: Vec<String>,
+        #[arg(long)]
+        forgotten_before: Option<String>,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        vacuum: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -567,7 +590,7 @@ impl From<FilterArgs> for Filters {
 }
 
 #[derive(Args)]
-struct ListArgs {
+struct QueryArgs {
     #[command(flatten)]
     filters: FilterArgs,
     #[arg(long)]
@@ -591,31 +614,94 @@ struct ListArgs {
     needs_review: bool,
     #[arg(long)]
     has_near_duplicates: bool,
-    #[arg(long, value_enum, default_value = "newest")]
-    order: Order,
+    /// newest (default), oldest or last_used.
+    #[arg(long, value_enum)]
+    order: Option<Order>,
     #[arg(long)]
     stale: Option<String>,
     #[arg(long)]
     limit: Option<u32>,
     #[arg(long)]
     cursor: Option<String>,
+    /// Match records of this memory type; needed for --where and --order-by.
+    #[arg(long = "type")]
+    type_name: Option<String>,
+    /// untyped, complete or incomplete.
+    #[arg(long)]
+    validation: Option<String>,
+    /// A typed condition as JSON, e.g. '{"field":"status","op":"in","value":["open"]}'
+    /// (repeatable; all must hold).
+    #[arg(long = "where", value_parser = parse_condition)]
+    conditions: Vec<crate::views::Condition>,
+    /// Order by a declared field, optionally `FIELD:desc`; missing values sort last.
+    #[arg(long)]
+    order_by: Option<String>,
+    /// Run a named view: `<package>.<name>` or `local.<name>`.
+    #[arg(long)]
+    view: Option<String>,
+    /// The view's parameters as a JSON object.
+    #[arg(long, value_parser = parse_object)]
+    parameters: Option<serde_json::Map<String, Value>>,
+    /// Read the whole query as JSON from a file or `-`.
+    #[arg(long = "in", value_name = "FILE")]
+    input: Option<String>,
 }
 
 #[derive(Args)]
-struct RememberArgs {
+struct CatalogArgs {
+    /// Match names and descriptions.
+    #[arg(long)]
+    search: Option<String>,
+    /// Show one package.
+    #[arg(long)]
+    package: Option<String>,
+    /// Show one memory type.
+    #[arg(long = "type")]
+    type_name: Option<String>,
+    /// Show one view: `<package>.<name>` or `local.<name>`.
+    #[arg(long)]
+    view: Option<String>,
+    /// List scopes with live memories instead.
+    #[arg(long)]
+    scopes: bool,
+    /// With --scopes: only scopes starting with this prefix.
+    #[arg(long)]
+    prefix: Option<String>,
+    /// With --scopes: also scopes whose memories are all superseded, invalidated, expired or inactive.
+    #[arg(long)]
+    all: bool,
+}
+
+#[derive(Args)]
+struct WriteArgs {
     /// Wait for the memory's embedding.
     #[arg(long, value_parser = positive_duration)]
     wait: Option<Duration>,
     #[arg(id = "memory_text", value_name = "TEXT")]
     text: Option<String>,
+    /// Patch this memory in place.
+    #[arg(long)]
+    id: Option<String>,
+    /// Replace this live memory with a new assertion.
+    #[arg(long)]
+    supersede: Option<String>,
+    /// With --id or --supersede: fail with `conflict` if the version differs.
+    #[arg(long)]
+    expected_version: Option<i64>,
+    /// With --id or --supersede: allow changing a memory managed by a source.
+    #[arg(long)]
+    force: bool,
+    /// With --supersede: whether the assertion changed, corrects a mistake, or refines the original.
+    #[arg(long, value_enum)]
+    change_reason: Option<ChangeReason>,
     #[arg(long = "key")]
     idempotency_key: Option<String>,
     #[arg(long)]
     allow_duplicate: bool,
-    /// Memory type active in the scope.
+    /// Memory type active in the scope; with --id, gives an untyped memory its type.
     #[arg(long = "type")]
     type_name: Option<String>,
-    /// Typed field values as a JSON object.
+    /// Typed field values as a JSON object; with --id they merge and null clears a field.
     #[arg(long = "fields", value_parser = parse_object)]
     typed_fields: Option<serde_json::Map<String, Value>>,
     /// Memory ID cited as evidence (repeatable).
@@ -626,62 +712,11 @@ struct RememberArgs {
     authority: Option<String>,
     #[arg(long)]
     authority_locator: Option<String>,
-    /// Read one JSON write object, or a `writes` envelope, from a file or `-`.
-    #[arg(long = "in", value_name = "FILE")]
-    input: Option<String>,
-    #[command(flatten)]
-    fields: FieldsArgs,
-}
-
-#[derive(Args)]
-struct UpdateArgs {
-    /// Wait for the updated memory's embedding.
-    #[arg(long, value_parser = positive_duration)]
-    wait: Option<Duration>,
-    id: String,
-    #[arg(long)]
-    expected_version: Option<i64>,
-    #[arg(long)]
-    force: bool,
-    #[arg(long = "text", id = "update_text")]
-    memory_text: Option<String>,
-    /// Give an untyped memory this type.
-    #[arg(long = "type")]
-    type_name: Option<String>,
-    /// Typed field values to merge, as a JSON object; null clears a field.
-    #[arg(long = "fields", value_parser = parse_object)]
-    typed_fields: Option<serde_json::Map<String, Value>>,
-    /// Memory ID cited as evidence (repeatable).
-    #[arg(long)]
-    evidence: Vec<String>,
     #[arg(long, conflicts_with = "pin")]
     unpin: bool,
-    #[command(flatten)]
-    fields: FieldsArgs,
-}
-
-#[derive(Args)]
-struct SupersedeArgs {
-    /// Wait for the replacement's embedding.
-    #[arg(long, value_parser = positive_duration)]
-    wait: Option<Duration>,
-    id: String,
-    #[arg(value_name = "TEXT")]
-    replacement: Option<String>,
-    /// Whether the assertion changed, corrects a mistake, or refines the original.
-    #[arg(long, value_enum)]
-    change_reason: Option<ChangeReason>,
-    #[arg(long)]
-    force: bool,
-    /// Make the replacement a typed record; a same-key replacement takes over the identity.
-    #[arg(long = "type")]
-    type_name: Option<String>,
-    /// Typed field values of the replacement, as a JSON object.
-    #[arg(long = "fields", value_parser = parse_object)]
-    typed_fields: Option<serde_json::Map<String, Value>>,
-    /// Memory ID cited as evidence (repeatable).
-    #[arg(long)]
-    evidence: Vec<String>,
+    /// Read the whole request as one JSON object, or a `writes` envelope, from a file or `-`.
+    #[arg(long = "in", value_name = "FILE")]
+    input: Option<String>,
     #[command(flatten)]
     fields: FieldsArgs,
 }
@@ -741,6 +776,14 @@ fn parse_object(input: &str) -> Result<serde_json::Map<String, Value>> {
         Ok(Value::Object(map)) => Ok(map),
         _ => Err(Error::usage("expected a JSON object")),
     }
+}
+
+fn parse_condition(input: &str) -> Result<crate::views::Condition> {
+    serde_json::from_str(input).map_err(|error| {
+        Error::usage(format!(
+            "a condition is a JSON object with field, op and value: {error}"
+        ))
+    })
 }
 
 fn parse_kind(input: &str) -> Result<Kind> {
@@ -1283,61 +1326,40 @@ impl Cli {
                 )
                 .await?,
             ),
-            Cmd::Scopes { prefix, all } => (
-                ScopesRequest::META.method,
-                self.operation(
-                    &config,
-                    ScopesRequest {
-                        prefix: prefix.clone(),
-                        all: *all,
-                    },
-                )
-                .await?,
-            ),
-            Cmd::DescribeScope { name, description } => (
-                DescribeScopeRequest::META.method,
-                self.operation(
-                    &config,
-                    DescribeScopeRequest {
-                        name: name.clone(),
-                        description: description.clone(),
-                    },
-                )
-                .await?,
-            ),
-            Cmd::Remember(args) => {
-                let request = self.remember_request(&config, args)?;
+            Cmd::Write(args) => {
+                let request = self.write_request(&config, args)?;
                 (
-                    RememberRequest::META.method,
+                    WriteRequest::META.method,
                     self.writing_operation(&config, args.wait, request).await?,
                 )
             }
-            Cmd::Consolidate(args) => {
-                let mut args = args.as_ref().clone();
-                substitute_stdin(&mut [&mut args.summary, &mut args.insight])?;
+            Cmd::Query(args) => {
+                let request = self.query_request(&config, args)?;
                 (
-                    ConsolidateRequest::META.method,
-                    self.writing_operation(
-                        &config,
-                        args.wait,
-                        ConsolidateRequest {
-                            source_ids: args.source_ids,
-                            scope: self.scope.last().cloned(),
-                            idempotency_key: args.idempotency_key,
-                            summary: args.summary,
-                            insight: args.insight,
-                            attribution: args.attribution,
-                            references: args.references,
-                            topics: args.topics,
-                            entities: args.entities,
-                            connections: args.connections,
-                            importance: args.importance.map(Importance::Level),
-                            pinned: args.pin,
-                        },
-                    )
-                    .await?,
+                    QueryRequest::META.method,
+                    self.operation(&config, request).await?,
                 )
             }
+            Cmd::Catalog(args) => (
+                CatalogRequest::META.method,
+                self.operation(
+                    &config,
+                    CatalogRequest {
+                        search: args.search.clone(),
+                        package: args.package.clone(),
+                        type_name: args.type_name.clone(),
+                        view: args.view.clone(),
+                        scope: self.scope.last().cloned(),
+                        section: args.scopes.then(|| "scopes".to_owned()),
+                        prefix: args.prefix.clone(),
+                        all: args.all,
+                        ..CatalogRequest::default()
+                    },
+                )
+                .await?,
+            ),
+            Cmd::View { action } => self.view(&config, action).await?,
+            Cmd::Maintenance { action } => self.maintenance(&config, action).await?,
             Cmd::Get {
                 ids,
                 include_forgotten,
@@ -1352,160 +1374,13 @@ impl Cli {
                 )
                 .await?,
             ),
-            Cmd::Used { ids } => (
-                UsedRequest::META.method,
-                self.operation(&config, UsedRequest { ids: ids.clone() })
-                    .await?,
-            ),
-            Cmd::List(args) => (
-                ListRequest::META.method,
-                self.operation(
-                    &config,
-                    ListRequest {
-                        // Each --scope may be a pattern; the resolved default stays literal (D3).
-                        scopes: self.scope.clone(),
-                        scope: None,
-                        default_scope: self
-                            .scope
-                            .is_empty()
-                            .then(|| config.default_scope.value.clone()),
-                        filters: args.filters.clone().into(),
-                        order: args.order,
-                        stale: args.stale.clone(),
-                        limit: args.limit,
-                        cursor: args.cursor.clone(),
-                        state: args.state.clone(),
-                        source: args.source.clone(),
-                        managed_source: args.managed_source.clone(),
-                        text_contains: args.text_contains.clone(),
-                        reference: args.reference.clone(),
-                        needs_review: args.needs_review,
-                        has_near_duplicates: args.has_near_duplicates,
-                        unconsolidated: args
-                            .unconsolidated
-                            .then_some(true)
-                            .or(args.consolidated.then_some(false)),
-                    },
-                )
-                .await?,
-            ),
-            Cmd::Update(args) => {
-                let mut text = args.memory_text.clone();
-                let mut fields = args.fields.clone();
-                let mut stdin_args = text
-                    .as_mut()
-                    .into_iter()
-                    .chain(fields.summary.as_mut())
-                    .collect::<Vec<_>>();
-                substitute_stdin(&mut stdin_args)?;
-                let mut fields = Fields::from(fields);
-                if args.unpin {
-                    fields.pinned = Some(false);
-                }
-                (
-                    UpdateRequest::META.method,
-                    self.writing_operation(
-                        &config,
-                        args.wait,
-                        UpdateRequest {
-                            id: args.id.clone(),
-                            expected_version: args.expected_version,
-                            force: args.force,
-                            text,
-                            fields,
-                            type_name: args.type_name.clone(),
-                            typed_fields: args.typed_fields.clone(),
-                            evidence: args.evidence.clone(),
-                        },
-                    )
-                    .await?,
-                )
-            }
             Cmd::History { id } => (
                 HistoryRequest::META.method,
                 self.operation(&config, HistoryRequest { id: id.clone() })
                     .await?,
             ),
-            Cmd::Supersede(args) => {
-                let mut text = args.replacement.clone();
-                let mut fields = args.fields.clone();
-                let mut stdin_args = text
-                    .as_mut()
-                    .into_iter()
-                    .chain(fields.summary.as_mut())
-                    .collect::<Vec<_>>();
-                substitute_stdin(&mut stdin_args)?;
-                let scope = self.scope.last().cloned();
-                (
-                    SupersedeRequest::META.method,
-                    self.writing_operation(
-                        &config,
-                        args.wait,
-                        SupersedeRequest {
-                            id: args.id.clone(),
-                            force: args.force,
-                            scope,
-                            text,
-                            fields: fields.into(),
-                            change_reason: args.change_reason,
-                            type_name: args.type_name.clone(),
-                            typed_fields: args.typed_fields.clone(),
-                            evidence: args.evidence.clone(),
-                        },
-                    )
-                    .await?,
-                )
-            }
-            Cmd::Invalidate { ids, reason, force } => (
-                InvalidateRequest::META.method,
-                self.operation(
-                    &config,
-                    InvalidateRequest {
-                        ids: ids.clone(),
-                        force: *force,
-                        reason: reason.clone(),
-                    },
-                )
-                .await?,
-            ),
-            Cmd::Restore { ids } => (
-                RestoreRequest::META.method,
-                self.operation(&config, RestoreRequest { ids: ids.clone() })
-                    .await?,
-            ),
-            Cmd::Forget { ids, reason, force } => (
-                ForgetRequest::META.method,
-                self.operation(
-                    &config,
-                    ForgetRequest {
-                        ids: ids.clone(),
-                        force: *force,
-                        reason: reason.clone(),
-                    },
-                )
-                .await?,
-            ),
-            Cmd::Purge {
-                ids,
-                forgotten_before,
-                yes,
-                vacuum,
-            } => (
-                PurgeRequest::META.method,
-                self.operation(
-                    &config,
-                    PurgeRequest {
-                        ids: ids.clone(),
-                        forgotten_before: forgotten_before.clone(),
-                        confirm: *yes,
-                        vacuum: *vacuum,
-                        scope: self.scope.last().cloned(),
-                    },
-                )
-                .await?,
-            ),
             Cmd::Link { action } => {
-                // Like remember: `--scope` or MEMI_SCOPE; without them the server's default.
+                // Like a creating write: `--scope` or MEMI_SCOPE; without them the server's default.
                 let scope = (!self.scope.is_empty() || config.default_scope.source == "env")
                     .then(|| config.default_scope.value.clone());
                 match action {
@@ -1753,16 +1628,43 @@ impl Cli {
         })
     }
 
-    fn remember_request(&self, config: &Config, args: &RememberArgs) -> Result<RememberRequest> {
-        let scope = Some(config.default_scope.value.clone());
+    fn write_request(&self, config: &Config, args: &WriteArgs) -> Result<WriteRequest> {
+        // A creation names its scope (default scope when none was given); a patch never does;
+        // a replacement moves scope only when asked.
+        let create_scope = Some(config.default_scope.value.clone());
+        // A patch applies where the memory lives: an explicit --scope would be ignored, so it is
+        // refused rather than guessed at (one inherited from `memi exec` applies to creations only).
+        let scoped_patch = || -> Result<()> {
+            if self.scope.is_empty() || self.inherited_scope {
+                return Ok(());
+            }
+            Err(Error::usage(
+                "--scope does not apply to `write --id`: a patch keeps the memory's scope; \
+                 use `write --supersede ID --scope S` to move it",
+            ))
+        };
         if let Some(input) = &args.input {
-            let literal = args.text.is_some()
+            let inline = args.text.is_some()
+                || args.id.is_some()
+                || args.supersede.is_some()
+                || args.expected_version.is_some()
+                || args.force
+                || args.change_reason.is_some()
+                || args.idempotency_key.is_some()
+                || args.allow_duplicate
                 || args.type_name.is_some()
                 || args.typed_fields.is_some()
-                || !args.evidence.is_empty();
-            if literal {
+                || !args.evidence.is_empty()
+                || args.authority.is_some()
+                || args.authority_locator.is_some()
+                || args.unpin
+                || serde_json::to_value(Fields::from(args.fields.clone()))
+                    .ok()
+                    .and_then(|value| value.as_object().cloned())
+                    .is_none_or(|map| map.values().any(|v| !v.is_null()));
+            if inline {
                 return Err(Error::usage(
-                    "--in cannot be combined with TEXT, --type, --fields or --evidence",
+                    "--in supplies the whole request and cannot be combined with TEXT or other write options",
                 ));
             }
             let text = if input == "-" {
@@ -1775,19 +1677,41 @@ impl Cli {
                 std::fs::read_to_string(input)
                     .map_err(|error| Error::usage(format!("cannot read {input}: {error}")))?
             };
-            let mut request: RememberRequest = serde_json::from_str(&text)
+            let mut request: WriteRequest = serde_json::from_str(&text)
                 .map_err(|error| Error::usage(format!("invalid write input: {error}")))?;
-            request.scope = request.scope.or(scope);
+            if request.id.is_some() {
+                scoped_patch()?;
+            }
+            if request.id.is_none() && request.supersede.is_none() {
+                request.scope = request.scope.or(create_scope);
+            }
             return Ok(request);
+        }
+        if args.id.is_some() {
+            scoped_patch()?;
         }
         let mut text = args.text.clone();
         let mut fields = args.fields.clone();
         let mut stdin_args = text.as_mut().into_iter().collect::<Vec<_>>();
         stdin_args.extend(fields.summary.as_mut());
         substitute_stdin(&mut stdin_args)?;
-        Ok(RememberRequest {
+        let mut fields = Fields::from(fields);
+        if args.unpin {
+            fields.pinned = Some(false);
+        }
+        let scope = match (&args.id, &args.supersede) {
+            (None, None) => create_scope,
+            (None, Some(_)) => self.scope.last().cloned(),
+            (Some(_), _) => None,
+        };
+        Ok(WriteRequest {
             scope,
             writes: None,
+            id: args.id.clone(),
+            supersede: args.supersede.clone(),
+            expected_version: args.expected_version,
+            force: args.force,
+            change_reason: args.change_reason,
             item: WriteItem {
                 text,
                 idempotency_key: args.idempotency_key.clone(),
@@ -1798,8 +1722,239 @@ impl Cli {
                 authority: args.authority.clone(),
                 authority_locator: args.authority_locator.clone(),
                 label: None,
-                fields: fields.into(),
+                fields,
+                ..Default::default()
             },
+        })
+    }
+
+    fn query_request(&self, config: &Config, args: &QueryArgs) -> Result<QueryRequest> {
+        let order_by = args
+            .order_by
+            .as_deref()
+            .map(|text| {
+                let (field, direction) = text.split_once(':').unwrap_or((text, "asc"));
+                if !["asc", "desc"].contains(&direction) {
+                    return Err(Error::usage("--order-by is FIELD or FIELD:desc"));
+                }
+                Ok(crate::views::OrderBy {
+                    field: field.to_owned(),
+                    direction: direction.to_owned(),
+                })
+            })
+            .transpose()?;
+        let inline = QueryRequest {
+            filters: args.filters.clone().into(),
+            order: args.order,
+            stale: args.stale.clone(),
+            limit: args.limit,
+            cursor: args.cursor.clone(),
+            state: args.state.clone(),
+            source: args.source.clone(),
+            managed_source: args.managed_source.clone(),
+            text_contains: args.text_contains.clone(),
+            reference: args.reference.clone(),
+            needs_review: args.needs_review,
+            has_near_duplicates: args.has_near_duplicates,
+            unconsolidated: args
+                .unconsolidated
+                .then_some(true)
+                .or(args.consolidated.then_some(false)),
+            type_name: args.type_name.clone(),
+            validation: args.validation.clone(),
+            conditions: args.conditions.clone(),
+            order_by,
+            view: args.view.clone(),
+            parameters: args.parameters.clone(),
+            ..QueryRequest::default()
+        };
+        // Each --scope may be a pattern; the resolved default stays literal (D3).
+        let default_scope = self
+            .scope
+            .is_empty()
+            .then(|| config.default_scope.value.clone());
+        let Some(input) = &args.input else {
+            return Ok(QueryRequest {
+                scopes: self.scope.clone(),
+                default_scope,
+                ..inline
+            });
+        };
+        if serde_json::to_value(&inline).ok() != serde_json::to_value(QueryRequest::default()).ok()
+        {
+            return Err(Error::usage(
+                "--in supplies the whole query and cannot be combined with other query options",
+            ));
+        }
+        let text = if input == "-" {
+            let mut text = String::new();
+            io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|_| Error::usage("cannot read UTF-8 input from stdin"))?;
+            text
+        } else {
+            std::fs::read_to_string(input)
+                .map_err(|error| Error::usage(format!("cannot read {input}: {error}")))?
+        };
+        let mut request: QueryRequest = serde_json::from_str(&text)
+            .map_err(|error| Error::usage(format!("invalid query input: {error}")))?;
+        if request.scopes.is_empty() {
+            request.scopes = self.scope.clone();
+        }
+        if request.scopes.is_empty() && request.default_scope.is_none() {
+            request.default_scope = default_scope;
+        }
+        Ok(request)
+    }
+
+    fn read_json_input(input: &str) -> Result<serde_json::Map<String, Value>> {
+        let text = if input == "-" {
+            let mut text = String::new();
+            io::stdin()
+                .read_to_string(&mut text)
+                .map_err(|_| Error::usage("cannot read UTF-8 input from stdin"))?;
+            text
+        } else {
+            std::fs::read_to_string(input)
+                .map_err(|error| Error::usage(format!("cannot read {input}: {error}")))?
+        };
+        match serde_json::from_str(&text) {
+            Ok(Value::Object(map)) => Ok(map),
+            _ => Err(Error::usage("expected one JSON object")),
+        }
+    }
+
+    async fn view(&self, config: &Config, action: &ViewAction) -> Result<(&'static str, Value)> {
+        let scope = self
+            .scope
+            .last()
+            .cloned()
+            .ok_or_else(|| Error::usage("name the view's scope with --scope"))?;
+        Ok(match action {
+            ViewAction::Save { input } => {
+                let mut object = Self::read_json_input(input)?;
+                object.entry("scope").or_insert(json!(scope));
+                let request: ViewSaveRequest = serde_json::from_value(Value::Object(object))
+                    .map_err(|error| Error::usage(format!("invalid view: {error}")))?;
+                (
+                    ViewSaveRequest::META.method,
+                    self.operation(config, request).await?,
+                )
+            }
+            ViewAction::Remove {
+                name,
+                expected_version,
+            } => (
+                ViewRemoveRequest::META.method,
+                self.operation(
+                    config,
+                    ViewRemoveRequest {
+                        scope,
+                        name: name.clone(),
+                        expected_version: *expected_version,
+                    },
+                )
+                .await?,
+            ),
+        })
+    }
+
+    async fn maintenance(
+        &self,
+        config: &Config,
+        action: &MaintenanceAction,
+    ) -> Result<(&'static str, Value)> {
+        Ok(match action {
+            MaintenanceAction::DescribeScope { name, description } => (
+                DescribeScopeRequest::META.method,
+                self.operation(
+                    config,
+                    DescribeScopeRequest {
+                        name: name.clone(),
+                        description: description.clone(),
+                    },
+                )
+                .await?,
+            ),
+            MaintenanceAction::Consolidate(args) => {
+                let mut args = args.as_ref().clone();
+                substitute_stdin(&mut [&mut args.summary, &mut args.insight])?;
+                (
+                    ConsolidateRequest::META.method,
+                    self.writing_operation(
+                        config,
+                        args.wait,
+                        ConsolidateRequest {
+                            source_ids: args.source_ids,
+                            scope: self.scope.last().cloned(),
+                            idempotency_key: args.idempotency_key,
+                            summary: args.summary,
+                            insight: args.insight,
+                            attribution: args.attribution,
+                            references: args.references,
+                            topics: args.topics,
+                            entities: args.entities,
+                            connections: args.connections,
+                            importance: args.importance.map(Importance::Level),
+                            pinned: args.pin,
+                        },
+                    )
+                    .await?,
+                )
+            }
+            MaintenanceAction::Used { ids } => (
+                UsedRequest::META.method,
+                self.operation(config, UsedRequest { ids: ids.clone() })
+                    .await?,
+            ),
+            MaintenanceAction::Invalidate { ids, reason, force } => (
+                InvalidateRequest::META.method,
+                self.operation(
+                    config,
+                    InvalidateRequest {
+                        ids: ids.clone(),
+                        force: *force,
+                        reason: reason.clone(),
+                    },
+                )
+                .await?,
+            ),
+            MaintenanceAction::Restore { ids } => (
+                RestoreRequest::META.method,
+                self.operation(config, RestoreRequest { ids: ids.clone() })
+                    .await?,
+            ),
+            MaintenanceAction::Forget { ids, reason, force } => (
+                ForgetRequest::META.method,
+                self.operation(
+                    config,
+                    ForgetRequest {
+                        ids: ids.clone(),
+                        force: *force,
+                        reason: reason.clone(),
+                    },
+                )
+                .await?,
+            ),
+            MaintenanceAction::Purge {
+                ids,
+                forgotten_before,
+                yes,
+                vacuum,
+            } => (
+                PurgeRequest::META.method,
+                self.operation(
+                    config,
+                    PurgeRequest {
+                        ids: ids.clone(),
+                        forgotten_before: forgotten_before.clone(),
+                        confirm: *yes,
+                        vacuum: *vacuum,
+                        scope: self.scope.last().cloned(),
+                    },
+                )
+                .await?,
+            ),
         })
     }
 
@@ -1810,38 +1965,21 @@ impl Cli {
     ) -> Result<(&'static str, Value)> {
         use ops::vocab::*;
         Ok(match action {
-            PackageAction::Show { name } => {
-                // MEMI_SCOPE is read here; without it the server uses its default scope.
-                let scope = self.scope.last().cloned().or_else(|| {
-                    (name.is_none() && config.default_scope.source == "env")
-                        .then(|| config.default_scope.value.clone())
-                });
-                let request = PackageShowRequest {
-                    scope,
-                    name: name.clone(),
-                };
-                (
-                    PackageShowRequest::META.method,
-                    self.operation(config, request).await?,
-                )
-            }
-            PackageAction::List => (
-                PackageListRequest::META.method,
-                self.operation(config, PackageListRequest {}).await?,
-            ),
             PackageAction::Check { name, limit } => {
-                let request = PackageCheckRequest {
+                let request = CatalogRequest {
+                    check: true,
+                    package: name.clone(),
                     scopes: self.scope.clone(),
-                    name: name.clone(),
                     limit: *limit,
+                    ..CatalogRequest::default()
                 };
                 (
-                    PackageCheckRequest::META.method,
+                    CatalogRequest::META.method,
                     self.operation(config, request).await?,
                 )
             }
             PackageAction::Apply { input } => {
-                // memory-cli: the CLI reads the vocabulary file itself.
+                // memory-cli: the CLI reads the package file itself.
                 let text = std::fs::read_to_string(input).map_err(|error| {
                     Error::usage(format!(
                         "cannot read package file {}: {error}",
@@ -2272,8 +2410,8 @@ impl Cli {
                     "standard input and following are unavailable in a batch",
                 ));
             }
-            let parsed = parse_cli_from(std::iter::once("memi".to_owned()).chain(words))
-                .map_err(|error| invalid(&error.to_string()))?;
+            let parsed = parse_cli_from(std::iter::once("memi".to_owned()).chain(words.clone()))
+                .map_err(|error| invalid(&usage_error(&error, &words).message))?;
             if matches!(
                 parsed.command,
                 Cmd::Serve(_)
@@ -2306,6 +2444,7 @@ impl Cli {
             cli.config = cli.config.or_else(|| self.config.clone());
             if cli.scope.is_empty() {
                 cli.scope.clone_from(&self.scope);
+                cli.inherited_scope = !cli.scope.is_empty();
             }
             let (mut result, abort) = match Box::pin(cli.run()).await {
                 Ok(Outcome::DiagnosticFailure(_, result)) => {
@@ -2504,10 +2643,74 @@ enum Outcome {
     DiagnosticFailure(&'static str, Value),
 }
 
+/// The seven primary commands, in the order `--help` lists them (the rest follow under their own
+/// heading).
+const PRIMARY: [&str; 7] = [
+    "context", "recall", "get", "write", "query", "catalog", "history",
+];
+
+/// Top-level help with the primary commands apart from the administrative and operational ones.
+fn group_help(command: Command) -> Command {
+    let line = |sub: &Command| {
+        let about = sub
+            .get_about()
+            .map(|about| about.to_string())
+            .unwrap_or_default();
+        let about = about
+            .split(". ")
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        let about = about.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("  {:<13}{about}", sub.get_name())
+    };
+    let primary: Vec<String> = PRIMARY
+        .iter()
+        .filter_map(|name| command.find_subcommand(name))
+        .map(line)
+        .collect();
+    let others: Vec<String> = command
+        .get_subcommands()
+        .filter(|sub| !PRIMARY.contains(&sub.get_name()) && sub.get_name() != "help")
+        .map(line)
+        .collect();
+    let template = format!(
+        "{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\nPrimary commands:\n{}\n\nOther commands:\n{}\n  help         Print this message or the help of the given subcommand(s)\n\nOptions:\n{{options}}",
+        primary.join("\n"),
+        others.join("\n"),
+    );
+    command.help_template(template)
+}
+
+/// A command line clap refused, as a usage error; a retired command names its replacement.
+fn usage_error(error: &clap::Error, words: &[String]) -> Error {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    // Only the subcommand clap refused is looked up, never a flag's value or a later argument.
+    let refused = match (error.kind(), error.get(ContextKind::InvalidSubcommand)) {
+        (ErrorKind::InvalidSubcommand, Some(ContextValue::String(word))) => Some(word.as_str()),
+        _ => None,
+    };
+    let retired = refused.and_then(|word| {
+        let index = words.iter().position(|w| w == word)?;
+        let name: Vec<&str> = match index.checked_sub(1).map(|i| words[i].as_str()) {
+            Some("package") => vec!["package", word],
+            _ => vec![word],
+        };
+        crate::retired::command(&name).map(|replacement| (name.join(" "), replacement))
+    });
+    match retired {
+        Some((name, replacement)) => Error::usage(format!(
+            "`{name}` was retired; use {replacement}. {}",
+            error.to_string().lines().next().unwrap_or_default()
+        ))
+        .with_details(serde_json::json!({"replacement": replacement})),
+        None => Error::usage(error.to_string()),
+    }
+}
+
 fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
     args: impl IntoIterator<Item = T>,
 ) -> std::result::Result<Cli, clap::Error> {
-    // `update --text` edits the body; elsewhere `--text` selects the output renderer.
     fn add_render_flag(mut command: Command) -> Command {
         let subcommands = command
             .get_subcommands()
@@ -2516,16 +2719,12 @@ fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
         for name in subcommands {
             command = command.mut_subcommand(&name, |sub| {
                 let sub = add_render_flag(sub);
-                if name == "update" {
-                    sub
-                } else {
-                    sub.arg(
-                        Arg::new("render_text")
-                            .long("text")
-                            .action(ArgAction::SetTrue)
-                            .help("Render human-readable output"),
-                    )
-                }
+                sub.arg(
+                    Arg::new("render_text")
+                        .long("text")
+                        .action(ArgAction::SetTrue)
+                        .help("Render human-readable output"),
+                )
             });
         }
         command
@@ -2540,7 +2739,7 @@ fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
                 || render_flag(sub)
         })
     }
-    let matches = add_render_flag(Cli::command()).try_get_matches_from(args)?;
+    let matches = group_help(add_render_flag(Cli::command())).try_get_matches_from(args)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
     cli.text |= render_flag(&matches);
     if cli.text && cli.pretty {
@@ -2567,7 +2766,10 @@ pub async fn main() -> ExitCode {
             let _ = error.print();
             return ExitCode::from(code as u8);
         }
-        Err(error) => return fail(&Error::usage(error.to_string()), false, false),
+        Err(error) => {
+            let words: Vec<String> = std::env::args().skip(1).collect();
+            return fail(&usage_error(&error, &words), false, false);
+        }
     };
     // Load logging only after clap has handled help/version; enable no logging on quiet clients.
     let serving = matches!(cli.command, Cmd::Serve(_));

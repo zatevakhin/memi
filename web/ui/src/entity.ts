@@ -3,7 +3,7 @@ import type { ListedMemory, MemoryDetails } from './memories';
 /** Rows per page of the entity reading view. */
 export const ENTITY_PAGE_SIZE = 20;
 
-/** The `list` request for one page of live memories that mention the canonical entity, newest first. */
+/** The `query` request for one page of live memories that mention the canonical entity, newest first. */
 export const entityListParams = (key: string, cursor?: string) => ({
   scopes: ['*'], entities: [key], state: 'live', order: 'newest', limit: ENTITY_PAGE_SIZE, cursor,
 });

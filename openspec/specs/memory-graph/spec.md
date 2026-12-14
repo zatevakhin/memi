@@ -21,11 +21,11 @@ Each canonical `type:key` SHALL be one entity in the store, with a public UUIDv7
 A write whose entity resolves to a new canonical key SHALL create that entity, with no extra call. An alias SHALL be replaced by its entity's canonical key. An uncurated entity SHALL exist only while a memory or relation references it, and SHALL be deleted by the write or purge that removes its last reference.
 
 #### Scenario: First write creates the entity
-- **WHEN** `memi remember --entity person:ana "x"` runs in a store with no `person:ana`, then `memi entity show person:ana`
+- **WHEN** `memi write --entity person:ana "x"` runs in a store with no `person:ana`, then `memi entity show person:ana`
 - **THEN** both exit 0, and the entity has `memories` 1 and no name or aliases
 
 #### Scenario: Alias resolves to the canonical key
-- **WHEN** entity `session:<full-id>` has alias `session:01abcdef`, and `memi remember --entity session:01abcdef "x"` runs
+- **WHEN** entity `session:<full-id>` has alias `session:01abcdef`, and `memi write --entity session:01abcdef "x"` runs
 - **THEN** the memory's `entities` is `["session:<full-id>"]`
 
 #### Scenario: Unreferenced entity is removed
@@ -37,7 +37,7 @@ A write whose entity resolves to a new canonical key SHALL create that entity, w
 `memi entity add|set|alias|unalias|remove` and the admin tool `memory_entity` SHALL be the only way to set an entity's name, description, metadata and aliases, in a session whose policy allows every scope. An alias SHALL be a key of the same type and SHALL not equal a canonical key or alias of that type. Removal SHALL clear the curated attributes and aliases.
 
 #### Scenario: Alias makes a short ID findable
-- **WHEN** a memory mentions `session:<full-id>`, another legacy memory stores `session:01abcdef`, and `memi entity alias session:<full-id> session:01abcdef` runs, then `memi list --entity session:<full-id>`
+- **WHEN** a memory mentions `session:<full-id>`, another legacy memory stores `session:01abcdef`, and `memi entity alias session:<full-id> session:01abcdef` runs, then `memi query --entity session:<full-id>`
 - **THEN** both memories are listed, and neither memory's `version` changed
 
 #### Scenario: Conflicting alias is refused
@@ -73,11 +73,11 @@ The entity filters of `list` and `recall` SHALL match memories whose stored enti
 - **THEN** that memory is returned with `entity` in `matched_by`
 
 #### Scenario: Filters no longer stem keys
-- **WHEN** memories mention `service:caches` and `service:cache`, and `memi list --entity service:cache` runs
+- **WHEN** memories mention `service:caches` and `service:cache`, and `memi query --entity service:cache` runs
 - **THEN** only the second memory is listed
 
 #### Scenario: Entity type filter
-- **WHEN** memories mention `pr:demo#1`, `mr:demo!2` and `person:alex`, and `memi list --entity-type pr --entity-type mr` runs
+- **WHEN** memories mention `pr:demo#1`, `mr:demo!2` and `person:alex`, and `memi query --entity-type pr --entity-type mr` runs
 - **THEN** the first two memories are listed, and not the third
 
 ### Requirement: Relations connect memories and things
@@ -129,11 +129,11 @@ A relation SHALL belong to the scope of its `from` memory, else its `to` memory,
 Each `recall` result and `list` item SHALL have `neighbours`: `total`, `counts.out` and `counts.in` per relation, and `first`, at most five visible neighbours (outgoing first, then by relation, then newest), each with relation, direction, role and the node. Mentions, near-duplicates and forgotten memories SHALL not count. `neighbours` SHALL be present when empty.
 
 #### Scenario: Neighbour summary on recall and list
-- **WHEN** memory `<m>` supersedes one memory, has an `about` relation to `person:alex` and is a source of two insights, and `memi recall` and `memi list` return it
+- **WHEN** memory `<m>` supersedes one memory, has an `about` relation to `person:alex` and is a source of two insights, and `memi recall` and `memi query` return it
 - **THEN** both show `total` 4, `counts.out` `supersedes` 1 and `about` 1, `counts.in` `derived_from` 2, and four entries in `first` with outgoing first
 
 #### Scenario: Neighbours honour the policy
-- **WHEN** the policy allows `work:*`, memory `<w>` in `work:a` has a `related` link to `<h>` in `home:a`, and `memi list --scope work:a` runs once with and once without that link
+- **WHEN** the policy allows `work:*`, memory `<w>` in `work:a` has a `related` link to `<h>` in `home:a`, and `memi query --scope work:a` runs once with and once without that link
 - **THEN** `<w>` has `neighbours.total` 0 both times, and the results are equal
 
 ### Requirement: The graph read returns a capped neighbourhood

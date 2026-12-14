@@ -40,44 +40,105 @@ pub struct WriteItem {
     /// In `writes`: a local label that later items can cite as `$label` in `evidence`.
     #[serde(rename = "as")]
     pub label: Option<String>,
+    /// Refused inside `writes`: a batch holds creations only, never another batch or a target.
+    /// Kept as sent, not dropped, so a client that forwards a parsed request still gets the
+    /// refusal from the server.
+    #[serde(
+        default,
+        rename = "writes",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::read::present"
+    )]
+    #[schemars(skip)]
+    pub nested_writes: Option<Value>,
+    #[serde(
+        default,
+        rename = "id",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::read::present"
+    )]
+    #[schemars(skip)]
+    pub target_id: Option<Value>,
+    #[serde(
+        default,
+        rename = "supersede",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::read::present"
+    )]
+    #[schemars(skip)]
+    pub target_supersede: Option<Value>,
     #[serde(flatten)]
     pub fields: Fields,
 }
 
+/// One write: no target creates, `id` patches and `supersede` replaces. `writes` commits
+/// several creations in one literal scope, all or none.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct RememberRequest {
-    /// Destination scope; defaults to the session scope.
+pub struct WriteRequest {
+    /// Destination scope of a creation (default: the session scope) or of a replacement
+    /// (default: the replaced memory's scope).
     pub scope: Option<String>,
-    /// Several items committed together in one literal scope: all or none.
+    /// Several creations committed together in one literal scope: all or none.
     pub writes: Option<Vec<WriteItem>>,
+    /// Patch this memory in place: only supplied properties change and the scope never does.
+    pub id: Option<String>,
+    /// Replace this live memory with a new one linked by `supersedes`.
+    pub supersede: Option<String>,
+    /// With `id` or `supersede`: fail with `conflict` if the current version differs.
+    pub expected_version: Option<i64>,
+    /// With `id` or `supersede`: allow changing a memory managed by a source.
+    #[serde(default)]
+    pub force: bool,
+    /// With `supersede`: why the original assertion was replaced.
+    pub change_reason: Option<model::ChangeReason>,
     #[serde(flatten)]
     pub item: WriteItem,
 }
 
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct RememberResult {
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WriteResult {
+    /// `created`, `updated`, `formalized`, `superseded`, `reused` or `unchanged`.
+    pub result: String,
     pub created: bool,
     pub memory: Memory,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// With `supersede`: the replaced memory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Memory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub differences: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_matches: Option<bool>,
     /// For `writes`: the ordered results; `memory` is the first item's.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub items: Option<Vec<RememberResult>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Vec<WriteResult>>,
 }
 
-impl Operation for RememberRequest {
-    type Output = RememberResult;
+impl WriteResult {
+    fn new(result: &str, created: bool, memory: Memory) -> Self {
+        Self {
+            result: result.into(),
+            created,
+            memory,
+            previous: None,
+            reason: None,
+            differences: None,
+            content_matches: None,
+            items: None,
+        }
+    }
+}
+
+impl Operation for WriteRequest {
+    type Output = WriteResult;
     const META: Metadata = Metadata {
-        method: "remember",
-        cli_path: &["remember"],
-        tool: "memory_remember",
+        method: "write",
+        cli_path: &["write"],
+        tool: "memory_write",
         toolset: Toolset::Agent,
         read_only: false,
-        destructive: false,
+        destructive: true,
         idempotent: false,
         streaming: false,
     };
@@ -167,27 +228,161 @@ pub(crate) fn prepare_memory_with(
     })
 }
 
-pub(crate) async fn remember(server: &Server, request: RememberRequest) -> Result<RememberResult> {
-    let scope = request
-        .scope
-        .unwrap_or_else(|| server.default_scope.clone());
+/// One write: a creation, a patch by `id` or a replacement by `supersede`.
+pub(crate) async fn write(server: &Server, request: WriteRequest) -> Result<WriteResult> {
+    let WriteRequest {
+        scope,
+        writes,
+        id,
+        supersede,
+        expected_version,
+        force,
+        change_reason,
+        item,
+    } = request;
+    if id.is_some() && supersede.is_some() {
+        return Err(Error::usage(
+            "`id` patches and `supersede` replaces: give one of them, not both",
+        ));
+    }
+    let single = item.text.is_some()
+        || item.type_name.is_some()
+        || item.typed_fields.is_some()
+        || !item.evidence.is_empty();
+    if writes.is_some() && (id.is_some() || supersede.is_some() || single) {
+        return Err(Error::usage(
+            "`writes` cannot be combined with `id`, `supersede` or single-item fields such as `text` or `type`",
+        ));
+    }
+    if (id.is_some() || supersede.is_some())
+        && (item.idempotency_key.is_some()
+            || item.allow_duplicate
+            || item.label.is_some()
+            || item.authority.is_some()
+            || item.authority_locator.is_some())
+    {
+        return Err(Error::usage(
+            "`idempotency_key`, `allow_duplicate`, `as` and `authority` apply only when creating",
+        ));
+    }
+    if id.is_none() && supersede.is_none() {
+        if expected_version.is_some() || force || change_reason.is_some() {
+            return Err(Error::usage(
+                "`expected_version`, `force` and `change_reason` need a target: `id` or `supersede`",
+            ));
+        }
+        return create(server, scope, writes, item).await;
+    }
+    if let Some(id) = id {
+        if scope.is_some() {
+            return Err(Error::usage(
+                "a patch cannot change the scope; supersede the memory into another scope instead",
+            ));
+        }
+        if change_reason.is_some() {
+            return Err(Error::usage("`change_reason` applies to `supersede`"));
+        }
+        let idle = item.text.is_none()
+            && item.type_name.is_none()
+            && item.typed_fields.is_none()
+            && item.evidence.is_empty()
+            && serde_json::to_value(&item.fields)
+                .ok()
+                .and_then(|value| value.as_object().cloned())
+                .is_some_and(|map| map.values().all(Value::is_null));
+        if idle {
+            return unchanged(server, id, expected_version).await;
+        }
+        let updated = super::changes::update(
+            server,
+            super::changes::UpdateRequest {
+                id,
+                expected_version,
+                force,
+                text: item.text,
+                type_name: item.type_name,
+                typed_fields: item.typed_fields,
+                evidence: item.evidence,
+                fields: item.fields,
+            },
+        )
+        .await?;
+        let result = if updated.promoted {
+            "formalized"
+        } else {
+            "updated"
+        };
+        return Ok(WriteResult::new(result, false, updated.memory));
+    }
+    let replaced = super::changes::supersede(
+        server,
+        super::changes::SupersedeRequest {
+            id: supersede.expect("checked above"),
+            expected_version,
+            force,
+            text: item.text,
+            scope,
+            change_reason,
+            type_name: item.type_name,
+            typed_fields: item.typed_fields,
+            evidence: item.evidence,
+            fields: item.fields,
+        },
+    )
+    .await?;
+    Ok(WriteResult {
+        previous: Some(replaced.previous),
+        ..WriteResult::new("superseded", true, replaced.memory)
+    })
+}
+
+/// A patch that supplies nothing changes nothing: no new version, no history entry.
+async fn unchanged(server: &Server, id: String, expected: Option<i64>) -> Result<WriteResult> {
+    let policy = server.policy.clone();
+    let now = model::timestamp(model::now());
+    let memory = server
+        .store
+        .read(move |conn| super::changes::get_required(conn, &id, &now, &policy))
+        .await?;
+    if let Some(expected) = expected
+        && expected != memory.version
+    {
+        return Err(Error::new("conflict", "memory version changed").with_details(
+            json!({"expected_version": expected, "version": memory.version, "fields": memory.fields}),
+        ));
+    }
+    Ok(WriteResult::new("unchanged", false, memory))
+}
+
+async fn create(
+    server: &Server,
+    scope: Option<String>,
+    writes: Option<Vec<WriteItem>>,
+    single: WriteItem,
+) -> Result<WriteResult> {
+    let scope = scope.unwrap_or_else(|| server.default_scope.clone());
     model::validate_scope(&scope)?;
     server.policy.check(&scope)?;
+    for (index, item) in writes.iter().flatten().enumerate() {
+        for (key, present) in [
+            ("writes", item.nested_writes.is_some()),
+            ("id", item.target_id.is_some()),
+            ("supersede", item.target_supersede.is_some()),
+        ] {
+            if present {
+                return Err(indexed(
+                    index,
+                    Error::usage(format!(
+                        "`{key}` is not allowed inside `writes`: a batch holds creations only"
+                    )),
+                ));
+            }
+        }
+    }
     let policy = server.policy.clone();
     let embed = server.embed.clone();
     let max_text = server.max_text_bytes;
     let instant = model::now();
-    let (single, writes) = (request.item, request.writes);
-    if writes.is_some()
-        && (single.text.is_some()
-            || single.type_name.is_some()
-            || single.typed_fields.is_some()
-            || !single.evidence.is_empty())
-    {
-        return Err(Error::usage(
-            "`writes` cannot be combined with single-item fields such as `text` or `type`",
-        ));
-    }
     server
         .store
         .write(move |tx, outbox| {
@@ -204,7 +399,7 @@ pub(crate) async fn remember(server: &Server, request: RememberRequest) -> Resul
                 return Err(Error::usage("`writes` needs at least one item"));
             }
             let mut labels = HashMap::new();
-            let mut results: Vec<RememberResult> = Vec::new();
+            let mut results: Vec<WriteResult> = Vec::new();
             for (index, item) in items.into_iter().enumerate() {
                 let label = item.label.clone();
                 if let Some(label) = &label
@@ -222,13 +417,14 @@ pub(crate) async fn remember(server: &Server, request: RememberRequest) -> Resul
                 }
                 results.push(result);
             }
-            Ok(RememberResult {
-                created: results.iter().any(|r| r.created),
-                memory: results[0].memory.clone(),
-                reason: None,
-                differences: None,
-                content_matches: None,
-                items: Some(results),
+            let created = results.iter().any(|r| r.created);
+            Ok(WriteResult {
+                items: Some(results.clone()),
+                ..WriteResult::new(
+                    if created { "created" } else { "reused" },
+                    created,
+                    results[0].memory.clone(),
+                )
             })
         })
         .await
@@ -259,7 +455,7 @@ pub(crate) fn write_item(
     ctx: &Ctx<'_>,
     scope: &str,
     item: WriteItem,
-) -> Result<RememberResult> {
+) -> Result<WriteResult> {
     write_one(tx, outbox, ctx, scope, item, &HashMap::new())
 }
 
@@ -270,7 +466,7 @@ fn write_one(
     scope: &str,
     item: WriteItem,
     labels: &HashMap<String, String>,
-) -> Result<RememberResult> {
+) -> Result<WriteResult> {
     let WriteItem {
         text,
         idempotency_key,
@@ -281,6 +477,9 @@ fn write_one(
         authority,
         authority_locator,
         label: _,
+        nested_writes: _,
+        target_id: _,
+        target_supersede: _,
         mut fields,
     } = item;
     let now = model::timestamp(ctx.instant);
@@ -391,13 +590,9 @@ fn write_one(
         let same = stored.memory.text == prepared.text
             && stored.memory.type_name == prepared.type_name
             && stored.memory.fields == prepared.fields;
-        return Ok(RememberResult {
-            created: false,
+        return Ok(WriteResult {
             content_matches: Some(same),
-            memory: stored.memory,
-            reason: None,
-            differences: None,
-            items: None,
+            ..WriteResult::new("reused", false, stored.memory)
         });
     }
     if typed.is_none()
@@ -411,13 +606,10 @@ fn write_one(
         && prepared.text.trim() == stored.memory.text.trim()
     {
         let differences = fields.differences(&prepared, &stored.memory);
-        return Ok(RememberResult {
-            created: false,
-            memory: stored.memory,
+        return Ok(WriteResult {
             reason: Some("exact_duplicate".into()),
             differences: Some(differences),
-            content_matches: None,
-            items: None,
+            ..WriteResult::new("reused", false, stored.memory)
         });
     }
     let linked = typed_write::resolve_evidence(tx, scope, &evidence, labels, &now)?;
@@ -447,13 +639,9 @@ fn write_one(
             request,
             ctx.instant,
         )?;
-        return Ok(RememberResult {
-            created: false,
-            memory: updated.memory,
+        return Ok(WriteResult {
             reason: Some("current_patched".into()),
-            differences: None,
-            content_matches: None,
-            items: None,
+            ..WriteResult::new("updated", false, updated.memory)
         });
     }
     let scope_id = records::insert(
@@ -481,14 +669,7 @@ fn write_one(
         vec![prepared.id.clone()],
         json!({}),
     )?;
-    Ok(RememberResult {
-        created: true,
-        memory: prepared,
-        reason: None,
-        differences: None,
-        content_matches: None,
-        items: None,
-    })
+    Ok(WriteResult::new("created", true, prepared))
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -531,8 +712,12 @@ pub struct ConsolidateResult {
 
 impl Operation for ConsolidateRequest {
     type Output = ConsolidateResult;
-    const META: Metadata =
-        super::changes::write_meta("consolidate", &["consolidate"], "memory_consolidate", false);
+    const META: Metadata = super::changes::write_meta(
+        "maintenance.consolidate",
+        &["maintenance", "consolidate"],
+        "memory_consolidate",
+        false,
+    );
 }
 
 pub(crate) async fn consolidate(

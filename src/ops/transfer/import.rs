@@ -87,7 +87,7 @@ pub struct Rejected {
     /// The record's ID: the memory ID, the entity ID or key, the vocabulary name, or a
     /// relation's `from` end.
     pub id: String,
-    /// The rule the record breaks, as `vocab check` names it.
+    /// The rule the record breaks, as `package check` names it.
     pub rule: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
@@ -526,9 +526,13 @@ impl Batch<'_, '_> {
                 model::validate_scope(&scope)?;
                 self.policy.check(&scope)?;
                 timestamps(&[Some(&created_at), Some(&updated_at)])?;
-                if name.trim().is_empty() || revision < 1 || !definition.is_object() {
+                if revision < 1 {
                     return Err(Error::usage("invalid saved view in import"));
                 }
+                crate::views::name(&name, "saved view")?;
+                serde_json::from_value::<crate::views::ViewDef>(definition.clone()).map_err(
+                    |error| Error::usage(format!("invalid saved view `{name}`: {error}")),
+                )?;
                 tx.execute(
                     "INSERT INTO scopes(name,created_at,updated_at) VALUES (?1,?2,?2) ON CONFLICT(name) DO NOTHING",
                     params![scope, created_at],
@@ -685,7 +689,7 @@ impl Batch<'_, '_> {
         model::validate_scope(&memory.scope)?;
         self.policy.check(&memory.scope)?;
         // D8: each memory's entities follow the vocabularies in effect for its scope, as on
-        // remember; a violating memory is refused whole, with its versions and vectors.
+        // write; a violating memory is refused whole, with its versions and vectors.
         let scope = memory.scope.clone();
         let resolved = entities::with_resolver(tx, |resolver| {
             let mut canonical = Vec::with_capacity(memory.entities.len());

@@ -18,7 +18,7 @@ const SCOPE: &str = "work:platform";
 const RUNBOOK: &str = "---\ntitle: Database failover\nkind: procedure\nowner: platform-sre\n---\nDrain the write pool before promoting the read replica.\n";
 
 fn remember(server: &TestServer, scope: &str, kind: &str, text: &str, extra: &[&str]) -> String {
-    let mut args = vec!["remember", "--scope", scope, "--kind", kind, text];
+    let mut args = vec!["write", "--scope", scope, "--kind", kind, text];
     args.extend_from_slice(extra);
     id(&server.ok(&args))
 }
@@ -124,12 +124,14 @@ fn seed(server: &TestServer, fake: &FakeEmbedder, spread: bool) {
         &[],
     );
     let middle = id(&server.ok(&[
-        "supersede",
+        "write",
+        "--supersede",
         &old,
         "The database on-call owns replica promotion",
     ]));
     let current = id(&server.ok(&[
-        "supersede",
+        "write",
+        "--supersede",
         &middle,
         "The incident lead approves replica promotion",
     ]));
@@ -142,21 +144,21 @@ fn seed(server: &TestServer, fake: &FakeEmbedder, spread: bool) {
         "sources", "sync", "notes", "--source", "runbooks", "--scope", SCOPE,
     ];
     assert_eq!(server.ok(&sync)["created"], 1);
-    let listed = server.ok(&["list", "--scope", SCOPE, "--managed-source", "runbooks"]);
-    let managed = listed["memories"][0]["id"].as_str().unwrap();
+    let listed = server.ok(&["query", "--scope", SCOPE, "--managed-source", "runbooks"]);
+    let managed = listed["items"][0]["id"].as_str().unwrap();
     fs::write(
         &runbook,
         format!("{RUNBOOK}\nVerify that replication lag is below 30 seconds.\n"),
     )
     .unwrap();
     assert_eq!(server.ok(&sync)["updated"], 1);
-    server.ok(&["used", managed]);
+    server.ok(&["maintenance", "used", managed]);
     server.ok(&["get", managed]);
-    server.ok(&["consolidate", "--source", managed, "--source", &current, "--summary",
+    server.ok(&["maintenance", "consolidate", "--source", managed, "--source", &current, "--summary",
         "Replica promotion requires approval and a lag check", "--insight",
         "Ask the incident lead to approve promotion after draining writes and checking replication lag."]);
-    let listed = server.ok(&["list", "--scope", SCOPE, "--limit", "100"]);
-    for memory in listed["memories"].as_array().unwrap() {
+    let listed = server.ok(&["query", "--scope", SCOPE, "--limit", "100"]);
+    for memory in listed["items"].as_array().unwrap() {
         server.wait_embedding(memory["id"].as_str().unwrap(), "embedded");
     }
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -170,13 +172,13 @@ fn seed(server: &TestServer, fake: &FakeEmbedder, spread: bool) {
     }
     assert_eq!(
         server.ok(&[
-            "list",
+            "query",
             "--scope",
             SCOPE,
             "--has-near-duplicates",
             "--limit",
             "100"
-        ])["memories"]
+        ])["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -284,11 +286,12 @@ fn seed_map(server: &TestServer) {
         }
     }
     for id in &made[3..6] {
-        server.ok(&["invalidate", id, "--reason", "fixture"]);
+        server.ok(&["maintenance", "invalidate", id, "--reason", "fixture"]);
     }
     let old = made[12].clone();
     server.ok(&[
-        "supersede",
+        "write",
+        "--supersede",
         &old,
         "certificate vault rotation guidance updated",
     ]);
@@ -1205,8 +1208,8 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
     };
     wait("rework seed");
     // Two saved versions of the hero record (importance only, so its vector and near-duplicate stay).
-    server.ok(&["update", REWORK_HERO, "--importance", "0.85"]);
-    server.ok(&["update", REWORK_HERO, "--importance", "0.9"]);
+    server.ok(&["write", "--id", REWORK_HERO, "--importance", "0.85"]);
+    server.ok(&["write", "--id", REWORK_HERO, "--importance", "0.9"]);
     if graph {
         // A curated name, so one thing is labelled by name and the other by key.
         server.ok(&["entity", "set", "person:alex", "--name", "Alex"]);
@@ -1289,11 +1292,12 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
                 count % 2 == 0,
                 "churn needs an even count to restore the pin"
             );
-            let listed = server.ok(&["list", "--scope", SCOPE, "--text-contains", "audit ledger"]);
-            let target = listed["memories"][0]["id"].as_str().unwrap().to_owned();
+            let listed = server.ok(&["query", "--scope", SCOPE, "--text-contains", "audit ledger"]);
+            let target = listed["items"][0]["id"].as_str().unwrap().to_owned();
             for step in 0..count {
                 server.ok(&[
-                    "update",
+                    "write",
+                    "--id",
                     &target,
                     if step % 2 == 0 { "--unpin" } else { "--pin" },
                 ]);
@@ -1340,6 +1344,7 @@ fn briefing(server: &TestServer) -> String {
         &[],
     );
     let insight = id(&server.ok(&[
+        "maintenance",
         "consolidate",
         "--source",
         &source,
@@ -1351,9 +1356,9 @@ fn briefing(server: &TestServer) -> String {
         "Pause every canary release while the error rate climbs.",
     ]));
     server.ok(&[
-        "update",
+        "write",
+        "--id",
         &source,
-        "--text",
         "Canary dashboards show the error rate and latency",
     ]);
     for memory in [&first, &second, &oversized, &source, &insight] {
@@ -1377,7 +1382,8 @@ fn replacements(server: &TestServer) -> String {
         &[],
     );
     let corrected = id(&server.ok(&[
-        "supersede",
+        "write",
+        "--supersede",
         &first,
         "The staging gateway listens on port 8443",
         "--change-reason",
@@ -1391,7 +1397,8 @@ fn replacements(server: &TestServer) -> String {
         &[],
     );
     let changed = id(&server.ok(&[
-        "supersede",
+        "write",
+        "--supersede",
         &second,
         "Nightly builds run at four in the morning",
         "--change-reason",
@@ -1418,6 +1425,7 @@ fn review(server: &TestServer) -> String {
         let one = remember(server, SCOPE, "fact", &format!("{label} source one"), &[]);
         let two = remember(server, SCOPE, "fact", &format!("{label} source two"), &[]);
         let derived = id(&server.ok(&[
+            "maintenance",
             "consolidate",
             "--source",
             &one,
@@ -1431,14 +1439,16 @@ fn review(server: &TestServer) -> String {
         (derived, one, two)
     };
     let (unsupported, one, two) = insight("Unsupported");
-    server.ok(&["invalidate", &one, &two, "--reason", "retired"]);
-    let (changed, source, _) = insight("Changed");
     server.ok(&[
-        "update",
-        &source,
-        "--text",
-        "Changed source one, now edited",
+        "maintenance",
+        "invalidate",
+        &one,
+        &two,
+        "--reason",
+        "retired",
     ]);
+    let (changed, source, _) = insight("Changed");
+    server.ok(&["write", "--id", &source, "Changed source one, now edited"]);
     serde_json::json!({"unsupported": unsupported, "changed": changed}).to_string()
 }
 
@@ -1470,6 +1480,7 @@ fn evidence(server: &TestServer) -> String {
         &[],
     );
     let insight = id(&server.ok(&[
+        "maintenance",
         "consolidate",
         "--source",
         &old,
@@ -1481,7 +1492,8 @@ fn evidence(server: &TestServer) -> String {
         "Review ingest queue retention together with its paging policy.",
     ]));
     let new = id(&server.ok(&[
-        "supersede",
+        "write",
+        "--supersede",
         &old,
         "The ingest queue retains messages for 14 days",
         "--change-reason",
@@ -1559,12 +1571,14 @@ fn entity(server: &TestServer) -> String {
         "about",
     ]);
     server.ok(&[
+        "maintenance",
         "describe-scope",
         "--description",
         "Capacity notes kept by the platform team",
         "entity:demo",
     ]);
     server.ok(&[
+        "maintenance",
         "describe-scope",
         "--description",
         "Operations log",

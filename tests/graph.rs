@@ -82,7 +82,7 @@ fn apply_and_bind(server: &TestServer, definition: &Value, pattern: &str) {
 }
 
 fn remember(server: &TestServer, args: &[&str]) -> Value {
-    let mut all = vec!["remember"];
+    let mut all = vec!["write"];
     all.extend_from_slice(args);
     server.ok(&all)["memory"].clone()
 }
@@ -148,7 +148,7 @@ fn unreferenced_entity_is_removed() {
     let server = TestServer::new();
     let memory = remember(&server, &["--entity", "person:ana", "x"]);
     let id = memory["id"].as_str().unwrap();
-    server.ok(&["update", id, "--entity", "person:bo"]);
+    server.ok(&["write", "--id", id, "--entity", "person:bo"]);
     fault(
         &server.run(&["entity", "show", "person:ana"]),
         3,
@@ -157,7 +157,7 @@ fn unreferenced_entity_is_removed() {
     assert_eq!(server.ok(&["entity", "show", "person:bo"])["memories"], 1);
     // A curated entity stays when its last memory goes.
     server.ok(&["entity", "set", "person:bo", "--name", "Bo"]);
-    server.ok(&["update", id, "--entity", "person:cy"]);
+    server.ok(&["write", "--id", id, "--entity", "person:cy"]);
     let bo = server.ok(&["entity", "show", "person:bo"]);
     assert_eq!(
         (bo["name"].clone(), bo["memories"].clone()),
@@ -227,14 +227,14 @@ fn alias_makes_a_short_id_findable() {
     let version =
         |id: &str| server.ok(&["get", "--no-touch", id])["memories"][0]["version"].clone();
     let before = (version(&id), version(LEGACY));
-    let list = ["list", "--scope", "project:a", "--entity", &full];
+    let list = ["query", "--scope", "project:a", "--entity", &full];
     let listed = server.ok(&list);
-    assert_eq!(ids(&listed, "memories"), vec![id.clone()], "{listed}");
+    assert_eq!(ids(&listed, "items"), vec![id.clone()], "{listed}");
     server.ok(&["entity", "alias", &full, "session:01abcdef"]);
     let listed = server.ok(&list);
     let mut expected = vec![LEGACY.to_owned(), id.clone()];
     expected.sort();
-    assert_eq!(ids(&listed, "memories"), expected, "{listed}");
+    assert_eq!(ids(&listed, "items"), expected, "{listed}");
     assert_eq!((version(&id), version(LEGACY)), before);
 }
 
@@ -485,6 +485,7 @@ fn hidden_or_expired_evidence_cannot_influence_a_suggestion() {
     let supported = seed("work:a", "Public note");
     let source = seed("work:a", "Original experiment");
     let insight = server.ok(&[
+        "maintenance",
         "consolidate",
         "--source",
         &source,
@@ -529,8 +530,8 @@ fn hidden_or_expired_evidence_cannot_influence_a_suggestion() {
         args.extend(suffix);
         server.ok(&args);
     }
-    server.ok(&["forget", &forgotten]);
-    server.ok(&["invalidate", &source]);
+    server.ok(&["maintenance", "forget", &forgotten]);
+    server.ok(&["maintenance", "invalidate", &source]);
     assert_eq!(before, probe(&server));
     assert!(server.stop().success());
     restricted(&home);
@@ -646,15 +647,15 @@ fn filters_no_longer_stem_keys() {
     apply_and_bind(&server, &software(), "*");
     remember(&server, &["--entity", "service:caches", "first"]);
     let second = remember(&server, &["--entity", "service:cache", "second"]);
-    let listed = server.ok(&["list", "--entity", "service:cache"]);
+    let listed = server.ok(&["query", "--entity", "service:cache"]);
     assert_eq!(
-        ids(&listed, "memories"),
+        ids(&listed, "items"),
         vec![second["id"].as_str().unwrap().to_owned()],
         "{listed}"
     );
     // Without a resolved entity, the fallback ignores case only.
-    let listed = server.ok(&["list", "--entity", "SERVICE:Cache"]);
-    assert_eq!(listed["memories"].as_array().unwrap().len(), 1, "{listed}");
+    let listed = server.ok(&["query", "--entity", "SERVICE:Cache"]);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
 }
 
 #[test]
@@ -673,13 +674,13 @@ fn entity_type_filter() {
     let pr = remember(&server, &["--entity", "pr:demo#1", "first"]);
     let mr = remember(&server, &["--entity", "mr:demo!2", "second"]);
     remember(&server, &["--entity", "person:alex", "third"]);
-    let listed = server.ok(&["list", "--entity-type", "pr", "--entity-type", "mr"]);
+    let listed = server.ok(&["query", "--entity-type", "pr", "--entity-type", "mr"]);
     let mut expected = vec![
         pr["id"].as_str().unwrap().to_owned(),
         mr["id"].as_str().unwrap().to_owned(),
     ];
     expected.sort();
-    assert_eq!(ids(&listed, "memories"), expected, "{listed}");
+    assert_eq!(ids(&listed, "items"), expected, "{listed}");
 }
 
 // ─── Query recognition (task 7.2) ────────────────────────────────────────────
@@ -1210,7 +1211,7 @@ async fn graph_start_node_carries_the_entity() {
     remember(&server, &["--entity", "host:node1", "x"]);
     server.ok(&["entity", "set", "host:node1", "--name", "Node1 laptop"]);
     server.ok(&["entity", "alias", "host:node1", "host:node1.local"]);
-    let client = mcp_client::connect(&server.home, "/mcp/default").await;
+    let client = mcp_client::connect(&server.home, "/mcp/admin").await;
     let result =
         mcp_client::call(&client, "memory_graph", json!({"node":"host:node1.local"})).await;
     assert_ne!(result.is_error, Some(true), "{result:?}");
@@ -1232,9 +1233,7 @@ fn graph_is_capped() {
     let server = TestServer::new();
     let mut script = String::new();
     for index in 0..150 {
-        script.push_str(&format!(
-            "remember --entity person:alex \"memory {index}\"\n"
-        ));
+        script.push_str(&format!("write --entity person:alex \"memory {index}\"\n"));
     }
     let file = server.home.path().join("many.txt");
     fs::write(&file, script).unwrap();
@@ -1293,7 +1292,8 @@ fn neighbour_summary_on_recall_and_list() {
     let server = TestServer::new();
     let old = remember(&server, &["harbour crane schedule draft"]);
     let m = server.ok(&[
-        "supersede",
+        "write",
+        "--supersede",
         old["id"].as_str().unwrap(),
         "harbour crane schedule final",
     ])["memory"]["id"]
@@ -1303,6 +1303,7 @@ fn neighbour_summary_on_recall_and_list() {
     server.ok(&["link", "add", &m, "person:alex", "--relation", "about"]);
     for insight in ["first insight", "second insight"] {
         server.ok(&[
+            "maintenance",
             "consolidate",
             "--summary",
             insight,
@@ -1313,10 +1314,10 @@ fn neighbour_summary_on_recall_and_list() {
         ]);
     }
     let recall = server.ok(&["recall", "--mode", "keyword", "harbour crane final"]);
-    let list = server.ok(&["list"]);
+    let list = server.ok(&["query"]);
     for neighbours in [
         &find(&recall["results"], &m)["neighbours"],
-        &find(&list["memories"], &m)["neighbours"],
+        &find(&list["items"], &m)["neighbours"],
     ] {
         assert_eq!(neighbours["total"], 4, "{neighbours}");
         assert_eq!(
@@ -1351,7 +1352,7 @@ fn neighbour_summary_on_recall_and_list() {
     }
     assert_eq!(
         find(&recall["results"], &m)["neighbours"],
-        find(&list["memories"], &m)["neighbours"]
+        find(&list["items"], &m)["neighbours"]
     );
 }
 
@@ -1380,19 +1381,15 @@ fn neighbours_honour_the_policy() {
         }
         restricted(&home);
         let server = TestServer::start(home, &[], &[]);
-        let mut list = server.ok(&["list", "--scope", "work:a"]);
+        let mut list = server.ok(&["query", "--scope", "work:a"]);
         list.as_object_mut().unwrap().remove("ok");
-        assert_eq!(
-            find(&list["memories"], &w)["neighbours"]["total"],
-            0,
-            "{list}"
-        );
+        assert_eq!(find(&list["items"], &w)["neighbours"]["total"], 0, "{list}");
         // Memory IDs differ between the two stores; compare everything else.
-        let mut item = list["memories"][0].clone();
+        let mut item = list["items"][0].clone();
         for field in ["id", "created_at", "updated_at"] {
             item.as_object_mut().unwrap().remove(field);
         }
-        (item, list["memories"].as_array().unwrap().len())
+        (item, list["items"].as_array().unwrap().len())
     };
     assert_eq!(run(true), run(false));
 }
@@ -1421,7 +1418,7 @@ fn employment() -> Value {
 fn employed(server: &TestServer, scope: &str, employer: &str, extra: &[&str]) -> String {
     let fields = json!({"person": "person:alex", "employer": employer}).to_string();
     let mut args = vec![
-        "remember",
+        "write",
         "--scope",
         scope,
         "--type",
@@ -1490,7 +1487,8 @@ fn one_changed_job_cannot_erase_another_claim() {
     );
     // One record moves to another employer: only its own projection changes.
     server.ok(&[
-        "update",
+        "write",
+        "--id",
         &first,
         "--fields",
         r#"{"employer":"org:globex"}"#,
@@ -1534,7 +1532,7 @@ fn one_changed_job_cannot_erase_another_claim() {
             .contains(&json!("org:acme"))
     );
     // Forgetting the other claim removes its support and nothing else.
-    server.ok(&["forget", &second]);
+    server.ok(&["maintenance", "forget", &second]);
     let (derived, manual) = works_at(&server, &["--scope", "work:a"]);
     assert_eq!(manual.len(), 1, "the manual link stays");
     assert_eq!(derived.len(), 1, "{derived:?}");

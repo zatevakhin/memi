@@ -14,7 +14,7 @@ fn write_returns_before_background_work() {
     fake.configure(|b| b.latency = std::time::Duration::from_secs(5));
     home.embedding_config(&fake.url, "");
     let server = TestServer::start(home, &[], &[]);
-    let result = server.ok(&["--deadline", "1s", "remember", "background work"]);
+    let result = server.ok(&["--deadline", "1s", "write", "background work"]);
     assert_eq!(result["memory"]["embedding"]["state"], "pending");
     assert_eq!(
         server.ok(&["get", result["memory"]["id"].as_str().unwrap()])["memories"][0]["text"],
@@ -30,7 +30,7 @@ fn default_wait_bound() {
     fake.configure(|b| b.errors = vec![(503, "down".into()); 10].into());
     home.embedding_config(&fake.url, "");
     let server = TestServer::start(home, &[], &[("MEMI_TEST_SCALE", "0.002")]);
-    let record = server.ok(&["remember", "default wait timeout"]);
+    let record = server.ok(&["write", "default wait timeout"]);
     let start = std::time::Instant::now();
     let result = fault(
         &server.run(&["wait", "--ids", record["memory"]["id"].as_str().unwrap()]),
@@ -49,7 +49,7 @@ fn wait_times_out_after_a_committed_write() {
     home.embedding_config(&fake.url, "");
     let server = TestServer::start(home, &[], &[]);
     let result = fault(
-        &server.run(&["remember", "--wait", "2s", "write before timeout"]),
+        &server.run(&["write", "--wait", "2s", "write before timeout"]),
         4,
         "timeout",
     );
@@ -61,17 +61,49 @@ fn wait_times_out_after_a_committed_write() {
 }
 
 #[test]
+fn waiting_does_not_undo_an_atomic_capture() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.errors = vec![(503, "down".into()); 20].into());
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let file = server.home.path().join("batch.json");
+    fs::write(
+        &file,
+        r#"{"scope":"s","writes":[{"text":"first of two"},{"text":"second of two"}]}"#,
+    )
+    .unwrap();
+    let error = fault(
+        &server.run(&["write", "--wait", "2s", "--in", file.to_str().unwrap()]),
+        4,
+        "timeout",
+    );
+    let ids = error["recovery"]["ids"].as_array().unwrap();
+    assert_eq!(ids.len(), 2, "{error}");
+    for id in ids {
+        let read = server.ok(&["get", id.as_str().unwrap()]);
+        assert!(
+            read["memories"][0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("of two")
+        );
+    }
+}
+
+#[test]
 fn wait_succeeds() {
     let home = TestHome::new();
     let fake = fake_embedder::FakeEmbedder::start();
     home.embedding_config(&fake.url, "");
     let server = TestServer::start(home, &[], &[]);
-    let result = server.ok(&["remember", "--wait", "30s", "original"]);
+    let result = server.ok(&["write", "--wait", "30s", "original"]);
     assert_eq!(result["memory"]["embedding"]["state"], "embedded");
     let id = result["memory"]["id"].as_str().unwrap();
     for result in [
-        server.ok(&["update", id, "--text", "updated", "--wait", "5s"]),
+        server.ok(&["write", "--id", id, "updated", "--wait", "5s"]),
         server.ok(&[
+            "maintenance",
             "consolidate",
             "--source",
             id,
@@ -82,7 +114,7 @@ fn wait_succeeds() {
             "--wait",
             "5s",
         ]),
-        server.ok(&["supersede", id, "replacement", "--wait", "5s"]),
+        server.ok(&["write", "--supersede", id, "replacement", "--wait", "5s"]),
     ] {
         assert_eq!(result["memory"]["embedding"]["state"], "embedded");
     }
@@ -94,7 +126,7 @@ fn wait_succeeds() {
 fn wait_with_embeddings_disabled() {
     let server = TestServer::start(TestHome::new(), &[], &[]);
     let start = std::time::Instant::now();
-    let result = server.ok(&["remember", "keyword only", "--wait", "5s"]);
+    let result = server.ok(&["write", "keyword only", "--wait", "5s"]);
     assert_eq!(result["memory"]["embedding"]["state"], "disabled");
     let id = result["memory"]["id"].as_str().unwrap();
     let result = server.ok(&["wait", "--ids", id, "--timeout", "5s"]);
@@ -111,7 +143,7 @@ fn wait_for_all_pending_embeddings() {
     home.embedding_config(&fake.url, "batch_size = 4");
     let server = TestServer::start(home, &[], &[]);
     for i in 0..20 {
-        server.ok(&["remember", &format!("queued document {i}")]);
+        server.ok(&["write", &format!("queued document {i}")]);
     }
     let result = server.ok(&["wait", "--pending", "--timeout", "60s"]);
     assert_eq!(result["embedded"], 20);
@@ -134,7 +166,7 @@ fn interrupted_wait_for_an_embedding() {
     for signal in ["-INT", "-TERM"] {
         let mut child = server
             .home
-            .command(&["remember", "--wait", "60s", signal.trim_start_matches('-')])
+            .command(&["write", "--wait", "60s", signal.trim_start_matches('-')])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -417,7 +449,7 @@ fn memi_home_isolates_everything() {
             ("XDG_RUNTIME_DIR", "/dev/null"),
         ],
     );
-    server.ok(&["remember", "x"]);
+    server.ok(&["write", "x"]);
     let status = server.ok(&["server", "status"]);
     assert_eq!(
         status["store"]["path"],
@@ -499,7 +531,7 @@ fn duplicate_checks_read_the_same_path_across_modes() {
     let fake = fake_embedder::FakeEmbedder::start();
     home.embedding_config(&fake.url, "");
     let server = TestServer::start(home, &[], &[]);
-    let memory = server.ok(&["remember", "Postgres 16"])["memory"].clone();
+    let memory = server.ok(&["write", "Postgres 16"])["memory"].clone();
     server.wait_embedding(memory["id"].as_str().unwrap(), "embedded");
     for (mode, query) in [
         ("keyword", "postgres"),
@@ -526,12 +558,12 @@ fn duplicate_checks_read_the_same_path_across_modes() {
 #[test]
 fn a_retry_used_different_text() {
     let server = TestServer::new();
-    let original = server.ok(&["remember", "--key", "k", "A"]);
+    let original = server.ok(&["write", "--key", "k", "A"]);
     let id = original["memory"]["id"].as_str().unwrap();
-    let output = server.run(&["--text", "remember", "--key", "k", "B"]);
+    let output = server.run(&["--text", "write", "--key", "k", "B"]);
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
-    assert!(text.starts_with(&format!("{id}\tA\n")), "{text}");
+    assert!(text.starts_with(&format!("{id}\t1\treused\tA\n")), "{text}");
     assert!(
         text.contains(&format!("reused: {id} (idempotency_key)")),
         "{text}"
@@ -545,7 +577,7 @@ fn empty_text_still_explains_omissions() {
     let fake = fake_embedder::FakeEmbedder::start();
     home.embedding_config(&fake.url, "\n[retrieval]\nsemantic_budget_ms = 25");
     let server = TestServer::start(home, &[], &[]);
-    let memory = server.ok(&["remember", "long keyword marker"]);
+    let memory = server.ok(&["write", "long keyword marker"]);
     server.wait_embedding(memory["memory"]["id"].as_str().unwrap(), "embedded");
     fake.configure(|b| b.latency = std::time::Duration::from_secs(1));
     let args = ["context", "--query", "keyword", "--budget", "1"];
@@ -567,12 +599,7 @@ fn empty_text_still_explains_omissions() {
 #[test]
 fn remember_parses_metadata_as_a_json_object() {
     let server = TestServer::new();
-    let result = server.ok(&[
-        "remember",
-        "with metadata",
-        "--metadata",
-        r#"{"k":"v","n":1}"#,
-    ]);
+    let result = server.ok(&["write", "with metadata", "--metadata", r#"{"k":"v","n":1}"#]);
     let id = result["memory"]["id"].as_str().unwrap();
     let memory = &server.ok(&["get", id])["memories"][0];
     assert_eq!(memory["metadata"], serde_json::json!({"k": "v", "n": 1}));
@@ -581,15 +608,16 @@ fn remember_parses_metadata_as_a_json_object() {
 #[test]
 fn update_and_supersede_parse_metadata_as_a_json_object() {
     let server = TestServer::new();
-    let id = server.ok(&["remember", "original"])["memory"]["id"]
+    let id = server.ok(&["write", "original"])["memory"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    server.ok(&["update", &id, "--metadata", r#"{"k":["a","b"]}"#]);
+    server.ok(&["write", "--id", &id, "--metadata", r#"{"k":["a","b"]}"#]);
     let memory = &server.ok(&["get", &id])["memories"][0];
     assert_eq!(memory["metadata"], serde_json::json!({"k": ["a", "b"]}));
     let replacement = server.ok(&[
-        "supersede",
+        "write",
+        "--supersede",
         &id,
         "replacement",
         "--metadata",
@@ -604,7 +632,7 @@ fn update_and_supersede_parse_metadata_as_a_json_object() {
 fn invalid_metadata_json_is_a_usage_error() {
     let server = TestServer::new();
     let error = fault(
-        &server.run(&["remember", "x", "--metadata", "{not json"]),
+        &server.run(&["write", "x", "--metadata", "{not json"]),
         1,
         "invalid_argument",
     );
@@ -616,7 +644,7 @@ fn invalid_metadata_json_is_a_usage_error() {
     );
     // Valid JSON that is not an object is still rejected by validation.
     fault(
-        &server.run(&["remember", "x", "--metadata", r#""just a string""#]),
+        &server.run(&["write", "x", "--metadata", r#""just a string""#]),
         1,
         "invalid_argument",
     );
@@ -625,7 +653,7 @@ fn invalid_metadata_json_is_a_usage_error() {
 #[test]
 fn export_file_is_written_by_the_cli() {
     let server = TestServer::new();
-    server.ok(&["remember", "exported memory", "--scope", "s"]);
+    server.ok(&["write", "exported memory", "--scope", "s"]);
     let out = server.home.run_script(
         r#"
         set -eu
@@ -722,7 +750,7 @@ fn sync_from_another_directory() {
     );
     assert_eq!(ok(&out)["created"], 1);
     assert_eq!(
-        server.ok(&["list"])["memories"][0]["text"],
+        server.ok(&["query"])["items"][0]["text"],
         "relative document"
     );
 }
@@ -740,7 +768,7 @@ fn vocabulary_file_is_read_by_the_cli() {
     "#,
     );
     assert_eq!(ok(&out)["version"], 1);
-    let shown = server.ok(&["package", "show", "--name", "software"]);
+    let shown = server.ok(&["catalog", "--package", "software"]);
     assert_eq!(shown["entities"][0]["name"], "mr");
     // The server cannot read a file the CLI was not given: a missing file fails in the CLI.
     let missing = server.run(&["package", "apply", "--in", "./absent.json"]);
@@ -790,7 +818,7 @@ fn external_lock_on_the_store() {
     let server = TestServer::new();
     let locker = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
     locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let output = server.run(&["--deadline", "8s", "remember", "x"]);
+    let output = server.run(&["--deadline", "8s", "write", "x"]);
     assert_eq!(fault(&output, 2, "store_busy")["retryable"], true);
     locker.execute_batch("ROLLBACK").unwrap();
     assert_eq!(server.ok(&["stats"])["total"], 0);
@@ -805,21 +833,29 @@ fn connection_lost_after_sending() {
     let crashed = TestServer::start(
         TestHome::new(),
         &args,
-        &[("MEMI_TEST_FAULT", "crash_after_commit:remember")],
+        &[("MEMI_TEST_FAULT", "crash_after_commit:write")],
     );
-    let command = ["remember", "--key", "k1", "x"];
+    let command = ["write", "--key", "k1", "x"];
     let error = fault(&crashed.run(&command), 2, "connection_lost");
     assert_eq!(error["recovery"]["outcome"], "unknown");
     drop(crashed);
     let server = TestServer::start(TestHome::new(), &args, &[]);
-    assert_eq!(server.ok(&command)["created"], false);
+    let retry = server.ok(&command);
+    assert_eq!(retry["created"], false);
+    assert_eq!(retry["result"], "reused");
+    assert_eq!(retry["content_matches"], true);
     assert_eq!(server.ok(&["stats"])["total"], 1);
+    // A retry with different text reuses the original and says the content differs.
+    let altered = server.ok(&["write", "--key", "k1", "y"]);
+    assert_eq!(altered["memory"]["id"], retry["memory"]["id"]);
+    assert_eq!(altered["result"], "reused");
+    assert_eq!(altered["content_matches"], false);
 }
 
 #[test]
 fn text_rendering_of_a_recall() {
     let server = TestServer::new();
-    let saved = server.ok(&["remember", "Postgres 16", "--summary", "Database choice"]);
+    let saved = server.ok(&["write", "Postgres 16", "--summary", "Database choice"]);
     let output = server.run(&["--text", "recall", "postgres"]);
     assert!(output.status.success());
     let text = String::from_utf8(output.stdout).unwrap();
@@ -831,10 +867,11 @@ fn text_rendering_of_a_recall() {
 #[test]
 fn two_stdin_arguments() {
     let server = TestServer::new();
-    let source = server.ok(&["remember", "fixture"]);
+    let source = server.ok(&["write", "fixture"]);
     let id = source["memory"]["id"].as_str().unwrap();
     fault(
         &server.run(&[
+            "maintenance",
             "consolidate",
             "--source",
             id,
@@ -863,7 +900,7 @@ fn batch_of_reads_and_writes() {
     let output = server.home.run_script(
         r#""$MEMI_BIN" exec <<'EOF'
 # a comment
-remember "a"
+write "a"
 
 recall "a"
 stats
@@ -885,8 +922,8 @@ fn forbidden_line_is_rejected_up_front() {
     let server = TestServer::new();
     let output = server.home.run_script(
         r#""$MEMI_BIN" exec <<'EOF'
-remember "valid first line"
-remember -
+write "valid first line"
+write -
 EOF"#,
     );
     fault(&output, 1, "invalid_argument");
@@ -899,7 +936,7 @@ fn failure_inside_a_batch() {
     let file = server.home.path().join("batch.txt");
     fs::write(
         &file,
-        "remember 'first'\nget 00000000-0000-7000-8000-000000000000\nremember 'last'\n",
+        "write 'first'\nget 00000000-0000-7000-8000-000000000000\nwrite 'last'\n",
     )
     .unwrap();
     let output = server.run(&["exec", "--in", "batch.txt"]);
@@ -921,7 +958,7 @@ fn failure_inside_a_batch() {
 fn text_rendering_of_a_list() {
     let server = TestServer::new();
     let saved = server.ok(&[
-        "remember",
+        "write",
         "Tides at noon",
         "--scope",
         "a",
@@ -930,12 +967,12 @@ fn text_rendering_of_a_list() {
         "--summary",
         "Tide fact",
     ]);
-    let output = server.run(&["--text", "list", "--scope", "a"]);
+    let output = server.run(&["--text", "query", "--scope", "a"]);
     assert!(output.status.success());
     let id = saved["memory"]["id"].as_str().unwrap();
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        format!("{id}\ta\tfact\tTide fact\nsearched: a\n")
+        format!("{id}\ta\tfact\tTide fact\n  version: 1\nsearched: a\n")
     );
 }
 
@@ -1005,12 +1042,7 @@ fn mcp_text(server: &TestServer, tool: &str, arguments: serde_json::Value) -> St
 #[test]
 fn text_rendering_of_a_get() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    let saved = server.ok(&[
-        "remember",
-        "first line\nsecond line",
-        "--summary",
-        "Two lines",
-    ]);
+    let saved = server.ok(&["write", "first line\nsecond line", "--summary", "Two lines"]);
     let id = saved["memory"]["id"].as_str().unwrap();
     let output = server.run(&["--text", "get", "--no-touch", id]);
     assert!(output.status.success());
@@ -1022,4 +1054,264 @@ fn text_rendering_of_a_get() {
         serde_json::json!({"ids":[id],"no_touch":true}),
     );
     assert_eq!(text, format!("{block}\n"));
+}
+
+#[test]
+fn retired_commands_name_their_replacement() {
+    let home = TestHome::new();
+    for (args, replacement) in [
+        (&["remember", "x"][..], "memi write [TEXT]"),
+        (&["update", "mem_x"], "memi write --id ID"),
+        (&["supersede", "mem_x"], "memi write --supersede ID"),
+        (&["list"], "memi query"),
+        (&["scopes"], "memi catalog --scopes"),
+        (&["purge", "mem_x"], "memi maintenance purge"),
+        (&["used", "mem_x"], "memi maintenance used"),
+        (&["describe-scope", "x"], "memi maintenance describe-scope"),
+        (&["package", "show"], "memi catalog"),
+        (&["package", "list"], "memi catalog"),
+    ] {
+        let error = fault(&home.run(args), 1, "invalid_argument");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(replacement), "{args:?}: {message}");
+        assert!(message.contains("retired"), "{args:?}: {message}");
+    }
+    // A batch line is refused the same way, and an unknown name gets no invented hint.
+    let batch = home.run_script("printf 'remember x\\n' | \"$MEMI_BIN\" exec");
+    let error = fault(&batch, 1, "invalid_argument");
+    assert!(error["message"].as_str().unwrap().contains("memi write"));
+    let error = fault(&home.run(&["frobnicate"]), 1, "invalid_argument");
+    assert!(!error["message"].as_str().unwrap().contains("retired"));
+    // A retired word as an option's value is not the refused command.
+    let error = fault(
+        &home.run(&["--scope", "list", "query", "--frobnicate"]),
+        1,
+        "invalid_argument",
+    );
+    assert!(!error["message"].as_str().unwrap().contains("retired"));
+}
+
+#[test]
+fn help_groups_the_primary_commands() {
+    let home = TestHome::new();
+    let help = home.run(&["--help"]);
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout).unwrap();
+    let (primary, others) = text
+        .split_once("Other commands:")
+        .expect("an Other commands section");
+    assert!(primary.contains("Primary commands:"));
+    for name in [
+        "context", "recall", "get", "write", "query", "catalog", "history",
+    ] {
+        assert!(
+            primary
+                .lines()
+                .any(|line| line.trim_start().starts_with(name)),
+            "{name} is primary"
+        );
+    }
+    for name in ["stats", "embeddings", "maintenance", "package", "view"] {
+        assert!(
+            others
+                .lines()
+                .any(|line| line.trim_start().starts_with(name)),
+            "{name} is not primary"
+        );
+        assert!(!primary.contains(&format!("\n  {name} ")), "{name}");
+    }
+    for old in ["remember", "scopes", "supersede"] {
+        assert!(!text.lines().any(|line| line.trim_start().starts_with(old)));
+    }
+}
+
+#[test]
+fn retired_mcp_tool_in_a_profile_is_refused_with_its_replacement() {
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[mcp.profiles.old]\ntoolset = ['memory_context', 'memory_remember']\n",
+    )
+    .unwrap();
+    let error = fault(&home.run(&["serve", "--mcp"]), 1, "invalid_config");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("memory_remember"), "{message}");
+    assert!(message.contains("memory_write"), "{message}");
+}
+
+#[test]
+fn catalog_and_package_check_read_without_changing_anything() {
+    let server = TestServer::new();
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    let id = server.ok(&["write", "--scope", "project:a", "A note"])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let usage = || server.ok(&["get", "--no-touch", &id])["memories"][0]["usage"].clone();
+    let before = usage();
+    // `package check` previews a binding: the result is under `check`, nothing is bound.
+    let checked = server.ok(&[
+        "package",
+        "check",
+        "--name",
+        "commitments",
+        "--scope",
+        "project:*",
+    ]);
+    assert_eq!(checked["check"]["total"], 0, "{checked}");
+    let listed = server.ok(&["catalog"]);
+    assert_eq!(listed["packages"][0]["bindings"], serde_json::json!([]));
+    // `catalog --scopes` lists scopes with live memories; `--prefix` narrows them.
+    let scopes = server.ok(&["catalog", "--scopes"]);
+    assert_eq!(scopes["scopes"][0]["scope"], "project:a");
+    let none = server.ok(&["catalog", "--scopes", "--prefix", "other"]);
+    assert!(none["scopes"].as_array().unwrap().is_empty());
+    assert_eq!(usage(), before, "discovery records no usage");
+    // The retired spellings are gone.
+    fault(
+        &server.run(&["package", "show", "commitments"]),
+        1,
+        "invalid_argument",
+    );
+    fault(&server.run(&["scopes"]), 1, "invalid_argument");
+}
+
+fn commitment(server: &TestServer) -> String {
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", "commitments", "*"]);
+    let written = server.ok(&[
+        "write",
+        "--type",
+        "commitment",
+        "--recorded-by",
+        "agent:a",
+        "--fields",
+        r#"{"responsible":"person:me","beneficiary":"person:alex","due":"2027-01-08"}"#,
+        "Review the proposal",
+    ]);
+    let id = written["memory"]["id"].as_str().unwrap().to_owned();
+    server.ok(&[
+        "write",
+        "--id",
+        &id,
+        "--expected-version",
+        "1",
+        "--fields",
+        r#"{"status":"waiting"}"#,
+    ]);
+    id
+}
+
+#[test]
+fn flags_and_json_agree() {
+    let (flags, json) = (TestServer::new(), TestServer::new());
+    let (a, b) = (commitment(&flags), commitment(&json));
+    let by_flags = flags.ok(&[
+        "write",
+        "--id",
+        &a,
+        "--expected-version",
+        "2",
+        "--fields",
+        r#"{"status":"done"}"#,
+    ]);
+    let file = json.home.path().join("patch.json");
+    fs::write(
+        &file,
+        serde_json::json!({"id": b, "expected_version": 2, "fields": {"status": "done"}})
+            .to_string(),
+    )
+    .unwrap();
+    let by_json = json.ok(&["write", "--in", file.to_str().unwrap()]);
+    for result in [&by_flags, &by_json] {
+        assert_eq!(result["memory"]["version"], 3, "{result}");
+        assert_eq!(result["result"], "updated");
+        assert_eq!(result["memory"]["fields"]["status"], "done");
+        assert_eq!(result["memory"]["fields"]["due"], "2027-01-08");
+        assert_eq!(result["memory"]["fields"]["beneficiary"], "person:alex");
+    }
+    assert_eq!(by_flags["memory"]["fields"], by_json["memory"]["fields"]);
+    assert_eq!(
+        by_flags["memory"]["recorded_by"],
+        by_json["memory"]["recorded_by"]
+    );
+    assert_eq!(by_flags["memory"]["recorded_by"], "agent:a");
+}
+
+#[test]
+fn ambiguous_writes_fail_before_committing() {
+    let server = TestServer::new();
+    let id = commitment(&server);
+    let total = || server.ok(&["stats"])["total"].clone();
+    let before = total();
+    // One file per request: each case reads its own JSON.
+    let written = std::cell::Cell::new(0);
+    let json = |value: serde_json::Value| {
+        written.set(written.get() + 1);
+        let file = server
+            .home
+            .path()
+            .join(format!("request-{}.json", written.get()));
+        fs::write(&file, value.to_string()).unwrap();
+        file.to_str().unwrap().to_owned()
+    };
+    let batch = json(serde_json::json!({"writes":[{"text":"x"}], "id": id}));
+    let text_and_batch = json(serde_json::json!({"writes":[{"text":"x"}], "text": "y"}));
+    let both = json(serde_json::json!({"id": id, "supersede": id, "text": "z"}));
+    let nested = json(serde_json::json!({"writes":[{"text":"x","writes":[{"text":"y"}]}]}));
+    let key_on_patch = json(serde_json::json!({"id": id, "idempotency_key": "k", "text": "z"}));
+    let moved = json(serde_json::json!({"id": id, "scope": "elsewhere", "text": "z"}));
+    let create = json(serde_json::json!({"text": "a creation"}));
+    let patch = json(serde_json::json!({"id": id, "fields": {"status": "done"}}));
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["write", "--id", &id, "--supersede", &id, "text"],
+        vec!["write", "--expected-version", "2", "text"],
+        vec!["write", "--change-reason", "correction", "text"],
+        vec!["write", "--in", &batch],
+        vec!["write", "--in", &text_and_batch],
+        vec!["write", "--in", &both],
+        vec!["write", "--in", &nested],
+        vec!["write", "--in", &key_on_patch],
+        vec!["write", "--id", &id, "--key", "k", "z"],
+        vec!["write", "--in", &moved],
+        // Input file mode mixed with inline mutation options.
+        vec!["write", "--in", &create, "--kind", "fact"],
+        vec!["write", "--in", &create, "inline text"],
+        // A patch keeps the memory's scope: an explicit --scope is refused, not ignored (DEV-8).
+        vec![
+            "write",
+            "--scope",
+            "elsewhere",
+            "--id",
+            &id,
+            "--fields",
+            r#"{"status":"done"}"#,
+        ],
+        vec!["write", "--scope", "elsewhere", "--in", &patch],
+    ];
+    for command in cases {
+        let output = server.run(&command);
+        assert_eq!(output.status.code(), Some(1), "{command:?}: {output:?}");
+        assert_eq!(total(), before, "{command:?}");
+    }
+    let read = server.ok(&["get", &id]);
+    assert_eq!(read["memories"][0]["version"], 2);
+    assert_eq!(read["memories"][0]["text"], "Review the proposal");
+    // A scope inherited from `memi exec` applies to the batch's creations, not to its patches.
+    let output = server.home.run_script(&format!(
+        "\"$MEMI_BIN\" exec --scope project:b <<'EOF'\nwrite \"a batch creation\"\nwrite --id {id} --fields '{{\"status\":\"done\"}}'\nEOF"
+    ));
+    assert!(output.status.success(), "{output:?}");
+    let lines = lines(&output);
+    assert_eq!(lines[0]["memory"]["scope"], "project:b", "{lines:?}");
+    assert_eq!(lines[1]["memory"]["fields"]["status"], "done", "{lines:?}");
+    assert_ne!(lines[1]["memory"]["scope"], "project:b", "{lines:?}");
 }

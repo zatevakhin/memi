@@ -6,7 +6,7 @@ use support::server::TestHome;
 use support::server::{TestServer, fault};
 
 fn remember(server: &TestServer, text: &str, options: &[&str]) -> String {
-    let mut args = vec!["remember", text];
+    let mut args = vec!["write", text];
     args.extend(options);
     server.ok(&args)["memory"]["id"]
         .as_str()
@@ -19,20 +19,20 @@ fn forget_then_restore() {
     let server = TestServer::new();
     let id = remember(&server, "orchard memo", &[]);
     let before = server.ok(&["get", &id])["memories"][0]["embedding"].clone();
-    server.ok(&["forget", &id, "--reason", "wrong project"]);
+    server.ok(&["maintenance", "forget", &id, "--reason", "wrong project"]);
     assert_eq!(server.ok(&["recall", "orchard"])["results"], json!([]));
     let forgotten = server.ok(&["get", &id, "--include-forgotten"]);
     assert_eq!(forgotten["memories"][0]["state"], "forgotten");
     assert_eq!(forgotten["memories"][0]["status_reason"], "wrong project");
-    server.ok(&["restore", &id]);
+    server.ok(&["maintenance", "restore", &id]);
     let restored = server.ok(&["recall", "orchard"]);
     assert_eq!(restored["results"][0]["id"], id);
     assert_eq!(restored["results"][0]["state"], "live");
     assert_eq!(restored["results"][0]["embedding"], before);
-    server.ok(&["invalidate", &id]);
-    server.ok(&["forget", &id]);
+    server.ok(&["maintenance", "invalidate", &id]);
+    server.ok(&["maintenance", "forget", &id]);
     assert_eq!(
-        server.ok(&["restore", &id])["memories"][0]["state"],
+        server.ok(&["maintenance", "restore", &id])["memories"][0]["state"],
         "invalidated"
     );
 }
@@ -41,7 +41,11 @@ fn forget_then_restore() {
 fn forgetting_an_unknown_memory() {
     let server = TestServer::new();
     fault(
-        &server.run(&["forget", "00000000-0000-7000-8000-000000000000"]),
+        &server.run(&[
+            "maintenance",
+            "forget",
+            "00000000-0000-7000-8000-000000000000",
+        ]),
         3,
         "not_found",
     );
@@ -51,8 +55,22 @@ fn forgetting_an_unknown_memory() {
 fn purge_needs_confirmation() {
     let server = TestServer::new();
     let id = remember(&server, "purge me", &[]);
-    server.ok(&["forget", &id]);
-    fault(&server.run(&["purge", &id]), 1, "confirmation_required");
+    server.ok(&["maintenance", "forget", &id]);
+    let error = fault(
+        &server.run(&["maintenance", "purge", &id]),
+        1,
+        "confirmation_required",
+    );
+    assert!(
+        error["message"].as_str().unwrap().contains("--yes"),
+        "{error}"
+    );
+    assert_eq!(
+        server.ok(&["get", "--include-forgotten", &id])["memories"][0]["id"],
+        id
+    );
+    // The retired top-level name neither purges nor skips the confirmation.
+    fault(&server.run(&["purge", "--yes", &id]), 1, "invalid_argument");
     assert_eq!(
         server.ok(&["get", "--include-forgotten", &id])["memories"][0]["id"],
         id
@@ -89,8 +107,8 @@ fn purge_removes_relations_and_evidence() {
     ]);
     let before = server.ok(&["graph", "person:alex"]);
     assert!(before.to_string().contains(&m), "{before}");
-    server.ok(&["forget", &m]);
-    server.ok(&["purge", "--yes", &m]);
+    server.ok(&["maintenance", "forget", &m]);
+    server.ok(&["maintenance", "purge", "--yes", &m]);
     let alex = server.ok(&["graph", "person:alex"]);
     assert!(!alex.to_string().contains(&m), "{alex}");
     let stacked = server.ok(&["graph", "mr:demo!2"]);
@@ -104,7 +122,11 @@ fn purge_removes_relations_and_evidence() {
 fn live_memory_cannot_be_purged() {
     let server = TestServer::new();
     let id = remember(&server, "retain me", &[]);
-    fault(&server.run(&["purge", &id, "--yes"]), 3, "invalid_state");
+    fault(
+        &server.run(&["maintenance", "purge", &id, "--yes"]),
+        3,
+        "invalid_state",
+    );
     assert_eq!(server.ok(&["get", &id])["memories"][0]["state"], "live");
 }
 
@@ -126,16 +148,16 @@ fn purge_by_age() {
     let a = remember(&old, "first", &[]);
     let b = remember(&old, "second", &[]);
     let c = remember(&old, "third", &[]);
-    old.ok(&["forget", &a, &b]);
+    old.ok(&["maintenance", "forget", &a, &b]);
     old.stop();
     let mut recent = at(&db, "2026-04-26T00:00:00Z");
-    recent.ok(&["forget", &c]);
+    recent.ok(&["maintenance", "forget", &c]);
     recent.stop();
     let server = at(&db, "2026-05-01T00:00:00Z");
-    let result = server.ok(&["purge", "--forgotten-before", "30d", "--yes"]);
+    let result = server.ok(&["maintenance", "purge", "--forgotten-before", "30d", "--yes"]);
     assert_eq!(result["ids"], json!([a, b]));
     assert_eq!(
-        server.ok(&["list", "--state", "forgotten"])["memories"][0]["id"],
+        server.ok(&["query", "--state", "forgotten"])["items"][0]["id"],
         c
     );
 }
@@ -147,7 +169,7 @@ fn vacuumed_purge() {
     let locator = "notes/purge-reference-canary";
     let references = serde_json::json!([{"locator":locator}]).to_string();
     let id = remember(&server, text, &["--references", &references]);
-    server.ok(&["update", &id, "--text", "edited", "--references", "[]"]);
+    server.ok(&["write", "--id", &id, "edited", "--references", "[]"]);
     let conn = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
     let count = |table| {
         conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
@@ -158,11 +180,11 @@ fn vacuumed_purge() {
     assert_eq!(count("scope_references"), 0);
     assert_eq!(count("memory_attachments"), 0);
     // Attach it again so the purge exercises current attachments as well as history.
-    server.ok(&["update", &id, "--references", &references]);
+    server.ok(&["write", "--id", &id, "--references", &references]);
     assert_eq!(count("scope_references"), 1);
-    server.ok(&["forget", &id]);
+    server.ok(&["maintenance", "forget", &id]);
     assert_eq!(
-        server.ok(&["purge", &id, "--yes", "--vacuum"])["vacuumed"],
+        server.ok(&["maintenance", "purge", &id, "--yes", "--vacuum"])["vacuumed"],
         true
     );
     assert_eq!(count("scope_references"), 0);
@@ -186,9 +208,9 @@ fn vacuumed_purge() {
 fn purged_memory_is_gone_everywhere() {
     let server = TestServer::new();
     let id = remember(&server, "canary", &["--key", "old-key"]);
-    server.ok(&["update", &id, "--pin"]);
-    server.ok(&["forget", &id]);
-    server.ok(&["purge", &id, "--yes"]);
+    server.ok(&["write", "--id", &id, "--pin"]);
+    server.ok(&["maintenance", "forget", &id]);
+    server.ok(&["maintenance", "purge", &id, "--yes"]);
     fault(
         &server.run(&["get", "--include-forgotten", &id]),
         3,
@@ -205,6 +227,7 @@ fn purged_source_remains_cited() {
     let a = remember(&server, "first", &[]);
     let b = remember(&server, "second", &[]);
     let i = server.ok(&[
+        "maintenance",
         "consolidate",
         "--source",
         &a,
@@ -216,8 +239,8 @@ fn purged_source_remains_cited() {
         "orchard memo",
     ]);
     let id = i["memory"]["id"].as_str().unwrap();
-    server.ok(&["forget", &a]);
-    server.ok(&["purge", &a, "--yes"]);
+    server.ok(&["maintenance", "forget", &a]);
+    server.ok(&["maintenance", "purge", &a, "--yes"]);
     let expected = json!([{"id":a,"state":"purged","captured_version":1,"reason":"unavailable"},
                           {"id":b,"state":"live","captured_version":1}]);
     assert_eq!(
@@ -244,7 +267,7 @@ fn short_lived_note() {
     assert_eq!(expired.ok(&["recall", "token"])["results"], json!([]));
     assert_eq!(expired.ok(&["get", &id])["memories"][0]["state"], "expired");
     assert_eq!(
-        expired.ok(&["update", &id, "--expires-at", "none"])["memory"]["state"],
+        expired.ok(&["write", "--id", &id, "--expires-at", "none"])["memory"]["state"],
         "live"
     );
 }
@@ -254,16 +277,19 @@ fn expired_memories_can_be_cleaned_up() {
     let server = TestServer::new();
     let a = remember(&server, "first", &["--expires-at", "2020-01-01T00:00:00Z"]);
     let b = remember(&server, "second", &["--expires-at", "2020-01-01T00:00:00Z"]);
-    assert_eq!(server.ok(&["list"])["memories"], json!([]));
+    assert_eq!(server.ok(&["query"])["items"], json!([]));
     assert_eq!(
-        server.ok(&["list", "--state", "expired"])["memories"]
+        server.ok(&["query", "--state", "expired"])["items"]
             .as_array()
             .unwrap()
             .len(),
         2
     );
-    server.ok(&["forget", &a, &b]);
-    assert_eq!(server.ok(&["purge", &a, &b, "--yes"])["ids"], json!([a, b]));
+    server.ok(&["maintenance", "forget", &a, &b]);
+    assert_eq!(
+        server.ok(&["maintenance", "purge", &a, &b, "--yes"])["ids"],
+        json!([a, b])
+    );
     assert_eq!(server.ok(&["stats"])["total"], 0);
 }
 
@@ -276,8 +302,8 @@ fn entity_of_a_purged_memory_is_gone() {
         server.ok(&["entity", "show", "person:zebracanary"])["memories"],
         1
     );
-    server.ok(&["forget", &id]);
-    server.ok(&["purge", &id, "--yes", "--vacuum"]);
+    server.ok(&["maintenance", "forget", &id]);
+    server.ok(&["maintenance", "purge", &id, "--yes", "--vacuum"]);
     fault(
         &server.run(&["entity", "show", "person:zebracanary"]),
         3,
@@ -320,7 +346,7 @@ fn inventory(server: &TestServer) {
 
 fn asset(server: &TestServer, tag: &str) -> String {
     server.ok(&[
-        "remember",
+        "write",
         "--type",
         "asset",
         "--fields",
@@ -336,16 +362,24 @@ fn reactivation_cannot_claim_a_taken_key() {
     let server = TestServer::new();
     inventory(&server);
     let first = asset(&server, "t1");
-    server.ok(&["forget", &first]);
+    server.ok(&["maintenance", "forget", &first]);
     let second = asset(&server, "t1");
     // Restoring a forgotten owner and reactivating an invalidated one both need the key.
-    let error = fault(&server.run(&["restore", &first]), 3, "conflict");
+    let error = fault(
+        &server.run(&["maintenance", "restore", &first]),
+        3,
+        "conflict",
+    );
     assert_eq!(error["details"]["id"], second, "{error}");
     let still = server.ok(&["get", &first, "--include-forgotten"]);
     assert_eq!(still["memories"][0]["state"], "forgotten");
-    server.ok(&["invalidate", &second]);
-    server.ok(&["restore", &first]);
-    let error = fault(&server.run(&["restore", &second]), 3, "conflict");
+    server.ok(&["maintenance", "invalidate", &second]);
+    server.ok(&["maintenance", "restore", &first]);
+    let error = fault(
+        &server.run(&["maintenance", "restore", &second]),
+        3,
+        "conflict",
+    );
     assert_eq!(error["details"]["id"], first, "{error}");
     // Neither record was merged or edited by the refusals.
     assert_eq!(server.ok(&["get", &first])["memories"][0]["version"], 1);
@@ -356,7 +390,7 @@ fn an_explicit_same_key_replacement_transfers_ownership() {
     let server = TestServer::new();
     inventory(&server);
     let old = server.ok(&[
-        "remember",
+        "write",
         "--type",
         "asset",
         "--fields",
@@ -369,12 +403,13 @@ fn an_explicit_same_key_replacement_transfers_ownership() {
         .to_owned();
     // A plain create is refused, but superseding the owner hands the key over atomically.
     fault(
-        &server.run(&["remember", "--type", "asset", "--fields", r#"{"tag":"t1"}"#]),
+        &server.run(&["write", "--type", "asset", "--fields", r#"{"tag":"t1"}"#]),
         3,
         "conflict",
     );
     let replaced = server.ok(&[
-        "supersede",
+        "write",
+        "--supersede",
         &old,
         "Replaced asset",
         "--type",
@@ -392,7 +427,8 @@ fn an_explicit_same_key_replacement_transfers_ownership() {
     let other = asset(&server, "t2");
     let error = fault(
         &server.run(&[
-            "supersede",
+            "write",
+            "--supersede",
             &other,
             "Steal",
             "--type",

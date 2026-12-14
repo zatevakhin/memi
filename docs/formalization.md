@@ -2,7 +2,7 @@
 
 This guide is for an external agent that adds structure to a store that is already full of plain notes. It is optional: memi never needs a type, applying a package never rewrites a memory, and no model runs inside memi. The agent reads, proposes, waits for approval and then edits through ordinary operations with concurrency guards. Nothing here is specific to one owner or domain; the examples are invented.
 
-The guide is written for the access commands that ship with the simplified interface (`memi catalog`, `memi query`, `memi write`). Until your build has them, use the stand-ins in the last section, which have the same arguments and results.
+The guide uses the access commands `memi catalog`, `memi query` and `memi write`; the same requests work as `memory_catalog`, `memory_query` and `memory_write`.
 
 ## Rules for the agent
 
@@ -81,14 +81,3 @@ Report counts and categories, never record contents, and keep IDs and conflict d
 12 sources inspected = 4 promoted + 1 split (3 children) + 5 left plain + 2 deferred; 1 incomplete child; 0 lost references
 ```
 
-## Stand-ins in builds without the simplified interface
-
-| Guide | This build |
-| --- | --- |
-| `memi catalog --scopes` | `memi scopes` |
-| `memi catalog --scope S` | `memi package show --scope S` (tool `memory_catalog`) |
-| `memi query --scope S --validation untyped` | `memi list --scope S` (page every cursor; a record is untyped when its `type` is null) |
-| `memi write --in -` with `id` | `memi update ID --expected-version N --type T --fields JSON [--text ""]` |
-| `memi write --in -` with `writes` | `memi remember --in -` with the same `writes` object |
-
-Everything else is identical, including `expected_version`, `idempotency_key`, `evidence` and the conflict codes.

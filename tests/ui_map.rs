@@ -32,7 +32,7 @@ fn set_vector(endpoint: &FakeEmbedder, text: &str, vector: [f32; 3]) {
 }
 
 fn remember(server: &TestServer, text: &str, scope: &str) -> String {
-    server.ok(&["remember", text, "--scope", scope])["memory"]["id"]
+    server.ok(&["write", text, "--scope", scope])["memory"]["id"]
         .as_str()
         .unwrap()
         .into()
@@ -102,7 +102,7 @@ async fn projection_is_deterministic_and_policy_filtered() {
     set_vector(&endpoint, "negative diagonal", [-u, -u, 0.0]);
     let b = remember(&seed, "negative diagonal", "work:test");
     seed.wait_embedding(&b, "embedded");
-    seed.ok(&["invalidate", &b]);
+    seed.ok(&["maintenance", "invalidate", &b]);
     set_vector(&endpoint, "outlying axis", Z);
     let c = remember(&seed, "outlying axis", "work:test");
     seed.wait_embedding(&c, "embedded");
@@ -158,7 +158,7 @@ async fn projection_follows_changed_embeddings() {
     let before = project(&server, None).await;
     assert_eq!(before["rows"].as_array().unwrap().len(), 3);
     set_vector(&endpoint, "replacement axis", Y);
-    server.ok(&["update", &ids[0], "--text", "replacement axis"]);
+    server.ok(&["write", "--id", &ids[0], "replacement axis"]);
     server.wait_embedding(&ids[0], "embedded");
     let changed = project(&server, None).await;
     assert_eq!(changed["rows"][0]["id"], before["rows"][0]["id"]);
@@ -285,7 +285,7 @@ fn remember_with(
 ) -> String {
     let n = seed as f32;
     set_vector(endpoint, text, [1.0, 0.25 * n, (0.5 * n).sin()]);
-    let mut args = vec!["remember", text, "--scope", scope];
+    let mut args = vec!["write", text, "--scope", scope];
     args.extend(extra);
     let id = server.ok(&args)["memory"]["id"]
         .as_str()

@@ -18,7 +18,7 @@ test('memory_filters_compose_across_pages', async ({ page, fixtureUrl }) => {
   const prior = page.getByRole('button', { name: 'Previous' });
   const next = page.getByRole('button', { name: 'Next' });
   const lists: Record<string, unknown>[] = [];
-  page.on('request', (req) => { if (req.url().endsWith('/api/list')) lists.push(req.postDataJSON()); });
+  page.on('request', (req) => { if (req.url().endsWith('/api/query')) lists.push(req.postDataJSON()); });
   await expect(picker).toHaveText(new RegExp(scope));
   await expect(summaries).toHaveCount(20);
   // Filters is closed and names no filter while only defaults apply.
@@ -80,7 +80,7 @@ test('memory_filters_compose_across_pages', async ({ page, fixtureUrl }) => {
   await filters.getByLabel('State').selectOption('superseded');
   await expect(summaries).toHaveText(['Failover ownership sits with the storage team', 'The database on-call owns replica promotion']);
   await filters.getByLabel('State').selectOption('live');
-  const request = page.waitForRequest((req) => req.url().endsWith('/api/list') && req.postDataJSON().order === 'last_used');
+  const request = page.waitForRequest((req) => req.url().endsWith('/api/query') && req.postDataJSON().order === 'last_used');
   await toolbar.getByLabel('Order').selectOption('last_used');
   expect((await request).postDataJSON()).toMatchObject({ scopes: [scope], state: 'live', order: 'last_used' });
   await expect(summaries).toHaveCount(20);
@@ -189,7 +189,7 @@ test('memory_detail_shows_lineage_and_versions', async ({ page, fixtureUrl }) =>
 
 test('memories_filters_insights_needing_review', async ({ page, fixtureUrl }) => {
   const lists: Record<string, unknown>[] = [];
-  page.on('request', (req) => { if (req.url().endsWith('/api/list')) lists.push(req.postDataJSON()); });
+  page.on('request', (req) => { if (req.url().endsWith('/api/query')) lists.push(req.postDataJSON()); });
   await page.goto(`${fixtureUrl}/#memories?scope=*&needs_review=1`);
   const toolbar = page.getByRole('form', { name: 'Memory filters' });
   await expect(toolbar.getByRole('button', { name: /^Filters/ })).toHaveText(/Filters: needs review$/);

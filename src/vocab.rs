@@ -469,6 +469,18 @@ impl Catalog {
     /// Keeps only the bindings that can match a scope the policy allows (design D15): a
     /// binding to a disallowed scope or prefix would name it. The rules in effect for an
     /// allowed scope are unchanged, since every binding matching it is kept.
+    /// The packages a caller may discover: core, unbound packages and those bound to at least
+    /// one scope the policy allows, with only the bindings it may see. A package bound only
+    /// elsewhere is not disclosed at all.
+    pub(crate) fn discoverable(mut self, policy: &crate::server::ScopePolicy) -> Self {
+        self.vocabularies.retain(|v| {
+            v.definition.name == CORE
+                || v.bindings.is_empty()
+                || v.bindings.iter().any(|pattern| policy.may_match(pattern))
+        });
+        self.visible(policy)
+    }
+
     pub(crate) fn visible(mut self, policy: &crate::server::ScopePolicy) -> Self {
         for stored in &mut self.vocabularies {
             stored.bindings.retain(|pattern| policy.may_match(pattern));
@@ -547,6 +559,11 @@ impl Catalog {
         slug(&definition.name, "package")?;
         if definition.name == CORE {
             return Err(core_is_built_in());
+        }
+        if definition.name == crate::views::LOCAL {
+            return Err(Error::usage(
+                "`local` is reserved for views saved in a scope and cannot name a package",
+            ));
         }
         description(
             &definition.description,
@@ -740,16 +757,23 @@ impl Catalog {
                 }
             }
         }
+        let lookup = |name: &str| {
+            definition.types.get(name).or_else(|| {
+                self.vocabularies
+                    .iter()
+                    .find_map(|v| v.definition.types.get(name))
+            })
+        };
         for (name, view) in &definition.views {
-            slug(name, "view")?;
-            let valid = view.get("query").is_some_and(Value::is_object)
-                && view.get("description").is_some_and(Value::is_string);
-            if !valid {
-                return Err(at(
-                    format!("views.{name}"),
-                    "a view needs a description and a query object".into(),
-                ));
-            }
+            crate::views::name(name, "view")?;
+            let parsed: crate::views::ViewDef =
+                serde_json::from_value(view.clone()).map_err(|error| {
+                    at(
+                        format!("views.{name}"),
+                        format!("a view needs a description, a query and optional parameters and columns: {error}"),
+                    )
+                })?;
+            crate::views::validate(&format!("views.{name}"), &parsed, &lookup)?;
         }
         Ok(())
     }
@@ -894,7 +918,7 @@ pub enum Part {
     MemoryType,
 }
 
-fn validate_field(path: &str, def: &FieldDef) -> Result<()> {
+pub(crate) fn validate_field(path: &str, def: &FieldDef) -> Result<()> {
     let at = |reason: String| {
         Error::usage(format!("{path}: {reason}"))
             .with_details(json!({"path": path, "reason": reason}))

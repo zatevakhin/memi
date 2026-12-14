@@ -89,15 +89,15 @@ When the endpoint returns a vector whose length is neither the configured dimens
 Remember, update, supersede, consolidate, import and sync SHALL commit and return without contacting the embedding endpoint. Each memory whose embedded text changed SHALL become `pending`. The result SHALL report each memory's `embedding.state`.
 
 #### Scenario: Endpoint down during a write
-- **WHEN** the endpoint refuses connections and `memi remember "x"` runs
+- **WHEN** the endpoint refuses connections and `memi write "x"` runs
 - **THEN** memi exits 0 with `embedding.state` `pending`
 
 #### Scenario: Slow endpoint does not slow writes
-- **WHEN** the endpoint takes 5 seconds to answer and `memi remember "x"` runs
+- **WHEN** the endpoint takes 5 seconds to answer and `memi write "x"` runs
 - **THEN** the command returns in under 1 second
 
 #### Scenario: No embedding configured
-- **WHEN** no endpoint is configured and `memi remember "x"` runs
+- **WHEN** no endpoint is configured and `memi write "x"` runs
 - **THEN** memi exits 0 with `embedding.state` `disabled`, and keyword recall finds the memory
 
 ### Requirement: The server embeds pending memories in the background
@@ -105,7 +105,7 @@ Remember, update, supersede, consolidate, import and sync SHALL commit and retur
 While it runs, the server SHALL embed pending memories in batches of at most `batch_size` inputs (default 16), oldest first, with no further command. The queue SHALL be durable: memories pending when the server stops SHALL stay pending and SHALL be embedded after it starts again.
 
 #### Scenario: Pending memory is embedded without further commands
-- **WHEN** the endpoint is healthy and `memi remember "x"` runs
+- **WHEN** the endpoint is healthy and `memi write "x"` runs
 - **THEN** within 10 seconds `memi get <id>` shows `embedding.state` `embedded`, without any further command
 
 #### Scenario: Batch size is respected

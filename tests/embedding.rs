@@ -51,7 +51,7 @@ fn embed_two(fake: &FakeEmbedder) -> (server::TestServer, [String; 2]) {
     let home = TestHome::new();
     let mut prior = server::TestServer::start(home.clone(), &[], &[]);
     let ids = ["car", "postgres"].map(|text| {
-        prior.ok(&["remember", text])["memory"]["id"]
+        prior.ok(&["write", text])["memory"]["id"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -154,7 +154,7 @@ async fn capture_templates(
     )
     .unwrap();
     let server = server::TestServer::start(home, &[], &[]);
-    let mut args = vec!["remember", text];
+    let mut args = vec!["write", text];
     if let Some(title) = title {
         args.extend(["--summary", title]);
     }
@@ -277,7 +277,7 @@ async fn _768_truncated_to_256() {
 }
 
 fn remember(server: &server::TestServer, text: &str) -> String {
-    let memory = server.ok(&["remember", text])["memory"].clone();
+    let memory = server.ok(&["write", text])["memory"].clone();
     assert_eq!(memory["embedding"]["state"], "pending");
     memory["id"].as_str().unwrap().into()
 }
@@ -307,7 +307,7 @@ fn slow_endpoint_does_not_slow_writes() {
 #[test]
 fn no_embedding_configured() {
     let server = server::TestServer::new();
-    let result = server.ok(&["remember", "postgres"]);
+    let result = server.ok(&["write", "postgres"]);
     assert_eq!(result["memory"]["embedding"]["state"], "disabled");
     assert_eq!(
         server.ok(&["recall", "--mode", "keyword", "postgres"])["results"][0]["id"],
@@ -321,13 +321,13 @@ fn summary_set_to_the_same_title() {
     let fake = FakeEmbedder::start();
     home.embedding_config(&fake.url, "");
     let server = server::TestServer::start(home, &[], &[]);
-    let result = server.ok(&["remember", "--summary", "Title", "test document"]);
+    let result = server.ok(&["write", "--summary", "Title", "test document"]);
     let id = result["memory"]["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
     let count = fake.requests().len();
     for args in [["--topic", "example"], ["--summary", "Title"]] {
         assert_eq!(
-            server.ok(&["update", id, args[0], args[1]])["memory"]["embedding"]["state"],
+            server.ok(&["write", "--id", id, args[0], args[1]])["memory"]["embedding"]["state"],
             "embedded"
         );
     }
@@ -351,7 +351,7 @@ fn batch_size_is_respected() {
     let mut prior = server::TestServer::start(home.clone(), &[], &[]);
     let ids: Vec<_> = (0..40)
         .map(|i| {
-            prior.ok(&["remember", &format!("item {i}")])["memory"]["id"]
+            prior.ok(&["write", &format!("item {i}")])["memory"]["id"]
                 .as_str()
                 .unwrap()
                 .to_owned()
@@ -518,7 +518,7 @@ fn model_swapped_behind_the_endpoint() {
 fn remember_many(server: &server::TestServer, n: usize) -> Vec<String> {
     (0..n)
         .map(|i| {
-            server.ok(&["remember", &format!("postgres item {i}")])["memory"]["id"]
+            server.ok(&["write", &format!("postgres item {i}")])["memory"]["id"]
                 .as_str()
                 .unwrap()
                 .to_owned()
@@ -670,9 +670,9 @@ fn forced_re_embed() {
     // Review regression: a memory forgotten across a reindex is queued again when restored.
     fake.configure(|b| b.latency = std::time::Duration::ZERO);
     let forgotten = &ids[0];
-    server.ok(&["forget", forgotten]);
+    server.ok(&["maintenance", "forget", forgotten]);
     assert_eq!(server.ok(&["embeddings", "reindex"])["queued"], 49);
-    let restored = server.ok(&["restore", forgotten]);
+    let restored = server.ok(&["maintenance", "restore", forgotten]);
     assert_eq!(restored["memories"][0]["embedding"]["state"], "pending");
     server.wait_embedding(forgotten, "embedded");
 }
@@ -733,7 +733,7 @@ fn forgotten_memories_are_not_covered() {
         server.wait_embedding(id, "embedded");
     }
     for id in &ids[..2] {
-        server.ok(&["forget", id]);
+        server.ok(&["maintenance", "forget", id]);
     }
     assert_eq!(server.ok(&["embeddings", "status"])["embedded"], 3);
     assert_eq!(server.ok(&["server", "status"])["embedding"]["embedded"], 3);
@@ -755,7 +755,7 @@ fn only_changed_typed_inputs_are_embedded_again() {
     server.ok(&["package", "apply", "--in", &package]);
     server.ok(&["package", "bind", "infrastructure", "*"]);
     let result = server.ok(&[
-        "remember",
+        "write",
         "--type",
         "machine",
         "--fields",
@@ -772,10 +772,10 @@ fn only_changed_typed_inputs_are_embedded_again() {
         fake.requests()
     );
     let count = fake.requests().len();
-    let pinned = server.ok(&["update", id, "--pin"]);
+    let pinned = server.ok(&["write", "--id", id, "--pin"]);
     assert_eq!(pinned["memory"]["embedding"]["state"], "embedded");
     assert_eq!(fake.requests().len(), count, "a pin edit queues no vectors");
-    let edited = server.ok(&["update", id, "--fields", r#"{"ram_gb":128}"#]);
+    let edited = server.ok(&["write", "--id", id, "--fields", r#"{"ram_gb":128}"#]);
     assert_eq!(edited["memory"]["embedding"]["state"], "pending");
     server.wait_embedding(id, "embedded");
     assert!(fake.requests().len() > count);

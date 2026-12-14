@@ -12,7 +12,7 @@ explicit waits, command batches, configuration and `doctor` diagnostics.
 Every command except `serve`, `config`, `completions`, `help` and `version` SHALL work by sending requests to the server. Each invocation SHALL connect, send its request, print the result and exit. The help of every command that needs a running server SHALL say so.
 
 #### Scenario: Write returns before background work
-- **WHEN** `memi remember "x"` runs with a healthy endpoint and no `--wait`
+- **WHEN** `memi write "x"` runs with a healthy endpoint and no `--wait`
 - **THEN** the command exits as soon as the memory is committed, reporting `embedding.state` `pending`
 
 #### Scenario: Help without a server
@@ -41,7 +41,7 @@ The CLI SHALL connect to the socket given by `--socket`, else by `MEMI_SOCKET`, 
 
 ### Requirement: Local paths and files are handled by the CLI
 
-Before sending a request, the CLI SHALL resolve relative directory paths against its own working directory, so that the server receives only absolute paths. The CLI SHALL itself read import files and vocabulary files (`vocab apply --in`) and write export files, streaming their records through the connection. The CLI SHALL read `MEMI_*` environment variables, such as `MEMI_SCOPE`, from its own environment. Scopes SHALL be sent exactly as given.
+Before sending a request, the CLI SHALL resolve relative directory paths against its own working directory, so that the server receives only absolute paths. The CLI SHALL itself read import files and vocabulary files (`package apply --in`) and write export files, streaming their records through the connection. The CLI SHALL read `MEMI_*` environment variables, such as `MEMI_SCOPE`, from its own environment. Scopes SHALL be sent exactly as given.
 
 #### Scenario: Sync from another directory
 - **WHEN** the server was started in `/`, and `memi sources sync ./notes --source notes` runs in `/work/app`
@@ -52,7 +52,7 @@ Before sending a request, the CLI SHALL resolve relative directory paths against
 - **THEN** `/work/s.jsonl` is written by the `memi` process, and the server writes no file
 
 #### Scenario: Vocabulary file is read by the CLI
-- **WHEN** the server was started in `/`, and `memi vocab apply --in ./software.json` runs in `/work`
+- **WHEN** the server was started in `/`, and `memi package apply --in ./software.json` runs in `/work`
 - **THEN** the vocabulary in `/work/software.json` is applied, and memi exits 0
 
 ### Requirement: Results are JSON on stdout and diagnostics on stderr
@@ -109,16 +109,16 @@ memi SHALL exit with one of these codes:
 A failure SHALL print `{"ok":false,"error":{"code","message","retryable"}}`, with `details` when available. When a mutation's outcome is unknown or only partly done, the error SHALL carry `recovery`, with every ID known to be committed. Examples are a lost connection, a timed-out wait and an interruption. When the connection was lost before an answer, `recovery.outcome` SHALL be `unknown`.
 
 #### Scenario: Wait times out after a committed write
-- **WHEN** `memi remember --wait 2s "x"` runs while the endpoint is down
+- **WHEN** `memi write --wait 2s "x"` runs while the endpoint is down
 - **THEN** memi exits 4 with error code `timeout`, and `recovery` holds the new memory's ID, which `memi get` returns
 
 #### Scenario: Connection lost after sending
-- **WHEN** the server dies after receiving `memi remember --key k1 "x"` and before answering, and the same command runs again after a restart
+- **WHEN** the server dies after receiving `memi write --key k1 "x"` and before answering, and the same command runs again after a restart
 - **THEN** the first run exits 2 with error code `connection_lost` and `recovery.outcome` `unknown`, and the store holds exactly one memory with key `k1`
 
 #### Scenario: External lock on the store
 - **WHEN** another program holds an exclusive lock on the database for longer than the busy timeout
-- **THEN** `memi remember "x"` exits 2 with error code `store_busy` and `retryable` true
+- **THEN** `memi write "x"` exits 2 with error code `store_busy` and `retryable` true
 
 ### Requirement: Bulk operations commit in batches
 
@@ -141,7 +141,7 @@ Import, source sync and purge SHALL run within the request and return their resu
 The server SHALL do the waiting. A memory that ends `failed` SHALL make the command exit 3 with `embedding_failed`, with the committed memory in `recovery`.
 
 #### Scenario: Wait succeeds
-- **WHEN** `memi remember --wait 30s "x"` runs with a healthy endpoint
+- **WHEN** `memi write --wait 30s "x"` runs with a healthy endpoint
 - **THEN** memi exits 0, and the returned memory has `embedding.state` `embedded`
 
 ### Requirement: The wait command observes background embedding
@@ -153,7 +153,7 @@ The server SHALL do the waiting. A memory that ends `failed` SHALL make the comm
 It SHALL report the final states it observed. Waiting SHALL never change state.
 
 #### Scenario: Wait with embeddings disabled
-- **WHEN** no embedding endpoint is configured and `memi remember --wait 5s "x"` and then `memi wait --ids <id> --timeout 5s` run
+- **WHEN** no embedding endpoint is configured and `memi write --wait 5s "x"` and then `memi wait --ids <id> --timeout 5s` run
 - **THEN** both exit 0 immediately and report the memory's embedding state as `disabled`
 
 #### Scenario: Wait for all pending embeddings
@@ -165,7 +165,7 @@ It SHALL report the final states it observed. Waiting SHALL never change state.
 Every argument that takes memory text or an insight SHALL accept `-`, meaning that the value is read from standard input. At most one argument of an invocation SHALL be `-`.
 
 #### Scenario: Two stdin arguments
-- **WHEN** `memi consolidate --source <a> --summary - --insight -` runs
+- **WHEN** `memi maintenance consolidate --source <a> --summary - --insight -` runs
 - **THEN** memi exits 1 with error code `invalid_argument`
 
 ### Requirement: Batches run commands over one connection
@@ -212,7 +212,7 @@ Each setting SHALL come from, in order of precedence: command-line flags, `MEMI_
 When `MEMI_HOME` is set, the store, configuration, state, logs and sockets SHALL live under it. Otherwise they SHALL follow the platform's data, configuration, state and runtime directories: the XDG directories on Linux, and `~/Library/Application Support/memi` on macOS. For `memi serve`, `--db` or `MEMI_DB` SHALL override the store path. For every command, `--config` or `MEMI_CONFIG` SHALL override the configuration path.
 
 #### Scenario: MEMI_HOME isolates everything
-- **WHEN** `MEMI_HOME=/tmp/m` is set, `memi serve` starts, and `memi remember "x"` runs
+- **WHEN** `MEMI_HOME=/tmp/m` is set, `memi serve` starts, and `memi write "x"` runs
 - **THEN** the store is `/tmp/m/memi.db`, the socket is `/tmp/m/run/memi.sock`, and nothing is written outside `/tmp/m`
 
 ### Requirement: Interruption stops waiting and keeps the work
@@ -220,7 +220,7 @@ When `MEMI_HOME` is set, the store, configuration, state, logs and sockets SHALL
 On SIGINT or SIGTERM, a waiting command SHALL stop waiting and exit 4 with error code `interrupted`, with recovery data. The server SHALL keep every change it has committed.
 
 #### Scenario: Interrupted wait for an embedding
-- **WHEN** `memi remember --wait 60s "x"` receives SIGINT while waiting for its embedding
+- **WHEN** `memi write --wait 60s "x"` receives SIGINT while waiting for its embedding
 - **THEN** memi exits 4 with error code `interrupted`, and the memory exists
 
 ### Requirement: Doctor reports health
@@ -258,3 +258,47 @@ When a server is reachable, the server section of `memi config show` SHALL inclu
 #### Scenario: Server UI settings are shown
 - **WHEN** a server is started with `memi server start --ui --ui-port 0` and `memi config show` runs
 - **THEN** the server section shows `ui` true and `ui_port` 0, each with source `flag`, and `ui_host` `127.0.0.1` with source `default`
+
+### Requirement: One public operation map replaces the old commands
+
+`memi --help` SHALL group `context`, `recall`, `get`, `write`, `query`, `catalog` and `history` as primary. `write` replaces remember, update and supersede; `query` replaces list; `catalog` replaces scopes and vocabulary discovery. `package` replaces vocabulary administration and `view` manages local views. `used`, `consolidate`, `invalidate`, `restore`, `forget`, `purge` and `describe-scope` SHALL move under `memi maintenance` with the same protections. No retired aliases SHALL run.
+
+#### Scenario: Upgrade is explicit across interfaces
+- **WHEN** a user upgrades, reads help and completions, invokes `memi remember` or `memi list`, or sends a retired RPC method after a successful protocol 2 hello
+- **THEN** current guidance uses the replacements, old CLI names fail before writes with exit 1, removed methods are unknown, and a protocol 1 peer is refused at hello with `protocol_mismatch`
+
+#### Scenario: Retention is still deliberate
+- **WHEN** `memi maintenance purge` is attempted without the existing confirmation
+- **THEN** no records are removed and the command explains the required confirmation
+
+### Requirement: A write distinguishes intent by its target
+
+`memi write [TEXT]` creates, `memi write --id ID` patches and `memi write --supersede ID` replaces. The JSON equivalents are no target, `id` or `supersede`. `--type`, `--kind`, `--fields` JSON and `--expected-version` SHALL map to request properties. `--in FILE` or `--in -` supplies the whole request, including `writes` for an atomic batch. Ambiguous forms SHALL fail before committing. `memi write -` SHALL preserve plain-text stdin support.
+
+#### Scenario: Flags and JSON agree
+- **WHEN** `memi write --id <id> --expected-version 2 --fields '{"status":"done"}'` and its JSON equivalent run against identical initial states
+- **THEN** both change just status, return the same ID and version 3 and preserve unrelated fields and attribution
+
+#### Scenario: Never guess intent
+- **WHEN** `id` and `supersede` appear together, a batch includes another batch, or input file mode is mixed with inline mutation options
+- **THEN** the request fails with `invalid_argument` before any mutation
+
+### Requirement: Shared write outcomes support recovery
+
+A single result SHALL include `result`, `created`, `memory` with public ID and version, and validation; `result` distinguishes created, updated, formalized, superseded, reused and unchanged. Batch `items` SHALL use that shape in request order. Existing retry, error, wait and committed-ID reporting SHALL apply to write. An incomplete commit SHALL succeed with issues visible in JSON and text. A rejected request SHALL NOT be described as committed.
+
+#### Scenario: Lost reply and a harmless replay
+- **WHEN** a keyed create loses its reply after commit and the caller retries with the same scope and key
+- **THEN** the retry reports the original ID, `result:reused` and whether content matched, not a second capture
+
+#### Scenario: Waiting did not undo an atomic capture
+- **WHEN** a write with two items commits and an explicit embedding wait subsequently times out
+- **THEN** the CLI exits 4 with both committed IDs in recovery and both are readable
+
+### Requirement: The breaking release teaches the new surface
+
+The release SHALL update README, command examples, help, completions, HTTP consumers, MCP prompts and skill, control protocol, configuration samples, test fixtures and current spec examples. A migration table SHALL name retired commands, JSON selectors, RPC methods, profile entries, new counterparts and intentional removals. Historical material SHALL NOT be rewritten. An obsolete configured tool name SHALL fail configuration with an actionable hint, never widen a profile.
+
+#### Scenario: A client author can switch without guesswork
+- **WHEN** an agent follows the published map for a prior list, remember, supersede, scopes and vocabulary workflow
+- **THEN** it can run the equivalent query, write, catalog and package workflow without old tools, including reading `.items[].id`, `.items[].version` and `.memory.id`

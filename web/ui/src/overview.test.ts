@@ -34,7 +34,7 @@ describe('overview scope groups', () => {
 });
 
 describe('near-duplicate count', () => {
-  const page = (n: number, cursor?: string) => ({ memories: Array.from({ length: n }), next_cursor: cursor });
+  const page = (n: number, cursor?: string) => ({ items: Array.from({ length: n }), next_cursor: cursor });
   it('shows 50+ only when the bounded read returned a cursor', () => {
     expect(nearDuplicateText(page(0))).toBe('0');
     expect(nearDuplicateText(page(16))).toBe('16');
@@ -51,9 +51,9 @@ import { reasonLabel, replacements, reviewText } from './overview';
 
 describe('what needs attention', () => {
   it('splits a bounded review list by cause and shows overflow', () => {
-    const page = { memories: [{ id: 'a', support: 'unsupported' }, { id: 'b', support: 'needs_review' }, { id: 'c', support: 'needs_review' }], next_cursor: 'x' };
+    const page = { items: [{ id: 'a', support: 'unsupported' }, { id: 'b', support: 'needs_review' }, { id: 'c', support: 'needs_review' }], next_cursor: 'x' };
     expect(reviewText(page)).toEqual({ total: '3+', detail: '1 unsupported, 2 with changed sources' });
-    expect(reviewText({ memories: [] })).toEqual({ total: '0', detail: '' });
+    expect(reviewText({ items: [] })).toEqual({ total: '0', detail: '' });
   });
 
   it('keeps only records that replace another and labels reasons as reported', () => {

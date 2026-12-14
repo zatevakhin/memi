@@ -348,5 +348,5 @@ The documentation SHALL give an agent a generic procedure and report template fo
 - **THEN** both renderings identify `unsupported` and the get output explains which visible premises became unavailable
 
 #### Scenario: Review is actionable without modifying evidence
-- **WHEN** `memi list --needs-review` or `memory_list` with `needs_review:true` runs
+- **WHEN** `memi query --needs-review` or `memory_query` with `needs_review:true` runs
 - **THEN** it pages only matching insights with `needs_review` or `unsupported` under the normal state and scope filters without changing usage

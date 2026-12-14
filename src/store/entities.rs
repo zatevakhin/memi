@@ -627,7 +627,7 @@ fn violation_error(
     match &first.suggestion {
         Some(form) => message.push_str(&format!("; closest valid form `{form}`")),
         None => message.push_str(&format!(
-            "; see `memi package show --scope {scope}` for the types in effect"
+            "; see `memi catalog --scope {scope}` for the types in effect"
         )),
     }
     let mut suggestions = BTreeMap::new();
@@ -657,7 +657,7 @@ fn violation_error(
         .with_details(json!({"violations": items}))
         .with_recovery(json!({
             "suggestions": suggestions,
-            "package": format!("memi package show --scope {scope}"),
+            "package": format!("memi catalog --scope {scope}"),
         }))
 }
 

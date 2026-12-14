@@ -101,6 +101,11 @@ impl ScopePolicy {
         Self(Some(common.into_iter().collect::<Vec<_>>().into()))
     }
 
+    /// A stable text for the patterns this policy allows; cursors are bound to it.
+    pub(crate) fn fingerprint(&self) -> String {
+        format!("{:?}", self.0)
+    }
+
     pub(crate) fn patterns(&self) -> &[String] {
         self.0.as_deref().unwrap_or_default()
     }
@@ -194,7 +199,7 @@ impl Server {
         use crate::ops::wait;
         let until = if matches!(
             method.as_str(),
-            "remember" | "update" | "supersede" | "consolidate" | "import"
+            "write" | "maintenance.consolidate" | "import"
         ) && let Some(bound) = params
             .as_object_mut()
             .and_then(|params| params.remove("wait_ms"))
@@ -225,11 +230,9 @@ impl Server {
                 if self.embed.is_some()
                     && matches!(
                         method.as_str(),
-                        "remember"
-                            | "update"
-                            | "supersede"
-                            | "consolidate"
-                            | "restore"
+                        "write"
+                            | "maintenance.consolidate"
+                            | "maintenance.restore"
                             | "sources.sync"
                     )
                 {

@@ -12,11 +12,11 @@ purged.
 `forget` SHALL mark up to 100 memories `forgotten`, with an optional reason, and SHALL delete nothing. Forgotten memories SHALL be left out of recall, context, similarity and default listings. `restore` SHALL return a forgotten memory to the state it had before, without re-embedding it.
 
 #### Scenario: Forget then restore
-- **WHEN** `memi forget <id> --reason "wrong project"` runs, then `memi restore <id>`
+- **WHEN** `memi maintenance forget <id> --reason "wrong project"` runs, then `memi maintenance restore <id>`
 - **THEN** after the first command recall no longer returns the memory and `memi get <id> --include-forgotten` shows `state` `forgotten`; after the second, the memory is live and recalled, with its previous `embedding.state`
 
 #### Scenario: Forgetting an unknown memory
-- **WHEN** `memi forget <unknown-id>` runs
+- **WHEN** `memi maintenance forget <unknown-id>` runs
 - **THEN** memi exits 3 with error code `not_found`
 
 ### Requirement: Purge permanently deletes forgotten memories
@@ -24,15 +24,15 @@ purged.
 `purge` SHALL permanently delete forgotten memories, given by ID or as those forgotten before an age. With them it SHALL delete their versions, vectors, near-duplicate records, idempotency keys, and relations, except the `derived_from` links of insights, and SHALL clear them as the evidence of other relations. It SHALL require confirmation (`--yes` on the CLI, `confirm` true over MCP). Purging a memory that is not forgotten SHALL fail with `invalid_state`.
 
 #### Scenario: Purge needs confirmation
-- **WHEN** `memi purge <id>` runs without `--yes`
+- **WHEN** `memi maintenance purge <id>` runs without `--yes`
 - **THEN** memi exits 1 with error code `confirmation_required`, and the memory still exists
 
 #### Scenario: Live memory cannot be purged
-- **WHEN** `memi purge <live-id> --yes` runs
+- **WHEN** `memi maintenance purge <live-id> --yes` runs
 - **THEN** memi exits 3 with error code `invalid_state`, and the memory is unchanged
 
 #### Scenario: Purge by age
-- **WHEN** two memories were forgotten 40 days ago and one 5 days ago, and `memi purge --forgotten-before 30d --yes` runs
+- **WHEN** two memories were forgotten 40 days ago and one 5 days ago, and `memi maintenance purge --forgotten-before 30d --yes` runs
 - **THEN** the two older memories are deleted, and the result lists their IDs
 
 #### Scenario: Purge removes relations and evidence
@@ -60,12 +60,12 @@ After a purge, no memi operation SHALL return the purged text, summary, topics, 
 A memory remembered or updated with `ttl` or `expires_at` SHALL report `state` `expired` once that time has passed. From then on it SHALL be left out of recall, context and default listings, until an update moves `expires_at` into the future or clears it. Expired memories SHALL stay stored until they are forgotten and purged. `list --state expired` SHALL find them.
 
 #### Scenario: Short-lived note
-- **WHEN** `memi remember --ttl 1s "temp token rotated"` runs, and recall runs 2 seconds later
+- **WHEN** `memi write --ttl 1s "temp token rotated"` runs, and recall runs 2 seconds later
 - **THEN** recall does not return the memory, and `memi get <id>` shows `state` `expired`
 
 #### Scenario: Expired memories can be cleaned up
-- **WHEN** two memories have expired and `memi list --state expired` runs
-- **THEN** both are listed, and `memi forget` followed by `memi purge --yes` removes them
+- **WHEN** two memories have expired and `memi query --state expired` runs
+- **THEN** both are listed, and `memi maintenance forget` followed by `memi maintenance purge --yes` removes them
 
 ### Requirement: Insights stay consistent when sources leave
 

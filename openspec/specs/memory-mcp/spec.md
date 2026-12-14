@@ -20,7 +20,7 @@ resources (including server health), prompts and the memi skill.
 - **THEN** `memi mcp` exits 2 with error code `mcp_disabled` on stderr and writes nothing to stdout, and no `mcp.sock` exists
 
 #### Scenario: Shared store
-- **WHEN** an MCP client calls `memory_remember`, and `memi recall` then runs for the same text
+- **WHEN** an MCP client calls `memory_write`, and `memi recall` then runs for the same text
 - **THEN** the CLI finds the memory
 
 ### Requirement: MCP is served on a private Unix socket
@@ -40,7 +40,7 @@ With MCP enabled, the server SHALL serve MCP Streamable HTTP on `mcp.sock`, in t
 `memi mcp` SHALL relay one MCP session between its standard streams and the server, so that clients that launch a process get the same behaviour. Its stdout SHALL carry only MCP messages. It SHALL exit 0 when its standard input closes. It SHALL exit 2 when the server is unavailable or goes away, and report why on stderr.
 
 #### Scenario: Clean stdout
-- **WHEN** a client starts `memi mcp`, initializes, lists tools and calls `memory_remember`
+- **WHEN** a client starts `memi mcp`, initializes, lists tools and calls `memory_write`
 - **THEN** every line on stdout is a JSON-RPC message, and the call returns the new memory
 
 #### Scenario: Server goes away
@@ -81,73 +81,67 @@ As the MCP specification requires for Streamable HTTP, the server SHALL refuse a
 
 ### Requirement: Sessions use profiles
 
-Each session SHALL select one profile by URL path or, for `memi mcp`, by `--profile`, then `MEMI_MCP_PROFILE`, then `default`. Profiles set tools, read-only mode, allowed scopes and default scope within server policy. Unless explicitly configured, the server SHALL provide `default` (agent tools), `admin` (all tools), `reader` (passive reads) and `contributor` (reads with usage tracking and limited writes), as defined below.
+Sessions SHALL choose a profile by URL path or, for `memi mcp`, by `--profile`, then `MEMI_MCP_PROFILE`, then `default`. Profile tools, read-only status, allowed scopes and default scope SHALL remain within server policy. Unconfigured names `default`, `contributor`, `reader` and `admin` select the built-in profiles. Availability checks SHALL apply to every batch item, prompt and resource.
 
 #### Scenario: Configured profile
-- **WHEN** configured profile `notes` has `read_only = true` and `scopes = ["notes:*"]` and a client uses `/mcp/notes`
-- **THEN** only read-only tools are listed and recall on `global` fails with `permission_denied`
+- **WHEN** a configured `notes` profile is read-only and allows only `notes:*`
+- **THEN** `/mcp/notes` lists only permitted reads and denies recall on `global`
 
 #### Scenario: Profile cannot widen the policy
-- **WHEN** the server allows only `work:*` and a profile allowing `*` recalls from `global`
+- **WHEN** a profile allowing `*` tries to query `global` under a server allowing only `work:*`
 - **THEN** the call fails with `permission_denied`
 
 #### Scenario: Profile hides a tool
-- **WHEN** a configured profile lists the `agent` toolset without `memory_used`
-- **THEN** `memory_used` is absent and calls fail as unknown tool
+- **WHEN** a profile omits `memory_write`
+- **THEN** the tool is absent and direct invocation fails as unknown tool
 
 #### Scenario: Bridge profile
 - **WHEN** a client starts `memi mcp --profile admin`
-- **THEN** `tools/list` includes the admin tools
+- **THEN** the client sees the permitted admin tools
 
 #### Scenario: Bridge profile from the environment
 - **WHEN** `MEMI_MCP_PROFILE=admin` is set and clients start `memi mcp` and `memi mcp --profile default`
-- **THEN** the first lists admin tools and the second only the agent toolset
+- **THEN** the first lists admin tools and the second only the primary tools
 
 #### Scenario: Reader is passive
-- **WHEN** the built-in reader recalls, gets a record with `no_touch=false`, reads its resource and requests a recall prompt
-- **THEN** exactly the five reader tools are listed, writes and `memory_used` are unavailable and no usage counter changes
+- **WHEN** the built-in reader recalls, gets a record with `no_touch:false`, reads a resource and requests a recall prompt
+- **THEN** exactly six tools are listed, writes and marking used are unavailable and no counters change
 
 #### Scenario: Contributor can correct but not administer
-- **WHEN** a session uses `/mcp/contributor` on a writable server
-- **THEN** exactly nine tools are listed, `memory_supersede` works and `memory_vocab_admin` and `memory_forget` are unavailable
+- **WHEN** a contributor session connects to a writable server
+- **THEN** it lists seven primary tools and can replace a record through `memory_write` but cannot administer packages or purge
 
 ### Requirement: Every CLI operation is an MCP tool
 
-Every memi operation SHALL be an MCP tool named `memory_` plus the CLI command name, with dashes as underscores. A command group (`link`, `sources`, `embeddings`, `entity`) SHALL be one tool with an `action`; `vocab` SHALL be two, reads in `memory_vocab`, changes in `memory_vocab_admin`. Arguments SHALL be the request fields, named like the CLI's long options, dashes as underscores. Only `serve`, `server`, `mcp`, `exec`, `config`, `completions`, `version` and `help` SHALL be CLI-only.
+Every operational request SHALL map to a tool in the unrestricted admin catalog. Primary tools use `memory_<command>`. Groups use an `action`; maintenance keeps individual `memory_<subcommand>` tools. Package reads use `memory_catalog`, package changes `memory_package`, saved view changes `memory_view`. CLI-only commands remain serve, server, mcp, exec, config, completions, version and help. Request names use snake case. Retired tools SHALL NOT remain aliases.
 
 #### Scenario: Parity check
-- **WHEN** the test suite enumerates the operation catalog and calls `tools/list` in a session with the `admin` profile
-- **THEN** every operation except the CLI-only commands has exactly one tool, and every tool maps to an operation
+- **WHEN** the operation registry and admin tools are compared
+- **THEN** every operational request has a single canonical mapping, without one tool per package, type or view
 
 #### Scenario: Same result as the CLI
-- **WHEN** `memi stats --scope s` and the tool `memory_stats` with `{"scope":"s"}` run against the same server
-- **THEN** the tool's `structuredContent` equals the CLI's JSON output
+- **WHEN** `memi query --scope s` and `memory_query` with `{"scopes":["s"]}` run on the same state
+- **THEN** structured results agree apart from the CLI `ok` envelope
 
 #### Scenario: Split groups map to two tools
-- **WHEN** an `admin` session lists tools, calls `memory_vocab` with `{"action":"list"}` and `memory_vocab_admin` with `{"action":"bind","vocabulary":"software","pattern":"project:*"}`
-- **THEN** both tools are listed, each result equals the matching `memi vocab list` and `memi vocab bind` JSON output, and `memory_vocab` has no `bind` action
+- **WHEN** an admin lists definitions, binds software and creates a saved view
+- **THEN** the calls use `memory_catalog`, `memory_package` and `memory_view` respectively and the catalog cannot mutate definitions
 
 ### Requirement: Tools are grouped into toolsets
 
-Every tool SHALL belong to the `agent` or the `admin` toolset. The `agent` toolset holds:
-- remember, recall, context, get, list, update, history, used;
-- supersede, invalidate, restore, forget;
-- link, consolidate, similar, stats, scopes;
-- vocab, graph.
-
-The `admin` toolset holds every other tool.
+The `agent` toolset SHALL be exactly `memory_context`, `memory_recall`, `memory_get`, `memory_write`, `memory_query`, `memory_catalog` and `memory_history`. `admin` adds the other operational tools. Built-in `default` SHALL select `agent` without maintenance actions hidden inside `memory_write`.
 
 #### Scenario: Default toolset
-- **WHEN** a session uses the `default` profile
-- **THEN** `tools/list` returns the 19 `agent` tools and no `admin` tool
+- **WHEN** a default agent connects before and after new packages are installed
+- **THEN** it sees the same seven tools and callable schemas without per-domain tools
 
 #### Scenario: All tools
-- **WHEN** a session uses the `admin` profile
-- **THEN** `tools/list` also includes `memory_purge`, `memory_embeddings` and `memory_doctor`
+- **WHEN** an unrestricted admin session lists tools
+- **THEN** it also sees `memory_purge`, `memory_embeddings`, `memory_graph`, `memory_used` and `memory_doctor`
 
 #### Scenario: Vocabulary and entity changes are admin tools
-- **WHEN** a `default` session and an `admin` session list tools
-- **THEN** both list `memory_vocab` and `memory_graph`, and only the `admin` session lists `memory_vocab_admin` and `memory_entity`
+- **WHEN** `default` and `admin` sessions list tools
+- **THEN** both offer the catalog and only admin offers `memory_package`, `memory_view` and `memory_entity`
 
 ### Requirement: Tools describe their purpose and inputs
 
@@ -159,27 +153,27 @@ Every tool SHALL have a concise description of its purpose and key behaviour. Ev
 
 ### Requirement: Tool results are structured with a text rendering
 
-Tools SHALL declare an `outputSchema` only when `[mcp] output_schema` is enabled (off by default). A successful call SHALL always return the operation's JSON result as `structuredContent` and one text block: a concise rendering, citing memory IDs, for clients that do not read structured output. In the text of `recall`, `list` and `similar`, each memory SHALL be one line with its ID, scope, kind and summary, tab-separated, and `recall` and `list` text ends with `searched:` and `warning:` lines.
+Successful calls SHALL return operation JSON as `structuredContent` and one concise text block. Declare `outputSchema` only if `[mcp] output_schema` is enabled. Recall, query and similar text SHALL identify each memory by ID, scope, kind and summary separated by tabs; recall and query end with `searched:` and warning lines. Query SHALL also show relevant typed values, versions, issues and continuation outside the summary row so text-only clients can act.
 
 #### Scenario: Output schema is opt-in
-- **WHEN** a client lists and calls tools with the default configuration, then with `[mcp] output_schema` enabled
-- **THEN** only the enabled server lists output schemas, successful calls in both return structured content and text, and the enabled server's structured result conforms to its schema
+- **WHEN** schemas are enabled and disabled on servers with a custom kind
+- **THEN** both return structured content and text, and enabled schemas admit the new kind without rebuilding tool definitions
 
 #### Scenario: Recall result
-- **WHEN** `memory_recall` returns two results
-- **THEN** `structuredContent.results` holds both, and the text block lists both IDs with their summaries
+- **WHEN** `memory_recall` returns two hits
+- **THEN** both IDs and summaries are present in text and `structuredContent.results`
 
 #### Scenario: Recall rows carry scope and kind
-- **WHEN** `memory_recall` with `{"scopes":["a","b"],"query":"x"}` returns a `fact` from `a` and a `note` from `b`, and `memory_list` with `{"scopes":["a"]}` returns the fact
-- **THEN** each memory line is `<id>`, scope, kind and summary separated by tabs, such as `<id>\ta\tfact\t<summary>`, and the last lines are `searched: a, b` and `searched: a`
+- **WHEN** `memory_recall` spans `a` and `b` and `memory_query` selects `a`
+- **THEN** rows cite ID, scope, kind and summary and the respective footers show `searched: a, b` and `searched: a`
 
 #### Scenario: Write results keep their one-line text
-- **WHEN** `memory_remember` stores a memory
-- **THEN** the text block is the single line `<id>\t<summary>`
+- **WHEN** `memory_write` creates a complete record
+- **THEN** the first line contains the ID, version, result and summary without requiring the client to parse JSON
 
 #### Scenario: Prompts show the same rows
-- **WHEN** a scope has three unconsolidated memories and the client gets prompt `consolidate` with that scope
-- **THEN** the returned messages contain one line per memory with its ID, scope, kind and summary
+- **WHEN** a consolidation-capable client requests the consolidation prompt
+- **THEN** its input records have the same ID, scope, kind and summary columns
 
 ### Requirement: Operation failures are tool errors
 
@@ -191,23 +185,23 @@ A failure of the operation itself, such as `not_found`, `conflict`, `invalid_arg
 
 ### Requirement: Tools carry accurate annotations
 
-A tool SHALL set `readOnlyHint` true exactly when it changes no memory, link, source or setting; updating usage counters does not count as a change. `destructiveHint` SHALL be true for `memory_forget`, `memory_purge`, `memory_invalidate`, `memory_supersede` and `memory_entity`. `idempotentHint` SHALL be true for read-only tools other than `memory_used`, and for `memory_link`, `memory_restore`, `memory_vocab_admin` and `memory_entity`. `openWorldHint` SHALL be false.
+`readOnlyHint` SHALL be true for operations that do not alter domain data or settings, including usage-only operations. `destructiveHint` SHALL cover write, maintenance actions that remove or invalidate, entity edits and package/view changes that can replace earlier data. `idempotentHint` SHALL identify reads except `memory_used`, and idempotent link, restore, entity and package operations, not general writes. `openWorldHint` SHALL be false.
 
 #### Scenario: Read-only tools for plan modes
-- **WHEN** a client lists the `agent` tools
-- **THEN** recall, context, get, list, history, used, similar, stats, scopes, vocab and graph have `readOnlyHint` true, and the others have it false
+- **WHEN** a client lists primary tools
+- **THEN** only `memory_write` is mutating and it is not advertised as idempotent
 
 #### Scenario: Admin tool annotations
-- **WHEN** an `admin` session lists tools
-- **THEN** `memory_vocab_admin` and `memory_entity` have `readOnlyHint` false and `idempotentHint` true, and only `memory_entity` of the two has `destructiveHint` true
+- **WHEN** an admin compares tools
+- **THEN** `memory_package` and `memory_view` are mutating while `memory_catalog` and `memory_query` are read-only
 
 ### Requirement: Read-only sessions hide mutating tools
 
-A session SHALL be read-only when its profile or server is read-only. It SHALL list only tools with `readOnlyHint` true and refuse calls to mutating tools with `read_only` when otherwise available in its profile. Usage recording SHALL continue unless the read is passive, including all reads by the built-in `reader`. Read-only sessions SHALL NOT stop server background work.
+A profile or server set read-only SHALL hide mutating tools and reject otherwise available mutations with `read_only`, without stopping server background work. Usage recording continues unless passive. Batched writes SHALL NOT bypass this rule.
 
 #### Scenario: Read-only listing
-- **WHEN** a configured profile selects all tools and `read_only = true`, and a session with it lists tools and calls `memory_remember`
-- **THEN** `tools/list` contains no tool with `readOnlyHint` false, and the call fails with `read_only`
+- **WHEN** a read-only admin requests `memory_write` with a batch
+- **THEN** no mutating tool is listed, the request fails with `read_only` and no item is applied
 
 ### Requirement: Transfers over MCP are inline
 
@@ -249,29 +243,23 @@ The server SHALL offer `memi://health`, listed by `resources/list`: JSON with th
 
 ### Requirement: Prompts guide memory workflows
 
-The server SHALL offer four prompts, each filled with current data from the store:
-- `consolidate`, with arguments `scope` and `limit`;
-- `recall_answer`, with `question` and `scope`;
-- `session_start`, with `scope`;
-- `capture`, with `text` and `scope`.
-
-Each prompt SHALL name the memi tools that the model is asked to call next.
+Prompts SHALL use current store data and name only available next actions. Offer `recall_answer` (question and scope) and `session_start` (scope) for reads, `capture` (text and scope) when write is available and `consolidate` (scope and limit) only when consolidation is available.
 
 #### Scenario: Consolidate prompt
-- **WHEN** a scope has three unconsolidated memories and the client gets prompt `consolidate` with that scope
-- **THEN** the returned messages contain the three IDs and summaries, and name the tool `memory_consolidate`
+- **WHEN** an admin requests `consolidate` for three unconsolidated records
+- **THEN** their citations and `memory_consolidate` are present, while ordinary agents are not offered this prompt
 
 #### Scenario: Recall-answer prompt
-- **WHEN** two memories match a question and the client gets prompt `recall_answer` with that question
-- **THEN** the returned messages contain both memories' IDs, ask for an answer that cites them, and name the tool `memory_used`
+- **WHEN** a reader requests `recall_answer` for a matching question
+- **THEN** it asks for citations to returned IDs without requesting `memory_used`
 
 #### Scenario: Session-start prompt
-- **WHEN** a scope has a pinned memory and the client gets prompt `session_start` with that scope
-- **THEN** the returned messages contain the scope's context briefing, starting with the pinned memory
+- **WHEN** a session requests `session_start` for a scope with an eligible pin
+- **THEN** its literal scope briefing starts with that pin
 
 #### Scenario: Capture prompt
-- **WHEN** the client gets prompt `capture` with a text
-- **THEN** the returned messages contain the text, ask for durable facts to be extracted from it, and name the tool `memory_remember`
+- **WHEN** a contributor requests `capture`
+- **THEN** messages include the supplied text and suggest `memory_write` for durable knowledge without forcing a type
 
 ### Requirement: memory_wait is bounded
 
@@ -299,15 +287,15 @@ When the client cancels an in-flight tool call, the server SHALL stop working on
 
 ### Requirement: The memi skill is served
 
-When the client negotiates the MCP Skills extension, the server SHALL list one skill, `memi`. Its files SHALL be readable through the extension, and SHALL be those in the repository's `skills/memi/` directory. The skill explains when to recall, remember, mark memories used, supersede and consolidate, and how to write `type:key` entities and relations after reading the vocabulary with `memory_vocab`, and to read the graph.
+Clients negotiating the MCP Skills extension SHALL see the repository `memi` skill. It SHALL explain when to use context, recall, query, catalog, get, history and write; how to reuse views, handle incomplete captures and conflict recovery, and where to find the optional agent formalization guide. Distinguish admin tasks from normal agent work.
 
 #### Scenario: Skill listing
-- **WHEN** a client with skills support lists skills
-- **THEN** it sees `memi`, and reading its `SKILL.md` returns the file `skills/memi/SKILL.md`
+- **WHEN** a skills client reads `memi` and its `SKILL.md`
+- **THEN** the file matches `skills/memi/SKILL.md`
 
 #### Scenario: Skill explains vocabularies
-- **WHEN** a client reads the `memi` skill's `SKILL.md`
-- **THEN** it names `memory_vocab`, `memory_graph` and `memory_link`, and shows an entity written as `type:key`
+- **WHEN** a client reads the skill
+- **THEN** it demonstrates `type:key`, package discovery, plain and typed writes and use of an existing view without relying on retired tools
 
 ### Requirement: Server instructions describe this memory
 
@@ -339,24 +327,24 @@ The text rendering of `get` SHALL show each returned memory in full, as labelled
 
 ### Requirement: Built-in compact profiles have fixed tool lists
 
-The built-in `reader` SHALL offer only `memory_recall`, `memory_context`, `memory_get`, `memory_scopes` and `memory_list`. It SHALL be read-only and force `no_touch` on all reads, including prompts and resources. `contributor` SHALL add only `memory_remember`, `memory_supersede`, `memory_update` and `memory_vocab` to that list, with ordinary usage tracking and server restrictions.
+`reader` SHALL offer the six primary tools other than `memory_write`, read-only and always forcing no-touch on tools, prompts and resources. `contributor` SHALL expose the seven agent tools with ordinary usage tracking and server restrictions. Profile names remain independently configurable.
 
 #### Scenario: Reader stays passive across surfaces
-- **WHEN** a caller explicitly requests touching a record through the reader profile
-- **THEN** it remains a passive read
+- **WHEN** a reader attempts to enable usage tracking during a record read
+- **THEN** usage still does not change
 
 ### Requirement: Text distinguishes partial outcomes from success
 
-MCP and CLI `--text` SHALL preserve rows. For `remember` with `created:false` they SHALL identify the reused ID, reason and differing field names or `content_matches:false`. Recall and context SHALL report degraded signals and reasons; context SHALL report budget truncation even when empty. Diagnostics SHALL precede the `searched:` and warning footer and stay outside budgeted Markdown.
+CLI and MCP text SHALL identify reused IDs, duplicate reasons, unapplied field names, validation issues, retry content mismatch, conflicts and committed recovery IDs when applicable. Recall and context SHALL report degradation and reasons. Context SHALL report budget truncation even when empty. Diagnostics SHALL precede the searched and warning footer outside budgeted Markdown.
 
 #### Scenario: Pin request was not applied
-- **WHEN** `memory_remember` folds a duplicate requesting `pinned:true` for an unpinned memory
-- **THEN** the text names the reused ID, `exact_duplicate` and `pinned` as not applied, structured differences remain available and no pin is set
+- **WHEN** `memory_write` folds an untyped duplicate requesting a new pin
+- **THEN** text reports the original ID, `exact_duplicate` and `pinned` as not applied and structured differences remain available
 
 #### Scenario: A retry used different text
-- **WHEN** `memi remember --text --key k "B"` reuses a key bound to "A"
-- **THEN** it reports the original ID and content mismatch rather than claiming to store "B"
+- **WHEN** `memi write --key k "B"` reuses a key bound to "A"
+- **THEN** the response reports the original ID and mismatch, not successful storage of B
 
 #### Scenario: Empty text still explains omissions
-- **WHEN** semantic search times out and a task's only keyword match exceeds its context budget
-- **THEN** CLI and MCP text report both degradation and truncation, and structured output has empty `text`, `degraded` and `truncated:true`
+- **WHEN** the query embedding times out and the only keyword hit exceeds the context budget
+- **THEN** both clients report degradation and truncation with empty briefing text

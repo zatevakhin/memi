@@ -1,5 +1,5 @@
-//! Package operations: the Agent reads `package.show|list|check` (tool `memory_catalog`) and the
-//! Admin changes `package.apply|bind|unbind` (tool `memory_package`)
+//! Package operations: the Agent previews a binding through `catalog` with `check` (tool
+//! `memory_catalog`) and the Admin changes `package.apply|bind|unbind` (tool `memory_package`)
 //! (design D7, D9, D10, D14, D16, D19).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -9,121 +9,22 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Metadata, Operation, Toolset, changes::write_meta, read::read_meta};
+use super::{Metadata, Operation, Toolset, changes::write_meta};
 use crate::{
     error::{Error, Result},
     model,
     server::{ScopePolicy, Server},
     store::events::Outbox,
-    vocab::{self, CORE, CaseRule, Catalog, Definition, RelationDef, Rules, TypeDef},
+    vocab::{self, CORE, Catalog, Definition, RelationDef, Rules, TypeDef},
 };
 
 const fn admin_meta(method: &'static str, cli_path: &'static [&'static str]) -> Metadata {
+    // Applying replaces a package's earlier definition and unbinding drops a binding.
     Metadata {
         toolset: Toolset::Admin,
+        destructive: true,
         ..write_meta(method, cli_path, "memory_package", true)
     }
-}
-
-// ─── Reads ───────────────────────────────────────────────────────────────────
-
-#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct PackageShowRequest {
-    /// Literal scope whose rules in effect to show; omit for the default scope.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
-    /// Show this package's definition instead of the rules for a scope.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct PackageRef {
-    pub name: String,
-    pub version: i64,
-    pub bindings: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct TypeView {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub package: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pattern: Option<String>,
-    pub case: CaseRule,
-    pub description: String,
-    pub examples: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct RelationView {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub package: Option<String>,
-    pub from: Vec<String>,
-    pub to: Vec<String>,
-    pub description: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inverse: Option<String>,
-    pub roles: Vec<String>,
-}
-
-/// Rules in effect for `scope`, or one package's definition when `name` was given.
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct PackageShowResult {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub packages: Option<Vec<PackageRef>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub version: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bindings: Option<Vec<String>>,
-    pub entities: Vec<TypeView>,
-    pub relations: Vec<RelationView>,
-    /// Memory kinds: name, owning package (scope view) and description.
-    pub kinds: Vec<Value>,
-    /// Memory types with their kind, behavior and fields.
-    pub memory_types: Vec<Value>,
-}
-
-impl Operation for PackageShowRequest {
-    type Output = PackageShowResult;
-    const META: Metadata = read_meta("package.show", &["package", "show"], "memory_catalog");
-}
-
-#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
-pub struct PackageListRequest {}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct PackageSummary {
-    pub name: String,
-    pub description: String,
-    pub version: i64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_at: Option<String>,
-    pub bindings: Vec<String>,
-    pub entities: usize,
-    pub relations: usize,
-    pub kinds: usize,
-    pub types: usize,
-}
-
-#[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct PackageListResult {
-    pub packages: Vec<PackageSummary>,
-}
-
-impl Operation for PackageListRequest {
-    type Output = PackageListResult;
-    const META: Metadata = read_meta("package.list", &["package", "list"], "memory_catalog");
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -191,184 +92,6 @@ pub struct PackageCheckResult {
     pub total: usize,
     pub counts: BTreeMap<String, usize>,
     pub items: Vec<CheckItem>,
-}
-
-impl Operation for PackageCheckRequest {
-    type Output = PackageCheckResult;
-    const META: Metadata = read_meta("package.check", &["package", "check"], "memory_catalog");
-}
-
-pub(crate) async fn show(
-    server: &Server,
-    request: PackageShowRequest,
-) -> Result<PackageShowResult> {
-    let scope = match (&request.name, request.scope) {
-        (Some(_), Some(_)) => return Err(Error::usage("give either a package name or a scope")),
-        (Some(_), None) => None,
-        (None, scope) => Some(scope.unwrap_or_else(|| server.default_scope.clone())),
-    };
-    if let Some(scope) = &scope {
-        model::validate_scope(scope)?;
-        if model::is_scope_pattern(scope) {
-            return Err(Error::usage(
-                "package show takes a literal scope, not a pattern",
-            ));
-        }
-        server.policy.check(scope)?;
-    }
-    let name = request.name;
-    let policy = server.policy.clone();
-    server
-        .store
-        .read(move |conn| {
-            let catalog = Catalog::load(conn)?.visible(&policy);
-            if let Some(name) = name {
-                let stored = catalog.get(&name).ok_or_else(|| not_found(&name))?;
-                let definition = &stored.definition;
-                return Ok(PackageShowResult {
-                    scope: None,
-                    packages: None,
-                    name: Some(definition.name.clone()),
-                    description: Some(definition.description.clone()),
-                    version: Some(stored.version),
-                    updated_at: stored.updated_at.clone(),
-                    bindings: Some(stored.bindings.clone()),
-                    entities: definition
-                        .entities
-                        .iter()
-                        .map(|t| type_view(t, None))
-                        .collect(),
-                    relations: definition
-                        .relations
-                        .iter()
-                        .map(|r| relation_view(r, None))
-                        .collect(),
-                    kinds: kind_views(definition, None),
-                    memory_types: type_views(definition, None),
-                });
-            }
-            let scope = scope.expect("scope chosen when no name is given");
-            let in_effect = catalog.in_effect(&scope, None);
-            let mut types = Vec::new();
-            let mut relations = Vec::new();
-            let mut kinds = Vec::new();
-            let mut memory_types = Vec::new();
-            for stored in &in_effect {
-                let package = Some(stored.definition.name.clone());
-                kinds.extend(kind_views(&stored.definition, package.clone()));
-                memory_types.extend(type_views(&stored.definition, package.clone()));
-                types.extend(
-                    stored
-                        .definition
-                        .entities
-                        .iter()
-                        .map(|t| type_view(t, package.clone())),
-                );
-                relations.extend(
-                    stored
-                        .definition
-                        .relations
-                        .iter()
-                        .map(|r| relation_view(r, package.clone())),
-                );
-            }
-            types.sort_by(|a, b| a.name.cmp(&b.name));
-            relations.sort_by(|a, b| a.name.cmp(&b.name));
-            Ok(PackageShowResult {
-                scope: Some(scope),
-                packages: Some(
-                    in_effect
-                        .iter()
-                        .map(|stored| PackageRef {
-                            name: stored.definition.name.clone(),
-                            version: stored.version,
-                            bindings: stored.bindings.clone(),
-                        })
-                        .collect(),
-                ),
-                name: None,
-                description: None,
-                version: None,
-                updated_at: None,
-                bindings: None,
-                entities: types,
-                relations,
-                kinds,
-                memory_types,
-            })
-        })
-        .await
-}
-
-fn kind_views(definition: &Definition, package: Option<String>) -> Vec<Value> {
-    definition
-        .kinds
-        .iter()
-        .map(|(name, kind)| json!({"name": name, "package": package, "description": kind.description}))
-        .collect()
-}
-
-fn type_views(definition: &Definition, package: Option<String>) -> Vec<Value> {
-    definition
-        .types
-        .iter()
-        .map(|(name, ty)| {
-            let mut value = json!(ty);
-            value["name"] = json!(name);
-            value["package"] = json!(package);
-            value
-        })
-        .collect()
-}
-
-fn type_view(ty: &TypeDef, package: Option<String>) -> TypeView {
-    TypeView {
-        name: ty.name.clone(),
-        package,
-        pattern: ty.pattern.clone(),
-        case: ty.case,
-        description: ty.description.clone(),
-        examples: ty.examples.clone(),
-    }
-}
-
-fn relation_view(relation: &RelationDef, package: Option<String>) -> RelationView {
-    RelationView {
-        name: relation.name.clone(),
-        package,
-        from: relation.from.clone(),
-        to: relation.to.clone(),
-        description: relation.description.clone(),
-        inverse: relation.inverse.clone(),
-        roles: relation.roles.clone(),
-    }
-}
-
-pub(crate) async fn list(server: &Server, _: PackageListRequest) -> Result<PackageListResult> {
-    let policy = server.policy.clone();
-    server
-        .store
-        .read(move |conn| {
-            let catalog = Catalog::load(conn)?.visible(&policy);
-            Ok(PackageListResult {
-                packages: catalog
-                    .vocabularies
-                    .into_iter()
-                    .map(|stored| PackageSummary {
-                        entities: stored.definition.entities.len(),
-                        relations: stored.definition.relations.len(),
-                        kinds: stored.definition.kinds.len(),
-                        types: stored.definition.types.len(),
-                        name: stored.definition.name,
-                        description: stored.definition.description,
-                        version: stored.version,
-                        updated_at: stored.updated_at,
-                        bindings: stored.bindings,
-                    })
-                    .collect(),
-            })
-        })
-        .await
 }
 
 pub(crate) async fn check(

@@ -94,10 +94,10 @@ function Table({ memories, selected, withScope, pick }: {
 function Browse({ initial, rows, id, pick }: { initial: Criteria; rows: ScopeRow[]; id?: string; pick: (link: HTMLAnchorElement) => void }) {
   const [pages, dispatch] = useReducer(paging, initial, startPaging);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const results = useRead<MemoryList>('list', listParams(pages));
+  const results = useRead<MemoryList>('query', listParams(pages));
   const page = pages.cursors.length;
   const next = results?.data?.next_cursor;
-  const shown = results?.data?.memories.length;
+  const shown = results?.data?.items.length;
   const apply = (criteria: Criteria) => dispatch({ type: 'apply', criteria });
   return <>
     <Toolbar summary={shown !== undefined && <span>
@@ -107,8 +107,8 @@ function Browse({ initial, rows, id, pick }: { initial: Criteria; rows: ScopeRow
     </Toolbar>
     {filtersOpen && <FilterPanel criteria={pages.criteria} apply={apply} />}
     <section aria-label="Memory list">
-      {results?.data ? results.data.memories.length
-        ? <Table memories={results.data.memories} selected={id} withScope={isPattern(pages.criteria.scope)} pick={pick} />
+      {results?.data ? results.data.items.length
+        ? <Table memories={results.data.items} selected={id} withScope={isPattern(pages.criteria.scope)} pick={pick} />
         : <p className="notice" role="status">No matching memories</p> : <LoadState subject="memories" error={results?.error} />}
       {(page > 1 || next) && <nav className="paging" aria-label="Pages">
         <button type="button" disabled={page === 1} onClick={() => dispatch({ type: 'previous' })}>Previous</button>
@@ -121,7 +121,7 @@ function Browse({ initial, rows, id, pick }: { initial: Criteria; rows: ScopeRow
 
 /** `query` is the part after `?` in `#memories?scope=*&near_duplicates=1`; it sets the criteria once and is dropped from the URL. */
 export function Memories({ id, query }: { id?: string; query?: string }) {
-  const scopes = useRead<ScopeList>('scopes', { all: true });
+  const scopes = useRead<ScopeList>('catalog', { section: 'scopes', all: true });
   const status = useRead<ServerStatus>('server.status');
   const opened = useRef<HTMLAnchorElement | null>(null);
   const lastId = useRef(id);

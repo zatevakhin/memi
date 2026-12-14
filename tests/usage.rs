@@ -9,7 +9,7 @@ use support::server::{TestHome, TestServer, fault};
 const UNKNOWN: &str = "00000000-0000-7000-8000-000000000000";
 
 fn remember(server: &TestServer, text: &str) -> Value {
-    server.ok(&["remember", text])["memory"].clone()
+    server.ok(&["write", text])["memory"].clone()
 }
 
 fn get(server: &TestServer, id: &str) -> Value {
@@ -49,7 +49,7 @@ fn usage_does_not_version_a_memory() {
     let m = remember(&server, "same version after use");
     let id = m["id"].as_str().unwrap();
     server.ok(&["get", id]);
-    server.ok(&["used", id]);
+    server.ok(&["maintenance", "used", id]);
     assert!(server.stop().success());
     // SQLite is only inspected after the isolated server has stopped. The CLI feed is added in 6.1.
     let store = rusqlite::Connection::open_with_flags(
@@ -82,11 +82,11 @@ fn inspection_and_maintenance_are_not_reinforcement() {
         &[],
         &[("MEMI_TEST_NOW", "2025-07-05T00:00:00Z")],
     );
-    let edited = initial.ok(&["remember", "marker"])["memory"]["id"]
+    let edited = initial.ok(&["write", "marker"])["memory"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
-    initial.ok(&["remember", "--allow-duplicate", "marker"]);
+    initial.ok(&["write", "--allow-duplicate", "marker"]);
     assert!(initial.stop().success());
     let server = TestServer::start(
         home,
@@ -96,7 +96,7 @@ fn inspection_and_maintenance_are_not_reinforcement() {
             ("MEMI_TEST_SCALE", "0.01"),
         ],
     );
-    server.ok(&["update", &edited, "--metadata", "{\"audited\":true}"]);
+    server.ok(&["write", "--id", &edited, "--metadata", "{\"audited\":true}"]);
     server.ok(&["get", &edited]);
     wait_count(&server, &edited, "access_count", 1);
     let response = server.ok(&["recall", "--mode", "keyword", "--explain", "marker"]);
@@ -123,7 +123,7 @@ fn task_briefing_records_no_usage() {
     let home = TestHome::new();
     let mut server = TestServer::start(home.clone(), &[], &[]);
     let ids = ["demo", "shared"].map(|scope| {
-        server.ok(&["remember", "--scope", scope, "Release procedure"])["memory"]["id"]
+        server.ok(&["write", "--scope", scope, "Release procedure"])["memory"]["id"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -154,7 +154,7 @@ fn listing_records_nothing() {
     let m = remember(&server, "no touch on list");
     let id = m["id"].as_str().unwrap();
     for _ in 0..10 {
-        assert_eq!(server.ok(&["list"])["memories"][0]["id"], id);
+        assert_eq!(server.ok(&["query"])["items"][0]["id"], id);
     }
     assert_eq!(get(&server, id)["usage"], m["usage"]);
 }
@@ -165,12 +165,16 @@ fn marking_memories_used() {
     let a = remember(&server, "a");
     let b = remember(&server, "b");
     let (a, b) = (a["id"].as_str().unwrap(), b["id"].as_str().unwrap());
-    let response = server.ok(&["used", a, b, UNKNOWN]);
+    let response = server.ok(&["maintenance", "used", a, b, UNKNOWN]);
     assert_eq!(response["missing"], json!([UNKNOWN]));
     for id in [a, b] {
         assert_eq!(wait_count(&server, id, "use_count", 1)["version"], 1);
     }
-    fault(&server.run(&["used", UNKNOWN]), 3, "not_found");
+    fault(
+        &server.run(&["maintenance", "used", UNKNOWN]),
+        3,
+        "not_found",
+    );
 }
 
 #[cfg(feature = "test-hooks")]
@@ -200,19 +204,19 @@ fn stale_memories() {
         &args,
         &[("MEMI_TEST_NOW", "2026-05-01T00:00:00Z")],
     );
-    let result = server.ok(&["list", "--stale", "90d"]);
-    assert_eq!(result["memories"].as_array().unwrap().len(), 1);
-    assert_eq!(result["memories"][0]["id"], a);
-    let page = server.ok(&["list", "--order", "last_used", "--limit", "1"]);
-    assert_eq!(page["memories"][0]["id"], b);
+    let result = server.ok(&["query", "--stale", "90d"]);
+    assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    assert_eq!(result["items"][0]["id"], a);
+    let page = server.ok(&["query", "--order", "last_used", "--limit", "1"]);
+    assert_eq!(page["items"][0]["id"], b);
     assert_eq!(
         server.ok(&[
-            "list",
+            "query",
             "--order",
             "last_used",
             "--cursor",
             page["next_cursor"].as_str().unwrap()
-        ])["memories"][0]["id"],
+        ])["items"][0]["id"],
         a
     );
 }
@@ -221,8 +225,8 @@ fn stale_memories() {
 fn recall_records_usage_only_for_direct_hits() {
     let home = TestHome::new();
     let mut server = TestServer::start(home.clone(), &[], &[]);
-    let a = server.ok(&["remember", "--entity", "host:node1", "Service manual"]);
-    let b = server.ok(&["remember", "--entity", "host:node1", "Replaced PSU"]);
+    let a = server.ok(&["write", "--entity", "host:node1", "Service manual"]);
+    let b = server.ok(&["write", "--entity", "host:node1", "Replaced PSU"]);
     let a = a["memory"]["id"].as_str().unwrap();
     let b = b["memory"]["id"].as_str().unwrap();
     let result = server.ok(&[
@@ -247,15 +251,14 @@ fn recall_records_usage_only_for_direct_hits() {
 #[tokio::test]
 async fn graph_records_no_usage() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[("MEMI_TEST_SCALE", "0.01")]);
-    let a = server.ok(&["remember", "--entity", "person:alex", "graph start"])["memory"].clone();
-    let b =
-        server.ok(&["remember", "--entity", "person:alex", "graph neighbour"])["memory"].clone();
+    let a = server.ok(&["write", "--entity", "person:alex", "graph start"])["memory"].clone();
+    let b = server.ok(&["write", "--entity", "person:alex", "graph neighbour"])["memory"].clone();
     let c = remember(&server, "graph far end");
     let ids = [&a, &b, &c].map(|m| m["id"].as_str().unwrap().to_owned());
     // Depth 2: the start, `c` (a link) and `person:alex` at one hop, `b` at two.
     server.ok(&["link", "add", &ids[0], &ids[2], "--relation", "related"]);
     let before = ids.clone().map(|id| get(&server, &id)["usage"].clone());
-    let client = mcp_client::connect(&server.home, "/mcp/default").await;
+    let client = mcp_client::connect(&server.home, "/mcp/admin").await;
     let result =
         mcp_client::call(&client, "memory_graph", json!({"node": ids[0], "depth": 2})).await;
     assert_ne!(result.is_error, Some(true), "{result:?}");

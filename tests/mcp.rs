@@ -117,7 +117,7 @@ async fn shared_store() {
     let client = unix(&server.home, "/mcp").await;
     let result = call(
         &client,
-        "memory_remember",
+        "memory_write",
         json!({"text":"ultramarine seagull"}),
     )
     .await
@@ -142,7 +142,7 @@ async fn client_over_the_socket() {
         0o600
     );
     let client = unix(&server.home, "/mcp").await;
-    assert_eq!(tools(&client).await.len(), 19);
+    assert_eq!(tools(&client).await.len(), 7);
     cancel(client).await;
 }
 
@@ -184,13 +184,8 @@ async fn clean_stdout() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(tools(&client).await.len(), 19);
-    let result = call(
-        &client,
-        "memory_remember",
-        json!({"text":"from the bridge"}),
-    )
-    .await;
+    assert_eq!(tools(&client).await.len(), 7);
+    let result = call(&client, "memory_write", json!({"text":"from the bridge"})).await;
     assert_eq!(
         result.structured_content.unwrap()["memory"]["text"],
         "from the bridge"
@@ -211,7 +206,7 @@ async fn server_goes_away() {
     let mut server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let mut child = bridge(&server.home, &["mcp"]);
     let client = stdio(&mut child).await;
-    assert_eq!(tools(&client).await.len(), 19);
+    assert_eq!(tools(&client).await.len(), 7);
     assert!(server.stop().success());
     assert_eq!(
         timeout(BOUND, child.wait()).await.unwrap().unwrap().code(),
@@ -235,7 +230,7 @@ async fn bridge_with_opt_in_start() {
     let home = TestHome::new();
     let mut child = bridge(&home, &["mcp", "--start-server"]);
     let client = stdio(&mut child).await;
-    assert_eq!(tools(&client).await.len(), 19);
+    assert_eq!(tools(&client).await.len(), 7);
     assert_eq!(ok(&home.run(&["server", "status"]))["mcp"]["enabled"], true);
     cancel(client).await;
     assert!(
@@ -253,7 +248,7 @@ async fn loopback_listener_without_a_token() {
     let address = address(&server);
     assert!(address.starts_with("127.0.0.1:"));
     let client = tcp(&address, "/mcp", None).await;
-    assert_eq!(tools(&client).await.len(), 19);
+    assert_eq!(tools(&client).await.len(), 7);
     cancel(client).await;
 }
 
@@ -267,7 +262,7 @@ async fn host_from_the_environment() {
     let address = address(&server);
     assert!(address.starts_with("0.0.0.0:"));
     let client = tcp(&address.replacen("0.0.0.0", "127.0.0.1", 1), "/mcp", None).await;
-    assert_eq!(tools(&client).await.len(), 19);
+    assert_eq!(tools(&client).await.len(), 7);
     cancel(client).await;
 }
 
@@ -369,15 +364,16 @@ async fn reader_is_passive() {
     assert_eq!(
         names,
         [
+            "memory_catalog",
             "memory_context",
             "memory_get",
-            "memory_list",
-            "memory_recall",
-            "memory_scopes"
+            "memory_history",
+            "memory_query",
+            "memory_recall"
         ]
     );
     for (name, args) in [
-        ("memory_remember", json!({"text":"no"})),
+        ("memory_write", json!({"text":"no"})),
         ("memory_used", json!({"ids":[&id]})),
     ] {
         let error = client
@@ -430,7 +426,7 @@ async fn reader_guidance_matches_the_available_tools() {
     }
     for text in [
         "store durable facts",
-        "memory_remember",
+        "memory_write",
         "memory_used",
         "consolidat",
     ] {
@@ -455,18 +451,16 @@ async fn contributor_can_correct_but_not_administer() {
             "memory_catalog",
             "memory_context",
             "memory_get",
-            "memory_list",
+            "memory_history",
+            "memory_query",
             "memory_recall",
-            "memory_remember",
-            "memory_scopes",
-            "memory_supersede",
-            "memory_update"
+            "memory_write"
         ]
     );
     let result = call(
         &client,
-        "memory_supersede",
-        json!({"id":id,"text":"new fact"}),
+        "memory_write",
+        json!({"supersede":id,"text":"new fact"}),
     )
     .await;
     assert_eq!(result.structured_content.unwrap()["ok"], true);
@@ -482,7 +476,7 @@ async fn configured_profile() {
     let server = with_config(
         "[mcp.profiles.notes]\nread_only = true\nscopes = ['notes:*']\ndefault_scope = 'notes:inbox'\n",
     );
-    server.ok(&["remember", "durable blue notes", "--scope", "notes:inbox"]);
+    server.ok(&["write", "durable blue notes", "--scope", "notes:inbox"]);
     let client = unix(&server.home, "/mcp/notes").await;
     assert!(
         tools(&client)
@@ -513,6 +507,13 @@ async fn profile_cannot_widen_the_policy() {
         "default_scope = 'global'\n[policy]\nallowed_scopes = ['work:*']\n[mcp.profiles.notes]\nscopes = ['*']\n",
     );
     let client = unix(&server.home, "/mcp/notes").await;
+    tool_fault(
+        &client,
+        "memory_query",
+        json!({"scopes":["global"]}),
+        "permission_denied",
+    )
+    .await;
     for args in [
         json!({"query":"x","scopes":["global"]}),
         json!({"query":"x"}),
@@ -526,7 +527,7 @@ async fn profile_cannot_widen_the_policy() {
 async fn profile_hides_a_tool() {
     let chosen = memi::ops::CATALOG
         .iter()
-        .filter(|op| matches!(op.toolset, memi::ops::Toolset::Agent) && op.tool != "memory_used")
+        .filter(|op| matches!(op.toolset, memi::ops::Toolset::Agent) && op.tool != "memory_write")
         .map(|op| op.tool)
         .collect::<std::collections::BTreeSet<_>>();
     let server = with_config(&format!(
@@ -534,10 +535,10 @@ async fn profile_hides_a_tool() {
         chosen.into_iter().collect::<Vec<_>>()
     ));
     let client = unix(&server.home, "/mcp/custom").await;
-    assert_eq!(tools(&client).await.len(), 18);
+    assert_eq!(tools(&client).await.len(), 6);
     let error = timeout(
         BOUND,
-        client.call_tool(CallToolRequestParams::new("memory_used")),
+        client.call_tool(CallToolRequestParams::new("memory_write")),
     )
     .await
     .unwrap()
@@ -589,7 +590,7 @@ async fn bridge_profile_from_the_environment() {
         let has_doctor = listed.iter().any(|tool| tool.name == "memory_doctor");
         assert_eq!(has_doctor, admin, "{args:?}");
         if !admin {
-            assert_eq!(listed.len(), 19, "{args:?}");
+            assert_eq!(listed.len(), 7, "{args:?}");
         }
         cancel(client).await;
         assert!(
@@ -608,7 +609,7 @@ async fn no_touch_get_works_across_surfaces() {
     let endpoint = fake_embedder::FakeEmbedder::start();
     home.embedding_config(&endpoint.url, "");
     let mut server = TestServer::start(home.clone(), &["--mcp"], &[]);
-    let record = server.ok(&["remember", "inspect without recording access"]);
+    let record = server.ok(&["write", "inspect without recording access"]);
     let id = record["memory"]["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
     let client = unix(&home, "/mcp").await;
@@ -817,7 +818,7 @@ async fn relative_path_refused() {
 async fn inline_export() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let target = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    server.ok(&["remember", "portable data", "--scope", "s"]);
+    server.ok(&["write", "portable data", "--scope", "s"]);
     let files = || {
         std::fs::read_dir(server.home.path())
             .unwrap()
@@ -857,14 +858,14 @@ async fn inline_export() {
 #[tokio::test]
 async fn same_result_as_the_cli() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    server.ok(&["remember", "one record", "--scope", "s"]);
+    server.ok(&["write", "one record", "--scope", "s"]);
     let client = unix(&server.home, "/mcp").await;
     assert_eq!(
-        call(&client, "memory_stats", json!({"scope":"s"}))
+        call(&client, "memory_query", json!({"scopes":["s"]}))
             .await
             .structured_content
             .unwrap(),
-        server.ok(&["stats", "--scope", "s"])
+        server.ok(&["query", "--scope", "s"])
     );
     cancel(client).await;
 }
@@ -874,7 +875,7 @@ async fn default_toolset() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp/default").await;
     let catalog = tools(&client).await;
-    assert_eq!(catalog.len(), 19);
+    assert_eq!(catalog.len(), 7);
     assert!(catalog.iter().all(|tool| {
         memi::ops::CATALOG
             .iter()
@@ -888,8 +889,14 @@ async fn all_tools() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp/admin").await;
     let tools = tools(&client).await;
-    for name in ["memory_purge", "memory_embeddings", "memory_doctor"] {
-        assert!(tools.iter().any(|tool| tool.name == name));
+    for name in [
+        "memory_purge",
+        "memory_embeddings",
+        "memory_graph",
+        "memory_used",
+        "memory_doctor",
+    ] {
+        assert!(tools.iter().any(|tool| tool.name == name), "{name}");
     }
     cancel(client).await;
 }
@@ -934,7 +941,7 @@ async fn admin_can_set_and_clear_a_visible_scope_description() {
         .structured_content
         .unwrap();
         assert_eq!(repeated["changed"], false);
-        let listed = call(&reader, "memory_scopes", json!({}))
+        let listed = call(&reader, "memory_catalog", json!({"section":"scopes"}))
             .await
             .structured_content
             .unwrap();
@@ -962,8 +969,9 @@ async fn vocabulary_and_entity_changes_are_admin_tools() {
         let client = unix(&server.home, path).await;
         let listed = tools(&client).await;
         let has = |name: &str| listed.iter().any(|tool| tool.name == name);
-        assert!(has("memory_catalog") && has("memory_graph"), "{path}");
+        assert!(has("memory_catalog"), "{path}");
         assert_eq!(has("memory_package"), admin, "{path}");
+        assert_eq!(has("memory_view"), admin, "{path}");
         assert_eq!(has("memory_entity"), admin, "{path}");
         cancel(client).await;
     }
@@ -974,12 +982,21 @@ async fn admin_tool_annotations() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp/admin").await;
     let listed = tools(&client).await;
-    for (name, destructive) in [("memory_package", false), ("memory_entity", true)] {
+    for (name, destructive, idempotent) in [
+        ("memory_package", true, true),
+        ("memory_entity", true, true),
+        ("memory_view", true, false),
+    ] {
         let tool = listed.iter().find(|tool| tool.name == name).unwrap();
         let annotation = tool.annotations.as_ref().unwrap();
         assert_eq!(annotation.read_only_hint, Some(false), "{name}");
-        assert_eq!(annotation.idempotent_hint, Some(true), "{name}");
+        assert_eq!(annotation.idempotent_hint, Some(idempotent), "{name}");
         assert_eq!(annotation.destructive_hint, Some(destructive), "{name}");
+    }
+    for name in ["memory_catalog", "memory_query"] {
+        let tool = listed.iter().find(|tool| tool.name == name).unwrap();
+        let annotation = tool.annotations.as_ref().unwrap();
+        assert_eq!(annotation.read_only_hint, Some(true), "{name}");
     }
     cancel(client).await;
 }
@@ -988,7 +1005,7 @@ async fn admin_tool_annotations() {
 async fn recall_result() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let ids = ["blue seagull", "silver seagull"].map(|summary| {
-        server.ok(&["remember", summary, "--summary", summary])["memory"]["id"]
+        server.ok(&["write", summary, "--summary", summary])["memory"]["id"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -1026,22 +1043,10 @@ async fn read_only_tools_for_plan_modes() {
     for tool in tools(&client).await {
         let name = tool.name.strip_prefix("memory_").unwrap();
         let annotation = tool.annotations.unwrap();
-        let readonly = [
-            "recall", "context", "get", "list", "history", "used", "similar", "stats", "scopes",
-            "catalog", "graph",
-        ]
-        .contains(&name);
+        let readonly = ["recall", "context", "get", "query", "history", "catalog"].contains(&name);
         assert_eq!(annotation.read_only_hint, Some(readonly), "{name}");
-        assert_eq!(
-            annotation.destructive_hint,
-            Some(["forget", "invalidate", "supersede"].contains(&name)),
-            "{name}"
-        );
-        assert_eq!(
-            annotation.idempotent_hint,
-            Some((readonly && name != "used") || ["link", "restore"].contains(&name)),
-            "{name}"
-        );
+        assert_eq!(annotation.destructive_hint, Some(name == "write"), "{name}");
+        assert_eq!(annotation.idempotent_hint, Some(readonly), "{name}");
         assert_eq!(annotation.open_world_hint, Some(false));
     }
     cancel(client).await;
@@ -1057,26 +1062,33 @@ async fn read_only_listing() {
             .iter()
             .all(|tool| tool.annotations.as_ref().unwrap().read_only_hint == Some(true))
     );
+    assert!(
+        !tools(&client)
+            .await
+            .iter()
+            .any(|tool| tool.name == "memory_write")
+    );
     tool_fault(
         &client,
-        "memory_remember",
-        json!({"text":"no writes"}),
+        "memory_write",
+        json!({"writes":[{"text":"first batched write"},{"text":"second batched write"}]}),
         "read_only",
     )
     .await;
     cancel(client).await;
+    assert_eq!(server.ok(&["query", "--scope", "*"])["items"], json!([]));
 }
 
 #[tokio::test]
 async fn purge_without_confirmation() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let ids = ["first", "second"].map(|text| {
-        server.ok(&["remember", text])["memory"]["id"]
+        server.ok(&["write", text])["memory"]["id"]
             .as_str()
             .unwrap()
             .to_owned()
     });
-    server.ok(&["forget", &ids[0], &ids[1]]);
+    server.ok(&["maintenance", "forget", &ids[0], &ids[1]]);
     let client = unix(&server.home, "/mcp/admin").await;
     tool_fault(
         &client,
@@ -1108,7 +1120,7 @@ async fn no_embedding_endpoint() {
             .unwrap()
             .contains("keyword-only because no embedding endpoint is configured")
     );
-    let id = server.ok(&["remember", "disabled wait"])["memory"]["id"].clone();
+    let id = server.ok(&["write", "disabled wait"])["memory"]["id"].clone();
     cancel(client).await;
     let client = unix(&server.home, "/mcp/admin").await;
     let value = call(&client, "memory_wait", json!({"ids":[id]}))
@@ -1130,7 +1142,7 @@ async fn wait_gives_up() {
     fake.configure(|b| b.errors = vec![(503, "down".into()); 8].into());
     home.embedding_config(&fake.url, "");
     let server = TestServer::start(home, &["--mcp"], &[]);
-    let id = server.ok(&["remember", "slow wait"])["memory"]["id"].clone();
+    let id = server.ok(&["write", "slow wait"])["memory"]["id"].clone();
     let client = unix(&server.home, "/mcp/admin").await;
     let started = std::time::Instant::now();
     let reply = call(&client, "memory_wait", json!({"ids":[id],"timeout":"2s"}))
@@ -1158,7 +1170,7 @@ async fn cancelled_wait() {
     home.embedding_config(&fake.url, "");
     let server = TestServer::start(home, &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp/admin").await;
-    let record = server.ok(&["remember", "cancel then embed"]);
+    let record = server.ok(&["write", "cancel then embed"]);
     let id = record["memory"]["id"].as_str().unwrap();
     timeout(BOUND, async {
         let args = json!({"ids":[id],"timeout":"60s"});
@@ -1202,7 +1214,7 @@ async fn read_resource(client: &Client, uri: &str) -> (String, String) {
 async fn read_a_context_resource() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let id = server.ok(&[
-        "remember",
+        "write",
         "briefing for this app",
         "--scope",
         "my app",
@@ -1242,11 +1254,10 @@ async fn read_a_context_resource() {
 async fn disallowed_scope() {
     let server =
         with_config("[mcp.profiles.work]\nscopes = ['work:*']\ndefault_scope = 'work:inbox'\n");
-    let id =
-        server.ok(&["remember", "hidden from work scope", "--scope", "global"])["memory"]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+    let id = server.ok(&["write", "hidden from work scope", "--scope", "global"])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let client = unix(&server.home, "/mcp/work").await;
     let listed = timeout(BOUND, client.list_all_resources())
         .await
@@ -1285,7 +1296,7 @@ async fn health_resource() {
     home.embedding_config(&fake.url, "");
     let server = TestServer::start(home, &["--mcp"], &[]);
     for text in ["one", "two", "three"] {
-        server.ok(&["remember", text]);
+        server.ok(&["write", text]);
     }
     let client = unix(&server.home, "/mcp").await;
     assert!(
@@ -1342,17 +1353,25 @@ async fn consolidate_prompt() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let summaries = ["first candidate", "second candidate", "third candidate"];
     let ids = summaries.map(|text| {
-        server.ok(&["remember", text, "--scope", "notes"])["memory"]["id"]
+        server.ok(&["write", text, "--scope", "notes"])["memory"]["id"]
             .as_str()
             .unwrap()
             .to_owned()
     });
-    let client = unix(&server.home, "/mcp").await;
+    let client = unix(&server.home, "/mcp/admin").await;
     let listed = timeout(BOUND, client.list_all_prompts())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(listed.len(), 4);
+    // Ordinary agents are not offered the consolidation prompt.
+    let agent = unix(&server.home, "/mcp").await;
+    let offered = timeout(BOUND, agent.list_all_prompts())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(offered.iter().all(|prompt| prompt.name != "consolidate"));
+    cancel(agent).await;
     let text = prompt(&client, "consolidate", json!({"scope":"notes"})).await;
     assert!(text.contains("memory_consolidate"));
     for (id, summary) in ids.iter().zip(summaries) {
@@ -1365,7 +1384,7 @@ async fn consolidate_prompt() {
 async fn recall_answer_prompt() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let ids = ["puffin burrows", "puffin diet"].map(|text| {
-        server.ok(&["remember", text])["memory"]["id"]
+        server.ok(&["write", text])["memory"]["id"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -1377,7 +1396,7 @@ async fn recall_answer_prompt() {
         json!({"question":"What do puffins do?"}),
     )
     .await;
-    assert!(text.contains("memory_used") && text.contains("Cite the memory IDs"));
+    assert!(!text.contains("memory_used") && text.contains("Cite the memory IDs"));
     assert!(ids.iter().all(|id| text.contains(id)), "{text}");
     cancel(client).await;
 }
@@ -1385,9 +1404,9 @@ async fn recall_answer_prompt() {
 #[tokio::test]
 async fn session_start_prompt() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    server.ok(&["remember", "a pinned note", "--pin", "--scope", "work"]);
+    server.ok(&["write", "a pinned note", "--pin", "--scope", "work"]);
     server.ok(&[
-        "remember",
+        "write",
         "an unpinned note",
         "--scope",
         "work",
@@ -1406,7 +1425,7 @@ async fn session_start_prompt() {
 async fn capture_prompt() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     server.ok(&[
-        "remember",
+        "write",
         "existing scoped evidence",
         "--pin",
         "--scope",
@@ -1422,11 +1441,20 @@ async fn capture_prompt() {
     for piece in [
         "A source fact",
         "durable facts",
-        "memory_remember",
+        "memory_write",
         "existing scoped evidence",
     ] {
         assert!(text.contains(piece));
     }
+    // Suggested without forcing a type, and not offered to a reader.
+    assert!(!text.contains("type is required"), "{text}");
+    let reader = unix(&server.home, "/mcp/reader").await;
+    let offered = timeout(BOUND, reader.list_all_prompts())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(offered.iter().all(|prompt| prompt.name != "capture"));
+    cancel(reader).await;
     cancel(client).await;
 }
 
@@ -1467,11 +1495,34 @@ async fn skill_explains_vocabularies() {
         .unwrap()
         .unwrap();
     let (text, _) = read_resource(&client, &skills[0].uri).await;
-    for name in ["`memory_catalog`", "`memory_graph`", "`memory_link`"] {
+    for name in [
+        "`memory_catalog`",
+        "`memory_query`",
+        "`memory_graph`",
+        "`memory_link`",
+    ] {
         assert!(text.contains(name), "{name} in {text}");
     }
     assert!(text.contains("`type:key`"), "{text}");
     assert!(text.contains("`person:alex`"), "{text}");
+    // Package discovery, a view reuse and a typed write are shown, and no retired tool.
+    for piece in [
+        "\"search\":\"commitment\"",
+        "commitments.by-person",
+        "`memory_write` with `type` and `fields`",
+        "`memory_write` without a target",
+    ] {
+        assert!(text.contains(piece), "{piece} in {text}");
+    }
+    for retired in [
+        "memory_remember",
+        "memory_update",
+        "memory_supersede",
+        "memory_list",
+        "memory_scopes",
+    ] {
+        assert!(!text.contains(retired), "{retired} in {text}");
+    }
     cancel(client).await;
 }
 
@@ -1495,10 +1546,10 @@ async fn documented_connections() {
         .unwrap();
         let server = TestServer::start(home, &[], &[]);
         let client = unix(&server.home, "/mcp").await;
-        assert_eq!(tools(&client).await.len(), 19);
+        assert_eq!(tools(&client).await.len(), 7);
         cancel(client).await;
         let client = tcp(&address(&server), "/mcp", token).await;
-        assert_eq!(tools(&client).await.len(), 19);
+        assert_eq!(tools(&client).await.len(), 7);
         cancel(client).await;
         let client = unix(&server.home, "/mcp/admin").await;
         assert!(
@@ -1521,7 +1572,7 @@ async fn documented_connections() {
         cancel(client).await;
         let mut child = bridge(&server.home, &["mcp", "--start-server"]);
         let client = stdio(&mut child).await;
-        assert_eq!(tools(&client).await.len(), 19);
+        assert_eq!(tools(&client).await.len(), 7);
         cancel(client).await;
         assert!(
             timeout(BOUND, child.wait())
@@ -1553,7 +1604,7 @@ async fn documented_connections() {
 }
 
 fn remember_in(server: &TestServer, scope: &str, text: &str, flags: &[&str]) -> String {
-    let mut args = vec!["remember", text, "--scope", scope];
+    let mut args = vec!["write", text, "--scope", scope];
     args.extend(flags);
     server.ok(&args)["memory"]["id"]
         .as_str()
@@ -1729,12 +1780,12 @@ async fn imported_submicrosecond_boundary() {
     ] {
         let mut args = json!({"scopes":["cursor"], "order":order, "limit":1});
         for (index, row) in expected.into_iter().enumerate() {
-            let page = call(&client, "memory_list", args.clone())
+            let page = call(&client, "memory_query", args.clone())
                 .await
                 .structured_content
                 .unwrap();
-            assert_eq!(page["memories"].as_array().unwrap().len(), 1, "{order}");
-            assert_eq!(page["memories"][0]["id"], id(row), "{order}");
+            assert_eq!(page["items"].as_array().unwrap().len(), 1, "{order}");
+            assert_eq!(page["items"][0]["id"], id(row), "{order}");
             if index == 2 {
                 assert!(page.get("next_cursor").is_none(), "{order}");
             } else {
@@ -1761,22 +1812,19 @@ async fn patterns_work_over_mcp() {
     .await
     .structured_content
     .unwrap();
-    let list = call(&client, "memory_list", json!({"scopes":["fleet:*"]}))
+    let list = call(&client, "memory_query", json!({"scopes":["fleet:*"]}))
         .await
         .structured_content
         .unwrap();
     let cli_recall = server.ok(&["recall", "--scope", "fleet:*", "backup"]);
-    let cli_list = server.ok(&["list", "--scope", "fleet:*"]);
+    let cli_list = server.ok(&["query", "--scope", "fleet:*"]);
     assert_eq!(sorted_ids(&recall["results"]).len(), 2);
     assert_eq!(
         sorted_ids(&recall["results"]),
         sorted_ids(&cli_recall["results"])
     );
-    assert_eq!(sorted_ids(&list["memories"]).len(), 2);
-    assert_eq!(
-        sorted_ids(&list["memories"]),
-        sorted_ids(&cli_list["memories"])
-    );
+    assert_eq!(sorted_ids(&list["items"]).len(), 2);
+    assert_eq!(sorted_ids(&list["items"]), sorted_ids(&cli_list["items"]));
     cancel(client).await;
 }
 
@@ -1804,7 +1852,7 @@ async fn profile_narrows_a_pattern() {
 async fn prompt_scope_is_literal() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let id = remember_in(&server, "fleet:a", "nightly backup", &[]);
-    let client = unix(&server.home, "/mcp").await;
+    let client = unix(&server.home, "/mcp/admin").await;
     let answer = prompt(
         &client,
         "recall_answer",
@@ -1853,10 +1901,10 @@ async fn recall_rows_carry_scope_and_kind() {
     ];
     expected.sort_unstable();
     assert_eq!(lines, expected);
-    let list = call(&client, "memory_list", json!({"scopes":["a"]})).await;
+    let list = call(&client, "memory_query", json!({"scopes":["a"]})).await;
     assert_eq!(
         text_block(&list),
-        format!("{fact}\ta\tfact\tTide fact\nsearched: a")
+        format!("{fact}\ta\tfact\tTide fact\n  version: 1\nsearched: a")
     );
     cancel(client).await;
 }
@@ -1869,12 +1917,15 @@ async fn pin_request_was_not_applied() {
         let client = unix(&server.home, "/mcp").await;
         let result = call(
             &client,
-            "memory_remember",
+            "memory_write",
             json!({"text":"durable fact", "pinned":true}),
         )
         .await;
         let text = text_block(&result);
-        assert!(text.starts_with(&format!("{id}\tdurable fact\n")), "{text}");
+        assert!(
+            text.starts_with(&format!("{id}\t1\treused\tdurable fact\n")),
+            "{text}"
+        );
         assert!(
             text.contains(&format!(
                 "reused: {id} (exact_duplicate); not applied: pinned"
@@ -1997,7 +2048,7 @@ async fn write_results_keep_their_one_line_text() {
     let client = unix(&server.home, "/mcp").await;
     let result = call(
         &client,
-        "memory_remember",
+        "memory_write",
         json!({"text":"kept line","summary":"Kept line","scope":"s"}),
     )
     .await;
@@ -2005,7 +2056,30 @@ async fn write_results_keep_their_one_line_text() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert_eq!(text_block(&result), format!("{id}\tKept line"));
+    assert_eq!(text_block(&result), format!("{id}\t1\tcreated\tKept line"));
+    // A complete typed record keeps the same first line.
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", "commitments", "*"]);
+    let typed = call(
+        &client,
+        "memory_write",
+        json!({"scope":"s","type":"commitment","text":"Review the proposal",
+            "fields":{"responsible":"person:me","beneficiary":"person:alex","due":"2027-01-08"}}),
+    )
+    .await;
+    let structured = typed.structured_content.as_ref().unwrap();
+    assert_eq!(
+        structured["memory"]["validation"]["status"], "complete",
+        "{structured}"
+    );
+    let id = structured["memory"]["id"].as_str().unwrap();
+    let first = text_block(&typed).lines().next().unwrap().to_owned();
+    assert!(first.starts_with(&format!("{id}\t1\tcreated\t")), "{first}");
+    assert!(first.ends_with("Review the proposal"), "{first}");
     cancel(client).await;
 }
 
@@ -2021,7 +2095,7 @@ async fn prompts_show_the_same_rows() {
         );
         format!("{id}\tnotes\tnote\t{summary}")
     });
-    let client = unix(&server.home, "/mcp").await;
+    let client = unix(&server.home, "/mcp/admin").await;
     let text = prompt(&client, "consolidate", json!({"scope":"notes"})).await;
     for row in rows {
         assert!(text.lines().any(|line| line == row), "{row:?} in {text}");
@@ -2180,6 +2254,7 @@ async fn text_only_clients_can_investigate_unsupported_insights() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let source = remember_in(&server, "global", "Workshop temperature record", &[]);
     let insight = server.ok(&[
+        "maintenance",
         "consolidate",
         "--source",
         &source,
@@ -2190,7 +2265,7 @@ async fn text_only_clients_can_investigate_unsupported_insights() {
         "--pin",
     ]);
     let id = insight["memory"]["id"].as_str().unwrap();
-    server.ok(&["invalidate", &source]);
+    server.ok(&["maintenance", "invalidate", &source]);
     let client = unix(&server.home, "/mcp").await;
     let recalled = call(
         &client,
@@ -2210,12 +2285,12 @@ async fn text_only_clients_can_investigate_unsupported_insights() {
     assert!(text_block(&context).contains(&format!("{id}: unsupported")));
     let context = context.structured_content.unwrap();
     assert_eq!(context["items"], json!([]));
-    let list = call(&client, "memory_list", json!({"needs_review":true}))
+    let list = call(&client, "memory_query", json!({"needs_review":true}))
         .await
         .structured_content
         .unwrap();
-    assert_eq!(list["memories"].as_array().unwrap().len(), 1);
-    assert_eq!(list["memories"][0]["id"], id);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    assert_eq!(list["items"][0]["id"], id);
     cancel(client).await;
 }
 
@@ -2232,7 +2307,7 @@ async fn external_references_are_atomic_revisioned_and_never_merged() {
         json!([{"locator":locator,"description":"Service manual"},{"locator":"notes/manual.md"}]);
     tool_fault(
         &client,
-        "memory_remember",
+        "memory_write",
         json!({"text":bookmark,"references":[{"locator":locator},{"locator":" \t "}]}),
         "invalid_argument",
     )
@@ -2248,7 +2323,7 @@ async fn external_references_are_atomic_revisioned_and_never_merged() {
     }
     drop(conn);
     let stored = server.ok(&[
-        "remember",
+        "write",
         "--references",
         &refs.to_string(),
         "--recorded-by",
@@ -2280,7 +2355,7 @@ async fn external_references_are_atomic_revisioned_and_never_merged() {
     let evidence = json!([{"locator":"file://new/manual","description":"A second manual"}]);
     let duplicate = call(
         &client,
-        "memory_remember",
+        "memory_write",
         json!({"text":bookmark,"recorded_by":"agent:b","references":evidence}),
     )
     .await
@@ -2297,7 +2372,7 @@ async fn external_references_are_atomic_revisioned_and_never_merged() {
     );
     let updated = call(
         &client,
-        "memory_update",
+        "memory_write",
         json!({"id":id,"recorded_by":"agent:b","references":[],"expected_version":1}),
     )
     .await
@@ -2311,16 +2386,16 @@ async fn external_references_are_atomic_revisioned_and_never_merged() {
     assert_eq!(old["versions"][0]["snapshot"]["recorded_by"], "agent:a");
     tool_fault(
         &client,
-        "memory_update",
+        "memory_write",
         json!({"id":id,"references":evidence,"expected_version":1}),
         "conflict",
     )
     .await;
-    let listed = call(&client, "memory_list", json!({"reference":locator}))
+    let listed = call(&client, "memory_query", json!({"reference":locator}))
         .await
         .structured_content
         .unwrap();
-    assert_eq!(listed["memories"], json!([]));
+    assert_eq!(listed["items"], json!([]));
     assert_eq!(document_requests(), before);
     cancel(client).await;
 }
@@ -2330,14 +2405,7 @@ async fn attribution_distinguishes_a_user_statement_and_a_changed_fact() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp").await;
     for tool in tools(&client).await {
-        if [
-            "memory_remember",
-            "memory_update",
-            "memory_supersede",
-            "memory_consolidate",
-        ]
-        .contains(&tool.name.as_ref())
-        {
+        if tool.name == "memory_write" {
             for field in ["recorded_by", "origin", "observed_at"] {
                 assert!(
                     !tool.input_schema["properties"][field].is_null(),
@@ -2346,14 +2414,14 @@ async fn attribution_distinguishes_a_user_statement_and_a_changed_fact() {
                 );
             }
         }
-        if tool.name == "memory_supersede" {
+        if tool.name == "memory_write" {
             assert!(!tool.input_schema["properties"]["change_reason"].is_null());
         }
     }
     let observed = "2024-12-01T10:00:00Z";
     let stored = call(
         &client,
-        "memory_remember",
+        "memory_write",
         json!({
             "text":"I work from the north office", "kind":"preference", "source":"interview",
             "recorded_by":"agent:a", "origin":"user", "observed_at":observed
@@ -2389,13 +2457,13 @@ async fn attribution_distinguishes_a_user_statement_and_a_changed_fact() {
         json!({"id":id,"origin":"invalid"}),
         json!({"id":id,"observed_at":"not a date"}),
     ] {
-        tool_fault(&client, "memory_update", args, "invalid_argument").await;
+        tool_fault(&client, "memory_write", args, "invalid_argument").await;
     }
     let updated = call(
         &client,
-        "memory_supersede",
+        "memory_write",
         json!({
-            "id":id,"text":"I now work from the south office","change_reason":"changed",
+            "supersede":id,"text":"I now work from the south office","change_reason":"changed",
             "recorded_by":"agent:b","origin":"observed"
         }),
     )
@@ -2417,7 +2485,7 @@ async fn get_text_shows_the_whole_memory() {
     let client = unix(&server.home, "/mcp").await;
     let stored = call(
         &client,
-        "memory_remember",
+        "memory_write",
         json!({"scope":"s","text":"first line\nsecond line","summary":"Two lines",
             "kind":"fact","topics":["tides"],"entities":["place:harbour"],"metadata":{"k":"v"}}),
     )
@@ -2536,7 +2604,7 @@ async fn vocabulary_width_errors_explain_the_pattern_without_rewriting() {
     ] {
         let result = call(
             &client,
-            "memory_remember",
+            "memory_write",
             json!({"text":"Check the release","entities":["project:demo",key]}),
         )
         .await;
@@ -2561,11 +2629,11 @@ async fn vocabulary_width_errors_explain_the_pattern_without_rewriting() {
             json!(suggestion)
         );
     }
-    assert_eq!(server.ok(&["list"])["memories"], json!([]));
+    assert_eq!(server.ok(&["query"])["items"], json!([]));
     assert_eq!(server.ok(&["entity", "list"])["entities"], json!([]));
     let created = call(
         &client,
-        "memory_remember",
+        "memory_write",
         json!({"text":"Check the release","entities":["decision:0101"]}),
     )
     .await;
@@ -2579,7 +2647,7 @@ async fn vocabulary_width_errors_explain_the_pattern_without_rewriting() {
 #[tokio::test]
 async fn agents_cannot_extend_a_vocabulary() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    let before = server.ok(&["package", "list"]);
+    let before = server.ok(&["catalog"]);
     let client = unix(&server.home, "/mcp/default").await;
     let listed = tools(&client).await;
     assert!(listed.iter().all(|tool| tool.name != "memory_package"));
@@ -2592,7 +2660,7 @@ async fn agents_cannot_extend_a_vocabulary() {
         reply.is_err() || reply.as_ref().unwrap().is_error == Some(true),
         "{reply:?}"
     );
-    assert_eq!(server.ok(&["package", "list"]), before);
+    assert_eq!(server.ok(&["catalog"]), before);
     cancel(client).await;
 }
 
@@ -2617,14 +2685,10 @@ async fn split_groups_map_to_two_tools() {
     assert!(listed.iter().any(|tool| tool.name == "memory_package"));
     let schema = serde_json::to_string(&*read.input_schema).unwrap();
     assert!(!schema.contains("\"bind\""), "{schema}");
-    for action in ["show", "list", "check"] {
-        assert!(schema.contains(&format!("\"{action}\"")), "{schema}");
-    }
-    let list = call(&client, "memory_catalog", json!({"action":"list"})).await;
-    assert_eq!(
-        list.structured_content.unwrap(),
-        server.ok(&["package", "list"])
-    );
+    assert!(!schema.contains("\"action\""), "{schema}");
+    assert!(schema.contains("\"check\""), "{schema}");
+    let list = call(&client, "memory_catalog", json!({})).await;
+    assert_eq!(list.structured_content.unwrap(), server.ok(&["catalog"]));
     let bind = json!({"action":"bind","package":"software","pattern":"project:*"});
     let tool = call(&client, "memory_package", bind)
         .await
@@ -2642,7 +2706,31 @@ async fn split_groups_map_to_two_tools() {
         json!({"action":"bind","package":"software","pattern":"x"}),
     )
     .await;
-    assert_eq!(wrong.is_error, Some(true));
+    // The catalog reads only: the stray `bind` request changed nothing.
+    assert_ne!(wrong.is_error, Some(true), "{wrong:?}");
+    let bindings = server.ok(&["catalog"]);
+    let software = bindings["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "software")
+        .unwrap();
+    assert_eq!(software["bindings"], json!(["project:*"]));
+    server.ok(&["write", "--scope", "work", "x"]);
+    let saved = call(
+        &client,
+        "memory_view",
+        json!({"action":"save","scope":"work","name":"local.open","description":"d","query":{}}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(saved["result"], "saved");
+    let shown = call(&client, "memory_catalog", json!({"scope":"work"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(shown["views"][0]["name"], "local.open");
     cancel(client).await;
 }
 
@@ -2715,7 +2803,7 @@ async fn typed_writes_through_the_agent_tools() {
     let client = unix(&server.home, "/mcp/default").await;
     let promise = call(
         &client,
-        "memory_remember",
+        "memory_write",
         json!({"scope":"personal","type":"commitment","text":"Review the proposal",
                "fields":{"responsible":"person:me","beneficiary":"agent:reviewer"}}),
     )
@@ -2728,7 +2816,7 @@ async fn typed_writes_through_the_agent_tools() {
     // A typo is refused before anything is written and points at the catalog.
     let typo = call(
         &client,
-        "memory_remember",
+        "memory_write",
         json!({"scope":"personal","type":"commitment","text":"x","fields":{"statuz":"open"}}),
     )
     .await;
@@ -2738,7 +2826,7 @@ async fn typed_writes_through_the_agent_tools() {
     let id = promise["memory"]["id"].as_str().unwrap();
     let patched = call(
         &client,
-        "memory_update",
+        "memory_write",
         json!({"id":id,"expected_version":1,"fields":{"beneficiary":"person:alex"}}),
     )
     .await
@@ -2747,7 +2835,7 @@ async fn typed_writes_through_the_agent_tools() {
     assert_eq!(patched["memory"]["validation"]["status"], "complete");
     let batch = call(
         &client,
-        "memory_remember",
+        "memory_write",
         json!({"scope":"personal","writes":[
             {"as":"talk","kind":"event","text":"A conversation"},
             {"type":"commitment","text":"Follow up","evidence":["$talk"],
@@ -2759,4 +2847,259 @@ async fn typed_writes_through_the_agent_tools() {
     assert_eq!(batch["items"].as_array().unwrap().len(), 2);
     assert_eq!(server.ok(&["stats"])["total"], 3);
     cancel(client).await;
+}
+
+fn error_text(reply: &CallToolResult) -> String {
+    assert_eq!(reply.is_error, Some(true));
+    reply
+        .content
+        .iter()
+        .filter_map(|block| block.as_text().map(|text| text.text.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_write_conflict_shows_the_current_version_in_its_text() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", "commitments", "*"]);
+    let client = unix(&server.home, "/mcp/default").await;
+    let created = |reply: CallToolResult| {
+        reply.structured_content.unwrap()["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    // A plain memory: the text names both versions; empty fields are left out.
+    let id = created(
+        call(
+            &client,
+            "memory_write",
+            json!({"scope":"personal","kind":"fact","text":"First"}),
+        )
+        .await,
+    );
+    call(
+        &client,
+        "memory_write",
+        json!({"id":id,"expected_version":1,"text":"Second"}),
+    )
+    .await;
+    let stale = call(
+        &client,
+        "memory_write",
+        json!({"id":id,"expected_version":1,"text":"Third"}),
+    )
+    .await;
+    let text = error_text(&stale);
+    assert!(
+        text.starts_with("conflict: memory version changed "),
+        "{text}"
+    );
+    assert!(text.contains(r#""version":2"#), "{text}");
+    assert!(text.contains(r#""expected_version":1"#), "{text}");
+    assert!(!text.contains("fields"), "{text}");
+    // A typed record: the text also carries the current fields, for a patch and a supersede.
+    let id = created(
+        call(
+            &client,
+            "memory_write",
+            json!({"scope":"personal","type":"commitment","text":"Review the proposal",
+                   "fields":{"responsible":"person:me","beneficiary":"agent:reviewer"}}),
+        )
+        .await,
+    );
+    call(
+        &client,
+        "memory_write",
+        json!({"id":id,"expected_version":1,"fields":{"beneficiary":"person:alex"}}),
+    )
+    .await;
+    for stale in [
+        json!({"id":id,"expected_version":1,"fields":{"beneficiary":"person:sam"}}),
+        json!({"supersede":id,"expected_version":1,"text":"Replacement"}),
+    ] {
+        let text = error_text(&call(&client, "memory_write", stale).await);
+        assert!(text.starts_with("conflict: "), "{text}");
+        assert!(text.contains(r#""version":2"#), "{text}");
+        assert!(text.contains(r#""expected_version":1"#), "{text}");
+        assert!(text.contains(r#""beneficiary":"person:alex""#), "{text}");
+        assert!(text.len() < 1024, "{text}");
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn a_second_agent_reuses_a_local_question() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    server.ok(&[
+        "write",
+        "--scope",
+        "work",
+        "--kind",
+        "fact",
+        "Call Sam about the audit",
+    ]);
+    server.ok(&[
+        "write",
+        "--scope",
+        "work",
+        "--kind",
+        "note",
+        "Lunch is at noon",
+    ]);
+    server.ok(&[
+        "write",
+        "--scope",
+        "other",
+        "--kind",
+        "fact",
+        "Other scope fact",
+    ]);
+    let admin = unix(&server.home, "/mcp/admin").await;
+    let reader = unix(&server.home, "/mcp/reader").await;
+    let names: Vec<_> = tools(&reader)
+        .await
+        .into_iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    assert!(!names.iter().any(|name| name == "memory_view"), "{names:?}");
+    let save = |expected: Option<i64>| {
+        let mut request = json!({
+            "action": "save", "scope": "work", "name": "local.follow-up",
+            "description": "Facts to follow up", "query": {"kind": "fact"},
+        });
+        if let Some(version) = expected {
+            request["expected_version"] = version.into();
+        }
+        request
+    };
+    let saved = call(&admin, "memory_view", save(None))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        (saved["result"].as_str(), saved["revision"].as_i64()),
+        (Some("saved"), Some(1))
+    );
+    // The reader finds the definition and runs it without rebuilding the query.
+    let shown = call(
+        &reader,
+        "memory_catalog",
+        json!({"scope": "work", "view": "local.follow-up"}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(shown["views"][0]["name"], "local.follow-up");
+    let ran = call(
+        &reader,
+        "memory_query",
+        json!({"view": "local.follow-up", "scopes": ["work"]}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(ran["view"]["name"], "local.follow-up");
+    assert_eq!(ran["view"]["revision"], 1);
+    assert_eq!(ran["searched_scopes"], json!(["work"]));
+    let rows = ran["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{ran}");
+    assert!(rows[0]["summary"].as_str().unwrap().contains("Call Sam"));
+    // A stale editor is refused with the current revision; the edit does not land.
+    let fresh = call(&admin, "memory_view", save(Some(1)))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        fresh["revision"], 1,
+        "an identical save changes nothing: {fresh}"
+    );
+    let mut changed = save(Some(1));
+    changed["query"] = json!({"kind": "note"});
+    let revised = call(&admin, "memory_view", changed.clone())
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(revised["revision"], 2);
+    let stale = error_text(&call(&admin, "memory_view", changed).await);
+    assert_eq!(
+        stale,
+        r#"conflict: the view changed; read the current revision and retry {"revision":2}"#
+    );
+    // Nothing outside `work` supplies results, and the other scope has no such view.
+    let elsewhere = call(
+        &reader,
+        "memory_query",
+        json!({"view": "local.follow-up", "scopes": ["other"]}),
+    )
+    .await;
+    assert_eq!(elsewhere.is_error, Some(true), "{elsewhere:?}");
+    assert_eq!(
+        elsewhere.structured_content.unwrap()["error"]["code"],
+        "not_found"
+    );
+    cancel(reader).await;
+    cancel(admin).await;
+}
+
+#[tokio::test]
+async fn local_names_do_not_join_unrelated_scopes() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    for scope in ["work:a", "work:b"] {
+        server.ok(&[
+            "write",
+            "--scope",
+            scope,
+            "--kind",
+            "fact",
+            &format!("Fact in {scope}"),
+        ]);
+    }
+    let admin = unix(&server.home, "/mcp/admin").await;
+    for scope in ["work:a", "work:b"] {
+        let saved = call(
+            &admin,
+            "memory_view",
+            json!({
+                "action": "save", "scope": scope, "name": "local.follow-up",
+                "description": "Facts", "query": {"kind": "fact"},
+            }),
+        )
+        .await;
+        assert_ne!(saved.is_error, Some(true), "{saved:?}");
+    }
+    for scopes in [json!(["work:*"]), json!(["*"]), json!(["work:a", "work:b"])] {
+        tool_fault(
+            &admin,
+            "memory_query",
+            json!({"view": "local.follow-up", "scopes": scopes}),
+            "invalid_argument",
+        )
+        .await;
+    }
+    let one = call(
+        &admin,
+        "memory_query",
+        json!({"view": "local.follow-up", "scopes": ["work:b"]}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(one["searched_scopes"], json!(["work:b"]));
+    assert_eq!(one["items"].as_array().unwrap().len(), 1);
+    // `local` is reserved: no package may take the name.
+    let file = server.home.path().join("local.json");
+    std::fs::write(
+        &file,
+        json!({"name": "local", "description": "x"}).to_string(),
+    )
+    .unwrap();
+    let refused = server.run(&["package", "apply", "--in", file.to_str().unwrap()]);
+    assert!(!refused.status.success());
+    cancel(admin).await;
 }

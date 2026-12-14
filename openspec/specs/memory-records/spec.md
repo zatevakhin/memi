@@ -15,19 +15,19 @@ state count, and scopes holding only forgotten memories are left out of the scop
 Every memory SHALL belong to exactly one scope: a non-empty UTF-8 string of at most 512 bytes with no control characters. Scopes SHALL remain opaque, matched exactly and created by the first write. The literal default for a write SHALL be `--scope`, else `MEMI_SCOPE`, else the configured `default_scope`, else `global`. Only `recall` and `context` gain the unconfigured discovery fallback in memory-retrieval; other operations SHALL retain their existing defaults.
 
 #### Scenario: Default scope is used when none is given
-- **WHEN** `memi remember "Prefers dark mode"` runs with no scope or configured default
+- **WHEN** `memi write "Prefers dark mode"` runs with no scope or configured default
 - **THEN** it writes to `global`, even when other scopes exist
 
 #### Scenario: Environment selects the default scope
-- **WHEN** `memi remember "Uses tokio"` runs with `MEMI_SCOPE=project:demo`
+- **WHEN** `memi write "Uses tokio"` runs with `MEMI_SCOPE=project:demo`
 - **THEN** the returned memory has `scope` `project:demo`
 
 #### Scenario: Invalid scope is rejected
-- **WHEN** `memi remember --scope "" "x"` runs
+- **WHEN** `memi write --scope "" "x"` runs
 - **THEN** it exits 1 with `invalid_argument` and stores nothing
 
 #### Scenario: Scopes are opaque
-- **WHEN** `memi remember --scope ./app "x"` and `memi remember --scope @here "y"` run
+- **WHEN** `memi write --scope ./app "x"` and `memi write --scope @here "y"` run
 - **THEN** both names are stored literally without path resolution
 
 ### Requirement: Memories have stable public IDs
@@ -56,18 +56,18 @@ Full memory JSON SHALL include `id`, `scope`, `kind`, `summary`, `text`, `source
 
 ### Requirement: Remember stores a memory
 
-`remember` SHALL store a text with these optional fields: `summary`, `source`, `kind`, `entities`, `topics`, `connections`, `importance`, `pinned`, `ttl` or `expires_at`, and `metadata`. It SHALL return after the memory is durably committed, with `created` true. The default summary SHALL be the text cut to 200 characters with an ellipsis, and the default source SHALL name the surface (`cli` or `mcp:<client>`).
+A targetless `memi write` SHALL accept authored text and existing optional fields (summary, source, kind, entities, topics, connections, importance, pinned, ttl or expires_at, metadata, provenance and references). Typed writes follow typed-memory. Return after durable commit, with `created:true` on creation. Untyped summary defaults to text truncated to 200 characters with ellipsis, source to surface (`cli` or `mcp:<client>`).
 
 #### Scenario: Minimal remember
-- **WHEN** `memi remember "The staging database is Postgres 16"` runs
-- **THEN** it exits 0 with `ok` true and `created` true, and the memory has `importance` 0.5, `kind` `note`, and `summary` equal to the text
+- **WHEN** `memi write "The staging database is Postgres 16"` runs
+- **THEN** exit is 0, `ok` and `created` are true, importance is 0.5, kind is `note` and summary equals text
 
 #### Scenario: Long text gets a truncated summary
-- **WHEN** a 500-character text is remembered without a summary
-- **THEN** the summary is the first 200 characters followed by an ellipsis
+- **WHEN** a 500-character untyped body is written without a summary
+- **THEN** its summary is the first 200 characters followed by an ellipsis
 
 #### Scenario: Text from standard input
-- **WHEN** `memi remember -` runs with a text on standard input
+- **WHEN** `memi write -` runs with text on standard input
 - **THEN** the stored text equals standard input with its trailing newline removed
 
 ### Requirement: Remember validates its input
@@ -108,7 +108,7 @@ Importance SHALL accept a number from 0.0 to 1.0 or a named level, case-insensit
 - `critical`, `highest` or `urgent`: 1.0.
 
 #### Scenario: Named level is normalized
-- **WHEN** `memi remember --importance High "Never force-push main"` runs
+- **WHEN** `memi write --importance High "Never force-push main"` runs
 - **THEN** the stored memory has `importance` 0.8
 
 ### Requirement: Idempotency keys make remember repeatable
@@ -116,7 +116,7 @@ Importance SHALL accept a number from 0.0 to 1.0 or a named level, case-insensit
 When `remember` has an `idempotency_key` and the same scope already has a memory with that key, memi SHALL store nothing and SHALL return the existing memory with `created` false. `content_matches` SHALL tell whether the new text equals the stored text. A key SHALL stay bound until its memory is purged.
 
 #### Scenario: Repeated key returns the existing memory
-- **WHEN** `memi remember --key standup:2026-12-04 "Shipped search"` runs twice in the same scope
+- **WHEN** `memi write --key standup:2026-12-04 "Shipped search"` runs twice in the same scope
 - **THEN** the second call returns the first memory's `id` with `created` false and `content_matches` true, and only one memory exists
 
 #### Scenario: Same key in another scope is independent
@@ -140,7 +140,7 @@ An untyped create whose trimmed text matches a live untyped memory in the same s
 A remember folded as `exact_duplicate` SHALL include `differences`: every requested field whose value differs from the stored memory, with stored and requested values. Compare summary, kind, source, topics, entities, connections, importance, pinned, expiry, metadata, recorded_by, origin, observed_at and references. Memi SHALL NOT merge values on its own.
 
 #### Scenario: Ignored fields are reported
-- **WHEN** `memi remember --importance 0.5 "Uses pnpm"` runs, then `memi remember --importance high --topic tooling "Uses pnpm"`
+- **WHEN** `memi write --importance 0.5 "Uses pnpm"` runs, then `memi write --importance high --topic tooling "Uses pnpm"`
 - **THEN** the second result has `created` false and differences for importance (0.5 versus 0.8) and topic `tooling`; the stored memory is unchanged
 
 #### Scenario: A second agent offers new evidence
@@ -176,11 +176,11 @@ Each memory SHALL carry `usage`: `access_count` and `last_accessed_at` (fetched 
 `list`, `stats`, `export`, context briefings and requests with `no_touch` SHALL record no usage. Usage SHALL be recorded in read-only mode too. Usage changes SHALL not change `version` or `updated_at`, and SHALL emit no events.
 
 #### Scenario: Usage does not version a memory
-- **WHEN** `memi get <id>` and `memi used <id>` run on a memory at version 1
+- **WHEN** `memi get <id>` and `memi maintenance used <id>` run on a memory at version 1
 - **THEN** the memory is still at version 1 with the same `updated_at`, and no event was appended
 
 #### Scenario: Listing records nothing
-- **WHEN** `memi list` returns a memory 10 times
+- **WHEN** `memi query` returns a memory 10 times
 - **THEN** its `usage` counts all stay 0
 
 ### Requirement: Agents can mark memories as used
@@ -188,35 +188,35 @@ Each memory SHALL carry `usage`: `access_count` and `last_accessed_at` (fetched 
 `used` SHALL take 1 to 100 memory IDs and record one explicit use for each: it increments `use_count` and sets `last_used_at`. It SHALL change nothing else. Unknown IDs SHALL be listed in `missing`. A request whose IDs are all unknown SHALL fail with `not_found`.
 
 #### Scenario: Marking memories used
-- **WHEN** `memi used <a> <b> <unknown>` runs
+- **WHEN** `memi maintenance used <a> <b> <unknown>` runs
 - **THEN** it exits 0, `<a>` and `<b>` each have `use_count` 1, `<unknown>` is listed in `missing`, and neither memory's `version` changed
 
 ### Requirement: List filters and pages memories
 
-`list` SHALL filter memories by any combination of scopes, kind, topics, entities, entity types, `since`, `until`, consolidation, pinned, state, source and managed source. `scopes` (repeatable `--scope`) SHALL be a union, each searched once, as in recall; a `scope` field SHALL fail with `invalid_argument`. Results SHALL be newest first, or by `order` `oldest` or `last_used`. `limit` SHALL be 1 to 100 (default 20), paged by `next_cursor`. By default only live memories SHALL be listed.
+`memi query` and `memory_query` SHALL replace list. Preserve scopes, kind, topic, entity, entity type, created dates, consolidation, pinned, state, source, managed source, text, staleness, references, support and duplicate filters. Search the union of `scopes` once; reject singular `scope`. Default to the literal default scope, live records, newest first. Support oldest and last_used. Return flat `items`, `searched_scopes`, warnings and `next_cursor` with limit 1 to 100, default 20.
 
 #### Scenario: Unconsolidated memories, oldest first
-- **WHEN** three memories are remembered, one of them is consolidated, and `memi list --unconsolidated --order oldest` runs
-- **THEN** the two unconsolidated memories are returned in creation order
+- **WHEN** one of three notes has been consolidated and `memi query --unconsolidated --order oldest` runs
+- **THEN** the two unconsolidated notes are returned in creation order
 
 #### Scenario: Cursor pages through results
-- **WHEN** 30 memories exist and `memi list --limit 20` runs, then again with the returned `next_cursor`
-- **THEN** the two pages together contain all 30 memories once, and the second page has no `next_cursor`
+- **WHEN** 30 records match `memi query --limit 20` and a second call uses `next_cursor`
+- **THEN** the pages contain 30 unique IDs and the second has no next cursor
 
 #### Scenario: List takes the union of several scopes
-- **WHEN** scopes `project:demo`, `fleet:a` and `global` each hold one memory, and `memi list --scope project:demo --scope fleet:a` and `memory_list` with `{"scopes":["project:demo","fleet:a"]}` run
-- **THEN** both return the memories of `project:demo` and `fleet:a`, newest first, each once, and not the one of `global`
+- **WHEN** `memi query --scope a --scope b` and `memory_query` with `{"scopes":["a","b"]}` run
+- **THEN** both return only matching records from those scopes, newest first, once each
 
 #### Scenario: Single scope field is refused
-- **WHEN** `memory_list` is called with `{"scope":"project:demo"}`
-- **THEN** the call fails with error code `invalid_argument` naming `scopes`
+- **WHEN** `memory_query` receives `{"scope":"a"}`
+- **THEN** the result is `invalid_argument` naming `scopes`
 
 ### Requirement: Stale memories can be listed
 
 A memory's last use SHALL be the latest of its creation, last update, last access and last explicit use; recall appearances count only when `recall_counts_as_use` is set. `list --stale <duration>` SHALL return the memories whose last use is older than that duration. `list --order last_used` SHALL order by last use, most recent first.
 
 #### Scenario: Stale memories
-- **WHEN** a memory was created 120 days ago and never touched, another was created 120 days ago and fetched yesterday, and `memi list --stale 90d` runs
+- **WHEN** a memory was created 120 days ago and never touched, another was created 120 days ago and fetched yesterday, and `memi query --stale 90d` runs
 - **THEN** only the first memory is returned
 
 ### Requirement: Topic and entity filters match normalized terms
@@ -224,24 +224,24 @@ A memory's last use SHALL be the latest of its creation, last update, last acces
 memi SHALL store topics and entities as given, entities in canonical form. It SHALL match topics by a normalized form: lowercased, then stemmed with the English Snowball stemmer. A topic filter value SHALL match any stored topic with the same normalized form. Entity filters SHALL match as memory-graph specifies, without stemming. A list of filter values SHALL match memories having at least one of them.
 
 #### Scenario: Inflected filter matches
-- **WHEN** a memory has topic `Configuration` and `memi list --topic configuring` runs
+- **WHEN** a memory has topic `Configuration` and `memi query --topic configuring` runs
 - **THEN** the memory is returned, still with topic `Configuration`
 
 ### Requirement: Update changes a memory in place
 
-`update` SHALL change any field that remember accepts, except the scope, and `kind` SHALL never become or stop being `insight`. Every change SHALL increment `version` and set `updated_at`. A change to the text or summary SHALL put the memory's embedding back to `pending`. When `expected_version` is given and differs from the stored version, `update` SHALL fail with `conflict` and change nothing.
+`memi write --id <id>` SHALL patch an existing memory except its scope. It SHALL NOT change a kind to or from reserved `insight`. Every change SHALL increment `version`, set `updated_at` and retain history. Changed embedding inputs SHALL return to `pending`. A mismatched `expected_version` SHALL fail with `conflict` and change nothing. Structured patches and formalization follow typed-memory.
 
 #### Scenario: Text change requires re-embedding
-- **WHEN** `memi update <id> --text "Staging is Postgres 17"` runs on a memory at version 1
-- **THEN** the memory has `version` 2, the new text, and `embedding.state` `pending`
+- **WHEN** a patch changes an embedded version 1 body's text
+- **THEN** version is 2 and `embedding.state` is `pending`
 
 #### Scenario: Importance change keeps the embedding
-- **WHEN** only `--importance 0.9` is updated on an embedded memory
+- **WHEN** only importance is updated on an embedded record
 - **THEN** `embedding.state` stays `embedded`
 
 #### Scenario: Stale version is refused
-- **WHEN** `memi update <id> --expected-version 1 --summary "y"` runs on a memory at version 2
-- **THEN** memi exits 3 with error code `conflict`, and the memory is unchanged
+- **WHEN** `memi write --id <id> --expected-version 1 --summary y` targets version 2
+- **THEN** exit is 3 with `conflict` and the memory is unchanged
 
 ### Requirement: History keeps previous versions
 
@@ -253,30 +253,30 @@ Before every update, memi SHALL save the memory's previous version. `history` SH
 
 ### Requirement: Supersede replaces a memory with a corrected one
 
-`supersede <id>` SHALL create a new memory, in the old memory's scope unless given, from the same fields as remember. Kind, importance, topics, entities, source, connections, metadata and pinned that the call does not set SHALL be copied from the old memory, unchecked by the vocabularies; `expires_at` SHALL not be copied; the summary follows the new text unless given. It SHALL link the new memory to the old with `supersedes`, mark the old `superseded`, readable by `get`, and return both.
+`memi write --supersede <id>` SHALL create a new live memory linked by `supersedes`, mark the old one superseded, and return `memory` and `previous`. Inherit omitted scope, kind, importance, topics, explicit entities, source, connections, metadata and pin. Do not copy expiry, attribution, references or change reason. For typed replacements inherit the type and unchanged fields, revalidate in the target scope and regenerate derived content. Respect `expected_version`.
 
 #### Scenario: Fact is corrected
-- **WHEN** `memi supersede <old> "User lives in Paris"` runs on the memory "User lives in Berlin"
-- **THEN** a new live memory exists with a `supersedes` link to `<old>`, and `<old>` has `state` `superseded`
+- **WHEN** `memi write --supersede <old> "User lives in Paris"` replaces "User lives in Berlin"
+- **THEN** the new ID points to the still-readable old ID, whose state is `superseded`
 
 #### Scenario: Superseded memory cannot be superseded again
-- **WHEN** `memi supersede <old>` runs a second time
-- **THEN** memi exits 3 with error code `invalid_state`, naming the memory that superseded it
+- **WHEN** `memory_write` targets an already superseded ID for replacement
+- **THEN** the result is `invalid_state` naming the visible successor and no second replacement is created
 
 #### Scenario: Replacement inherits unset fields
-- **WHEN** `<old>` "User lives in Berlin" has kind `fact`, importance 0.8, topic `housing`, entity `person:alex`, source `chat`, a connection, metadata `{"k":"v"}`, pinned true and an `expires_at`, and `memi supersede <old> --importance 0.3 "User lives in Paris"` runs
-- **THEN** the new memory has kind `fact`, importance 0.3, topic `housing`, entity `person:alex`, source `chat`, the same connection, metadata `{"k":"v"}`, pinned true, `expires_at` null and summary "User lives in Paris"
+- **WHEN** a pinned fact with topics, entities, metadata and expiry is replaced with new text and importance 0.3
+- **THEN** pin, kind, topics, explicit entities and metadata survive, expiry is null, summary follows the new text and importance is 0.3
 
 #### Scenario: Supersede keeps legacy entities
-- **WHEN** a migrated memory still has the entity `Node1`, and `memi supersede <id> "x"` runs
-- **THEN** memi exits 0, and the new memory has the entity `Node1`
+- **WHEN** a replacement omits explicit entities on a migrated note containing `Node1`
+- **THEN** the unchanged legacy string is retained without revalidation
 
 ### Requirement: Invalidate marks a memory as no longer true
 
 `invalidate` SHALL set `state` `invalidated` and `invalidated_at` on up to 100 live memories, with an optional reason, without creating a replacement. `restore` SHALL return an invalidated memory to `live` and clear `invalidated_at`.
 
 #### Scenario: Invalidate and restore
-- **WHEN** `memi invalidate <id> --reason "API removed"` runs, then `memi restore <id>`
+- **WHEN** `memi maintenance invalidate <id> --reason "API removed"` runs, then `memi maintenance restore <id>`
 - **THEN** after the first command the memory has `state` `invalidated` and the reason, and after the second it has `state` `live`
 
 ### Requirement: Pinned memories are marked for always-on context
@@ -284,7 +284,7 @@ Before every update, memi SHALL save the memory's previous version. `history` SH
 A memory SHALL be pinned by setting `pinned` true when remembering or updating it. Pinning SHALL change no other field. Context briefings and ranking use the pin, as specified by memory-retrieval.
 
 #### Scenario: Pin through update
-- **WHEN** `memi update <id> --pin` runs
+- **WHEN** `memi write --id <id> --pin` runs
 - **THEN** the memory has `pinned` true and an incremented `version`
 
 ### Requirement: Links connect memories
@@ -308,7 +308,7 @@ A memory SHALL be pinned by setting `pinned` true when remembering or updating i
 `consolidate` SHALL take 1 to 100 source IDs, a `summary` and an `insight`, plus optional `connections`, `topics`, `entities`, `importance` and `pinned`. It SHALL create an `insight` memory whose text is the insight. It SHALL link that memory to each source with relation `derived_from`. It SHALL set `consolidated_at` on each source that had none.
 
 #### Scenario: Consolidation marks sources
-- **WHEN** `memi consolidate --source <a> --source <b> --summary "Prefs" --insight "User prefers terse output"` runs
+- **WHEN** `memi maintenance consolidate --source <a> --source <b> --summary "Prefs" --insight "User prefers terse output"` runs
 - **THEN** a memory with `kind` `insight` exists with `derived_from` links to `<a>` and `<b>`, and both sources have a non-null `consolidated_at`
 
 #### Scenario: Insights can be consolidated again
@@ -320,7 +320,7 @@ A memory SHALL be pinned by setting `pinned` true when remembering or updating i
 When `consolidate` has an `idempotency_key` and the target scope already has an insight with that key, memi SHALL create nothing and SHALL return the existing insight with `created` false.
 
 #### Scenario: Retried consolidation
-- **WHEN** `memi consolidate --key weekly-1 --source <a> --source <b> --summary s --insight i` runs twice
+- **WHEN** `memi maintenance consolidate --key weekly-1 --source <a> --source <b> --summary s --insight i` runs twice
 - **THEN** the second call returns the first insight's `id` with `created` false, and only one insight exists
 
 ### Requirement: Consolidation is atomic and checked
@@ -328,7 +328,7 @@ When `consolidate` has an `idempotency_key` and the target scope already has an 
 Every source of a consolidation SHALL exist, be live, and be in the insight's scope. The insight's scope is the sources' common scope unless one is given. When any source fails these checks, consolidate SHALL fail with `invalid_argument`, list each offending ID and why, and write nothing.
 
 #### Scenario: Unknown source aborts the consolidation
-- **WHEN** `memi consolidate --source <a> --source <unknown> --summary s --insight i` runs
+- **WHEN** `memi maintenance consolidate --source <a> --source <unknown> --summary s --insight i` runs
 - **THEN** memi exits 1 naming `<unknown>` as `not_found`, no insight is created, and `<a>` stays unconsolidated
 
 #### Scenario: Sources from another scope are refused
@@ -367,16 +367,16 @@ Forgotten memories SHALL count only in the `forgotten` state count. A scope with
 `scopes` SHALL list every scope that holds at least one live memory, optionally only those with a given prefix. With `all` (`--all`), it SHALL also list scopes whose memories are all superseded, invalidated, expired or inactive, but never a scope holding only forgotten memories. Each scope SHALL have its live memory count and the time of its last change. Memories of an unlisted scope SHALL stay reachable by naming the scope or the memory.
 
 #### Scenario: Prefix filter
-- **WHEN** scopes `project:/a`, `project:/b` and `global` exist and `memi scopes --prefix project:` runs
+- **WHEN** scopes `project:/a`, `project:/b` and `global` exist and `memi catalog --scopes --prefix project:` runs
 - **THEN** exactly the two project scopes are returned, each with its count
 
 #### Scenario: Forgotten-only scope is hidden
-- **WHEN** scope `old` holds only forgotten memories, scope `kept` holds only superseded ones, and `memi scopes --all` runs
-- **THEN** `kept` is listed with `live` 0 and `old` is not listed, while `memi list --scope old --state forgotten` still returns the memories of `old`
+- **WHEN** scope `old` holds only forgotten memories, scope `kept` holds only superseded ones, and `memi catalog --scopes --all` runs
+- **THEN** `kept` is listed with `live` 0 and `old` is not listed, while `memi query --scope old --state forgotten` still returns the memories of `old`
 
 #### Scenario: Scope without live memories is hidden
-- **WHEN** scope `kept` holds only superseded memories, scope `s` holds one live memory, and `memi scopes` and `memory_scopes` with `{}` and with `{"all":true}` run
-- **THEN** the first two list `s` and not `kept`, and the third lists both, `kept` with `live` 0, and equals `memi scopes --all`
+- **WHEN** scope `kept` holds only superseded memories, scope `s` holds one live memory, and `memi catalog --scopes` and `memory_catalog` with `{}` and with `{"all":true}` run
+- **THEN** the first two list `s` and not `kept`, and the third lists both, `kept` with `live` 0, and equals `memi catalog --scopes --all`
 
 ### Requirement: An access policy restricts scopes
 
@@ -387,7 +387,7 @@ When the configuration or server flags set allowed scope patterns (an exact scop
 - **THEN** memi exits 3 with error code `permission_denied`
 
 #### Scenario: Listings hide disallowed scopes
-- **WHEN** the same policy applies and `memi scopes` runs
+- **WHEN** the same policy applies and `memi catalog --scopes` runs
 - **THEN** `global` is not listed
 
 ### Requirement: Read-only mode refuses mutations
@@ -395,11 +395,11 @@ When the configuration or server flags set allowed scope patterns (an exact scop
 Read-only mode applies to the whole server when set by its configuration or `memi serve --read-only`, and to one MCP session when set by its profile. In read-only mode, every operation that would change stored memories, links, relations, sources, vocabularies or entities SHALL fail with `read_only`. Reading operations, `used` and usage recording SHALL work unchanged.
 
 #### Scenario: Remember in read-only mode
-- **WHEN** read-only mode is configured and `memi remember "x"` runs
+- **WHEN** read-only mode is configured and `memi write "x"` runs
 - **THEN** memi exits 3 with error code `read_only`, and nothing is stored
 
 #### Scenario: Vocabulary and entity changes in read-only mode
-- **WHEN** read-only mode is configured and `memi vocab bind software 'project:*'`, `memi entity set host:node1 --name Node1` and `memi vocab show` run
+- **WHEN** read-only mode is configured and `memi package bind software 'project:*'`, `memi entity set host:node1 --name Node1` and `memi catalog` run
 - **THEN** the first two exit 3 with error code `read_only` and change nothing, and the third exits 0
 
 ### Requirement: Reads accept scope patterns
@@ -415,7 +415,7 @@ The scope arguments of `recall`, `context`, `similar`, `list` and `stats` SHALL 
 - **THEN** results come from `fleet`, `fleet:a` and `fleet:b`, and each memory appears once
 
 #### Scenario: Pattern in list and stats
-- **WHEN** `memi list --scope 'fleet:*'` and `memi stats --scope 'fleet:*'` run on the same store
+- **WHEN** `memi query --scope 'fleet:*'` and `memi stats --scope 'fleet:*'` run on the same store
 - **THEN** the list holds the live memories of `fleet:a` and `fleet:b` newest first, and the stats `scopes` map has exactly `fleet:a` and `fleet:b`, with totals equal to their sum
 
 #### Scenario: Pattern in context and similar
@@ -423,11 +423,11 @@ The scope arguments of `recall`, `context`, `similar`, `list` and `stats` SHALL 
 - **THEN** every briefing item and every similar result has scope `fleet:a` or `fleet:b`
 
 #### Scenario: Pattern that matches nothing
-- **WHEN** the default scope holds memories, and `memi recall --scope 'nope:*' "backup"`, `memi list --scope 'nope:*'` and `memi stats --scope 'nope:*'` run
+- **WHEN** the default scope holds memories, and `memi recall --scope 'nope:*' "backup"`, `memi query --scope 'nope:*'` and `memi stats --scope 'nope:*'` run
 - **THEN** each exits 0, with no results, an empty `memories` list, and a zero `total` with an empty `scopes` map
 
 #### Scenario: Patterns work over MCP
-- **WHEN** an MCP client calls `memory_recall` with `{"scopes":["fleet:*"],"query":"backup"}` and `memory_list` with `{"scopes":["fleet:*"]}`, and `memi recall --scope 'fleet:*' "backup"` and `memi list --scope 'fleet:*'` run on the same store
+- **WHEN** an MCP client calls `memory_recall` with `{"scopes":["fleet:*"],"query":"backup"}` and `memory_query` with `{"scopes":["fleet:*"]}`, and `memi recall --scope 'fleet:*' "backup"` and `memi query --scope 'fleet:*'` run on the same store
 - **THEN** each tool's `structuredContent` lists the same memory IDs as the matching CLI JSON output
 
 ### Requirement: Scope patterns stay inside the access policy
@@ -455,11 +455,11 @@ A pattern SHALL select only scopes that the access policy allows, including the 
 Only the arguments named in "Reads accept scope patterns" SHALL be patterns. The scope of every write, the default scope (from `MEMI_SCOPE`, `default_scope`, an MCP profile, or a request's `default_scope`), the `scope` argument of MCP prompts, and the scopes of `export`, `purge`, `wait`, `events`, `sources` and `scopes --prefix` SHALL be literal: a trailing `*` there SHALL be part of the scope name.
 
 #### Scenario: Writes take scopes literally
-- **WHEN** scope `fleet:a` holds one memory and `memi remember --scope 'fleet:*' "x"` runs
+- **WHEN** scope `fleet:a` holds one memory and `memi write --scope 'fleet:*' "x"` runs
 - **THEN** the new memory has scope `fleet:*` exactly, and `fleet:a` still holds one memory
 
 #### Scenario: Default scope is literal
-- **WHEN** scope `fleet:a` holds a memory matching "backup", and `memi list` and `memi recall "backup"` run with `MEMI_SCOPE='fleet:*'`
+- **WHEN** scope `fleet:a` holds a memory matching "backup", and `memi query` and `memi recall "backup"` run with `MEMI_SCOPE='fleet:*'`
 - **THEN** both exit 0, and neither returns the memory of `fleet:a`
 
 #### Scenario: Prompt scope is literal
@@ -468,10 +468,10 @@ Only the arguments named in "Reads accept scope patterns" SHALL be patterns. The
 
 ### Requirement: List can filter by literal text
 
-`memi list --text-contains <text>` and `memory_list` with `text_contains` SHALL match a literal substring of the summary or text, folding ASCII case. The `list` request SHALL accept the same `text_contains` field. The predicate SHALL combine with all other filters before sorting and cursor paging; omitting it SHALL leave results unchanged.
+`memi query --text-contains <text>` and `memory_query` with `text_contains` SHALL match a literal substring of the summary or text, folding ASCII case. The `query` request SHALL accept the same `text_contains` field. The predicate SHALL combine with all other filters before sorting and cursor paging; omitting it SHALL leave results unchanged.
 
 #### Scenario: Literal text narrows the ordered list before paging
-- **WHEN** a scope contains both matching and nonmatching records, and `memi list --text-contains 'a_b%' --limit 1` is paged with its cursor
+- **WHEN** a scope contains both matching and nonmatching records, and `memi query --text-contains 'a_b%' --limit 1` is paged with its cursor
 - **THEN** only records with the literal substring (including `A_B%`) in summary or text are returned, in order, even when the newest records do not match
 
 ### Requirement: Reads report the scopes they searched
@@ -479,16 +479,16 @@ Only the arguments named in "Reads accept scope patterns" SHALL be patterns. The
 `list`, `recall` and `context` results SHALL carry `searched_scopes`, the sorted scopes searched after defaults, patterns and policy, and `warnings`. When no scope was named and no searched scope holds a live memory, `warnings` SHALL hold a `default_scopes_empty` item naming them, and the read SHALL succeed. The text rendering SHALL end with `searched: ` and the names joined by `, `, then a line `warning: <code>: <message>` per warning.
 
 #### Scenario: Searched scopes are reported
-- **WHEN** scopes `fleet:a` and `fleet:b` hold memories matching "backup", and `memi list --scope 'fleet:*'`, `memi recall --scope 'fleet:*' "backup"` and `memi context --scope 'fleet:*'` run, each also with `--text`
+- **WHEN** scopes `fleet:a` and `fleet:b` hold memories matching "backup", and `memi query --scope 'fleet:*'`, `memi recall --scope 'fleet:*' "backup"` and `memi context --scope 'fleet:*'` run, each also with `--text`
 - **THEN** each JSON result has `searched_scopes` `["fleet:a","fleet:b"]` and empty `warnings`, and each text output ends with the line `searched: fleet:a, fleet:b`
 
 #### Scenario: Empty default scopes warn
-- **WHEN** no `MEMI_SCOPE` or default scope is configured, `global` holds no memory, `project:demo` holds one, and `memi list` and `memory_list` with `{}` run
+- **WHEN** no `MEMI_SCOPE` or default scope is configured, `global` holds no memory, `project:demo` holds one, and `memi query` and `memory_query` with `{}` run
 - **THEN** both succeed with empty `memories`, `searched_scopes` `["global"]` and a `warnings` item with code `default_scopes_empty`, and `memi --text list` ends with `searched: global` and a `warning: default_scopes_empty:` line
 
 ### Requirement: Cursor boundaries preserve the stored order
 
-For an unchanged result set, following `next_cursor` through `memi list` or `memory_list` SHALL yield each matching ID exactly once, in the same order as an unpaged result, including ties and imported RFC 3339 values with differing fractional precision.
+For an unchanged result set, following `next_cursor` through `memi query` or `memory_query` SHALL yield each matching ID exactly once, in the same order as an unpaged result, including ties and imported RFC 3339 values with differing fractional precision.
 
 #### Scenario: Imported submicrosecond boundary
 - **WHEN** two matching records share `2025-01-01T00:00:00.123456789Z`, another has `.1234567Z` at that second, and callers page with limit 1 for `newest`, `oldest` and `last_used`
@@ -496,10 +496,10 @@ For an unchanged result set, following `next_cursor` through `memi list` or `mem
 
 ### Requirement: Attribution follows the assertion
 
-`memi remember`, `memi update`, `memi supersede` and `memi consolidate` and their MCP tools SHALL accept optional `--recorded-by` (opaque nonempty string), `--origin` (`user`, `observed`, `inferred`, `imported`) and RFC 3339 `--observed-at`. JSON uses `recorded_by`, `origin`, `observed_at`. Memory JSON, version snapshots and full `get` text SHALL expose supplied values separately from `source` and creation time. Unset attribution SHALL remain unknown.
+`memi write`, `memi write --id`, `memi write --supersede` and `memi maintenance consolidate` and their MCP tools SHALL accept optional `--recorded-by` (opaque nonempty string), `--origin` (`user`, `observed`, `inferred`, `imported`) and RFC 3339 `--observed-at`. JSON uses `recorded_by`, `origin`, `observed_at`. Memory JSON, version snapshots and full `get` text SHALL expose supplied values separately from `source` and creation time. Unset attribution SHALL remain unknown.
 
 #### Scenario: An agent records a user's statement
-- **WHEN** `memory_remember` stores a preference with `recorded_by:"agent:a"`, `origin:"user"` and an observation time before insertion
+- **WHEN** `memory_write` stores a preference with `recorded_by:"agent:a"`, `origin:"user"` and an observation time before insertion
 - **THEN** `memi get <id> --text` distinguishes the recorder, origin and both times, and the same facts appear in `memory_get` structured content
 
 #### Scenario: Invalid provenance writes nothing
@@ -508,14 +508,14 @@ For an unchanged result set, following `next_cursor` through `memi list` or `mem
 
 ### Requirement: Supersession explains why knowledge changed
 
-`memi supersede` and `memory_supersede` SHALL accept optional `--change-reason` (`change_reason`) of `changed`, `correction` or `refinement`. The replacement SHALL expose it in JSON and `get` text. Unset reason, new attribution and new references SHALL NOT be copied from the old record. The original, its links and existing inheritance rules for legacy fields SHALL be preserved.
+`memi write --supersede` and `memory_write` SHALL accept optional `--change-reason` (`change_reason`) of `changed`, `correction` or `refinement`. The replacement SHALL expose it in JSON and `get` text. Unset reason, new attribution and new references SHALL NOT be copied from the old record. The original, its links and existing inheritance rules for legacy fields SHALL be preserved.
 
 #### Scenario: A correction does not invent an author
-- **WHEN** `memi supersede <id> --change-reason correction "The service uses port 9001"` corrects an attributed fact with a reference
+- **WHEN** `memi write --supersede <id> --change-reason correction "The service uses port 9001"` corrects an attributed fact with a reference
 - **THEN** the replacement links to the old ID, reports `correction`, has unknown recorder and no references, and the old record retains its evidence
 
 #### Scenario: A move is not a correction
-- **WHEN** `memory_supersede` with `change_reason:"changed"` replaces an earlier location
+- **WHEN** `memory_write` with `change_reason:"changed"` replaces an earlier location
 - **THEN** the old location remains readable as superseded and the replacement says `changed` rather than `correction`
 
 ### Requirement: References attach to any memory
@@ -523,32 +523,32 @@ For an unchanged result set, following `next_cursor` through `memi list` or `mem
 The four assertion writes SHALL accept `references`, an ordered array of objects with a nonblank opaque `locator` and optional `description`, via CLI `--references` JSON or MCP. Omission on update SHALL preserve attachments; a supplied array replaces them, including `[]` to clear. Memory JSON and full `get` text SHALL show attachments in order. Memi SHALL NOT read, resolve, execute or fetch a locator.
 
 #### Scenario: Bookmark without another object type
-- **WHEN** `memi remember --references '[{"locator":"archive://manuals/a","description":"Service manual"}]' "Manual for the workshop pump"` runs
+- **WHEN** `memi write --references '[{"locator":"archive://manuals/a","description":"Service manual"}]' "Manual for the workshop pump"` runs
 - **THEN** a linkable note is returned, `memory_get` shows its attachment and no resource is fetched
 
 #### Scenario: Edits retain historical evidence
-- **WHEN** `memory_update` changes a fact's attribution and clears its references with the current `expected_version`
+- **WHEN** `memory_write` changes a fact's attribution and clears its references with the current `expected_version`
 - **THEN** history preserves the original references and recorder, the current version advances without re-embedding, and retrying against the stale version fails with `conflict`
 
 #### Scenario: Invalid attachment rejects a whole batch of attachments
-- **WHEN** one attachment is valid and another locator is blank in a single `memory_remember` request
+- **WHEN** one attachment is valid and another locator is blank in a single `memory_write` request
 - **THEN** `invalid_argument` is returned and no memory or attachment is created
 
 ### Requirement: References can be found without crossing scope boundaries
 
-`memi list --reference <locator>` and `memory_list` with `reference` SHALL select memories containing that exact locator under the normal scope, state and paging rules. Descriptions SHALL belong to individual attachments. Purge SHALL remove a record's attachments and their history without losing evidence on any other record.
+`memi query --reference <locator>` and `memory_query` with `reference` SHALL select memories containing that exact locator under the normal scope, state and paging rules. Descriptions SHALL belong to individual attachments. Purge SHALL remove a record's attachments and their history without losing evidence on any other record.
 
 #### Scenario: Shared and relative references
-- **WHEN** two notes in `a` and one in `b` refer to `notes/manual.md` with distinct descriptions and `memi list --scope a --reference notes/manual.md` runs
+- **WHEN** two notes in `a` and one in `b` refer to `notes/manual.md` with distinct descriptions and `memi query --scope a --reference notes/manual.md` runs
 - **THEN** only the two `a` notes appear with their own descriptions; purging one leaves the other findable and reveals nothing from `b`
 
 ### Requirement: Scopes have optional descriptions
 
-`memi describe-scope <name> --description <text>` and admin `memory_describe_scope` with `name` and `description` SHALL set an existing literal scope's description, with an empty string clearing it. `memi scopes` and `memory_scopes` SHALL include `description` or null for visible scopes without changing selection or counts. Scope policy and read-only restrictions SHALL apply.
+`memi maintenance describe-scope <name> --description <text>` and admin `memory_describe_scope` with `name` and `description` SHALL set an existing literal scope's description, with an empty string clearing it. `memi catalog --scopes` and `memory_catalog` SHALL include `description` or null for visible scopes without changing selection or counts. Scope policy and read-only restrictions SHALL apply.
 
 #### Scenario: Discover what a scope contains
 - **WHEN** an admin sets the description of `docs` to "Service manuals" and then clears it
-- **THEN** `memory_scopes` reports that text and then null; neither change creates a memory
+- **THEN** `memory_catalog` reports that text and then null; neither change creates a memory
 
 #### Scenario: Scope description is not a scope creator
 - **WHEN** an admin describes an unknown allowed scope or attempts a change on a read-only server

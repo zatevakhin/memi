@@ -126,7 +126,7 @@ The Graph shows one memory, the centre, with the memories it links to, is linked
 - **Edges**: `supersedes` solid, `derived_from` dashed, any other relation, `mentions` included, dash-dot and labelled with its name, each with an arrowhead at the link's target. A near-duplicate is dotted, without arrowhead, and labelled with its similarity. The legend lists the edge styles, kinds and node styles shown.
 - **Detail**: from 1200 px wide the detail is a column on the right, the legend a row above the graph and `N more` below it; narrower, it is a drawer over the right side of the graph. `Close`, Escape and Back close it and return to the centre node.
 
-The Graph reads with at most three requests per memory centre, one `graph` request per thing centre plus a `scopes` read and one `list` and `get` per page of the reading view, and never records access, use or recall appearances.
+The Graph reads with at most three requests per memory centre, one `graph` request per thing centre plus a `catalog` scopes read and one `query` and `get` per page of the reading view, and never records access, use or recall appearances.
 
 ## Build
 

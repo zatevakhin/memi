@@ -11,11 +11,11 @@ with bounded waits, and the server prunes events according to its retention limi
 Every operation that changes stored state SHALL append its events in the same transaction as the change. A committed change SHALL always have its events, and a rolled-back change SHALL have none. Each event SHALL get a sequence number, `seq`, greater than that of every event committed before it.
 
 #### Scenario: Remember emits one event
-- **WHEN** `memi remember "x"` succeeds
+- **WHEN** `memi write "x"` succeeds
 - **THEN** `memi events --since <previous-last-seq>` returns exactly one `memory.created` event carrying the new memory's ID and scope
 
 #### Scenario: Rejected write emits nothing
-- **WHEN** `memi consolidate` fails because a source is unknown
+- **WHEN** `memi maintenance consolidate` fails because a source is unknown
 - **THEN** no event is appended
 
 ### Requirement: Events carry identifiers, not content

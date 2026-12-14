@@ -2,6 +2,7 @@ use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
+pub mod catalog;
 pub mod changes;
 pub mod doctor;
 pub mod embeddings;
@@ -9,6 +10,7 @@ pub mod entity;
 pub mod feed;
 pub mod graph;
 use feed::{EventsRequest, FollowRequest};
+pub mod query;
 pub mod read;
 pub mod records;
 pub mod relation;
@@ -16,15 +18,19 @@ pub mod retention;
 pub mod sources;
 pub mod transfer;
 pub mod typed_write;
+pub mod view;
 pub mod vocab;
 pub mod wait;
+use catalog::CatalogRequest;
 use changes::{
     DescribeScopeRequest, HistoryRequest, InvalidateRequest, LinkAddRequest, LinkRemoveRequest,
-    RestoreRequest, SupersedeRequest, UpdateRequest,
+    RestoreRequest,
 };
-use read::{GetRequest, ListRequest, ScopesRequest, UsedRequest};
-use records::{ConsolidateRequest, RememberRequest};
+use query::QueryRequest;
+use read::{GetRequest, UsedRequest};
+use records::{ConsolidateRequest, WriteRequest};
 use retention::{ForgetRequest, PurgeRequest};
+use view::{ViewRemoveRequest, ViewSaveRequest};
 
 use crate::{
     error::{Error, Result},
@@ -83,7 +89,7 @@ impl Operation for StatsRequest {
         method: "stats",
         cli_path: &["stats"],
         tool: "memory_stats",
-        toolset: Toolset::Agent,
+        toolset: Toolset::Admin,
         read_only: true,
         destructive: false,
         idempotent: true,
@@ -109,15 +115,13 @@ catalog!(
     embeddings::RetryRequest,
     embeddings::ReindexRequest,
     embeddings::StatusRequest,
-    ScopesRequest,
     DescribeScopeRequest,
-    RememberRequest,
+    WriteRequest,
     GetRequest,
     UsedRequest,
-    ListRequest,
-    UpdateRequest,
+    query::QueryRequest,
+    catalog::CatalogRequest,
     HistoryRequest,
-    SupersedeRequest,
     InvalidateRequest,
     RestoreRequest,
     ForgetRequest,
@@ -136,9 +140,8 @@ catalog!(
     sources::SourcesListRequest,
     transfer::ExportRequest,
     transfer::import::ImportRequest,
-    vocab::PackageShowRequest,
-    vocab::PackageListRequest,
-    vocab::PackageCheckRequest,
+    view::ViewSaveRequest,
+    view::ViewRemoveRequest,
     vocab::PackageApplyRequest,
     vocab::PackageBindRequest,
     vocab::PackageUnbindRequest,
@@ -203,17 +206,23 @@ pub async fn dispatch(
         method if method == StatsRequest::META.method => {
             encode(read::stats(server, decode(params)?).await?)
         }
-        method if method == ScopesRequest::META.method => {
-            encode(read::scopes(server, decode(params)?).await?)
+        method if method == CatalogRequest::META.method => {
+            encode(catalog::catalog(server, decode(params)?).await?)
+        }
+        method if method == ViewSaveRequest::META.method => {
+            encode(view::save(server, decode(params)?).await?)
+        }
+        method if method == ViewRemoveRequest::META.method => {
+            encode(view::remove(server, decode(params)?).await?)
         }
         method if method == DescribeScopeRequest::META.method => {
             encode(changes::describe_scope(server, decode(params)?).await?)
         }
-        method if method == RememberRequest::META.method => {
-            let result = records::remember(server, decode(params)?).await?;
+        method if method == WriteRequest::META.method => {
+            let result = records::write(server, decode(params)?).await?;
             #[cfg(feature = "test-hooks")]
             if result.created
-                && std::env::var("MEMI_TEST_FAULT").as_deref() == Ok("crash_after_commit:remember")
+                && std::env::var("MEMI_TEST_FAULT").as_deref() == Ok("crash_after_commit:write")
             {
                 // Exit without shutdown after the durable commit, before sending a reply.
                 std::process::exit(99);
@@ -226,17 +235,11 @@ pub async fn dispatch(
         method if method == UsedRequest::META.method => {
             encode(read::used(server, decode(params)?, context.meta.no_touch).await?)
         }
-        method if method == ListRequest::META.method => {
-            encode(read::list(server, decode(params)?).await?)
-        }
-        method if method == UpdateRequest::META.method => {
-            encode(changes::update(server, decode(params)?).await?)
+        method if method == QueryRequest::META.method => {
+            encode(query::query(server, decode(params)?).await?)
         }
         method if method == HistoryRequest::META.method => {
             encode(changes::history(server, decode(params)?).await?)
-        }
-        method if method == SupersedeRequest::META.method => {
-            encode(changes::supersede(server, decode(params)?).await?)
         }
         method if method == InvalidateRequest::META.method => {
             let request: InvalidateRequest = decode(params)?;
@@ -286,15 +289,6 @@ pub async fn dispatch(
         }
         method if method == FollowRequest::META.method => {
             encode(feed::follow(server, decode(params)?, context).await?)
-        }
-        method if method == vocab::PackageShowRequest::META.method => {
-            encode(vocab::show(server, decode(params)?).await?)
-        }
-        method if method == vocab::PackageListRequest::META.method => {
-            encode(vocab::list(server, decode(params)?).await?)
-        }
-        method if method == vocab::PackageCheckRequest::META.method => {
-            encode(vocab::check(server, decode(params)?).await?)
         }
         method if method == vocab::PackageApplyRequest::META.method => {
             encode(vocab::apply(server, decode(params)?).await?)

@@ -17,7 +17,7 @@ use tokio::{
 
 use crate::error::Error;
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 const MAX_IN_FLIGHT: usize = 32;
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);

@@ -6,7 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Metadata, Operation, Toolset, vocab::TypeView};
+use super::{Metadata, Operation, Toolset};
+use crate::vocab::CaseRule;
 use crate::{
     error::{Error, Result},
     model,
@@ -740,4 +741,17 @@ pub(crate) async fn remove(
             })
         })
         .await
+}
+
+/// An entity type's definition as `entity show` reports it.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TypeView {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    pub case: CaseRule,
+    pub description: String,
+    pub examples: Vec<String>,
 }

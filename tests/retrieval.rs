@@ -228,7 +228,7 @@ fn paraphrase_flagged() {
         assert!((other["similarity"].as_f64().unwrap() - 0.95).abs() < 1e-6);
     }
     assert_eq!(
-        server.ok(&["list", "--has-near-duplicates"])["memories"]
+        server.ok(&["query", "--has-near-duplicates"])["items"]
             .as_array()
             .unwrap()
             .len(),
@@ -361,7 +361,7 @@ fn semantic_filters_apply_after_the_knn() {
 }
 
 fn remember(server: &TestServer, text: &str, flags: &[&str]) -> String {
-    let mut args = vec!["remember", text];
+    let mut args = vec!["write", text];
     args.extend(flags);
     server.ok(&args)["memory"]["id"]
         .as_str()
@@ -390,9 +390,9 @@ fn inflections_match() {
     let old = remember(&server, "configuration of the build", &[]);
     assert_eq!(ids(&recall(&server, "configuring", &[])), [&old]);
     server.ok(&[
-        "update",
+        "write",
+        "--id",
         &old,
-        "--text",
         "revised vocabulary",
         "--summary",
         "new summary",
@@ -519,7 +519,7 @@ fn explicit_scopes() {
 
 fn correction(server: &TestServer) -> (String, String) {
     let old = remember(server, "User lives in Berlin", &["--kind", "fact"]);
-    let replaced = server.ok(&["supersede", &old, "User lives in Paris"]);
+    let replaced = server.ok(&["write", "--supersede", &old, "User lives in Paris"]);
     (old, replaced["memory"]["id"].as_str().unwrap().to_owned())
 }
 
@@ -688,6 +688,7 @@ fn insight(server: &TestServer, scope: &str) -> (String, String, String) {
     let a = remember(server, "first source", &["--scope", scope]);
     let b = remember(server, "second source", &["--scope", scope]);
     let result = server.ok(&[
+        "maintenance",
         "consolidate",
         "--source",
         &a,
@@ -705,7 +706,7 @@ fn insight(server: &TestServer, scope: &str) -> (String, String, String) {
 fn insight_result_lists_sources() {
     let server = TestServer::new();
     let (insight, a, b) = insight(&server, "global");
-    server.ok(&["invalidate", &a]);
+    server.ok(&["maintenance", "invalidate", &a]);
     let results = recall(&server, "synthesis", &[]);
     assert_eq!(ids(&results), [&insight]);
     assert_eq!(
@@ -720,6 +721,7 @@ fn affected_insights_stay_searchable_but_are_excluded_from_briefings() {
     let server = TestServer::new();
     let staging = remember(&server, "Staging runs version 15", &[]);
     let old = server.ok(&[
+        "maintenance",
         "consolidate",
         "--source",
         &staging,
@@ -730,7 +732,7 @@ fn affected_insights_stay_searchable_but_are_excluded_from_briefings() {
         "--pin",
     ]);
     let insight = old["memory"]["id"].as_str().unwrap();
-    server.ok(&["supersede", &staging, "Staging version is 16"]);
+    server.ok(&["write", "--supersede", &staging, "Staging version is 16"]);
     let matching = remember(&server, "Staging version", &["--allow-duplicate"]);
     let recalled = server.ok(&["recall", "--mode", "keyword", "Staging version"]);
     let rows = recalled["results"].as_array().unwrap();
@@ -773,7 +775,8 @@ fn superseding_one_premise_leaves_the_other_cited() {
     let before = server.ok(&["get", "--no-touch", &insight]);
     assert_eq!(before["memories"][0]["support"], "supported");
     let replacement = server.ok(&[
-        "supersede",
+        "write",
+        "--supersede",
         &staging,
         "--change-reason",
         "changed",
@@ -803,9 +806,10 @@ fn superseding_one_premise_leaves_the_other_cited() {
 fn evidence_changes_propagate_but_pins_do_not() {
     let server = TestServer::new();
     let premise = remember(&server, "Verified service port 9000", &[]);
-    server.ok(&["update", &premise, "--recorded-by", "agent:a"]);
+    server.ok(&["write", "--id", &premise, "--recorded-by", "agent:a"]);
     let make = |source: &str, text: &str| {
         server.ok(&[
+            "maintenance",
             "consolidate",
             "--source",
             source,
@@ -825,11 +829,11 @@ fn evidence_changes_propagate_but_pins_do_not() {
         get()["memories"][0]["derived_from"][0]["captured_version"],
         2
     );
-    server.ok(&["update", &premise, "--pin"]);
+    server.ok(&["write", "--id", &premise, "--pin"]);
     let pinned = get();
     assert_eq!(pinned["memories"][0]["support"], "supported");
     assert_eq!(pinned["memories"][1]["support"], "supported");
-    server.ok(&["update", &premise, "--text", "Verified service port 9001"]);
+    server.ok(&["write", "--id", &premise, "Verified service port 9001"]);
     let edited = get();
     assert_eq!(edited["memories"][0]["support"], "needs_review");
     assert_eq!(
@@ -841,8 +845,8 @@ fn evidence_changes_propagate_but_pins_do_not() {
         edited["memories"][1]["derived_from"][0]["reason"],
         "affected_insight"
     );
-    server.ok(&["forget", &premise]);
-    server.ok(&["purge", "--yes", &premise]);
+    server.ok(&["maintenance", "forget", &premise]);
+    server.ok(&["maintenance", "purge", "--yes", &premise]);
     let purged = get();
     assert_eq!(purged["memories"][0]["support"], "unsupported");
     assert_eq!(purged["memories"][0]["derived_from"][0]["state"], "purged");
@@ -855,6 +859,7 @@ fn cyclic_lineage_cannot_confirm_support() {
     let mut server = TestServer::start(home.clone(), &[], &[]);
     let (a, _, _) = insight(&server, "global");
     let b = server.ok(&[
+        "maintenance",
         "consolidate",
         "--source",
         &a,
@@ -1067,7 +1072,7 @@ fn used_memory_outranks_an_unused_one() {
     initial.stop();
     let mut past = at(&db, "2026-04-28T00:00:00Z");
     for _ in 0..5 {
-        past.ok(&["used", &used]);
+        past.ok(&["maintenance", "used", &used]);
     }
     past.stop();
     let server = at(&db, "2026-05-01T00:00:00Z");
@@ -1103,7 +1108,7 @@ fn an_old_memory_used_again_recovers() {
     let new = remember(&past, "marker", &["--allow-duplicate"]);
     past.stop();
     let mut today = at(&db, "2026-05-01T00:00:00Z");
-    today.ok(&["used", &old]);
+    today.ok(&["maintenance", "used", &old]);
     today.stop();
     let server = at(&db, "2026-05-01T00:00:00Z");
     assert_eq!(ids(&recall(&server, "marker", &[])), [&old, &new]);
@@ -1658,7 +1663,7 @@ fn package(name: &str) -> String {
 fn typed_id(server: &TestServer, ty: &str, fields: Value, extra: &[&str]) -> String {
     let fields = fields.to_string();
     let mut args = vec![
-        "remember", "--scope", "personal", "--type", ty, "--fields", &fields,
+        "write", "--scope", "personal", "--type", ty, "--fields", &fields,
     ];
     args.extend_from_slice(extra);
     server.ok(&args)["memory"]["id"]
@@ -1675,7 +1680,7 @@ fn two_claims_share_one_conversation() {
         server.ok(&["package", "bind", name, "*"]);
     }
     let talk = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "personal",
         "--kind",
@@ -1706,9 +1711,9 @@ fn two_claims_share_one_conversation() {
     assert!(server.ok(&["get", &talk])["memories"][0]["consolidated_at"].is_null());
     // The original assertion is materially edited.
     server.ok(&[
-        "update",
+        "write",
+        "--id",
         &talk,
-        "--text",
         "At lunch Alex declined the proposal.",
     ]);
     for id in [&birthday, &promise] {
@@ -1738,10 +1743,11 @@ fn two_claims_share_one_conversation() {
         "{context}"
     );
     // Needs-review typed records can be paged, and each stays independently editable.
-    let listed = server.ok(&["list", "--scope", "personal", "--needs-review"]);
-    assert_eq!(listed["memories"].as_array().unwrap().len(), 2, "{listed}");
+    let listed = server.ok(&["query", "--scope", "personal", "--needs-review"]);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 2, "{listed}");
     let done = server.ok(&[
-        "update",
+        "write",
+        "--id",
         &promise,
         "--fields",
         r#"{"status":"done"}"#,
@@ -1772,7 +1778,8 @@ fn a_record_made_only_of_fields_is_searchable() {
             .contains("NixOS")
     );
     server.ok(&[
-        "update",
+        "write",
+        "--id",
         &machine,
         "--fields",
         r#"{"ram_gb":128}"#,

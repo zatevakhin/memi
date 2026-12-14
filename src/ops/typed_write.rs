@@ -1,4 +1,4 @@
-//! Helpers shared by `remember` and `update` for typed memories: type lookup, field merging
+//! Helpers shared by creating and patching writes of typed memories: type lookup, field merging
 //! with entity resolution, current-identity ownership, derived relations and evidence.
 
 use std::collections::{BTreeMap, HashMap};
@@ -33,7 +33,7 @@ pub(crate) fn lookup(tx: &Transaction<'_>, scope: &str, name: &str) -> Result<Ty
             }),
             None => Err(Error::usage(format!(
                 "type `{name}` is not active in scope `{scope}`; list the active types with \
-                 `memi package show --scope {scope}` (tool memory_catalog)"
+                 `memi catalog --scope {scope}` (tool memory_catalog)"
             ))
             .with_details(json!({"type": name, "scope": scope}))),
         }
@@ -49,7 +49,7 @@ pub(crate) fn check_kind(conn: &rusqlite::Connection, scope: &str, kind: &str) -
         let known = resolver.catalog.kinds(scope).join(", ");
         Err(Error::usage(format!(
             "kind `{kind}` is not active in scope `{scope}` (active: {known}); see \
-             `memi package show --scope {scope}`"
+             `memi catalog --scope {scope}`"
         ))
         .with_details(json!({"field": "kind", "kind": kind, "scope": scope})))
     })

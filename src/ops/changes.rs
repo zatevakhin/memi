@@ -41,6 +41,10 @@ pub struct UpdateRequest {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct MemoryResult {
     pub memory: Memory,
+    /// Set when the patch gave an untyped record its type.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub promoted: bool,
 }
 
 pub(crate) const fn write_meta(
@@ -53,7 +57,7 @@ pub(crate) const fn write_meta(
         method,
         cli_path,
         tool,
-        toolset: Toolset::Agent,
+        toolset: Toolset::Admin,
         read_only: false,
         destructive: false,
         idempotent,
@@ -81,8 +85,8 @@ impl Operation for DescribeScopeRequest {
     const META: Metadata = Metadata {
         toolset: Toolset::Admin,
         ..write_meta(
-            "scope.describe",
-            &["describe-scope"],
+            "maintenance.describe_scope",
+            &["maintenance", "describe-scope"],
             "memory_describe_scope",
             true,
         )
@@ -126,11 +130,6 @@ pub(crate) async fn describe_scope(
             })
         })
         .await
-}
-
-impl Operation for UpdateRequest {
-    type Output = MemoryResult;
-    const META: Metadata = write_meta("update", &["update"], "memory_update", false);
 }
 
 pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<MemoryResult> {
@@ -401,7 +400,10 @@ pub(crate) fn update_in(
         vec![memory.id.clone()],
         json!({"version":memory.version}),
     )?;
-    Ok(MemoryResult { memory })
+    Ok(MemoryResult {
+        memory,
+        promoted: promote,
+    })
 }
 
 fn has_non_pin_fields(fields: &Fields) -> bool {
@@ -480,7 +482,10 @@ pub struct PreviousVersion {
 
 impl Operation for HistoryRequest {
     type Output = HistoryResult;
-    const META: Metadata = read_meta("history", &["history"], "memory_history");
+    const META: Metadata = Metadata {
+        toolset: Toolset::Agent,
+        ..read_meta("history", &["history"], "memory_history")
+    };
 }
 
 pub(crate) async fn history(server: &Server, request: HistoryRequest) -> Result<HistoryResult> {
@@ -518,6 +523,8 @@ pub(crate) async fn history(server: &Server, request: HistoryRequest) -> Result<
 pub struct SupersedeRequest {
     /// ID of the live memory to replace.
     pub id: String,
+    /// Fail with `conflict` if the current version of the replaced memory differs.
+    pub expected_version: Option<i64>,
     /// Allow replacing a memory managed by a source.
     #[serde(default)]
     pub force: bool,
@@ -547,14 +554,6 @@ pub struct SupersedeResult {
     pub memory: Memory,
 }
 
-impl Operation for SupersedeRequest {
-    type Output = SupersedeResult;
-    const META: Metadata = Metadata {
-        destructive: true,
-        ..write_meta("supersede", &["supersede"], "memory_supersede", false)
-    };
-}
-
 pub(crate) async fn supersede(
     server: &Server,
     request: SupersedeRequest,
@@ -573,6 +572,13 @@ pub(crate) async fn supersede(
         .write(move |tx, outbox| {
             let mut previous = get_required(tx, &request.id, &now, &policy)?;
             check_managed(&previous, request.force)?;
+            if let Some(expected) = request.expected_version
+                && expected != previous.version
+            {
+                return Err(Error::new("conflict", "memory version changed").with_details(
+                    json!({"expected_version": expected, "version": previous.version, "fields": previous.fields}),
+                ));
+            }
             if previous.state != "live" {
                 let mut error = Error::new("invalid_state", "only a live memory can be superseded");
                 if previous.state == "superseded" {
@@ -759,13 +765,23 @@ impl Operation for InvalidateRequest {
     type Output = MemoriesResult;
     const META: Metadata = Metadata {
         destructive: true,
-        ..write_meta("invalidate", &["invalidate"], "memory_invalidate", false)
+        ..write_meta(
+            "maintenance.invalidate",
+            &["maintenance", "invalidate"],
+            "memory_invalidate",
+            false,
+        )
     };
 }
 
 impl Operation for RestoreRequest {
     type Output = MemoriesResult;
-    const META: Metadata = write_meta("restore", &["restore"], "memory_restore", true);
+    const META: Metadata = write_meta(
+        "maintenance.restore",
+        &["maintenance", "restore"],
+        "memory_restore",
+        true,
+    );
 }
 
 pub(crate) async fn transition(
@@ -895,7 +911,7 @@ pub struct LinkRequest {
     pub from: String,
     /// End of the directed relation: a memory ID, or an entity as `type:key`, alias or ID.
     pub to: String,
-    /// Lowercase snake_case relation in effect for the relation's scope (`memi package show`).
+    /// Lowercase snake_case relation in effect for the relation's scope (`memi catalog`).
     pub relation: String,
     /// Role, one of the relation's declared roles.
     #[serde(default, skip_serializing_if = "Option::is_none")]

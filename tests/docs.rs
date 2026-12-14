@@ -129,7 +129,9 @@ fn retrieval_documented_examples() {
 fn duplicate_check_selectors_are_documented() {
     let skill = include_str!("../skills/memi/SKILL.md");
     for selector in [
-        ".results[].memory.summary",
+        ".items[].id",
+        ".items[].version",
+        ".memory.id",
         ".results[].summary",
         ".results[].id",
         ".used_chars",
@@ -144,7 +146,7 @@ fn duplicate_check_selectors_are_documented() {
 fn documented_relationship_follow_ups_do_not_replace_direct_results() {
     let server = TestServer::new();
     let remember = |scope, text, entity| {
-        let mut args = vec!["remember", "--scope", scope, text];
+        let mut args = vec!["write", "--scope", scope, text];
         if let Some(entity) = entity {
             args.extend(["--entity", entity]);
         }
@@ -203,13 +205,13 @@ fn documented_relationship_follow_ups_do_not_replace_direct_results() {
 fn compare_two_builds_documented_probes() {
     let server = TestServer::new();
     let fact = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "demo",
         "Staging database runs Postgres 16",
     ]);
     let rule = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "shared",
         "--pin",
@@ -328,10 +330,7 @@ fn batch_remember_documented_example() {
     );
     // `memi exec --help` shows the same batch lines.
     let help = String::from_utf8(server.run(&["exec", "--help"]).stdout).unwrap();
-    for line in commands
-        .lines()
-        .filter(|line| line.starts_with("remember "))
-    {
+    for line in commands.lines().filter(|line| line.starts_with("write ")) {
         assert!(help.contains(line), "{line} in {help}");
     }
 }
@@ -342,12 +341,7 @@ fn event_watcher_documented_example() {
     let server = TestServer::new();
     // Memories that exist before the watcher starts must not count toward its threshold.
     for i in 0..3 {
-        server.ok(&[
-            "remember",
-            "--scope",
-            "myapp",
-            &format!("watcher fixture {i}"),
-        ]);
+        server.ok(&["write", "--scope", "myapp", &format!("watcher fixture {i}")]);
     }
     let agentctl = server.home.path().join("agentctl");
     fs::write(
@@ -362,7 +356,7 @@ fn event_watcher_documented_example() {
     // A background writer keeps adding memories until the fake agentctl has run, so the
     // watcher sees ten new memories however late its follow subscribes.
     let writer = "for i in $(seq 1 100); do test -e \"$MEMI_HOME/agentctl-args\" && break; \
-         memi --quiet remember --scope myapp \"watcher new $i\" >/dev/null; sleep 0.05; done";
+         memi --quiet write --scope myapp \"watcher new $i\" >/dev/null; sleep 0.05; done";
     let script = format!(
         "set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\nexport PATH=\"$MEMI_HOME:$PATH\" SESSION_ID=test-session\nunset cursor\n( {writer} ) &\nwriter=$!\n{watcher}\nwait \"$writer\"\ntest \"$cursor\" -ge 13\n"
     );
@@ -392,10 +386,10 @@ fn handwritten_export_format_example() {
     let script = format!("memi() {{ \"$MEMI_BIN\" \"$@\"; }}\n{command}");
     let output = server.home.run_script(&script);
     assert_eq!(support::server::ok(&output)["imported"], 1);
-    let result = server.ok(&["list", "--scope", "notes"]);
-    assert_eq!(result["memories"][0]["text"], "Use short, focused commits.");
-    assert_eq!(result["memories"][0]["kind"], "preference");
-    let id = result["memories"][0]["id"].as_str().unwrap().to_owned();
+    let result = server.ok(&["query", "--scope", "notes"]);
+    assert_eq!(result["items"][0]["text"], "Use short, focused commits.");
+    assert_eq!(result["items"][0]["kind"], "preference");
+    let id = result["items"][0]["id"].as_str().unwrap().to_owned();
     let got = &server.ok(&["get", &id])["memories"][0];
     let about = &got["relations"]["outgoing"][0];
     assert_eq!(about["relation"], "about", "{got}");
@@ -599,10 +593,13 @@ fn software_vocabulary_documented_example() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let shown = server.ok(&["package", "show", "--name", "software"]);
+    let shown = server.ok(&["catalog", "--package", "software"]);
     // One apply; binding keeps the version.
-    assert_eq!(shown["version"], 1);
-    assert_eq!(shown["bindings"], serde_json::json!(["project:*"]));
+    assert_eq!(shown["packages"][0]["version"], 1);
+    assert_eq!(
+        shown["packages"][0]["bindings"],
+        serde_json::json!(["project:*"])
+    );
     let names = |value: &serde_json::Value, key: &str| -> Vec<String> {
         value[key]
             .as_array()
@@ -618,7 +615,10 @@ fn software_vocabulary_documented_example() {
             .iter()
             .find(|t| t["name"] == ty["name"])
             .unwrap();
-        assert_eq!(stored, ty);
+        let mut stored = stored.clone();
+        stored.as_object_mut().unwrap().remove("package");
+        stored.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        assert_eq!(&stored, ty);
     }
     for relation in file["relations"].as_array().unwrap() {
         let stored = shown["relations"]
@@ -627,11 +627,19 @@ fn software_vocabulary_documented_example() {
             .iter()
             .find(|r| r["name"] == relation["name"])
             .unwrap();
-        assert_eq!(stored, relation);
+        let mut stored = stored.clone();
+        stored.as_object_mut().unwrap().remove("package");
+        stored.as_object_mut().unwrap().retain(|_, v| !v.is_null());
+        let mut expected = relation.clone();
+        expected
+            .as_object_mut()
+            .unwrap()
+            .retain(|_, v| !v.is_null());
+        assert_eq!(stored, expected);
     }
     assert!(names(&shown, "entities").contains(&"ticket".to_owned()));
     assert!(names(&shown, "relations").contains(&"backports".to_owned()));
-    let effective = server.ok(&["package", "show", "--scope", "project:demo"]);
+    let effective = server.ok(&["catalog", "--scope", "project:demo"]);
     assert!(names(&effective, "entities").contains(&"mr".to_owned()));
     assert!(names(&effective, "entities").contains(&"person".to_owned()));
 }
@@ -643,7 +651,7 @@ fn work_history_documented_example() {
     server.ok(&["package", "apply", "--in", vocabulary]);
     server.ok(&["package", "bind", "software", "project:*"]);
     let event = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "project:webapp",
         "--kind",
@@ -694,15 +702,15 @@ fn entity_alias_documented_example() {
     assert_eq!(entity["aliases"], serde_json::json!(["host:node1.local"]));
     assert_eq!(entity["memories"], 2);
     let listed = server.ok(&[
-        "list",
+        "query",
         "--scope",
         "project:demo",
         "--entity",
         "host:node1.local",
     ]);
-    assert_eq!(listed["memories"].as_array().unwrap().len(), 2, "{listed}");
+    assert_eq!(listed["items"].as_array().unwrap().len(), 2, "{listed}");
     assert!(
-        listed["memories"]
+        listed["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -734,12 +742,20 @@ fn formalize(server: &TestServer, scope: &str, texts: &[&str], plan: Vec<Plan<'_
     let mut inventory = Vec::new();
     let mut cursor: Option<String> = None;
     loop {
-        let mut args = vec!["--no-touch", "list", "--scope", scope, "--limit", "2"];
+        let mut args = vec![
+            "query",
+            "--scope",
+            scope,
+            "--validation",
+            "untyped",
+            "--limit",
+            "2",
+        ];
         if let Some(cursor) = cursor.as_deref() {
             args.extend(["--cursor", cursor]);
         }
         let page = server.ok(&args);
-        for memory in page["memories"].as_array().unwrap() {
+        for memory in page["items"].as_array().unwrap() {
             if memory["type"].is_null() {
                 inventory.push((
                     memory["id"].as_str().unwrap().to_owned(),
@@ -764,13 +780,13 @@ fn formalize(server: &TestServer, scope: &str, texts: &[&str], plan: Vec<Plan<'_
         match plan {
             Plan::Promote(ty, fields) => {
                 let done = server.ok(&[
-                    "update",
+                    "write",
+                    "--id",
                     &id,
                     "--expected-version",
                     &version.to_string(),
                     "--type",
                     ty,
-                    "--text",
                     "",
                     "--fields",
                     &fields.to_string(),
@@ -796,7 +812,7 @@ fn formalize(server: &TestServer, scope: &str, texts: &[&str], plan: Vec<Plan<'_
                 let request = serde_json::json!({"scope": scope, "writes": writes});
                 let file = server.home.path().join("split.json");
                 std::fs::write(&file, request.to_string()).unwrap();
-                let first = server.ok(&["remember", "--in", file.to_str().unwrap()]);
+                let first = server.ok(&["write", "--in", file.to_str().unwrap()]);
                 assert!(
                     first["items"]
                         .as_array()
@@ -805,7 +821,7 @@ fn formalize(server: &TestServer, scope: &str, texts: &[&str], plan: Vec<Plan<'_
                         .all(|i| i["created"] == true)
                 );
                 // A replay creates nothing twice.
-                let again = server.ok(&["remember", "--in", file.to_str().unwrap()]);
+                let again = server.ok(&["write", "--in", file.to_str().unwrap()]);
                 assert!(
                     again["items"]
                         .as_array()
@@ -826,7 +842,8 @@ fn formalize(server: &TestServer, scope: &str, texts: &[&str], plan: Vec<Plan<'_
     // A stale version is never retried as a blind patch.
     if let Some((id, version, _)) = inventory.first() {
         let stale = server.run(&[
-            "update",
+            "write",
+            "--id",
             id,
             "--expected-version",
             &(version - 1).max(0).to_string(),
@@ -852,7 +869,7 @@ fn the_formalization_guide_works_on_two_unrelated_stores() {
         "Prefers quiet fans",
     ];
     for note in notes {
-        lab.ok(&["remember", "--scope", "lab", note]);
+        lab.ok(&["write", "--scope", "lab", note]);
     }
     let before = lab.ok(&["stats"])["total"].as_i64().unwrap();
     let report = formalize(
@@ -874,11 +891,11 @@ fn the_formalization_guide_works_on_two_unrelated_stores() {
         before,
         "promotion adds no rows"
     );
-    let machines = lab.ok(&["list", "--scope", "lab", "--kind", "fact"]);
-    assert_eq!(machines["memories"].as_array().unwrap().len(), 2);
+    let machines = lab.ok(&["query", "--scope", "lab", "--kind", "fact"]);
+    assert_eq!(machines["items"].as_array().unwrap().len(), 2);
     // A second typed claim for the same host is a conflict-free patch for this type.
     let again = lab.ok(&[
-        "remember",
+        "write",
         "--scope",
         "lab",
         "--type",
@@ -899,7 +916,7 @@ fn the_formalization_guide_works_on_two_unrelated_stores() {
         "Something about Jo, details unknown",
     ];
     for note in notes {
-        personal.ok(&["remember", "--scope", "home", note]);
+        personal.ok(&["write", "--scope", "home", note]);
     }
     let report = formalize(
         &personal,
@@ -923,10 +940,161 @@ fn the_formalization_guide_works_on_two_unrelated_stores() {
         "3 sources inspected = 0 promoted + 1 split (2 children) + 1 left plain + 1 deferred"
     );
     // The promise stays findable as incomplete, and no private text leaks into the report.
-    let incomplete = personal.ok(&["list", "--scope", "home", "--kind", "commitment"]);
-    assert_eq!(
-        incomplete["memories"][0]["validation"]["status"],
-        "incomplete"
-    );
+    let incomplete = personal.ok(&["query", "--scope", "home", "--kind", "commitment"]);
+    assert_eq!(incomplete["items"][0]["validation"]["status"], "incomplete");
     assert!(!report.contains("Sam") && !report.contains("Jo"));
+}
+
+#[test]
+fn query_and_views_documented_examples() {
+    let server = TestServer::new();
+    let doc = include_str!("../docs/query.md");
+    let mut script =
+        String::from("set -o pipefail\nmemi() { \"$MEMI_BIN\" --deadline 2s \"$@\"; }\n");
+    let mut blocks = 0;
+    for block in doc.split("```sh\n").skip(1) {
+        let (commands, _) = block.split_once("```\n").expect("unterminated example");
+        script.push_str(commands);
+        blocks += 1;
+    }
+    assert_eq!(blocks, 5);
+    let script = script.replace(
+        "docs/packages/",
+        &format!("{}/docs/packages/", env!("CARGO_MANIFEST_DIR")),
+    );
+    let output = server.home.run_script(&script);
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let results: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(results.iter().all(|result| result["ok"] == true));
+    let by_name = |name: &str| results.iter().position(|r| r["views"][0]["name"] == name);
+    assert!(by_name("commitments.by-person").is_some());
+    let open = results
+        .iter()
+        .find(|r| r["items"].as_array().is_some_and(|items| items.len() == 3))
+        .expect("the not_in query returns all three");
+    assert_eq!(open["items"][0]["fields"]["due"], "2027-01-02");
+    let view = results
+        .iter()
+        .find(|r| r["view"]["name"] == "commitments.by-person")
+        .unwrap();
+    assert_eq!(view["items"].as_array().unwrap().len(), 1);
+    assert!(view["next_cursor"].is_string());
+    let incomplete = results
+        .iter()
+        .find(|r| r["items"][0]["validation"]["status"] == "incomplete")
+        .unwrap();
+    assert_eq!(incomplete["items"].as_array().unwrap().len(), 1);
+    assert!(
+        results
+            .iter()
+            .any(|r| r["view"]["name"] == "local.follow-up")
+    );
+}
+
+#[test]
+fn a_client_author_can_switch_without_guesswork() {
+    let doc = include_str!("../docs/migration.md");
+    let home = TestHome::new();
+    // Every retired CLI name is mapped, and every replacement exists and answers `--help`.
+    for retired in [
+        "remember",
+        "update",
+        "supersede",
+        "list",
+        "scopes",
+        "used",
+        "consolidate",
+        "invalidate",
+        "restore",
+        "forget",
+        "purge",
+        "describe-scope",
+    ] {
+        assert!(doc.contains(&format!("`memi {retired}")), "{retired}");
+        let output = home.run(&[retired]);
+        let error = support::server::fault(&output, 1, "invalid_argument");
+        assert!(
+            error["message"].as_str().unwrap().contains("retired"),
+            "{retired}"
+        );
+    }
+    let mut checked = 0;
+    for line in doc.lines().filter(|line| line.starts_with("| `memi ")) {
+        let new = line.split('|').nth(2).unwrap();
+        for command in new
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .filter(|c| c.starts_with("memi "))
+        {
+            let mut words: Vec<&str> = command
+                .split_whitespace()
+                .skip(1)
+                .take_while(|word| {
+                    word.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                        && !word.starts_with('-')
+                })
+                .collect();
+            words.push("--help");
+            let output = home.run(&words);
+            assert!(output.status.success(), "{command}: {output:?}");
+            checked += 1;
+        }
+    }
+    assert!(checked >= 10, "{checked}");
+    // Every retired method and tool is named once with its replacement.
+    for name in [
+        "remember",
+        "update",
+        "supersede",
+        "list",
+        "scopes",
+        "package.show",
+        "package.list",
+        "package.check",
+        "used",
+        "consolidate",
+        "invalidate",
+        "restore",
+        "forget",
+        "purge",
+        "scope.describe",
+        "memory_remember",
+        "memory_update",
+        "memory_supersede",
+        "memory_list",
+        "memory_scopes",
+    ] {
+        assert!(doc.contains(&format!("`{name}`")), "{name}");
+    }
+    // Retired names appear in no other current document.
+    for (path, text) in [
+        ("docs/mcp.md", include_str!("../docs/mcp.md")),
+        ("docs/protocol.md", include_str!("../docs/protocol.md")),
+        ("docs/packages.md", include_str!("../docs/packages.md")),
+        (
+            "skills/memi/SKILL.md",
+            include_str!("../skills/memi/SKILL.md"),
+        ),
+    ] {
+        for tool in [
+            "memory_remember",
+            "memory_update",
+            "memory_supersede",
+            "memory_list",
+            "memory_scopes",
+        ] {
+            assert!(!text.contains(tool), "{tool} in {path}");
+        }
+    }
+    assert!(include_str!("../README.md").contains("(docs/migration.md)"));
 }

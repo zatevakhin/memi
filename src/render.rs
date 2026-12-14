@@ -11,6 +11,39 @@ pub fn error(error: &Error) -> Value {
     json!({"ok":false,"error":error})
 }
 
+/// Most bytes of a conflict's details shown in the error text.
+const CONFLICT_DETAILS_BYTES: usize = 2048;
+
+/// The one-line error text of an MCP tool error. A `conflict` appends its details (the current
+/// `version`, the `expected_version` and the current typed `fields`, as compact JSON), so a client
+/// that shows only text can merge and retry. Details over the bound drop `fields`; the full
+/// details stay in `structuredContent.error.details`.
+pub fn error_text(error: &Error) -> String {
+    let mut text = format!("{}: {}", error.code, error.message);
+    if error.code != "conflict" {
+        return text;
+    }
+    let Some(Value::Object(mut details)) = error.details.clone() else {
+        return text;
+    };
+    if details
+        .get("fields")
+        .is_some_and(|f| f.as_object().is_some_and(|f| f.is_empty()))
+    {
+        details.remove("fields");
+    }
+    let mut shown = Value::Object(details.clone()).to_string();
+    if shown.len() > CONFLICT_DETAILS_BYTES && details.remove("fields").is_some() {
+        details.insert("fields_omitted".into(), Value::Bool(true));
+        shown = Value::Object(details).to_string();
+    }
+    if shown.len() <= CONFLICT_DETAILS_BYTES {
+        text.push(' ');
+        text.push_str(&shown);
+    }
+    text
+}
+
 /// The concise text rendering of a result, shared by `--text`, MCP tool text blocks and prompts.
 pub fn text(method: &str, result: &Value) -> String {
     let body = body(method, result);
@@ -19,7 +52,7 @@ pub fn text(method: &str, result: &Value) -> String {
     if !body.is_empty() {
         lines.push(body.to_owned());
     }
-    if method == "remember" && result["created"] == false {
+    if method == "write" && result["created"] == false && result["result"] == "reused" {
         let id = result["memory"]["id"].as_str().unwrap_or_default();
         let reason = result["reason"].as_str().unwrap_or("idempotency_key");
         let mut outcome = format!("reused: {id} ({reason})");
@@ -34,6 +67,18 @@ pub fn text(method: &str, result: &Value) -> String {
             outcome.push_str(&format!("; not applied: {}", fields.join(", ")));
         }
         lines.push(outcome);
+    }
+    if method == "query" {
+        if let Some(view) = result["view"]["name"].as_str() {
+            lines.push(format!(
+                "view: {} (revision {})",
+                one_line(view),
+                result["view"]["revision"].as_i64().unwrap_or_default()
+            ));
+        }
+        if let Some(cursor) = result["next_cursor"].as_str() {
+            lines.push(format!("continuation: {}", one_line(cursor)));
+        }
     }
     lines.extend(degradation(result));
     if method == "context" && result["truncated"] == true {
@@ -83,13 +128,17 @@ pub(crate) fn degradation(result: &Value) -> impl Iterator<Item = String> + '_ {
 }
 
 fn body(method: &str, result: &Value) -> String {
-    if method == "remember"
-        && let (Some(id), Some(summary)) = (
-            result["memory"]["id"].as_str(),
-            result["memory"]["summary"].as_str(),
-        )
-    {
-        return format!("{id}\t{}", one_line(summary));
+    if method == "write" {
+        if let Some(items) = result["items"].as_array() {
+            return items
+                .iter()
+                .filter_map(write_rows)
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        if let Some(rows) = write_rows(result) {
+            return rows;
+        }
     }
     if let Some(text) = result["text"].as_str() {
         return text.to_owned();
@@ -104,17 +153,18 @@ fn body(method: &str, result: &Value) -> String {
     }
     let records = result["results"]
         .as_array()
+        .or_else(|| result["items"].as_array())
         .or_else(|| result["memories"].as_array());
     if let Some(records) = records {
         // Design D6: recall, list and similar rows carry scope and kind.
-        let rows = matches!(method, "recall" | "list" | "similar");
+        let rows = matches!(method, "recall" | "query" | "similar");
         return records
             .iter()
             .filter_map(|record| {
                 let memory = record.get("memory").unwrap_or(record);
                 let id = memory["id"].as_str()?;
                 let mut summary = one_line(memory["summary"].as_str()?);
-                if method == "list"
+                if method == "query"
                     && let Some(status @ ("needs_review" | "unsupported")) =
                         record["support"].as_str()
                 {
@@ -129,6 +179,9 @@ fn body(method: &str, result: &Value) -> String {
                 } else {
                     format!("{id}\t{summary}")
                 };
+                if method == "query" {
+                    row.push_str(&query_details(record));
+                }
                 if method == "recall" {
                     for lead in record["leads"].as_array().into_iter().flatten() {
                         let id = one_line(lead["id"].as_str().unwrap_or_default());
@@ -154,6 +207,58 @@ fn body(method: &str, result: &Value) -> String {
             .join("\n");
     }
     format!("{method}: {result}")
+}
+
+/// One write outcome: `<id>\t<version>\t<result>\t<summary>`, then its validation issues.
+fn write_rows(result: &Value) -> Option<String> {
+    let memory = &result["memory"];
+    let id = memory["id"].as_str()?;
+    let summary = memory["summary"].as_str()?;
+    let version = memory["version"].as_i64().unwrap_or_default();
+    let outcome = result["result"].as_str().unwrap_or("created");
+    let mut row = format!("{id}\t{version}\t{outcome}\t{}", one_line(summary));
+    for issue in memory["validation"]["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        row.push_str(&format!(
+            "\n  issue: {}: {}",
+            one_line(issue["field"].as_str().unwrap_or_default()),
+            one_line(issue["reason"].as_str().unwrap_or_default())
+        ));
+    }
+    Some(row)
+}
+
+/// What a text-only client needs to act on a query row: its version, typed values and issues.
+fn query_details(record: &Value) -> String {
+    let mut details = format!(
+        "\n  version: {}",
+        record["version"].as_i64().unwrap_or_default()
+    );
+    if let Some(fields) = record["fields"].as_object().filter(|f| !f.is_empty()) {
+        let values = fields
+            .iter()
+            .map(|(name, value)| match value {
+                Value::String(text) => format!("{name}={}", one_line(text)),
+                value => format!("{name}={}", one_line(&value.to_string())),
+            })
+            .collect::<Vec<_>>();
+        details.push_str(&format!("\n  fields: {}", values.join(", ")));
+    }
+    for issue in record["validation"]["issues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        details.push_str(&format!(
+            "\n  issue: {}: {}",
+            one_line(issue["field"].as_str().unwrap_or_default()),
+            one_line(issue["reason"].as_str().unwrap_or_default())
+        ));
+    }
+    details
 }
 
 /// A value for a one-line field: tabs, line breaks and other control characters become spaces,
@@ -351,10 +456,34 @@ mod tests {
     fn rows_stay_one_line() {
         let memory = json!({"id":"m1","scope":"a","kind":"note","summary":"first\tline\nsecond",
             "state":"live","importance":0.5,"pinned":false,"text":"first\tline\nsecond"});
-        let list = super::text("list", &json!({"memories":[memory.clone()]}));
-        assert_eq!(list, "m1\ta\tnote\tfirst line second");
+        let list = super::text("query", &json!({"items":[memory.clone()]}));
+        assert_eq!(list, "m1\ta\tnote\tfirst line second\n  version: 0");
         let get = super::text("get", &json!({"memories":[memory],"missing":[]}));
         assert!(get.contains("\nsummary: first line second\n"), "{get}");
         assert!(get.ends_with("text:\nfirst\tline\nsecond"), "{get}");
+    }
+
+    #[test]
+    fn conflict_text_carries_bounded_details() {
+        use crate::error::Error;
+        let conflict = |fields: serde_json::Value| {
+            super::error_text(
+                &Error::new("conflict", "memory version changed")
+                    .with_details(json!({"version": 3, "expected_version": 2, "fields": fields})),
+            )
+        };
+        assert_eq!(
+            conflict(json!({})),
+            r#"conflict: memory version changed {"expected_version":2,"version":3}"#
+        );
+        // Over the bound, the fields are dropped whole (never cut mid-character) and flagged.
+        let big = conflict(json!({"note": "é".repeat(super::CONFLICT_DETAILS_BYTES)}));
+        assert_eq!(
+            big,
+            r#"conflict: memory version changed {"expected_version":2,"fields_omitted":true,"version":3}"#
+        );
+        // Only a conflict shows its details.
+        let other = Error::new("invalid_request", "bad").with_details(json!({"version": 1}));
+        assert_eq!(super::error_text(&other), "invalid_request: bad");
     }
 }

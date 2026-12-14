@@ -3,8 +3,8 @@
  *
  * A scope `p:rest` belongs to the group `p:`; a scope without a colon is ungrouped. A bare scope `p` is not a
  * member of `p:`, because the pattern `p:*` does not match it. Scopes without live memories are folded into one
- * row. The UI only lists what `scopes` (or `stats`) returns and sends patterns as read arguments; it never expands
- * a pattern itself.
+ * row. The UI only lists what `catalog` with `section: "scopes"` (or `stats`) returns and sends patterns as read
+ * arguments; it never expands a pattern itself.
  */
 
 export type ScopeRow = { scope: string; live: number };
