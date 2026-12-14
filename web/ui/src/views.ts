@@ -44,9 +44,12 @@ const matches = (needle: string, ...texts: (string | undefined)[]) => texts.some
 export function searchCatalog(catalog: Catalog, search: string): Catalog {
   const needle = search.trim().toLowerCase();
   if (!needle) return catalog;
-  const types = catalog.types.filter((type) => matches(needle, type.name, type.description, type.kind, type.package));
-  const kinds = catalog.kinds.filter((kind) => matches(needle, kind.name, kind.description, kind.package));
-  const views = catalog.views.filter((view) => matches(needle, view.name, view.description, view.package ?? 'local', view.scope ?? undefined));
+  // A package that matches by its own name or description is shown with everything it defines.
+  const whole = new Set(catalog.packages.filter((pkg) => matches(needle, pkg.name, pkg.description)).map((pkg) => pkg.name));
+  const types = catalog.types.filter((type) => whole.has(type.package) || matches(needle, type.name, type.description, type.kind, type.package));
+  const kinds = catalog.kinds.filter((kind) => whole.has(kind.package) || matches(needle, kind.name, kind.description, kind.package));
+  const views = catalog.views.filter((view) => (view.package !== null && whole.has(view.package))
+    || matches(needle, view.name, view.description, view.package ?? 'local', view.scope ?? undefined));
   const packages = catalog.packages.filter((pkg) => matches(needle, pkg.name, pkg.description)
     || types.some((type) => type.package === pkg.name) || kinds.some((kind) => kind.package === pkg.name)
     || views.some((view) => view.package === pkg.name));
@@ -152,6 +155,13 @@ export function displayColumns(responseColumns: string[] | undefined, view: Pick
   if (responseColumns?.length) return responseColumns;
   if (view?.columns.length) return view.columns;
   return type ? Object.keys(type.fields) : [];
+}
+
+/** The declared type shared by every row of a page, if there is exactly one; a mixed page has none. */
+export function pageType(items: Pick<ListedMemory, 'type'>[], types: TypeEntry[]) {
+  const name = items[0]?.type;
+  if (!name || items.some((item) => item.type !== name)) return undefined;
+  return types.find((type) => type.name === name);
 }
 
 export type Cell = { text: string; tone: 'value' | 'missing' | 'rejected'; title?: string };

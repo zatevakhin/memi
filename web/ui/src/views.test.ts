@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ApiFailure } from './api';
 import {
   acceptsText, catalogOf, cellOf, checkParameter, checkParameters, classify, derivedRendering, displayColumns, issueSummary,
-  kindNames, queryRequest, searchCatalog,
+  kindNames, pageType, queryRequest, searchCatalog,
 } from './views';
 
 const catalog = catalogOf({
@@ -30,6 +30,14 @@ describe('catalog', () => {
     expect(searchCatalog(catalog, 'agreed').kinds).toHaveLength(1);
     expect(searchCatalog(catalog, 'nothing like it')).toEqual({ packages: [], types: [], kinds: [], views: [] });
     expect(searchCatalog(catalog, '  ')).toBe(catalog);
+  });
+
+  it('shows everything a package defines when the package itself matches', () => {
+    const found = searchCatalog(catalog, 'obligations');
+    expect(found.packages.map((pkg) => pkg.name)).toEqual(['commitments']);
+    expect(found.types.map((type) => type.name)).toEqual(['commitment']);
+    expect(found.kinds.map((kind) => kind.name)).toEqual(['commitment']);
+    expect(found.views.map((view) => view.name)).toEqual(['commitments.by-person']);
   });
 
   it('lists kinds from the catalog after the built-in ones, once', () => {
@@ -112,6 +120,13 @@ describe('cells', () => {
     expect(displayColumns(undefined, catalog.views[0], type)).toEqual(['status', 'due']);
     expect(displayColumns(undefined, { columns: [] }, type)).toEqual(['a', 'b']);
     expect(displayColumns(undefined, undefined, undefined)).toEqual([]);
+  });
+
+  it('falls back to the declared fields of the one type a page shares', () => {
+    expect(pageType([{ type: 'commitment' }, { type: 'commitment' }], catalog.types)?.name).toBe('commitment');
+    expect(pageType([{ type: 'commitment' }, { type: null }], catalog.types)).toBeUndefined();
+    expect(pageType([{ type: 'unknown' }], catalog.types)).toBeUndefined();
+    expect(pageType([], catalog.types)).toBeUndefined();
   });
 
   it('leaves the authored text out of the derived rendering', () => {

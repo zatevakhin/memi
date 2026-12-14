@@ -8,7 +8,7 @@ import { isPattern } from './scopes';
 import { focusView, LoadState, Status, Toolbar } from './ui';
 import {
   acceptsText, catalogOf, cellOf, checkParameters, classify, discoveryRequest, displayColumns, issueSummary, queryRequest, requestJson,
-  recordTitle, runScope, searchCatalog,
+  pageType, recordTitle, runScope, searchCatalog,
   type Catalog, type FieldDef, type Failure, type TypeEntry, type ViewEntry,
 } from './views';
 
@@ -140,8 +140,11 @@ function Cells({ memory, columns }: { memory: ListedMemory; columns: string[] })
   })}</>;
 }
 
-function Results({ page, run, selected, pick }: { page: Page; run: Run; selected?: string; pick: (link: HTMLAnchorElement) => void }) {
-  const columns = displayColumns(page.view?.columns, run.view, undefined);
+function Results({ page, run, types, selected, pick }: {
+  page: Page; run: Run; types: TypeEntry[]; selected?: string; pick: (link: HTMLAnchorElement) => void;
+}) {
+  // A view without display columns shows the declared fields of the type its rows share.
+  const columns = displayColumns(page.view?.columns, run.view, pageType(page.items, types));
   return <div className="table-scroll" tabIndex={0} role="region" aria-label="View results">
     <table className="memory-table view-table" aria-label="View rows">
       <thead><tr>
@@ -199,8 +202,8 @@ function Equivalent({ run }: { run: Run }) {
  * The selected question: typed parameters, a scope, and the server's own pages of rows. The parameters live in
  * this component's state only: never in the URL, storage or a request other than the query itself.
  */
-function Question({ view, rows, defaultScope, selected, pick, reload }: {
-  view: ViewEntry; rows: ScopeList['scopes']; defaultScope: string; selected?: string; pick: (link: HTMLAnchorElement) => void; reload: () => void;
+function Question({ view, rows, types, defaultScope, selected, pick, reload }: {
+  view: ViewEntry; rows: ScopeList['scopes']; types: TypeEntry[]; defaultScope: string; selected?: string; pick: (link: HTMLAnchorElement) => void; reload: () => void;
 }) {
   const [scope, setScope] = useState(defaultScope);
   const [inputs, setInputs] = useState<Record<string, string>>({});
@@ -259,7 +262,7 @@ function Question({ view, rows, defaultScope, selected, pick, reload }: {
           {current.page.warnings.length > 0 && <ul className="warnings">{current.page.warnings.map((warning) =>
             <li key={warning.code} role="status"><Status tone="warn">{warning.code}</Status> {warning.message}</li>)}</ul>}
           {current.page.items.length
-            ? <Results page={current.page} run={run} selected={selected} pick={pick} />
+            ? <Results page={current.page} run={run} types={types} selected={selected} pick={pick} />
             : <p className="notice" role="status">No records match these parameters.</p>}
           {(page > 1 || next) && <nav className="paging" aria-label="Pages">
             <button type="button" disabled={page === 1} onClick={() => setCursors({ key, list: list.slice(0, -1) })}>Previous</button>
@@ -308,7 +311,7 @@ export function Views({ id }: { id?: string }) {
     <section className="views-page" aria-label="Views">
       {error && <LoadState subject="the catalog" error={error} />}
       {!catalog && !error && <LoadState subject="the catalog" />}
-      {chosen && scopes?.data && defaultScope && <Question key={`${chosen.name}|${chosen.scope}`} view={selected ?? chosen} rows={scopes.data.scopes}
+      {chosen && scopes?.data && defaultScope && <Question key={`${chosen.name}|${chosen.scope}`} view={selected ?? chosen} rows={scopes.data.scopes} types={catalog?.types ?? []}
         defaultScope={defaultScope} selected={id} pick={(link) => { opened.current = link; }} reload={reload} />}
       {empty && <p className="notice" role="status">No packages or saved views yet. Memories, Recall, Context, Graph, Map and Activity work on plain records; an administrator can add a package with <span className="mono">memi package apply</span>.</p>}
       {shown && !empty && (shown.packages.length || shown.views.some((view) => !view.package)
