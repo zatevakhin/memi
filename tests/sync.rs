@@ -1781,3 +1781,67 @@ fn typed_import_checks_entity_fields_and_explicit_mentions() {
     let imported = &to.ok(&["get", &id])["memories"][0];
     assert_eq!(imported["entities"], json!(["person:sam", "person:alex"]));
 }
+
+#[test]
+fn a_local_view_travels_with_its_scope() {
+    let from = TestServer::new();
+    from.ok(&[
+        "write",
+        "--scope",
+        "work",
+        "--kind",
+        "fact",
+        "Call Sam about the audit",
+    ]);
+    let definition = from.home.path().join("view.json");
+    fs::write(
+        &definition,
+        json!({"name":"local.follow-up","description":"Facts","query":{"kind":"fact"}}).to_string(),
+    )
+    .unwrap();
+    from.ok(&[
+        "view",
+        "save",
+        "--scope",
+        "work",
+        "--in",
+        definition.to_str().unwrap(),
+    ]);
+    let records = export_all(&from, &[]);
+    let exported = records.iter().find(|r| r["type"] == "saved_view").unwrap();
+    // The export keeps the short name next to the owning scope.
+    assert_eq!(
+        (exported["scope"].as_str(), exported["name"].as_str()),
+        (Some("work"), Some("follow-up"))
+    );
+    let to = TestServer::new();
+    let file = write_jsonl(&to, "all.jsonl", &records);
+    to.ok(&["import", "--in", file.to_str().unwrap()]);
+    let ran = to.ok(&["query", "--scope", "work", "--view", "local.follow-up"]);
+    assert_eq!(ran["view"]["name"], "local.follow-up");
+    assert_eq!(ran["view"]["revision"], 1);
+    assert_eq!(ran["items"].as_array().unwrap().len(), 1);
+    // Removing it with the current revision succeeds once; the view is then gone.
+    to.ok(&[
+        "view",
+        "remove",
+        "--scope",
+        "work",
+        "local.follow-up",
+        "--expected-version",
+        "1",
+    ]);
+    fault(
+        &to.run(&[
+            "view",
+            "remove",
+            "--scope",
+            "work",
+            "local.follow-up",
+            "--expected-version",
+            "1",
+        ]),
+        3,
+        "not_found",
+    );
+}

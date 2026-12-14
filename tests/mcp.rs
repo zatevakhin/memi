@@ -2790,3 +2790,170 @@ async fn typed_writes_through_the_agent_tools() {
     assert_eq!(server.ok(&["stats"])["total"], 3);
     cancel(client).await;
 }
+
+#[tokio::test]
+async fn a_second_agent_reuses_a_local_question() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    server.ok(&[
+        "write",
+        "--scope",
+        "work",
+        "--kind",
+        "fact",
+        "Call Sam about the audit",
+    ]);
+    server.ok(&[
+        "write",
+        "--scope",
+        "work",
+        "--kind",
+        "note",
+        "Lunch is at noon",
+    ]);
+    server.ok(&[
+        "write",
+        "--scope",
+        "other",
+        "--kind",
+        "fact",
+        "Other scope fact",
+    ]);
+    let admin = unix(&server.home, "/mcp/admin").await;
+    let reader = unix(&server.home, "/mcp/reader").await;
+    let names: Vec<_> = tools(&reader)
+        .await
+        .into_iter()
+        .map(|t| t.name.to_string())
+        .collect();
+    assert!(!names.iter().any(|name| name == "memory_view"), "{names:?}");
+    let save = |expected: Option<i64>| {
+        let mut request = json!({
+            "action": "save", "scope": "work", "name": "local.follow-up",
+            "description": "Facts to follow up", "query": {"kind": "fact"},
+        });
+        if let Some(version) = expected {
+            request["expected_version"] = version.into();
+        }
+        request
+    };
+    let saved = call(&admin, "memory_view", save(None))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        (saved["result"].as_str(), saved["revision"].as_i64()),
+        (Some("saved"), Some(1))
+    );
+    // The reader finds the definition and runs it without rebuilding the query.
+    let shown = call(
+        &reader,
+        "memory_catalog",
+        json!({"scope": "work", "view": "local.follow-up"}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(shown["views"][0]["name"], "local.follow-up");
+    let ran = call(
+        &reader,
+        "memory_query",
+        json!({"view": "local.follow-up", "scopes": ["work"]}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(ran["view"]["name"], "local.follow-up");
+    assert_eq!(ran["view"]["revision"], 1);
+    assert_eq!(ran["searched_scopes"], json!(["work"]));
+    let rows = ran["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{ran}");
+    assert!(rows[0]["summary"].as_str().unwrap().contains("Call Sam"));
+    // A stale editor is refused with the current revision; the edit does not land.
+    let fresh = call(&admin, "memory_view", save(Some(1)))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(
+        fresh["revision"], 1,
+        "an identical save changes nothing: {fresh}"
+    );
+    let mut changed = save(Some(1));
+    changed["query"] = json!({"kind": "note"});
+    let revised = call(&admin, "memory_view", changed.clone())
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(revised["revision"], 2);
+    tool_fault(&admin, "memory_view", changed, "conflict").await;
+    // Nothing outside `work` supplies results, and the other scope has no such view.
+    let elsewhere = call(
+        &reader,
+        "memory_query",
+        json!({"view": "local.follow-up", "scopes": ["other"]}),
+    )
+    .await;
+    assert_eq!(elsewhere.is_error, Some(true), "{elsewhere:?}");
+    assert_eq!(
+        elsewhere.structured_content.unwrap()["error"]["code"],
+        "not_found"
+    );
+    cancel(reader).await;
+    cancel(admin).await;
+}
+
+#[tokio::test]
+async fn local_names_do_not_join_unrelated_scopes() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    for scope in ["work:a", "work:b"] {
+        server.ok(&[
+            "write",
+            "--scope",
+            scope,
+            "--kind",
+            "fact",
+            &format!("Fact in {scope}"),
+        ]);
+    }
+    let admin = unix(&server.home, "/mcp/admin").await;
+    for scope in ["work:a", "work:b"] {
+        let saved = call(
+            &admin,
+            "memory_view",
+            json!({
+                "action": "save", "scope": scope, "name": "local.follow-up",
+                "description": "Facts", "query": {"kind": "fact"},
+            }),
+        )
+        .await;
+        assert_ne!(saved.is_error, Some(true), "{saved:?}");
+    }
+    for scopes in [json!(["work:*"]), json!(["*"]), json!(["work:a", "work:b"])] {
+        tool_fault(
+            &admin,
+            "memory_query",
+            json!({"view": "local.follow-up", "scopes": scopes}),
+            "invalid_argument",
+        )
+        .await;
+    }
+    let one = call(
+        &admin,
+        "memory_query",
+        json!({"view": "local.follow-up", "scopes": ["work:b"]}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(one["searched_scopes"], json!(["work:b"]));
+    assert_eq!(one["items"].as_array().unwrap().len(), 1);
+    // `local` is reserved: no package may take the name.
+    let file = server.home.path().join("local.json");
+    std::fs::write(
+        &file,
+        json!({"name": "local", "description": "x"}).to_string(),
+    )
+    .unwrap();
+    let refused = server.run(&["package", "apply", "--in", file.to_str().unwrap()]);
+    assert!(!refused.status.success());
+    cancel(admin).await;
+}

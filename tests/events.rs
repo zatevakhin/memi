@@ -518,3 +518,62 @@ fn failure_rolls_back_derived_work() {
     let again = server.ok(&["write", "--key", "k1", "A meeting"]);
     assert_eq!(again["created"], true);
 }
+
+#[test]
+fn local_view_events_are_content_free_and_follow_scope_policy() {
+    let home = support::server::TestHome::new();
+    let server = TestServer::start(home.clone(), &[], &[]);
+    for scope in ["work", "secret"] {
+        server.ok(&["write", "--scope", scope, "--kind", "fact", "A fact"]);
+    }
+    let since = server.ok(&["events"])["next_since"].to_string();
+    for scope in ["work", "secret"] {
+        let file = server.home.path().join(format!("{scope}.json"));
+        fs::write(
+            &file,
+            json!({"name":"local.hidden-plan","description":"Sensitive wording about Alex",
+                "query":{"kind":"fact","topics":["merger"]}})
+            .to_string(),
+        )
+        .unwrap();
+        server.ok(&[
+            "view",
+            "save",
+            "--scope",
+            scope,
+            "--in",
+            file.to_str().unwrap(),
+        ]);
+    }
+    server.ok(&[
+        "view",
+        "remove",
+        "--scope",
+        "work",
+        "local.hidden-plan",
+        "--expected-version",
+        "1",
+    ]);
+    let events = server.ok(&["events", "--since", &since])["events"].clone();
+    let views: Vec<&Value> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "view.changed")
+        .collect();
+    assert_eq!(views.len(), 3, "{events}");
+    assert_eq!(views[0]["data"]["name"], "local.hidden-plan");
+    assert_eq!(views[0]["data"]["revision"], 1);
+    assert_eq!(views[0]["data"]["action"], "save");
+    assert_eq!(views[2]["data"]["action"], "remove");
+    let text = serde_json::to_string(&events).unwrap();
+    assert!(
+        !text.contains("Sensitive") && !text.contains("merger"),
+        "{text}"
+    );
+    drop(server);
+    let restricted = TestServer::start(home, &["--allow-scope", "work"], &[]);
+    let seen = restricted.ok(&["events", "--since", &since])["events"].to_string();
+    assert!(seen.contains("view.changed"), "{seen}");
+    assert!(!seen.contains("secret"), "{seen}");
+}
