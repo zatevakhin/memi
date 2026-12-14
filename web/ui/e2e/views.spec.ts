@@ -214,7 +214,11 @@ test.describe('views page', () => {
 
   test('compare_a_view_with_an_agent', async ({ page, fixtureUrl }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
-    await control(fixtureUrl, 'structured');
+    const seeded = JSON.parse(await control(fixtureUrl, 'structured')) as { open: string[]; waiting: string };
+    // The UI forces no-touch reads: running the view and opening a row record no access.
+    const usage = async () => (await (await page.request.post(`${fixtureUrl}/api/get`, { data: { ids: [...seeded.open, seeded.waiting] } })).json())
+      .memories.map((memory: { id: string; usage: unknown }) => [memory.id, memory.usage]);
+    const before = await usage();
     const requests: Record<string, unknown>[] = [];
     page.on('request', (req) => { if (req.url().endsWith('/api/query')) requests.push(req.postDataJSON()); });
     await page.goto(`${fixtureUrl}/#views`);
@@ -259,6 +263,9 @@ test.describe('views page', () => {
     await page.getByRole('button', { name: 'Open commitments.by-person' }).click();
     await expect(form(page).getByLabel(/^person/)).toHaveValue('');
     await screenshots(page, 'views-compare');
+    // After the usage flush interval (two seconds on the default server) nothing was recorded.
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+    expect(await usage()).toEqual(before);
   });
 
   test('the_question_changes_in_flight', async ({ page, fixtureUrl }) => {
@@ -359,4 +366,52 @@ test.describe('views page', () => {
       await screenshots(page, `views-wide-${width}`);
     });
   }
+});
+
+// Design "Rollout and checks": a fixture with a restricted scope. `secret:vault` has a bound package, an
+// incomplete promise, a note and a local view, and the server allows only `work:*` and `promises:*`.
+test.describe('restricted scope', () => {
+  test.use({ reworkData: false, restricted: true });
+  const form = (page: Page) => page.getByRole('form', { name: 'View parameters' });
+  const rows = (page: Page) => page.getByRole('table', { name: 'View rows' }).getByRole('rowheader');
+
+  test('a_restricted_scope_stays_hidden', async ({ page, fixtureUrl }) => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const seeded = JSON.parse(await control(fixtureUrl, 'restricted')) as { incomplete: string };
+    await page.goto(`${fixtureUrl}/#views`);
+    await expect(page.getByRole('button', { name: 'Open local.waiting' })).toBeVisible();
+    // Discovery names no hidden binding, view or scope.
+    await expect(page.locator('[data-package=commitments]')).toContainText('Bound to promises:*');
+    await expect(page.getByRole('button', { name: 'Open local.vault-plan' })).toHaveCount(0);
+    await expect(page.locator('main')).not.toContainText(/secret|vault/i);
+    // A view without display columns shows the declared fields of its type.
+    await page.getByRole('button', { name: 'Open local.all-promises' }).click();
+    await expect(form(page).getByText('promises:demo')).toBeVisible();
+    await form(page).getByRole('button', { name: 'Run' }).click();
+    await expect(rows(page)).toHaveCount(20);
+    const headers = await page.getByRole('table', { name: 'View rows' }).getByRole('columnheader').allInnerTexts();
+    expect(headers[0]).toBe('Summary');
+    expect(headers.slice(1, 5).sort()).toEqual(['beneficiary', 'due', 'responsible', 'status']);
+    // The picker offers no hidden scope.
+    await page.getByRole('button', { name: 'Open commitments.by-person' }).click();
+    await form(page).getByRole('button', { name: /^Scope / }).click();
+    const dialog = page.getByRole('dialog', { name: 'Choose scope' });
+    await dialog.getByRole('searchbox', { name: 'Search scopes' }).fill('secret');
+    await expect(dialog).toContainText('No matching scopes');
+    await page.keyboard.press('Escape');
+    // No hidden count: only the visible incomplete promise is counted and listed.
+    await page.goto(`${fixtureUrl}/#overview`);
+    const attention = page.getByRole('region', { name: 'Needs attention' });
+    const value = (label: string) => attention.locator('.fields > div').filter({ has: page.getByText(label, { exact: true }) }).locator('dd');
+    await expect(value('Incomplete records')).toContainText(/^1\s*\(beneficiary missing\)/);
+    await expect(page.locator('main')).not.toContainText(/secret|vault/i);
+    await value('Incomplete records').getByRole('link', { name: 'Show in Memories' }).click();
+    const table = page.getByRole('table', { name: 'Memories', exact: true });
+    await expect(table.getByRole('rowheader')).toHaveText(['A promise nobody is owed']);
+    await expect(table.getByRole('link')).toHaveAttribute('href', `#memories/${seeded.incomplete}`);
+    // An explicit read of the hidden scope is refused, not answered with an empty or unfiltered list.
+    await page.goto(`${fixtureUrl}/#memories?scope=secret:vault`);
+    await expect(page.getByRole('alert').filter({ hasText: 'Could not load memories' })).toBeVisible();
+    await expect(page.getByRole('table', { name: 'Memories', exact: true })).toHaveCount(0);
+  });
 });

@@ -1258,6 +1258,7 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
 /// `evidence` seeds scope `evidence:demo` with attributed records, a correction and shared-entity leads;
 /// `entity` adds a thing with 48 mentions and one relation in two described scopes and returns their IDs;
 /// `briefing` seeds scope `brief:demo` for the Context preview and returns its IDs;
+/// `restricted` returns the IDs that `MEMI_UI_FIXTURE_RESTRICTED` seeded (see `restricted`);
 /// `structured` applies the starter `commitments` package, binds it to `promises:*` and seeds `promises:demo`
 /// (26 open promises to `person:alex`, one waiting, one without a beneficiary, a plain note and a local view)
 /// and `promises:other`; returns their IDs;
@@ -1290,6 +1291,8 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
         }
         "briefing" => briefing(server),
         "structured" => structured(server),
+        // The visible IDs the restricted fixture seeded before its restart.
+        "restricted" => fs::read_to_string(server.home.path().join("restricted.json")).unwrap(),
         "domain" => install_domain(server),
         "revise" => {
             let package = concat!(
@@ -1436,6 +1439,55 @@ fn structured(server: &TestServer) -> String {
         "scope": DEMO, "open": open, "waiting": waiting, "incomplete": incomplete, "note": note, "other": other,
     })
     .to_string()
+}
+
+/// The data of a policy-restricted fixture (`MEMI_UI_FIXTURE_RESTRICTED`), written before the server restarts
+/// with `--allow-scope work:* --allow-scope promises:*`: the `structured` data, a local view without display
+/// columns in `promises:demo`, and in the hidden scope `secret:vault` a bound package, an incomplete promise, a
+/// note and a local view. Returns the visible IDs of `structured`.
+fn restricted(server: &TestServer) -> String {
+    let visible = structured(server);
+    server.ok(&["package", "bind", "commitments", "secret:*"]);
+    typed_record(
+        server,
+        "secret:vault",
+        "commitment",
+        r#"{"responsible":"person:me"}"#,
+        "Vault promise nobody may see",
+    );
+    remember(
+        server,
+        "secret:vault",
+        "note",
+        "Vault codes rotate weekly",
+        &[],
+    );
+    for (scope, name, view) in [
+        (
+            "promises:demo",
+            "local.all-promises",
+            serde_json::json!({"name":"local.all-promises","description":"Every promise, as declared",
+                "query":{"type":"commitment"}}),
+        ),
+        (
+            "secret:vault",
+            "local.vault-plan",
+            serde_json::json!({"name":"local.vault-plan","description":"Vault plan wording",
+                "query":{"type":"commitment"}}),
+        ),
+    ] {
+        let file = server.home.path().join(format!("{name}.json"));
+        fs::write(&file, view.to_string()).unwrap();
+        server.ok(&[
+            "view",
+            "save",
+            "--scope",
+            scope,
+            "--in",
+            file.to_str().unwrap(),
+        ]);
+    }
+    visible
 }
 
 /// A package installed after the UI was built: a new kind, a `current` type with an entity projection and a
@@ -1808,11 +1860,8 @@ fn main() {
     let fake = FakeEmbedder::start();
     let home = TestHome::new();
     home.embedding_config(&fake.url, "batch_size = 1\n");
-    let server = TestServer::start(
-        home,
-        &["--ui", "--ui-port", "0", "--mcp", "--mcp-port", "0"],
-        &[("MEMI_SCOPE", SCOPE)],
-    );
+    const ARGS: [&str; 6] = ["--ui", "--ui-port", "0", "--mcp", "--mcp-port", "0"];
+    let mut server = TestServer::start(home.clone(), &ARGS, &[("MEMI_SCOPE", SCOPE)]);
     let map = env::var_os("MEMI_UI_FIXTURE_MAP").is_some();
     seed(&server, &fake, map);
     if map {
@@ -1827,6 +1876,15 @@ fn main() {
             &fake,
             env::var_os("MEMI_UI_FIXTURE_GRAPH").is_some(),
         );
+    }
+    if env::var_os("MEMI_UI_FIXTURE_RESTRICTED").is_some() {
+        // Seeded without a policy, then served with one: `secret:vault` exists but is hidden.
+        let visible = restricted(&server);
+        fs::write(home.path().join("restricted.json"), visible).unwrap();
+        drop(server);
+        let mut args = ARGS.to_vec();
+        args.extend(["--allow-scope", "work:*", "--allow-scope", "promises:*"]);
+        server = TestServer::start(home, &args, &[("MEMI_SCOPE", SCOPE)]);
     }
     if env::var_os("MEMI_UI_FIXTURE_REINDEX").is_some() {
         fake.configure(|behavior| behavior.latency = Duration::from_secs(2));
