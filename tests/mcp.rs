@@ -507,6 +507,13 @@ async fn profile_cannot_widen_the_policy() {
         "default_scope = 'global'\n[policy]\nallowed_scopes = ['work:*']\n[mcp.profiles.notes]\nscopes = ['*']\n",
     );
     let client = unix(&server.home, "/mcp/notes").await;
+    tool_fault(
+        &client,
+        "memory_query",
+        json!({"scopes":["global"]}),
+        "permission_denied",
+    )
+    .await;
     for args in [
         json!({"query":"x","scopes":["global"]}),
         json!({"query":"x"}),
@@ -882,8 +889,14 @@ async fn all_tools() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp/admin").await;
     let tools = tools(&client).await;
-    for name in ["memory_purge", "memory_embeddings", "memory_doctor"] {
-        assert!(tools.iter().any(|tool| tool.name == name));
+    for name in [
+        "memory_purge",
+        "memory_embeddings",
+        "memory_graph",
+        "memory_used",
+        "memory_doctor",
+    ] {
+        assert!(tools.iter().any(|tool| tool.name == name), "{name}");
     }
     cancel(client).await;
 }
@@ -970,7 +983,7 @@ async fn admin_tool_annotations() {
     let client = unix(&server.home, "/mcp/admin").await;
     let listed = tools(&client).await;
     for (name, destructive, idempotent) in [
-        ("memory_package", false, true),
+        ("memory_package", true, true),
         ("memory_entity", true, true),
         ("memory_view", true, false),
     ] {
@@ -1049,14 +1062,21 @@ async fn read_only_listing() {
             .iter()
             .all(|tool| tool.annotations.as_ref().unwrap().read_only_hint == Some(true))
     );
+    assert!(
+        !tools(&client)
+            .await
+            .iter()
+            .any(|tool| tool.name == "memory_write")
+    );
     tool_fault(
         &client,
         "memory_write",
-        json!({"text":"no writes"}),
+        json!({"writes":[{"text":"first batched write"},{"text":"second batched write"}]}),
         "read_only",
     )
     .await;
     cancel(client).await;
+    assert_eq!(server.ok(&["query", "--scope", "*"])["items"], json!([]));
 }
 
 #[tokio::test]

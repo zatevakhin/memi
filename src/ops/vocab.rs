@@ -19,8 +19,10 @@ use crate::{
 };
 
 const fn admin_meta(method: &'static str, cli_path: &'static [&'static str]) -> Metadata {
+    // Applying replaces a package's earlier definition and unbinding drops a binding.
     Metadata {
         toolset: Toolset::Admin,
+        destructive: true,
         ..write_meta(method, cli_path, "memory_package", true)
     }
 }

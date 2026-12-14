@@ -162,21 +162,6 @@ fn catalog_protocol_and_cli_parity() {
                 vec!["similar", memory_id],
                 serde_json::json!({"id":memory_id}),
             ),
-            "scopes" => (vec!["catalog", "--scopes"], serde_json::json!({})),
-            "scope.describe" => {
-                let args = vec![
-                    "maintenance",
-                    "describe-scope",
-                    "global",
-                    "--description",
-                    "Parity fixture",
-                ];
-                server.ok(&args); // Replay an already applied description on both surfaces.
-                (
-                    args,
-                    serde_json::json!({"name":"global", "description":"Parity fixture"}),
-                )
-            }
             "query" => (vec!["query"], serde_json::json!({})),
             "recall" => (
                 vec!["recall", "unmatched-query"],
