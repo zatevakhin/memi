@@ -462,4 +462,28 @@ mod tests {
         assert!(get.contains("\nsummary: first line second\n"), "{get}");
         assert!(get.ends_with("text:\nfirst\tline\nsecond"), "{get}");
     }
+
+    #[test]
+    fn conflict_text_carries_bounded_details() {
+        use crate::error::Error;
+        let conflict = |fields: serde_json::Value| {
+            super::error_text(
+                &Error::new("conflict", "memory version changed")
+                    .with_details(json!({"version": 3, "expected_version": 2, "fields": fields})),
+            )
+        };
+        assert_eq!(
+            conflict(json!({})),
+            r#"conflict: memory version changed {"expected_version":2,"version":3}"#
+        );
+        // Over the bound, the fields are dropped whole (never cut mid-character) and flagged.
+        let big = conflict(json!({"note": "é".repeat(super::CONFLICT_DETAILS_BYTES)}));
+        assert_eq!(
+            big,
+            r#"conflict: memory version changed {"expected_version":2,"fields_omitted":true,"version":3}"#
+        );
+        // Only a conflict shows its details.
+        let other = Error::new("invalid_request", "bad").with_details(json!({"version": 1}));
+        assert_eq!(super::error_text(&other), "invalid_request: bad");
+    }
 }

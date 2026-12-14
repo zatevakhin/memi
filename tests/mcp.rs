@@ -3026,7 +3026,11 @@ async fn a_second_agent_reuses_a_local_question() {
         .structured_content
         .unwrap();
     assert_eq!(revised["revision"], 2);
-    tool_fault(&admin, "memory_view", changed, "conflict").await;
+    let stale = error_text(&call(&admin, "memory_view", changed).await);
+    assert_eq!(
+        stale,
+        r#"conflict: the view changed; read the current revision and retry {"revision":2}"#
+    );
     // Nothing outside `work` supplies results, and the other scope has no such view.
     let elsewhere = call(
         &reader,
