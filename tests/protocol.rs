@@ -436,6 +436,53 @@ fn errors_use_json_rpc_error_objects() {
 }
 
 #[test]
+fn retired_methods_are_unknown_after_hello() {
+    let server = TestServer::new();
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
+    )
+    .unwrap();
+    assert_eq!(read(&mut stream)["result"]["protocol"], 2);
+    let retired = [
+        (
+            "remember",
+            serde_json::json!({"text":"retired write","scope":"s"}),
+        ),
+        ("update", serde_json::json!({})),
+        ("supersede", serde_json::json!({})),
+        ("list", serde_json::json!({})),
+        ("scopes", serde_json::json!({})),
+        ("package.show", serde_json::json!({})),
+        ("package.list", serde_json::json!({})),
+        ("package.check", serde_json::json!({})),
+        ("used", serde_json::json!({})),
+        ("consolidate", serde_json::json!({})),
+        ("invalidate", serde_json::json!({})),
+        ("restore", serde_json::json!({})),
+        ("forget", serde_json::json!({})),
+        ("purge", serde_json::json!({})),
+        ("scope.describe", serde_json::json!({})),
+    ];
+    for (index, (method, params)) in retired.into_iter().enumerate() {
+        let id = index + 2;
+        writeln!(
+            stream.get_mut(),
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+        let reply = read(&mut stream);
+        assert_eq!(reply["id"], id, "{method}");
+        assert_eq!(reply["error"]["code"], -32601, "{method}: {reply}");
+    }
+    // The retired write committed nothing.
+    let items = server.ok(&["query", "--scope", "s"]);
+    assert_eq!(items["items"].as_array().unwrap().len(), 0);
+}
+
+#[test]
 fn export_stream() {
     let server = TestServer::new();
     let ids = (0..3)
