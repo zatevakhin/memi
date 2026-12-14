@@ -599,13 +599,41 @@ pub(crate) async fn supersede(
                 // A typed replacement: the superseded record releases its identity first, so
                 // a same-key replacement takes the key over in this one transaction. Any other
                 // owner of the key still refuses with `conflict` and nothing changes.
+                // As on an untyped replacement, unset legacy fields are inherited except kind
+                // (the type supplies it), expiry and summary; inherited mentions are the
+                // explicit ones, since field mentions follow the new fields.
+                let mut fields = request.fields;
+                fields.source.get_or_insert_with(|| previous.source.clone());
+                if fields.entities.is_none() {
+                    let stored: Option<String> = tx.query_row(
+                        "SELECT explicit_entities_json FROM memories WHERE public_id=?1",
+                        [&previous.id],
+                        |r| r.get(0),
+                    )?;
+                    fields.entities = Some(
+                        stored
+                            .and_then(|text| serde_json::from_str(&text).ok())
+                            .unwrap_or_else(|| previous.entities.clone()),
+                    );
+                }
+                fields.topics.get_or_insert_with(|| previous.topics.clone());
+                fields
+                    .connections
+                    .get_or_insert_with(|| previous.connections.clone());
+                fields
+                    .importance
+                    .get_or_insert(model::Importance::Score(previous.importance));
+                fields.pinned.get_or_insert(previous.pinned);
+                fields
+                    .metadata
+                    .get_or_insert_with(|| previous.metadata.clone());
                 let scope_id = set_state(tx, &previous.id, &now, "superseded", None, None)?;
                 let item = super::records::WriteItem {
                     text: Some(text),
                     type_name: request.type_name,
                     typed_fields: request.typed_fields,
                     evidence: request.evidence,
-                    fields: request.fields,
+                    fields,
                     ..Default::default()
                 };
                 let ctx = super::records::Ctx {

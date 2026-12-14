@@ -355,7 +355,18 @@ fn reactivation_cannot_claim_a_taken_key() {
 fn an_explicit_same_key_replacement_transfers_ownership() {
     let server = TestServer::new();
     inventory(&server);
-    let old = asset(&server, "t1");
+    let old = server.ok(&[
+        "remember",
+        "--type",
+        "asset",
+        "--fields",
+        r#"{"tag":"t1"}"#,
+        "--topic",
+        "racks",
+    ])["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     // A plain create is refused, but superseding the owner hands the key over atomically.
     fault(
         &server.run(&["remember", "--type", "asset", "--fields", r#"{"tag":"t1"}"#]),
@@ -375,6 +386,8 @@ fn an_explicit_same_key_replacement_transfers_ownership() {
     assert_eq!(replaced["memory"]["type"], "asset");
     assert_eq!(replaced["previous"]["state"], "superseded");
     assert_eq!(replaced["memory"]["fields"]["note"], "new");
+    // As on an untyped supersede, fields the call does not set are inherited.
+    assert_eq!(replaced["memory"]["topics"], json!(["racks"]));
     // A replacement for a key held by someone else changes nothing.
     let other = asset(&server, "t2");
     let error = fault(
