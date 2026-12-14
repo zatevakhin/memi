@@ -289,21 +289,10 @@ async fn context_preview_is_the_actual_briefing() {
         &["--ui", "--ui-port", "0"],
         &[("MEMI_TEST_SCALE", "0.01")],
     );
-    let record = server.ok(&[
-        "write",
-        "aurora inspection checklist",
-        "--scope",
-        "work:a",
-    ]);
+    let record = server.ok(&["write", "aurora inspection checklist", "--scope", "work:a"]);
     let id = record["memory"]["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
-    server.ok(&[
-        "write",
-        "aurora budget note",
-        "--scope",
-        "work:a",
-        "--pin",
-    ]);
+    server.ok(&["write", "aurora budget note", "--scope", "work:a", "--pin"]);
     let control = server.ok(&["write", "control record"]);
     let control = control["memory"]["id"].as_str().unwrap();
     let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
@@ -388,13 +377,15 @@ async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
         "device:atlas",
     ]);
     seed.ok(&[
-        "maintenance", "describe-scope",
+        "maintenance",
+        "describe-scope",
         "--description",
         "Hidden scope description",
         "global",
     ]);
     seed.ok(&[
-        "maintenance", "describe-scope",
+        "maintenance",
+        "describe-scope",
         "--description",
         "Visible scope description",
         "work:alpha",

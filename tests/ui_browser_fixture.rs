@@ -1344,7 +1344,8 @@ fn briefing(server: &TestServer) -> String {
         &[],
     );
     let insight = id(&server.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         &source,
         "--source",
@@ -1424,7 +1425,8 @@ fn review(server: &TestServer) -> String {
         let one = remember(server, SCOPE, "fact", &format!("{label} source one"), &[]);
         let two = remember(server, SCOPE, "fact", &format!("{label} source two"), &[]);
         let derived = id(&server.ok(&[
-            "maintenance", "consolidate",
+            "maintenance",
+            "consolidate",
             "--source",
             &one,
             "--source",
@@ -1437,14 +1439,16 @@ fn review(server: &TestServer) -> String {
         (derived, one, two)
     };
     let (unsupported, one, two) = insight("Unsupported");
-    server.ok(&["maintenance", "invalidate", &one, &two, "--reason", "retired"]);
-    let (changed, source, _) = insight("Changed");
     server.ok(&[
-        "write",
-        "--id",
-        &source,
-        "Changed source one, now edited",
+        "maintenance",
+        "invalidate",
+        &one,
+        &two,
+        "--reason",
+        "retired",
     ]);
+    let (changed, source, _) = insight("Changed");
+    server.ok(&["write", "--id", &source, "Changed source one, now edited"]);
     serde_json::json!({"unsupported": unsupported, "changed": changed}).to_string()
 }
 
@@ -1476,7 +1480,8 @@ fn evidence(server: &TestServer) -> String {
         &[],
     );
     let insight = id(&server.ok(&[
-        "maintenance", "consolidate",
+        "maintenance",
+        "consolidate",
         "--source",
         &old,
         "--source",
@@ -1566,13 +1571,15 @@ fn entity(server: &TestServer) -> String {
         "about",
     ]);
     server.ok(&[
-        "maintenance", "describe-scope",
+        "maintenance",
+        "describe-scope",
         "--description",
         "Capacity notes kept by the platform team",
         "entity:demo",
     ]);
     server.ok(&[
-        "maintenance", "describe-scope",
+        "maintenance",
+        "describe-scope",
         "--description",
         "Operations log",
         "entity:ops",

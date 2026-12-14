@@ -1458,7 +1458,12 @@ async fn skill_explains_vocabularies() {
         .unwrap()
         .unwrap();
     let (text, _) = read_resource(&client, &skills[0].uri).await;
-    for name in ["`memory_catalog`", "`memory_query`", "`memory_graph`", "`memory_link`"] {
+    for name in [
+        "`memory_catalog`",
+        "`memory_query`",
+        "`memory_graph`",
+        "`memory_link`",
+    ] {
         assert!(text.contains(name), "{name} in {text}");
     }
     assert!(text.contains("`type:key`"), "{text}");
