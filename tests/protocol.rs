@@ -34,10 +34,10 @@ fn read(stream: &mut BufReader<UnixStream>) -> Value {
 fn old_server_after_an_upgrade() {
     let server = TestServer::new();
     let mut stream = connect(&server);
-    writeln!(stream.get_mut(), r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2,"client":{{"name":"raw","version":"2"}}}}}}"#).unwrap();
+    writeln!(stream.get_mut(), r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":1,"client":{{"name":"raw","version":"1"}}}}}}"#).unwrap();
     let reply = read(&mut stream);
     assert_eq!(reply["error"]["data"]["code"], "protocol_mismatch");
-    assert_eq!(reply["error"]["data"]["details"]["peer"], 2);
+    assert_eq!(reply["error"]["data"]["details"]["peer"], 1);
     assert_eq!(stream.read_line(&mut String::new()).unwrap(), 0);
 
     // Exercise the real CLI's half of the same version check without changing its build version.
@@ -49,10 +49,10 @@ fn old_server_after_an_upgrade() {
             .set_read_timeout(Some(Duration::from_secs(3)))
             .unwrap();
         let mut stream = BufReader::new(stream);
-        assert_eq!(read(&mut stream)["params"]["protocol"], 1);
+        assert_eq!(read(&mut stream)["params"]["protocol"], 2);
         writeln!(
             stream.get_mut(),
-            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2}}}}"#
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":1}}}}"#
         )
         .unwrap();
     });
@@ -62,7 +62,7 @@ fn old_server_after_an_upgrade() {
         "protocol_mismatch",
     );
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("local 1, peer 2"));
+    assert!(message.contains("local 2, peer 1"));
     assert!(message.contains("memi server restart"));
     handle.join().unwrap();
 }
@@ -110,11 +110,11 @@ fn catalog_protocol_and_cli_parity() {
     let mut stream = connect(&server);
     writeln!(
         stream.get_mut(),
-        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":1}}}}"#
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
     )
     .unwrap();
-    assert_eq!(read(&mut stream)["result"]["protocol"], 1);
-    let remembered = server.ok(&["remember", "fixture for get"]);
+    assert_eq!(read(&mut stream)["result"]["protocol"], 2);
+    let remembered = server.ok(&["write", "fixture for get"]);
     let memory_id = remembered["memory"]["id"].as_str().unwrap();
     let source = server.home.path().join("parity-notes");
     std::fs::create_dir(&source).unwrap();
@@ -162,10 +162,10 @@ fn catalog_protocol_and_cli_parity() {
                 vec!["similar", memory_id],
                 serde_json::json!({"id":memory_id}),
             ),
-            "scopes" => (vec!["scopes"], serde_json::json!({})),
+            "scopes" => (vec!["catalog", "--scopes"], serde_json::json!({})),
             "scope.describe" => {
                 let args = vec![
-                    "describe-scope",
+                    "maintenance", "describe-scope",
                     "global",
                     "--description",
                     "Parity fixture",
@@ -176,7 +176,7 @@ fn catalog_protocol_and_cli_parity() {
                     serde_json::json!({"name":"global", "description":"Parity fixture"}),
                 )
             }
-            "list" => (vec!["list"], serde_json::json!({})),
+            "query" => (vec!["query"], serde_json::json!({})),
             "recall" => (
                 vec!["recall", "unmatched-query"],
                 serde_json::json!({"query":"unmatched-query"}),
@@ -187,28 +187,29 @@ fn catalog_protocol_and_cli_parity() {
                 vec!["events", "--follow", "--timeout", "10ms"],
                 serde_json::json!({"timeout_ms":10}),
             ),
-            method @ ("get" | "used") => (
-                vec![method, "--no-touch", memory_id],
+            "get" => (
+                vec!["get", "--no-touch", memory_id],
+                serde_json::json!({"ids":[memory_id], "_meta":{"no_touch":true}}),
+            ),
+            "maintenance.used" => (
+                vec!["maintenance", "used", "--no-touch", memory_id],
                 serde_json::json!({"ids":[memory_id], "_meta":{"no_touch":true}}),
             ),
             "history" => (
                 vec!["history", memory_id],
                 serde_json::json!({"id":memory_id}),
             ),
-            "update" => (
-                vec!["update", memory_id, "--pin"],
-                serde_json::json!({"id":memory_id, "pinned":true}),
-            ),
-            "remember" => {
-                let args = vec!["remember", "--key", "parity", "test parity"];
+            "write" => {
+                let args = vec!["write", "--key", "parity", "test parity"];
                 server.ok(&args); // Seed the replay so the two outputs are identical.
                 (
                     args,
                     serde_json::json!({"text":"test parity", "idempotency_key":"parity"}),
                 )
             }
-            "consolidate" => {
+            "maintenance.consolidate" => {
                 let args = vec![
+                    "maintenance",
                     "consolidate",
                     "--source",
                     memory_id,
@@ -225,18 +226,34 @@ fn catalog_protocol_and_cli_parity() {
                     serde_json::json!({"source_ids":[memory_id], "summary":"s", "insight":"i", "idempotency_key":"parity-insight"}),
                 )
             }
-            "purge" => (
-                vec!["purge", "--yes", "00000000-0000-7000-8000-000000000000"],
+            "maintenance.describe_scope" => (
+                vec![
+                    "maintenance",
+                    "describe-scope",
+                    "parity-missing",
+                    "--description",
+                    "d",
+                ],
+                serde_json::json!({"name":"parity-missing","description":"d"}),
+            ),
+            "maintenance.purge" => (
+                vec![
+                    "maintenance",
+                    "purge",
+                    "--yes",
+                    "00000000-0000-7000-8000-000000000000",
+                ],
                 serde_json::json!({"ids":["00000000-0000-7000-8000-000000000000"],"confirm":true}),
             ),
-            method @ ("supersede" | "invalidate" | "restore" | "forget") => {
+            method @ ("maintenance.invalidate"
+            | "maintenance.restore"
+            | "maintenance.forget") => {
                 let missing = "00000000-0000-7000-8000-000000000000";
-                let params = if method == "supersede" {
-                    serde_json::json!({"id":missing})
-                } else {
-                    serde_json::json!({"ids":[missing]})
-                };
-                (vec![method, missing], params)
+                let (_, action) = method.split_once('.').unwrap();
+                (
+                    vec!["maintenance", action, missing],
+                    serde_json::json!({"ids":[missing]}),
+                )
             }
             method @ ("link.add" | "link.remove") => {
                 let missing = "00000000-0000-7000-8000-000000000000";
@@ -246,14 +263,45 @@ fn catalog_protocol_and_cli_parity() {
                     serde_json::json!({"from":memory_id,"to":missing,"relation":"related"}),
                 )
             }
-            "package.show" => (
-                vec!["package", "show", "--scope", "parity"],
+            "catalog" => (
+                vec!["catalog", "--scope", "parity"],
                 serde_json::json!({"scope":"parity"}),
             ),
-            "package.list" => (vec!["package", "list"], serde_json::json!({})),
-            "package.check" => (
-                vec!["package", "check", "--limit", "5"],
-                serde_json::json!({"limit":5}),
+            "query" => (vec!["query"], serde_json::json!({})),
+            "view.save" => {
+                server.ok(&["write", "--scope", "parity", "view owner"]);
+                let definition =
+                    serde_json::json!({"name":"local.parity","description":"d","query":{}});
+                std::fs::write(
+                    server.home.path().join("parity-view.json"),
+                    definition.to_string(),
+                )
+                .unwrap();
+                let args = vec![
+                    "view",
+                    "save",
+                    "--in",
+                    "parity-view.json",
+                    "--scope",
+                    "parity",
+                ];
+                server.ok(&args); // Seed it; the repeat without a version is a conflict.
+                (
+                    args,
+                    serde_json::json!({"scope":"parity","name":"local.parity","description":"d","query":{}}),
+                )
+            }
+            "view.remove" => (
+                vec![
+                    "view",
+                    "remove",
+                    "local.missing",
+                    "--expected-version",
+                    "1",
+                    "--scope",
+                    "parity",
+                ],
+                serde_json::json!({"scope":"parity","name":"local.missing","expected_version":1}),
             ),
             "package.apply" => {
                 let definition =
@@ -316,10 +364,18 @@ fn catalog_protocol_and_cli_parity() {
             ),
             _ => panic!("missing parity fixture for {}", operation.method),
         };
-        assert!(args.starts_with(operation.cli_path));
+        assert!(args.starts_with(operation.cli_path), "{}", operation.method);
         let fault_fixture = match operation.method {
-            "supersede" | "invalidate" | "restore" | "forget" | "purge" | "link.add"
-            | "link.remove" | "entity.remove" => Some((3, "not_found")),
+            "maintenance.invalidate"
+            | "maintenance.restore"
+            | "maintenance.forget"
+            | "maintenance.describe_scope"
+            | "maintenance.purge"
+            | "link.add"
+            | "link.remove"
+            | "view.remove"
+            | "entity.remove" => Some((3, "not_found")),
+            "view.save" => Some((3, "conflict")),
             "embeddings.retry" | "embeddings.reindex" => Some((2, "embedding_unavailable")),
             "similar" => Some((3, "embedding_pending")),
             _ => None,
@@ -359,19 +415,6 @@ fn catalog_protocol_and_cli_parity() {
             assert_eq!(cli, error);
             continue;
         }
-        if operation.method == "update" {
-            assert_eq!(
-                answer["result"]["memory"]["version"],
-                cli["memory"]["version"].as_i64().unwrap() + 1
-            );
-            for field in ["version", "updated_at"] {
-                answer["result"]["memory"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove(field);
-                cli["memory"].as_object_mut().unwrap().remove(field);
-            }
-        }
         if operation.method == "doctor" {
             // These checks use the client's config and handshake, not the operation handler.
             assert_eq!(cli["checks"]["config"]["status"], "ok");
@@ -391,7 +434,7 @@ fn errors_use_json_rpc_error_objects() {
     let mut stream = connect(&server);
     writeln!(
         stream.get_mut(),
-        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":1}}}}"#
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
     )
     .unwrap();
     read(&mut stream);
@@ -414,7 +457,7 @@ fn export_stream() {
     let server = TestServer::new();
     let ids = (0..3)
         .map(|i| {
-            server.ok(&["remember", "--scope", "s", &format!("stream fixture {i}")])["memory"]["id"]
+            server.ok(&["write", "--scope", "s", &format!("stream fixture {i}")])["memory"]["id"]
                 .as_str()
                 .unwrap()
                 .to_owned()
@@ -424,10 +467,10 @@ fn export_stream() {
     let mut stream = connect(&server);
     writeln!(
         stream.get_mut(),
-        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":1}}}}"#
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
     )
     .unwrap();
-    assert_eq!(read(&mut stream)["result"]["protocol"], 1);
+    assert_eq!(read(&mut stream)["result"]["protocol"], 2);
     writeln!(
         stream.get_mut(),
         r#"{{"jsonrpc":"2.0","id":2,"method":"export","params":{{"scope":"s"}}}}"#
@@ -456,14 +499,14 @@ fn export_stream() {
 #[test]
 fn third_party_client() {
     let server = TestServer::new();
-    server.ok(&["remember", "fixture"]);
+    server.ok(&["write", "fixture"]);
     let mut stream = connect(&server);
     writeln!(
         stream.get_mut(),
-        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":1}}}}"#
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
     )
     .unwrap();
-    assert_eq!(read(&mut stream)["result"]["protocol"], 1);
+    assert_eq!(read(&mut stream)["result"]["protocol"], 2);
     writeln!(
         stream.get_mut(),
         r#"{{"jsonrpc":"2.0","id":2,"method":"stats","params":{{}}}}"#
@@ -492,7 +535,7 @@ fn protocol_documented_examples() {
         writeln!(stream.get_mut(), "{line}").unwrap()
     };
     send(&mut stream, lines.next().unwrap());
-    assert_eq!(read(&mut stream)["result"]["protocol"], 1);
+    assert_eq!(read(&mut stream)["result"]["protocol"], 2);
     send(&mut stream, lines.next().unwrap());
     let created = read(&mut stream);
     assert_eq!(created["result"]["created"], true);
@@ -531,7 +574,7 @@ async fn cli_and_mcp_report_the_same_violation() {
     server.ok(&["package", "bind", "software", "project:*"]);
     let cli = fault(
         &server.run(&[
-            "remember",
+            "write",
             "--scope",
             "project:a",
             "--entity",
@@ -544,7 +587,7 @@ async fn cli_and_mcp_report_the_same_violation() {
     let client = mcp_client::connect(&server.home, "/mcp").await;
     let reply = mcp_client::call(
         &client,
-        "memory_remember",
+        "memory_write",
         serde_json::json!({"text":"x","scope":"project:a","entities":["mr:WebApp !61"]}),
     )
     .await;
@@ -566,7 +609,7 @@ fn batch_write_over_the_socket() {
     let mut stream = connect(&server);
     writeln!(
         stream.get_mut(),
-        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":1}}}}"#
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
     )
     .unwrap();
     read(&mut stream);
@@ -574,7 +617,7 @@ fn batch_write_over_the_socket() {
         writeln!(
             stream.get_mut(),
             "{}",
-            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"remember","params":params})
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"write","params":params})
         )
         .unwrap();
         read(stream)

@@ -20,7 +20,7 @@ fn embedding_does_not_block_requests() {
     let fake = fake_embedder::FakeEmbedder::start();
     fake.configure(|b| b.latency = Duration::from_secs(5));
     let mut server = TestServer::start(home.clone(), &[], &[]);
-    server.ok(&["remember", "fixture"]);
+    server.ok(&["write", "fixture"]);
     assert!(server.stop().success());
     {
         let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
@@ -33,7 +33,7 @@ fn embedding_does_not_block_requests() {
     let server = TestServer::start(home, &[], &[]);
     assert_eq!(server.ok(&["stats"])["embedding"]["pending"], 10_000);
     for args in [
-        &["remember", "x"][..],
+        &["write", "x"][..],
         &["recall", "--mode", "keyword", "x"][..],
     ] {
         let start = Instant::now();
@@ -53,7 +53,7 @@ fn client_leaves_during_a_wait() {
     let server = TestServer::start(home, &[], &[]);
     let mut child = server
         .home
-        .command(&["remember", "--wait", "60s", "client left during embedding"])
+        .command(&["write", "--wait", "60s", "client left during embedding"])
         .spawn()
         .unwrap();
     let until = Instant::now() + Duration::from_secs(3);
@@ -77,7 +77,7 @@ fn crash_during_embedding() {
     let mut prior = TestServer::start(home.clone(), &[], &[]);
     let ids: Vec<_> = (0..50)
         .map(|i| {
-            prior.ok(&["remember", &format!("fixture {i}")])["memory"]["id"]
+            prior.ok(&["write", &format!("fixture {i}")])["memory"]["id"]
                 .as_str()
                 .unwrap()
                 .to_owned()
@@ -453,7 +453,7 @@ fn schema_2_store_is_migrated_once_without_rebuilding() {
         );
         assert_eq!(
             server.ok(&[
-                "remember",
+                "write",
                 "--scope",
                 "s",
                 "--key",
@@ -508,7 +508,7 @@ fn fresh_and_migrated_stores_agree_on_new_provenance() {
         }
         let server = TestServer::start(home, &[], &[]);
         let source = server.ok(&[
-            "remember",
+            "write",
             "--scope",
             "proof",
             "--recorded-by",
@@ -523,13 +523,13 @@ fn fresh_and_migrated_stores_agree_on_new_provenance() {
         ]);
         let id = source["memory"]["id"].as_str().unwrap();
         server.ok(&[
-            "describe-scope",
+            "maintenance", "describe-scope",
             "proof",
             "--description",
             "Workshop references",
         ]);
         let insight = server.ok(&[
-            "consolidate",
+            "maintenance", "consolidate",
             "--source",
             id,
             "--summary",
@@ -542,9 +542,9 @@ fn fresh_and_migrated_stores_agree_on_new_provenance() {
             server.ok(&["get", "--no-touch", insight])["memories"][0]["support"],
             "supported"
         );
-        server.ok(&["update", id, "--recorded-by", "agent:b"]);
-        let lookup = server.ok(&["list", "--scope", "proof", "--reference", "notes/manual.md"]);
-        assert_eq!(lookup["memories"][0]["id"], id);
+        server.ok(&["write", "--id", id, "--recorded-by", "agent:b"]);
+        let lookup = server.ok(&["query", "--scope", "proof", "--reference", "notes/manual.md"]);
+        assert_eq!(lookup["items"][0]["id"], id);
         let found = server.ok(&[
             "recall",
             "--scope",
@@ -555,12 +555,12 @@ fn fresh_and_migrated_stores_agree_on_new_provenance() {
         ]);
         assert_eq!(found["results"][0]["id"], insight);
         let history = server.ok(&["history", id]);
-        let scopes = server.ok(&["scopes", "--prefix", "proof"]);
+        let scopes = server.ok(&["catalog", "--scopes", "--prefix", "proof"]);
         let measured = serde_json::json!({
-            "recorder": lookup["memories"][0]["recorded_by"],
+            "recorder": lookup["items"][0]["recorded_by"],
             "history_recorder": history["versions"][0]["snapshot"]["recorded_by"],
             "historical_references": history["versions"][0]["snapshot"]["references"],
-            "current_references": lookup["memories"][0]["references"],
+            "current_references": lookup["items"][0]["references"],
             "description": scopes["scopes"][0]["description"],
             "support": found["results"][0]["support"],
             "captured": found["results"][0]["derived_from"][0]["captured_version"],
@@ -777,6 +777,7 @@ fn store_copy_rehearsal_documented_example() {
     let check: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(rehearsal.join("check.json")).unwrap()).unwrap();
     assert_eq!(check["ok"], true, "{check}");
+    let check = check["check"].clone();
     assert_eq!(check["total"], 4, "{check}");
     let mut items: Vec<_> = check["items"]
         .as_array()
@@ -926,8 +927,8 @@ fn migrated_store_recalls_and_filters() {
     let recalled = server.ok(&["recall", "--scope", "s", "--mode", "keyword", "alpha"]);
     assert_eq!(recalled["results"][0]["id"], V1_A, "{recalled}");
     for value in ["person:alex", "PERSON:ALEX", "person:Alex"] {
-        let listed = server.ok(&["list", "--scope", "s", "--entity", value]);
-        let ids = listed["memories"]
+        let listed = server.ok(&["query", "--scope", "s", "--entity", value]);
+        let ids = listed["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -935,8 +936,8 @@ fn migrated_store_recalls_and_filters() {
             .collect::<Vec<_>>();
         assert_eq!(ids, vec![V1_A.to_owned()], "{value}: {listed}");
     }
-    let listed = server.ok(&["list", "--scope", "s", "--entity", "node1"]);
-    assert_eq!(listed["memories"][0]["id"], V1_B, "{listed}");
+    let listed = server.ok(&["query", "--scope", "s", "--entity", "node1"]);
+    assert_eq!(listed["items"][0]["id"], V1_B, "{listed}");
 }
 
 #[test]
@@ -945,7 +946,7 @@ fn fresh_store_starts_at_schema_4() {
     let db = home.path().join("memi.db");
     let mut server = TestServer::start(home.clone(), &[], &[]);
     assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
-    server.ok(&["remember", "x"]);
+    server.ok(&["write", "x"]);
     assert!(server.stop().success());
     assert_eq!(schema_v1::user_version(&db), 4);
     assert!(schema_v1::backups(&db).is_empty());
@@ -1006,7 +1007,7 @@ fn quiet_by_default_for_commands() {
 #[test]
 fn no_server_running() {
     let home = TestHome::new();
-    let error = fault(&home.run(&["remember", "x"]), 2, "daemon_unavailable");
+    let error = fault(&home.run(&["write", "x"]), 2, "daemon_unavailable");
     let message = error["message"].as_str().unwrap();
     assert!(message.contains("memi serve") && message.contains("memi server start"));
     assert!(!home.path().join("memi.db").exists());
@@ -1016,7 +1017,7 @@ fn no_server_running() {
 #[test]
 fn opt_in_start() {
     let home = TestHome::new();
-    let result = support::server::ok(&home.run(&["--start-server", "remember", "x"]));
+    let result = support::server::ok(&home.run(&["--start-server", "write", "x"]));
     assert_eq!(result["memory"]["text"], "x");
     assert_eq!(
         support::server::ok(&home.run(&["server", "status"]))["state"],
@@ -1027,10 +1028,10 @@ fn opt_in_start() {
 #[test]
 fn debug_request_lines() {
     let server = TestServer::start(TestHome::new(), &[], &[("MEMI_LOG", "debug")]);
-    server.ok(&["remember", "zebra-canary-42"]);
+    server.ok(&["write", "zebra-canary-42"]);
     let log = server.stderr();
     assert!(log.lines().any(|line| line.contains("DEBUG")
-        && line.contains("remember")
+        && line.contains("write")
         && line.contains("duration_ms")));
     assert!(!log.contains("zebra-canary-42"));
 }
@@ -1049,7 +1050,7 @@ fn parallel_writers() {
                     let result = support::server::ok(&home.run(&[
                         "--deadline",
                         "5s",
-                        "remember",
+                        "write",
                         &format!("parallel {stream} {i}"),
                     ]));
                     assert_eq!(result["created"], true);
@@ -1130,9 +1131,9 @@ fn schema_3_upgrade_keeps_custom_vocabularies_and_untyped_records() {
     // The first start upgrades once; a restart makes no further backup.
     let mut server = TestServer::start(home.clone(), &[], &[]);
     assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
-    let shown = server.ok(&["package", "show", "--name", "legacy"]);
-    assert_eq!(shown["version"], 2);
-    assert_eq!(shown["bindings"], serde_json::json!(["fleet:*"]));
+    let shown = server.ok(&["catalog", "--package", "legacy"]);
+    assert_eq!(shown["packages"][0]["version"], 2);
+    assert_eq!(shown["packages"][0]["bindings"], serde_json::json!(["fleet:*"]));
     assert_eq!(shown["entities"][0]["name"], "thing");
     assert_eq!(shown["relations"][0]["name"], "holds");
     let note = server.ok(&["get", "01900000-0000-7000-8000-000000000001"]);
@@ -1158,7 +1159,7 @@ fn schema_3_upgrade_keeps_custom_vocabularies_and_untyped_records() {
     server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
     server.ok(&["package", "bind", "machines", "*"]);
     let typed = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "fleet:a",
         "--type",
@@ -1188,7 +1189,7 @@ fn typed_parity_sequence(server: &TestServer, home: &std::path::Path) -> Vec<ser
     server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
     server.ok(&["package", "bind", "parity", "parity"]);
     let note = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "parity",
         "Desk inventory conversation",
@@ -1197,13 +1198,14 @@ fn typed_parity_sequence(server: &TestServer, home: &std::path::Path) -> Vec<ser
     let write = |request: serde_json::Value| {
         let file = home.join("parity-write.json");
         fs::write(&file, request.to_string()).unwrap();
-        server.run(&["remember", "--in", file.to_str().unwrap()])
+        server.run(&["write", "--in", file.to_str().unwrap()])
     };
     let created = support::server::ok(&write(json!({"scope":"parity","type":"machine",
         "text":"Main box","fields":{"host":"host:desk","ram_gb":"lots"},"evidence":[note]})));
     let id = created["memory"]["id"].as_str().unwrap().to_owned();
     let fixed = server.ok(&[
-        "update",
+        "write",
+        "--id",
         &id,
         "--expected-version",
         "1",
@@ -1399,15 +1401,15 @@ fn schema_3_software_overlap_and_vectors_survive_the_upgrade() {
     const DESK: &str = "01900000-0000-7000-8000-000000000001";
     let mut server = TestServer::start(home.clone(), &[], &[]);
     assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
-    let software = server.ok(&["package", "show", "--name", "software"]);
-    assert_eq!(software["version"], 3);
+    let software = server.ok(&["catalog", "--package", "software"]);
+    assert_eq!(software["packages"][0]["version"], 3);
     assert_eq!(software["entities"][0]["pattern"], "^[a-z0-9-]+![0-9]+$");
     let desk = server.ok(&["get", "--no-touch", DESK]);
     assert_eq!(desk["memories"][0]["embedding"]["state"], "embedded");
     assert!(fake.requests().is_empty(), "{:?}", fake.requests());
     // The overlapping bindings form a union in fleet:a.
     server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "fleet:a",
         "--entity",
@@ -1418,7 +1420,7 @@ fn schema_3_software_overlap_and_vectors_survive_the_upgrade() {
     ]);
     // The retry key still resolves to the original record.
     let retried = server.ok(&[
-        "remember",
+        "write",
         "--scope",
         "fleet:a",
         "--key",
@@ -1520,7 +1522,7 @@ fn simultaneous_creates_of_one_identity_yield_one_owner() {
                 scope.spawn(move || {
                     barrier.wait();
                     home.run(&[
-                        "remember",
+                        "write",
                         "--type",
                         "asset",
                         "--fields",
