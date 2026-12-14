@@ -233,6 +233,8 @@ export type ApiNode = {
 export type ApiEdge = {
   from: string; to: string; relation: string; role?: string; since?: string; until?: string;
   evidence?: string; similarity?: number; scope?: string;
+  /** A relation projected from typed records: the live, visible records that support it. */
+  supported_by?: string[];
 };
 export type GraphResult = { nodes: ApiNode[]; edges: ApiEdge[]; truncated: boolean };
 

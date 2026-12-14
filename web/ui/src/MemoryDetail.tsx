@@ -7,6 +7,7 @@ import {
 import { MENTIONS, thingHref } from './graph';
 import type { History, Memory, MemoryDetails, MemoryGet, ThingRelation } from './memories';
 import { Fields, healthTone, LoadState, Status, yesNo } from './ui';
+import { derivedRendering } from './views';
 
 type MemoryHref = (id: string) => string;
 type Related = Map<string, MemoryDetails> | undefined;
@@ -102,6 +103,7 @@ function Lineage({ data, href }: { data: MemoryDetails; href: MemoryHref }) {
   const near = data.near_duplicates ?? [];
   return <>
     <Sources data={data} related={related} href={href} />
+    <Projected data={data} related={related} href={href} />
     <section className="detail-section" aria-labelledby="detail-links">
       <h3 id="detail-links" className="section-label">Links</h3>
       {groups.length ? groups.map((group) => <Group key={group.key} group={group} related={related} href={href} />)
@@ -114,6 +116,64 @@ function Lineage({ data, href }: { data: MemoryDetails; href: MemoryHref }) {
       </ul> : <p className="muted">No near-duplicates</p>}
     </section>
   </>;
+}
+
+/**
+ * Relations projected from the typed fields of live records. They are derived, not links someone added, so they
+ * name the records that support each one. Direct mentions and explicit relations stay under Things and Links.
+ */
+function Projected({ data, related, href }: { data: MemoryDetails; related: Related; href: MemoryHref }) {
+  const relations = data.derived_relations ?? [];
+  if (!relations.length) return null;
+  return <section className="detail-section" aria-labelledby="detail-projected">
+    <h3 id="detail-projected" className="section-label">Projected relations <span>({relations.length})</span></h3>
+    <p className="muted">Derived from typed fields of the records that support them; not links anyone added.</p>
+    <ul className="link-list projected-list">{relations.map((relation) => <li key={`${relation.relation}-${relation.from}-${relation.to}`} data-relation={relation.relation}>
+      <a href={thingHref(relation.from)} className="mono">{relation.from}</a> {relation.relation} <a href={thingHref(relation.to)} className="mono">{relation.to}</a>
+      <span className="item-meta">in <span className="mono">{relation.scope}</span>, supported by</span>
+      <ul className="link-list">{relation.supported_by.map((id) => id === data.id
+        ? <li key={id}><span className="muted">this record</span></li> : <Item key={id} id={id} related={related} href={href} />)}</ul>
+    </li>)}</ul>
+  </section>;
+}
+
+/**
+ * The typed side of a record: the package's revision, the current valid field values, what is missing or
+ * rejected, where it claims authority from and the derived rendering. The authored text is shown once, by the
+ * caller; the rendering here leaves it out.
+ */
+function Typed({ data }: { data: MemoryDetails }) {
+  if (!data.type) return null;
+  const fields = Object.entries(data.fields ?? {});
+  const issues = data.validation?.issues ?? [];
+  const rendering = derivedRendering(data.rendered_text, data.text);
+  return <section className="detail-section" aria-labelledby="detail-typed">
+    <h3 id="detail-typed" className="section-label">Typed record</h3>
+    <dl className="fields">
+      <div><dt>Type</dt><dd className="mono">{data.type}</dd></div>
+      <div><dt>Definition revision</dt><dd>{data.definition_revision ?? <span className="muted">Not recorded</span>}</dd></div>
+      <div><dt>Validation</dt><dd><Status tone={data.validation?.status === 'incomplete' ? 'warn' : 'ok'}>{data.validation?.status ?? 'untyped'}</Status></dd></div>
+      <div><dt>Authority</dt><dd>{data.authority === 'external'
+        ? <>External: <code className="locator">{data.authority_locator ?? 'no locator'}</code> <span className="muted">recorded, not verified</span></>
+        : 'Local'}</dd></div>
+    </dl>
+    <h4>Current fields</h4>
+    {fields.length ? <dl className="fields typed-fields">{fields.map(([name, value]) =>
+      <div key={name} data-field={name}><dt className="mono">{name}</dt><dd>{typeof value === 'string' ? value : JSON.stringify(value)}</dd></div>)}</dl>
+      : <p className="muted">No valid field values</p>}
+    {issues.length > 0 && <div role="group" aria-label="Validation issues">
+      <h4>Validation issues <span className="muted">({issues.length})</span></h4>
+      <p className="muted">Incomplete is not false: the record is kept, and these fields are open.</p>
+      <ul className="link-list issue-list">{issues.map((issue) => <li key={`${issue.field}-${issue.code}`} data-field={issue.field}>
+        <span className="mono">{issue.field}</span> {issue.code === 'missing_required' ? 'is missing' : 'was rejected'}
+        <span className="item-meta">{issue.reason}{issue.rejected !== undefined && <> Input kept as text: <code className="locator">{typeof issue.rejected === 'string' ? issue.rejected : JSON.stringify(issue.rejected)}</code></>}</span>
+      </li>)}</ul>
+    </div>}
+    {rendering && <details className="disclosure">
+      <summary>Derived rendering</summary>
+      <div><p className="muted">Generated from the fields; the authored text is above.</p><pre className="rendering">{rendering}</pre></div>
+    </details>}
+  </section>;
 }
 
 type ThingItem = { key: string; name?: string | null; role?: string; since?: string; until?: string };
@@ -199,6 +259,9 @@ function Versions({ memory, history }: { memory: Memory; history: ReturnType<typ
         <summary><span className="mono">v{version}</span> replaced <time dateTime={replaced_at} title={replaced_at}>{day(replaced_at)}</time></summary>
         <div className="version-body">
           {!summaryIsDerived(snapshot.summary, snapshot.text) && <p><strong>{snapshot.summary}</strong></p>}
+          {snapshot.type && snapshot.fields && Object.keys(snapshot.fields).length > 0 && <dl className="fields typed-fields" aria-label={`Fields in v${version}`}>
+            {Object.entries(snapshot.fields).map(([name, value]) => <div key={name}><dt className="mono">{name}</dt><dd>{typeof value === 'string' ? value : JSON.stringify(value)}</dd></div>)}
+          </dl>}
           <p className="memory-text">{snapshot.text || 'No text'}</p>
           {changes.length > 0 && <Fields rows={changes.map(([label, before, after]): [string, string] =>
             [`${label} in v${next.version}`, after ? `${before} \u2192 ${after}` : before])} />}
@@ -214,6 +277,7 @@ function Body({ data, history, href }: { data: MemoryDetails; history: ReturnTyp
     <p className="detail-essentials">
       <span className="mono">{data.scope}</span>
       <span>{data.kind}</span>
+      {data.type && <span className="mono">type {data.type}</span>}
       <Status tone={healthTone(data.state)}>{data.state}</Status>
       {data.pinned && <span>Pinned</span>}
       <span>importance <span className="mono" title={String(data.importance)}>{data.importance.toFixed(2)}</span></span>
@@ -226,6 +290,7 @@ function Body({ data, history, href }: { data: MemoryDetails; history: ReturnTyp
     <p className="detail-id mono">{data.id}</p>
     {!summaryIsDerived(data.summary, data.text) && <h3 className="detail-summary">{data.summary}</h3>}
     <p className="memory-text">{data.text || 'No text'}</p>
+    <Typed data={data} />
     <Context memory={data} />
     <Evidence memory={data} />
     <SourceAndMetadata memory={data} />

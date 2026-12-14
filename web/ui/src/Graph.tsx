@@ -489,6 +489,28 @@ function ThingInfo({ node }: { node: GraphResult['nodes'][number] }) {
   </div>;
 }
 
+/**
+ * Relations the server projected from typed records, each with the records that support it. They are not
+ * explicit links: they exist while a supporting record is live and valid.
+ */
+function ProjectedEdges({ result, centre }: { result: GraphResult; centre: string }) {
+  const edges = result.edges.filter((edge) => edge.supported_by?.length);
+  const ids = [...new Set(edges.flatMap((edge) => edge.supported_by ?? []))].sort();
+  const names = useRead<MemoryGet>('get', ids.length ? { ids, include_forgotten: true } : null);
+  const summaries = new Map(names?.data?.memories.map((memory) => [memory.id, memory.summary]));
+  const keyOf = new Map(result.nodes.map((node) => [node.id, node.key ?? node.id]));
+  if (!edges.length) return null;
+  return <div className="legend-section projected-edges">
+    <h2 className="section-label">Projected relations</h2>
+    <p className="muted">Derived from typed records; not links anyone added.</p>
+    <ul>{edges.map((edge) => <li key={`${edge.relation}-${edge.from}-${edge.to}-${edge.scope ?? ''}`} data-relation={edge.relation}>
+      <span className="mono">{keyOf.get(edge.from) ?? edge.from} {edge.relation} {keyOf.get(edge.to) ?? edge.to}</span>
+      <span className="muted"> supported by</span>
+      <ul>{edge.supported_by!.map((id) => <li key={id}><a href={detailHref(centre, id)} title={id}>{summaries.get(id) ?? id}</a></li>)}</ul>
+    </li>)}</ul>
+  </div>;
+}
+
 /** `#graph/<type:key>`: the graph centred on a thing, from one no-touch `graph` read of depth 2 (design D20). */
 function ThingGraph({ centre, id }: { centre: string; id?: string }) {
   const result = useRead<GraphResult>('graph', { node: centre, depth: 2 });
@@ -550,7 +572,7 @@ function ThingGraph({ centre, id }: { centre: string; id?: string }) {
           {model && layout ? <Plot model={model} layout={layout} centre={centre} open={false} colors={colors} />
             : !model && <p className="notice" role="status">Loading graph</p>}
         </div>
-        {model && start && <Legend model={model} colors={colors} info={<ThingInfo node={start} />} />}
+        {model && start && <Legend model={model} colors={colors} info={<><ThingInfo node={start} /><ProjectedEdges result={result!.data!} centre={centre} /></>} />}
         {model && <More model={model} open={false} />}
       </div>
       {start && <EntityReading centre={centre} entity={start.key ?? centre} selected={id} open={(link) => { opened.current = link; }} />}
