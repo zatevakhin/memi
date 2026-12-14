@@ -1172,3 +1172,108 @@ fn catalog_and_package_check_read_without_changing_anything() {
     );
     fault(&server.run(&["scopes"]), 1, "invalid_argument");
 }
+
+fn commitment(server: &TestServer) -> String {
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", "commitments", "*"]);
+    let written = server.ok(&[
+        "write",
+        "--type",
+        "commitment",
+        "--recorded-by",
+        "agent:a",
+        "--fields",
+        r#"{"responsible":"person:me","beneficiary":"person:alex","due":"2027-01-08"}"#,
+        "Review the proposal",
+    ]);
+    let id = written["memory"]["id"].as_str().unwrap().to_owned();
+    server.ok(&[
+        "write",
+        "--id",
+        &id,
+        "--expected-version",
+        "1",
+        "--fields",
+        r#"{"status":"waiting"}"#,
+    ]);
+    id
+}
+
+#[test]
+fn flags_and_json_agree() {
+    let (flags, json) = (TestServer::new(), TestServer::new());
+    let (a, b) = (commitment(&flags), commitment(&json));
+    let by_flags = flags.ok(&[
+        "write",
+        "--id",
+        &a,
+        "--expected-version",
+        "2",
+        "--fields",
+        r#"{"status":"done"}"#,
+    ]);
+    let file = json.home.path().join("patch.json");
+    fs::write(
+        &file,
+        serde_json::json!({"id": b, "expected_version": 2, "fields": {"status": "done"}})
+            .to_string(),
+    )
+    .unwrap();
+    let by_json = json.ok(&["write", "--in", file.to_str().unwrap()]);
+    for result in [&by_flags, &by_json] {
+        assert_eq!(result["memory"]["version"], 3, "{result}");
+        assert_eq!(result["result"], "updated");
+        assert_eq!(result["memory"]["fields"]["status"], "done");
+        assert_eq!(result["memory"]["fields"]["due"], "2027-01-08");
+        assert_eq!(result["memory"]["fields"]["beneficiary"], "person:alex");
+    }
+    assert_eq!(by_flags["memory"]["fields"], by_json["memory"]["fields"]);
+    assert_eq!(
+        by_flags["memory"]["recorded_by"],
+        by_json["memory"]["recorded_by"]
+    );
+    assert_eq!(by_flags["memory"]["recorded_by"], "agent:a");
+}
+
+#[test]
+fn ambiguous_writes_fail_before_committing() {
+    let server = TestServer::new();
+    let id = commitment(&server);
+    let total = || server.ok(&["stats"])["total"].clone();
+    let before = total();
+    let file = server.home.path().join("request.json");
+    let json = |value: serde_json::Value| {
+        fs::write(&file, value.to_string()).unwrap();
+        file.to_str().unwrap().to_owned()
+    };
+    let batch = json(serde_json::json!({"writes":[{"text":"x"}], "id": id}));
+    let text_and_batch = json(serde_json::json!({"writes":[{"text":"x"}], "text": "y"}));
+    let both = json(serde_json::json!({"id": id, "supersede": id, "text": "z"}));
+    let nested = json(serde_json::json!({"writes":[{"text":"x","writes":[{"text":"y"}]}]}));
+    let key_on_patch = json(serde_json::json!({"id": id, "idempotency_key": "k", "text": "z"}));
+    let moved = json(serde_json::json!({"id": id, "scope": "elsewhere", "text": "z"}));
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["write", "--id", &id, "--supersede", &id, "text"],
+        vec!["write", "--expected-version", "2", "text"],
+        vec!["write", "--change-reason", "correction", "text"],
+        vec!["write", "--in", &batch],
+        vec!["write", "--in", &text_and_batch],
+        vec!["write", "--in", &both],
+        vec!["write", "--in", &nested],
+        vec!["write", "--in", &key_on_patch],
+        vec!["write", "--id", &id, "--key", "k", "z"],
+        vec!["write", "--in", &moved],
+    ];
+    for command in cases {
+        let output = server.run(&command);
+        assert_eq!(output.status.code(), Some(1), "{command:?}: {output:?}");
+        assert_eq!(total(), before, "{command:?}");
+    }
+    let read = server.ok(&["get", &id]);
+    assert_eq!(read["memories"][0]["version"], 2);
+    assert_eq!(read["memories"][0]["text"], "Review the proposal");
+}

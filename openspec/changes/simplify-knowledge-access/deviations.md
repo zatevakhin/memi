@@ -63,6 +63,14 @@
 - Status: accepted
 - Ruling: matches the proposal's Impact ("Update the embedded UI's current read bindings at cutover") and task 3.2 ("Port existing UI reads to query/catalog"); no spec or design change needed. The route switch itself is still to do in task 3.2; the three failing `tests/ui_api.rs` tests track it.
 
+## DEV-8: A global `--scope` is ignored by `write --id`
+- Ref: memory-cli "A write distinguishes intent by its target", "Never guess intent"
+- Planned: ambiguous forms fail before committing; a patch never changes the scope.
+- Implemented: the CLI builds a patch without a scope, so an explicit global `--scope S` given to `memi write --id ID` is ignored (the patch applies to the memory where it lives); a JSON `scope` in a patch request is refused with `invalid_argument` (tested). Refusing the flag would also break `memi exec --scope S` batches that mix creations and patches, because `exec` copies its own `--scope` onto every line.
+- Why: no way to tell an inherited scope from an explicit one on a batch line without a new knob.
+- Contradicts a requirement or design decision: no
+- Status: open
+
 ## Breaking changes (running list for the PR body and migration table)
 
 ### CLI
@@ -86,6 +94,7 @@
 - `agent` toolset is exactly `memory_context`, `memory_recall`, `memory_get`, `memory_write`, `memory_query`, `memory_catalog`, `memory_history`. `memory_used`, `memory_consolidate`, `memory_invalidate`, `memory_restore`, `memory_forget`, `memory_purge`, `memory_describe_scope`, `memory_link`, `memory_stats`, `memory_similar`, `memory_events`, `memory_wait` and the rest are admin only.
 - Built-in `reader`: `memory_context`, `memory_recall`, `memory_get`, `memory_query`, `memory_catalog`, `memory_history`. `contributor`: reader plus `memory_write`.
 
+- `consolidate` and `capture` prompts are listed and served only to a session whose profile has `memory_consolidate` / `memory_write`; `write --wait` waits for and reports every item of a `writes` batch (recovery `ids` carries all of them).
 - A custom profile that lists a retired tool (`memory_remember`, `memory_update`, `memory_supersede`, `memory_list`, `memory_scopes`) fails configuration with `invalid_config` naming the replacement; the profile is not widened.
 - `write`: an item of `writes` containing `writes`, `id` or `supersede` is refused with `invalid_argument` (index in `details`).
 

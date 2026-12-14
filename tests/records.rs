@@ -2351,7 +2351,7 @@ fn incomplete_knowledge_is_reviewed_separately() {
     let plain = server.ok(&["write", "--scope", "work", "An ordinary note"]);
     let plain = plain["memory"]["id"].as_str().unwrap().to_owned();
     let found = server.ok(&["query", "--scope", "*", "--validation", "incomplete"]);
-    assert_eq!(ids(&found), [incomplete.clone()]);
+    assert_eq!(ids(&found), [incomplete]);
     assert!(
         !found["items"][0]["validation"]["issues"]
             .as_array()
