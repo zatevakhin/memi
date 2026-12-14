@@ -211,9 +211,27 @@ fn to_3(tx: &Transaction<'_>, _: &mut Report) -> Result<()> {
 }
 
 /// Schema 3 -> 4: packages replace vocabularies, memories gain optional typed columns and
-/// an open kind. No record is typed and no vector is touched.
+/// an open kind. No record is typed and no vector is touched. Every converted vocabulary must
+/// pass the package checks, or the whole migration rolls back.
 fn to_4(tx: &Transaction<'_>, _: &mut Report) -> Result<()> {
     tx.execute_batch(include_str!("schema_v4.sql"))?;
+    let catalog = crate::vocab::Catalog::load(tx)?;
+    // The first entry is the embedded core; the rest are the stored vocabularies.
+    for stored in catalog.vocabularies.iter().skip(1) {
+        let name = &stored.definition.name;
+        catalog
+            .without(name)
+            .validate(&stored.definition)
+            .map_err(|error| {
+                Error::new(
+                    "store_unavailable",
+                    format!(
+                        "cannot convert vocabulary `{name}` into a package: {}",
+                        error.message
+                    ),
+                )
+            })?;
+    }
     Ok(())
 }
 
