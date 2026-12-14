@@ -1292,8 +1292,12 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
         "structured" => structured(server),
         "domain" => install_domain(server),
         "revise" => {
-            let package = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/commitments.json");
-            let mut definition: Value = serde_json::from_str(&fs::read_to_string(package).unwrap()).unwrap();
+            let package = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/docs/packages/commitments.json"
+            );
+            let mut definition: Value =
+                serde_json::from_str(&fs::read_to_string(package).unwrap()).unwrap();
             definition["views"]["by-person"]["description"] =
                 Value::from("Open promises to this person or agent, earliest due first (revised)");
             let file = server.home.path().join("commitments-revised.json");
@@ -1302,7 +1306,13 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
         }
         "drop-view" => {
             server.ok(&[
-                "view", "remove", "--scope", "promises:demo", "local.waiting", "--expected-version", "1",
+                "view",
+                "remove",
+                "--scope",
+                "promises:demo",
+                "local.waiting",
+                "--expected-version",
+                "1",
             ]);
             "removed".to_owned()
         }
@@ -1344,7 +1354,10 @@ fn typed_record(server: &TestServer, scope: &str, kind: &str, fields: &str, text
 /// to someone else in a second scope. Returns the IDs as JSON.
 fn structured(server: &TestServer) -> String {
     const DEMO: &str = "promises:demo";
-    let package = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/commitments.json");
+    let package = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/packages/commitments.json"
+    );
     server.ok(&["package", "apply", "--in", package]);
     server.ok(&["package", "bind", "commitments", "promises:*"]);
     let mut open = Vec::new();
@@ -1352,7 +1365,13 @@ fn structured(server: &TestServer) -> String {
         let fields = format!(
             r#"{{"responsible":"person:me","beneficiary":"person:alex","due":"2027-03-{day:02}"}}"#
         );
-        open.push(typed_record(server, DEMO, "commitment", &fields, &format!("Promise number {day:02}")));
+        open.push(typed_record(
+            server,
+            DEMO,
+            "commitment",
+            &fields,
+            &format!("Promise number {day:02}"),
+        ));
     }
     let waiting = typed_record(
         server,
@@ -1385,12 +1404,30 @@ fn structured(server: &TestServer) -> String {
         .to_string(),
     )
     .unwrap();
-    server.ok(&["view", "save", "--scope", DEMO, "--in", file.to_str().unwrap()]);
+    server.ok(&[
+        "view",
+        "save",
+        "--scope",
+        DEMO,
+        "--in",
+        file.to_str().unwrap(),
+    ]);
     // The data the browser specs rely on: one incomplete record, and the view's order and pages.
-    let issues = server.ok(&["query", "--scope", "promises:*", "--validation", "incomplete"]);
+    let issues = server.ok(&[
+        "query",
+        "--scope",
+        "promises:*",
+        "--validation",
+        "incomplete",
+    ]);
     assert_eq!(issues["items"].as_array().unwrap().len(), 1, "{issues}");
     let view = server.ok(&[
-        "query", "--scope", DEMO, "--view", "commitments.by-person", "--parameters",
+        "query",
+        "--scope",
+        DEMO,
+        "--view",
+        "commitments.by-person",
+        "--parameters",
         r#"{"person":"person:alex"}"#,
     ]);
     assert_eq!(view["items"].as_array().unwrap().len(), 20, "{view}");
@@ -1453,7 +1490,13 @@ fn install_domain(server: &TestServer) -> String {
     assert_eq!(first, second);
     let record = server.ok(&["get", "--no-touch", &second]);
     assert_eq!(record["memories"][0]["fields"]["capacity"], 128, "{record}");
-    assert!(!record["memories"][0]["derived_relations"].as_array().unwrap().is_empty(), "{record}");
+    assert!(
+        !record["memories"][0]["derived_relations"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{record}"
+    );
     serde_json::json!({"scope": SCOPE, "first": first, "second": second, "note": note}).to_string()
 }
 

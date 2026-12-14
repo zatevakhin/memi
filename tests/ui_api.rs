@@ -181,7 +181,10 @@ async fn ui_honors_the_existing_scope_policy() {
     let seed = TestServer::start(home.clone(), &[], &[]);
     let hidden = seed.ok(&["write", "private information"]);
     seed.ok(&["write", "work information", "--scope", "work:alpha"]);
-    let commitments = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/commitments.json");
+    let commitments = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/packages/commitments.json"
+    );
     seed.ok(&["package", "apply", "--in", commitments]);
     seed.ok(&["package", "bind", "commitments", "global"]);
     seed.ok(&["package", "bind", "commitments", "work:alpha"]);
@@ -196,7 +199,14 @@ async fn ui_honors_the_existing_scope_policy() {
                 .to_string(),
         )
         .unwrap();
-        seed.ok(&["view", "save", "--scope", scope, "--in", file.to_str().unwrap()]);
+        seed.ok(&[
+            "view",
+            "save",
+            "--scope",
+            scope,
+            "--in",
+            file.to_str().unwrap(),
+        ]);
     }
     drop(seed);
     let server = TestServer::start(
@@ -214,7 +224,10 @@ async fn ui_honors_the_existing_scope_policy() {
     assert_eq!(status, StatusCode::OK, "{catalog}");
     assert!(!catalog.to_string().contains("hidden-plan"), "{catalog}");
     assert!(catalog.to_string().contains("shared-plan"), "{catalog}");
-    assert!(catalog.to_string().contains("commitments.by-person"), "{catalog}");
+    assert!(
+        catalog.to_string().contains("commitments.by-person"),
+        "{catalog}"
+    );
     // Explicit reads from a hidden scope fail without echoing its content.
     for (operation, args) in [
         ("get", json!({"ids":[hidden["memory"]["id"]]})),
@@ -537,10 +550,19 @@ async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
 
 /// Seeds the starter `commitments` package on `promises:*` with five promises to `person:alex` and one local view.
 fn commitments(server: &TestServer) {
-    let package = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/commitments.json");
+    let package = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/packages/commitments.json"
+    );
     server.ok(&["package", "apply", "--in", package]);
     server.ok(&["package", "bind", "commitments", "promises:*"]);
-    for (day, status) in [(5, "open"), (3, "waiting"), (4, "open"), (1, "open"), (2, "open")] {
+    for (day, status) in [
+        (5, "open"),
+        (3, "waiting"),
+        (4, "open"),
+        (1, "open"),
+        (2, "open"),
+    ] {
         let fields = json!({"responsible":"person:me","beneficiary":"person:alex","status":status,"due":format!("2027-03-0{day}")});
         server.ok(&[
             "write",
@@ -579,7 +601,10 @@ async fn ui_discovery_lists_packages_kinds_types_and_local_views() {
     let (status, core) = post(&http, &server.ui_url(), "catalog", json!({"search":""})).await;
     assert_eq!(status, StatusCode::OK, "{core}");
     assert_eq!(core["packages"][0]["name"], "core");
-    assert!(core.get("views").is_none() && core.get("types").is_none(), "{core}");
+    assert!(
+        core.get("views").is_none() && core.get("types").is_none(),
+        "{core}"
+    );
     assert!(core["kinds"].as_array().unwrap().len() >= 6, "{core}");
     commitments(&server);
     let (_, catalog) = post(&http, &server.ui_url(), "catalog", json!({"search":""})).await;
@@ -591,7 +616,10 @@ async fn ui_discovery_lists_packages_kinds_types_and_local_views() {
             .map(|item| item["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    assert!(names("kinds").contains(&"commitment".to_owned()), "{catalog}");
+    assert!(
+        names("kinds").contains(&"commitment".to_owned()),
+        "{catalog}"
+    );
     assert_eq!(names("types"), ["commitment"], "{catalog}");
     assert_eq!(
         names("views"),
@@ -599,7 +627,10 @@ async fn ui_discovery_lists_packages_kinds_types_and_local_views() {
         "{catalog}"
     );
     assert_eq!(catalog["views"][1]["scope"], "promises:demo");
-    assert_eq!(catalog["views"][0]["parameters"]["person"]["type"], "entity");
+    assert_eq!(
+        catalog["views"][0]["parameters"]["person"]["type"],
+        "entity"
+    );
 }
 
 #[tokio::test]
@@ -613,10 +644,7 @@ async fn compare_a_view_with_an_agent() {
     commitments(&server);
     let control = server.ok(&["write", "control record"]);
     let control = control["memory"]["id"].as_str().unwrap();
-    let usage = |id| server.ok(&["get", "--no-touch", id])[
-        "memories"
-    ][0]["usage"]
-        .clone();
+    let usage = |id| server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
     let all = server.ok(&["query", "--scope", "promises:demo", "--type", "commitment"]);
     let tracked: Vec<String> = all["items"]
         .as_array()
@@ -658,7 +686,11 @@ async fn compare_a_view_with_an_agent() {
         assert_eq!(page["view"]["name"], "commitments.by-person");
         assert_eq!(page["warnings"], json!([]));
         for item in page["items"].as_array().unwrap() {
-            seen.push((item["id"].clone(), item["version"].clone(), item["fields"]["due"].clone()));
+            seen.push((
+                item["id"].clone(),
+                item["version"].clone(),
+                item["fields"]["due"].clone(),
+            ));
         }
         pages += 1;
         match page["next_cursor"].as_str() {
@@ -671,7 +703,13 @@ async fn compare_a_view_with_an_agent() {
     let dues: Vec<&Value> = seen.iter().map(|item| &item.2).collect();
     assert_eq!(
         dues,
-        ["2027-03-01", "2027-03-02", "2027-03-03", "2027-03-04", "2027-03-05"]
+        [
+            "2027-03-01",
+            "2027-03-02",
+            "2027-03-03",
+            "2027-03-04",
+            "2027-03-05"
+        ]
     );
     server.ok(&["get", control]);
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -718,7 +756,12 @@ async fn a_view_changes_between_pages() {
     let (status, stale) = post(&http, &url, "query", next).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{stale}");
     assert_eq!(stale["error"]["code"], "invalid_argument");
-    assert!(stale["error"]["message"].as_str().unwrap().contains("cursor"));
+    assert!(
+        stale["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cursor")
+    );
     assert!(stale.get("items").is_none());
     // A fresh query without the cursor works and reports the new revision.
     let (status, fresh) = post(&http, &url, "query", by_person).await;
