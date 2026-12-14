@@ -1,0 +1,371 @@
+//! typed-memory scenarios and the starter packages (change add-knowledge-packages).
+
+mod support;
+
+use std::fs;
+
+use serde_json::{Value, json};
+use support::server::{TestServer, fault};
+
+fn docs(name: &str) -> String {
+    format!("{}/docs/packages/{name}.json", env!("CARGO_MANIFEST_DIR"))
+}
+
+fn apply_starters(server: &TestServer) {
+    for name in ["software", "personal", "infrastructure", "commitments"] {
+        server.ok(&["package", "apply", "--in", &docs(name)]);
+    }
+    server.ok(&["package", "bind", "software", "project:*"]);
+    for name in ["personal", "infrastructure", "commitments"] {
+        server.ok(&["package", "bind", name, "*"]);
+    }
+}
+
+fn write(server: &TestServer, request: Value) -> Value {
+    let file = server.home.path().join(format!(
+        "write-{}.json",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::write(&file, request.to_string()).unwrap();
+    server.ok(&["remember", "--in", file.to_str().unwrap()])
+}
+
+fn write_fails(server: &TestServer, request: Value) -> Value {
+    let file = server.home.path().join("failing.json");
+    fs::write(&file, request.to_string()).unwrap();
+    let output = server.run(&["remember", "--in", file.to_str().unwrap()]);
+    assert!(!output.status.success(), "{output:?}");
+    serde_json::from_slice::<Value>(&output.stdout).unwrap()["error"].clone()
+}
+
+fn patch(server: &TestServer, id: &str, version: i64, fields: Value) -> Value {
+    server.ok(&[
+        "update",
+        id,
+        "--expected-version",
+        &version.to_string(),
+        "--fields",
+        &fields.to_string(),
+    ])
+}
+
+#[test]
+fn starter_packages_apply_and_bind_together() {
+    let server = TestServer::new();
+    apply_starters(&server);
+    let shown = server.ok(&["package", "show", "--scope", "personal"]);
+    let types: Vec<_> = shown["memory_types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        ["birthday", "machine", "commitment"]
+            .iter()
+            .all(|t| types.iter().any(|n| n == t))
+    );
+    // A birthday accepts month and day without a year.
+    let birthday = write(
+        &server,
+        json!({"scope":"personal","type":"birthday","fields":{"person":"person:alex","month":3,"day":14}}),
+    );
+    assert_eq!(
+        birthday["memory"]["validation"]["status"], "complete",
+        "{birthday}"
+    );
+    // The agent alternative exists only where software is bound: elsewhere the value stays an issue.
+    let elsewhere = write(
+        &server,
+        json!({"scope":"personal","type":"commitment","text":"Review",
+               "fields":{"responsible":"agent:reviewer","beneficiary":"person:alex"}}),
+    );
+    let issues = &elsewhere["memory"]["validation"]["issues"];
+    assert_eq!(issues[0]["field"], "responsible", "{elsewhere}");
+    assert_eq!(issues[0]["code"], "unresolved_entity");
+    assert_eq!(issues[0]["rejected"], "agent:reviewer");
+    let bound = write(
+        &server,
+        json!({"scope":"project:demo","type":"commitment","text":"Review",
+               "fields":{"responsible":"agent:reviewer","beneficiary":"person:alex"}}),
+    );
+    assert_eq!(
+        bound["memory"]["validation"]["status"], "complete",
+        "{bound}"
+    );
+}
+
+#[test]
+fn one_promise_in_one_call_and_typos() {
+    let server = TestServer::new();
+    apply_starters(&server);
+    let promise = write(
+        &server,
+        json!({"scope":"personal","type":"commitment","text":"Review the proposal",
+               "fields":{"responsible":"person:me","beneficiary":"person:alex"}}),
+    );
+    let memory = &promise["memory"];
+    assert_eq!(memory["version"], 1);
+    assert_eq!(memory["kind"], "commitment");
+    assert_eq!(memory["type"], "commitment");
+    assert_eq!(memory["fields"]["status"], "open");
+    assert_eq!(memory["entities"], json!(["person:alex", "person:me"]));
+    assert!(
+        memory["rendered_text"]
+            .as_str()
+            .unwrap()
+            .contains("status: open")
+    );
+    assert_eq!(memory["text"], "Review the proposal");
+    let typo = write_fails(
+        &server,
+        json!({"scope":"personal","type":"commitment","fields":{"statuz":"open"}}),
+    );
+    assert_eq!(typo["code"], "invalid_argument");
+    assert!(
+        typo["message"].as_str().unwrap().contains("statuz"),
+        "{typo}"
+    );
+    let unbound = write_fails(
+        &server,
+        json!({"scope":"personal","type":"nothing","text":"x"}),
+    );
+    assert!(
+        unbound["message"]
+            .as_str()
+            .unwrap()
+            .contains("package show"),
+        "{unbound}"
+    );
+    // Plain text needs nothing: untyped, no fields.
+    let plain = server.ok(&["remember", "Deploys run on Fridays"]);
+    assert_eq!(plain["memory"]["kind"], "note");
+    assert_eq!(plain["memory"]["type"], Value::Null);
+    assert_eq!(plain["memory"]["fields"], json!({}));
+    assert_eq!(plain["memory"]["validation"]["status"], "untyped");
+}
+
+#[test]
+fn capture_first_then_clarify_and_bad_patches_keep_good_data() {
+    let server = TestServer::new();
+    apply_starters(&server);
+    let id_of = |v: &Value| v["memory"]["id"].as_str().unwrap().to_owned();
+    let captured = write(
+        &server,
+        json!({"scope":"personal","type":"commitment","text":"Send the notes",
+               "fields":{"responsible":"person:me","due":"2027-02-31"}}),
+    );
+    let id = id_of(&captured);
+    let memory = &captured["memory"];
+    assert_eq!(memory["validation"]["status"], "incomplete");
+    let fields: Vec<_> = memory["validation"]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["field"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(fields, ["beneficiary", "due"]);
+    assert!(memory["fields"].get("due").is_none());
+    let fixed = patch(
+        &server,
+        &id,
+        1,
+        json!({"beneficiary":"person:alex","due":"2027-02-28"}),
+    );
+    assert_eq!(
+        fixed["memory"]["validation"]["status"], "complete",
+        "{fixed}"
+    );
+    assert_eq!(fixed["memory"]["version"], 2);
+    assert_eq!(id_of(&fixed), id);
+    // A bad patch leaves the valid deadline and shows the rejected input.
+    let bad = patch(&server, &id, 2, json!({"due":"2027-13-01"}));
+    assert_eq!(bad["memory"]["fields"]["due"], "2027-02-28");
+    assert_eq!(
+        bad["memory"]["validation"]["issues"][0]["rejected"],
+        "2027-13-01"
+    );
+    let history = server.ok(&["history", &id]);
+    assert_eq!(history["versions"].as_array().unwrap().len(), 2);
+    // Clearing a date does not touch other fields or the text.
+    let cleared = patch(&server, &id, 3, json!({"due":null}));
+    assert!(cleared["memory"]["fields"].get("due").is_none());
+    assert_eq!(cleared["memory"]["fields"]["beneficiary"], "person:alex");
+    assert_eq!(cleared["memory"]["text"], "Send the notes");
+    assert_eq!(cleared["memory"]["validation"]["status"], "complete");
+    // A stale version is a conflict that reports the current fields.
+    let stale = server.run(&[
+        "update",
+        &id,
+        "--expected-version",
+        "1",
+        "--fields",
+        "{\"status\":\"done\"}",
+    ]);
+    let error = fault(&stale, 3, "conflict");
+    assert_eq!(error["details"]["version"], 4, "{error}");
+}
+
+#[test]
+fn current_records_are_scoped_conflict_safe_and_render_without_stale_prose() {
+    let server = TestServer::new();
+    apply_starters(&server);
+    let first = write(
+        &server,
+        json!({"scope":"fleet:home","type":"machine","text":"Primary development machine.",
+               "fields":{"host":"host:desk","ram_gb":64,"os":"NixOS"}}),
+    );
+    let id = first["memory"]["id"].as_str().unwrap().to_owned();
+    assert!(
+        first["memory"]["rendered_text"]
+            .as_str()
+            .unwrap()
+            .contains("ram_gb: 64")
+    );
+    server.ok(&["entity", "add", "host:desk"]);
+    server.ok(&["entity", "alias", "host:desk", "host:workstation"]);
+    // on_match patch: an alias resolves to the same owner; the OS and text survive.
+    let second = write(
+        &server,
+        json!({"scope":"fleet:home","type":"machine","fields":{"host":"host:workstation","ram_gb":128}}),
+    );
+    assert_eq!(second["memory"]["id"], id, "{second}");
+    assert_eq!(second["created"], false);
+    assert_eq!(second["memory"]["fields"]["os"], "NixOS");
+    assert_eq!(second["memory"]["text"], "Primary development machine.");
+    let rendered = second["memory"]["rendered_text"].as_str().unwrap();
+    assert!(
+        rendered.contains("ram_gb: 128") && !rendered.contains("64"),
+        "{rendered}"
+    );
+    assert!(
+        server.ok(&["recall", "--scope", "fleet:home", "--mode", "keyword", "64"])["results"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // Another scope has an independent owner.
+    let other = write(
+        &server,
+        json!({"scope":"fleet:lab","type":"machine","fields":{"host":"host:desk","ram_gb":8}}),
+    );
+    assert_ne!(other["memory"]["id"], id);
+    // The default policy is conflict, with the owner in the error.
+    let strict = json!({"name":"strict","description":"Strict","types":{"badge":{
+        "kind":"fact","description":"One badge per person","behavior":"current",
+        "identity":["person"],
+        "fields":{"person":{"type":"entity","accepts":["person"],"required":true},
+                  "level":{"type":"integer"}}}}});
+    let file = server.home.path().join("strict.json");
+    fs::write(&file, strict.to_string()).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "strict", "*"]);
+    let created = write(
+        &server,
+        json!({"type":"badge","fields":{"person":"person:alex","level":1}}),
+    );
+    let conflict = write_fails(
+        &server,
+        json!({"type":"badge","fields":{"person":"person:alex","level":2}}),
+    );
+    assert_eq!(conflict["code"], "conflict");
+    assert_eq!(
+        conflict["details"]["id"], created["memory"]["id"],
+        "{conflict}"
+    );
+    // Changing an in-use identity is refused.
+    let mut changed = strict.clone();
+    changed["types"]["badge"]["identity"] = json!(["person", "level"]);
+    changed["types"]["badge"]["fields"]["level"]["required"] = json!(true);
+    fs::write(&file, changed.to_string()).unwrap();
+    let refused = fault(
+        &server.run(&["package", "apply", "--in", file.to_str().unwrap()]),
+        3,
+        "invalid_state",
+    );
+    assert_eq!(refused["details"]["total"], 1, "{refused}");
+}
+
+#[test]
+fn a_batch_commits_everything_or_nothing_and_links_evidence() {
+    let server = TestServer::new();
+    apply_starters(&server);
+    let batch = write(
+        &server,
+        json!({"scope":"personal","writes":[
+            {"as":"meeting","kind":"event","text":"At lunch I agreed to review a proposal."},
+            {"type":"commitment","text":"Review the proposal.","fields":{"responsible":"person:me"},
+             "evidence":["$meeting"]}]}),
+    );
+    let items = batch["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    let meeting = items[0]["memory"]["id"].as_str().unwrap();
+    let promise = items[1]["memory"]["id"].as_str().unwrap();
+    let got = server.ok(&["get", promise]);
+    let text = got.to_string();
+    assert!(text.contains(meeting), "{text}");
+    assert!(!text.contains("$meeting"));
+    // The source stays unconsolidated and keeps its kind.
+    assert_eq!(server.ok(&["get", meeting])["memories"][0]["kind"], "event");
+    assert_eq!(
+        server.ok(&["get", meeting])["memories"][0]["consolidated_at"],
+        Value::Null
+    );
+    let before = server.ok(&["list", "--scope", "personal"])["memories"]
+        .as_array()
+        .unwrap()
+        .len();
+    let failure = write_fails(
+        &server,
+        json!({"scope":"personal","writes":[
+            {"text":"first of a failing batch"},
+            {"text":"second","evidence":["$nowhere"]}]}),
+    );
+    assert_eq!(failure["details"]["index"], 1, "{failure}");
+    let after = server.ok(&["list", "--scope", "personal"])["memories"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn kinds_are_open_and_a_note_can_be_promoted_in_place() {
+    let server = TestServer::new();
+    apply_starters(&server);
+    server.ok(&["package", "bind", "personal", "*"]);
+    let intention = server.ok(&["remember", "--kind", "intention", "Visit the coast"]);
+    assert_eq!(intention["memory"]["kind"], "intention");
+    assert_eq!(intention["memory"]["type"], Value::Null);
+    let filtered = server.ok(&["list", "--kind", "intention"]);
+    assert_eq!(filtered["memories"].as_array().unwrap().len(), 1);
+    let unknown = server.run(&["remember", "--kind", "nonsense", "x"]);
+    let error = fault(&unknown, 1, "invalid_argument");
+    assert!(
+        error["message"].as_str().unwrap().contains("kind"),
+        "{error}"
+    );
+    // Promote an untyped note: same ID, original text kept in history, no stale prose.
+    let note = server.ok(&["remember", "--scope", "fleet:home", "Desk has 64 GB"]);
+    let id = note["memory"]["id"].as_str().unwrap();
+    let promoted = server.ok(&[
+        "update",
+        id,
+        "--expected-version",
+        "1",
+        "--type",
+        "machine",
+        "--text",
+        "",
+        "--fields",
+        &json!({"host":"host:desk","ram_gb":64}).to_string(),
+    ]);
+    assert_eq!(promoted["memory"]["id"], id);
+    assert!(promoted["memory"].get("text").is_none(), "{promoted}");
+    assert_eq!(promoted["memory"]["kind"], "fact");
+    let history = server.ok(&["history", id]);
+    assert_eq!(history["versions"][0]["snapshot"]["text"], "Desk has 64 GB");
+}

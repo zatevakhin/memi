@@ -1008,3 +1008,135 @@ fn a_legacy_relation_can_be_removed() {
     let after = &server.ok(&["get", A])["memories"][0]["links"]["outgoing"];
     assert_eq!(after, &json!([]));
 }
+
+// ─── Packages describe data (change add-knowledge-packages) ──────────────────
+
+fn package_with(types: Value, kinds: Value, relations: Value) -> Value {
+    json!({"name":"probe","description":"Probe","kinds":kinds,"types":types,"relations":relations})
+}
+
+fn fact(fields: Value, extra: Value) -> Value {
+    let mut ty =
+        json!({"kind":"fact","description":"A probe type","behavior":"record","fields":fields});
+    for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+        ty[key] = value;
+    }
+    json!({"t": ty})
+}
+
+#[test]
+fn check_a_definition_before_use() {
+    let server = TestServer::new();
+    apply(&server, &software());
+    let cases = [
+        // unknown field type
+        (
+            package_with(
+                fact(json!({"a":{"type":"decimal"}}), json!({})),
+                json!({}),
+                json!([]),
+            ),
+            "types.t.fields.a",
+        ),
+        // default outside an enum
+        (
+            package_with(
+                fact(
+                    json!({"a":{"type":"enum","values":["x"],"default":"y"}}),
+                    json!({}),
+                ),
+                json!({}),
+                json!([]),
+            ),
+            "types.t.fields.a",
+        ),
+        // missing kind definition
+        (
+            package_with(
+                json!({"t":{"kind":"ghost","description":"d","behavior":"record"}}),
+                json!({}),
+                json!([]),
+            ),
+            "types.t.kind",
+        ),
+        // malformed derived edge: not an entity field
+        (
+            package_with(
+                fact(
+                    json!({"a":{"type":"string"}}),
+                    json!({"derive":[{"from":"a","relation":"related","to":"a"}]}),
+                ),
+                json!({}),
+                json!([]),
+            ),
+            "derive[0]",
+        ),
+        // current without identity
+        (
+            package_with(
+                fact(
+                    json!({"a":{"type":"string","required":true}}),
+                    json!({"behavior":"current"}),
+                ),
+                json!({}),
+                json!([]),
+            ),
+            "types.t.identity",
+        ),
+        // optional identity component
+        (
+            package_with(
+                fact(
+                    json!({"a":{"type":"string"}}),
+                    json!({"behavior":"current","identity":["a"]}),
+                ),
+                json!({}),
+                json!([]),
+            ),
+            "types.t.identity",
+        ),
+        // matching patches on an event
+        (
+            package_with(
+                fact(json!({}), json!({"behavior":"event","on_match":"patch"})),
+                json!({}),
+                json!([]),
+            ),
+            "types.t",
+        ),
+        // insight is reserved
+        (
+            package_with(
+                json!({"t":{"kind":"insight","description":"d","behavior":"record"}}),
+                json!({}),
+                json!([]),
+            ),
+            "types.t.kind",
+        ),
+    ];
+    for (definition, path) in cases {
+        let file = server.home.path().join("probe.json");
+        fs::write(&file, definition.to_string()).unwrap();
+        let error = fault(
+            &server.run(&["package", "apply", "--in", file.to_str().unwrap()]),
+            1,
+            "invalid_argument",
+        );
+        assert!(
+            error["message"].as_str().unwrap().contains(path),
+            "{path}: {error}"
+        );
+        let missing = server.run(&["package", "show", "--name", "probe"]);
+        fault(&missing, 3, "not_found");
+    }
+    // A valid current type installs.
+    let good = package_with(
+        fact(
+            json!({"a":{"type":"string","required":true}}),
+            json!({"behavior":"current","identity":["a"],"on_match":"patch"}),
+        ),
+        json!({}),
+        json!([]),
+    );
+    assert_eq!(apply(&server, &good)["version"], 1);
+}

@@ -1,0 +1,73 @@
+# Deviations
+
+## DEV-1: Interim package read surface until `catalog` lands in change 2
+- Ref: memory-vocabularies spec, A vocabulary is applied and shown, Agents can read the vocabulary in effect (REMOVED); tasks 1.1
+- Planned: `memi catalog --package software` / `memi catalog --scope S` and `memory_catalog` with `check:true` replace vocabulary show, list and check.
+- Implemented: change 2 owns the catalog command and its output. This branch keeps the three read operations under the package name: `memi package show|list|check` (control methods `package.show|list|check`) and one MCP read tool named `memory_catalog` with `action` show, list or check. Admin changes use the specified spelling: `memi package apply|bind|unbind` and admin `memory_package`. `show` reports `entities`, `relations`, `kinds` and `memory_types` for the scope in effect.
+- Why: Cross-change policy: change 1 owns packages; change 2 owns the catalog and queries. A read surface is needed in between.
+- Contradicts a requirement or design decision: yes
+- Status: open
+
+## DEV-2: Typed writes go through `remember` and `update` until `write` lands in change 2
+- Ref: typed-memory spec (`memi write --in -`, `memory_write`); tasks 2.2, 2.3, 2.5
+- Planned: One `write` command/tool takes `type`, `fields`, `id`, `expected_version`, `evidence` and `writes`.
+- Implemented: The existing operations carry the same JSON: `remember` (CLI `memi remember [TEXT] --type T --fields JSON --evidence ID --authority --authority-locator --in FILE|-`, tool `memory_remember`) creates single records or an atomic `writes` envelope (response keeps the first item as `memory` and adds `items`); `update` (`--type`, `--fields`, `--evidence`, `--expected-version`, tool `memory_update`) patches. A `current` type with `on_match: patch` that matches on create patches the owner through the same code path as `update`. Scenarios that name `memi write`/`memory_write` run against these operations; change 2 completes the rename.
+- Why: Cross-change policy: do not implement change 2's command cutover.
+- Contradicts a requirement or design decision: yes
+- Status: open
+
+## DEV-3: Validation status reflects stored issues, not the active definition at read time
+- Ref: memory-vocabularies spec, New requirements do not invent facts; design decision 6; tasks 1.2
+- Planned: Old records lacking a newly required field become `incomplete` without new versions; `package check` reports field diagnostics.
+- Implemented: `validation` is computed from the issues stored at the last write. Adding a required field is allowed and creates no version, but older records still read `complete` until patched, and `package check` reports entity and relation diagnostics only. Missing-required issues are recomputed on every write.
+- Why: Budget ended before a read-time check against the catalog was designed. Task 1.2 stays unticked.
+- Contradicts a requirement or design decision: yes
+- Status: open
+
+## DEV-4: Core is built in code, using the package definition types
+- Ref: memory-vocabularies spec, The core vocabulary applies to every scope; design decision 1
+- Planned: Embed core as versioned data parsed by the same parser as local packages.
+- Implemented: `vocab::core()` builds a `Definition` (the same struct, validator and catalog code as local packages) in Rust, now with the six kinds. It is not a JSON file.
+- Why: The existing core was Rust code; moving it to a data file adds no behavior.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## DEV-5: Identity enforcement outside the write path is the database index only
+- Ref: typed-memory spec, Current identity is scoped and conflict-safe (reactivation, restore, import, expiry); tasks 2.3
+- Planned: Every route to a live owner (restore, key completion, edit, import, reactivation, supersession) is refused with `conflict` and an explicit same-key replacement can transfer ownership.
+- Implemented: Create, patch and key completion check for another live owner inside the store transaction and return `conflict` with the owner's ID, version and fields. A partial unique index (`memories_identity`, live records only) backs this up. Restore, reactivation, import and the explicit transfer are not yet routed through the check, so they would fail with a storage error instead of `conflict`. An expired owner releases its key lazily on the next lookup. Task 2.3 stays unticked.
+- Why: Budget.
+- Contradicts a requirement or design decision: yes
+- Status: open
+
+## DEV-6: Evidence and derived relations are stored but not yet exposed in reads
+- Ref: typed-memory spec, Field mentions and derived relations follow their evidence, Evidence can be attached without consolidation; tasks 2.4
+- Planned: `get`, `query`, `recall` and `graph` show evidence, support and derived relations with their supporting IDs.
+- Implemented: Evidence is stored as `derived_from` relations with the captured source version, without marking the source consolidated. Valid entity fields add canonical mentions (explicit mentions are kept separately in `explicit_entities_json`). Derived relations are maintained atomically in `memory_projections`, one row per supporting memory. `get` shows evidence as incoming/outgoing links. Graph and retrieval do not read `memory_projections` yet; support and review states for typed records with evidence are not computed. Rendering (`rendered_text`) feeds FTS, snippet search and embedding inputs. Task 2.4 stays unticked.
+- Why: Budget.
+- Contradicts a requirement or design decision: yes
+- Status: open
+
+## DEV-7: Export format 4 carries packages and bindings only
+- Ref: memory-sync spec, Export writes portable JSONL; tasks 3.1
+- Planned: Format 4 / schema 4 carries typed fields, issues, evidence baselines, saved views and definition revisions, and import validates identities.
+- Implemented: The header is version 4 / schema 4 and the vocabulary and binding records are named `package` and `binding` (with `package` in place of `vocabulary`; memory kinds, kinds, types and views of a package are exported inside the definition). Memory records do not yet carry `type`, `fields`, `issues`, rendering, authority or definition revision, so a typed record round-trips as untyped. Import does not apply the identity checks. Task 3.1 is not done.
+- Why: Budget.
+- Contradicts a requirement or design decision: yes
+- Status: open
+
+## DEV-8: Starter-package scenarios are tested in `tests/typed.rs`
+- Ref: tasks 1.4 (`tests/vocab.rs` and `tests/docs.rs`)
+- Planned: Portable starter definitions, A person and an agent can participate and Reject ambiguous ownership in `tests/vocab.rs` and `tests/docs.rs`.
+- Implemented: Reject ambiguous ownership is in `tests/vocab.rs` (`check_a_definition_before_use`); the starters scenarios are in the new `tests/typed.rs` (`starter_packages_apply_and_bind_together`), which applies `docs/packages/{software,personal,infrastructure,commitments}.json`. The documented software example is still exercised by `tests/docs.rs`. The starters carry no `views` (change 2).
+- Why: The scenarios need typed writes, which live with the new typed tests.
+- Contradicts a requirement or design decision: no
+- Status: open
+
+## DEV-9: Fresh-versus-migrated behaviour is checked for schema objects and one typed flow
+- Ref: memory-server spec, Fresh and migrated behavior agree; tasks 1.3
+- Planned: The same package, typed writes, corrections and evidence links on both stores agree in validation, identity conflicts, history, searches and graph reads.
+- Implemented: `src/store/migrate.rs` compares the complete schema objects of a fresh store with stores upgraded from schemas 1, 2 and 3. `tests/server.rs` (`schema_3_upgrade_keeps_custom_vocabularies_and_untyped_records`) upgrades a schema 3 fixture with a customised vocabulary, a note with metadata resembling a type, a forgotten record and an insight, injects a failure in the last step, restarts, and then applies a package and writes a typed record on the migrated store. Conflict, history, search and graph parity for the same sequence on both stores is not asserted.
+- Why: Budget.
+- Contradicts a requirement or design decision: no
+- Status: open

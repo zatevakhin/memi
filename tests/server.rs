@@ -1059,3 +1059,106 @@ fn parallel_writers() {
     });
     assert_eq!(server.ok(&["stats"])["total"], 400);
 }
+
+/// A schema 3 store with a customised vocabulary (two versions, a binding and history), a
+/// note whose metadata looks like a typed record, a forgotten record and an insight.
+fn v3_store(home: &TestHome) -> std::path::PathBuf {
+    let db = home.path().join("memi.db");
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(include_str!("../src/store/schema.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("../src/store/schema_v3.sql"))
+        .unwrap();
+    conn.execute_batch(
+        "PRAGMA user_version=3;
+         INSERT INTO meta VALUES ('store_id','00000000-0000-7000-8000-000000000003'),
+           ('creator_version','0.1.0');
+         INSERT INTO scopes (id,name,created_at,updated_at) VALUES (1,'fleet:a','t','t');
+         INSERT INTO vocabularies VALUES ('legacy','Custom vocabulary',2,'t','t');
+         INSERT INTO vocab_types VALUES ('thing','legacy','^[a-z]+$','lower','A thing','[\"abc\"]',1);
+         INSERT INTO vocab_relations VALUES ('holds','legacy','[\"memory\"]','[\"thing\"]','[]',NULL,'Holds',2);
+         INSERT INTO vocab_bindings VALUES ('legacy','fleet:*','t');
+         INSERT INTO vocab_changes VALUES ('legacy',1,1,'apply','{}','t'),('legacy',2,2,'add_type','{}','t');
+         INSERT INTO memories (id,public_id,scope_id,kind,summary,text,text_hash,source,entities_json,
+           metadata_json,created_at,updated_at) VALUES
+           (1,'01900000-0000-7000-8000-000000000001',1,'note','Desk has 64 GB','Desk has 64 GB','h1','cli',
+            '[\"thing:abc\"]','{\"type\":\"machine\",\"ram_gb\":64}','t','t'),
+           (2,'01900000-0000-7000-8000-000000000002',1,'fact','Gone','Gone','h2','cli','[]','{}','t','t'),
+           (3,'01900000-0000-7000-8000-000000000003',1,'insight','Insight','Insight','h3','cli','[]','{}','t','t');
+         UPDATE memories SET status='forgotten',forgotten_at='t' WHERE id=2;
+         INSERT INTO memory_versions VALUES (1,1,'{}','t');
+         INSERT INTO relations (from_kind,from_id,to_kind,to_id,relation,scope_id,created_at,source_version)
+           VALUES ('memory','01900000-0000-7000-8000-000000000003','memory','01900000-0000-7000-8000-000000000001','derived_from',1,'t',1);",
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn schema_3_upgrade_keeps_custom_vocabularies_and_untyped_records() {
+    let home = TestHome::new();
+    let db = v3_store(&home);
+    let original = fs::read(&db).unwrap();
+    // A failure in the last step rolls everything back and keeps the backup.
+    let mut command = home.command(&["serve"]);
+    command
+        .env("MEMI_TEST_FAULT", "fail_migration:4")
+        .stdout(fs::File::create(home.path().join("failed.out")).unwrap())
+        .stderr(fs::File::create(home.path().join("failed.err")).unwrap());
+    let mut child = command.spawn().unwrap();
+    let status = support::server::wait_bounded(&mut child, std::time::Duration::from_secs(10))
+        .expect("serve did not exit");
+    let stderr = fs::read_to_string(home.path().join("failed.err")).unwrap();
+    assert_eq!(status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("rolled back"), "{stderr}");
+    assert_eq!(fs::read(&db).unwrap(), original);
+    assert_eq!(schema_v1::user_version(&db), 3);
+    let backups = schema_v1::backups(&db);
+    assert_eq!(backups.len(), 1);
+    assert_eq!(schema_v1::user_version(&backups[0]), 3);
+    // The next start upgrades once; a restart makes no further backup.
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
+    let shown = server.ok(&["package", "show", "--name", "legacy"]);
+    assert_eq!(shown["version"], 2);
+    assert_eq!(shown["bindings"], serde_json::json!(["fleet:*"]));
+    assert_eq!(shown["entities"][0]["name"], "thing");
+    assert_eq!(shown["relations"][0]["name"], "holds");
+    let note = server.ok(&["get", "01900000-0000-7000-8000-000000000001"]);
+    let memory = &note["memories"][0];
+    assert_eq!(memory["type"], serde_json::Value::Null);
+    assert_eq!(memory["validation"]["status"], "untyped");
+    assert_eq!(memory["fields"], serde_json::json!({}));
+    assert_eq!(memory["metadata"]["ram_gb"], 64);
+    assert_eq!(memory["entities"], serde_json::json!(["thing:abc"]));
+    let insight = server.ok(&["get", "01900000-0000-7000-8000-000000000003"]);
+    assert_eq!(insight["memories"][0]["kind"], "insight");
+    assert!(
+        insight
+            .to_string()
+            .contains("01900000-0000-7000-8000-000000000001")
+    );
+    // The migrated store accepts new kinds and typed writes like a fresh one.
+    let package = serde_json::json!({"name":"machines","description":"Machines","types":{"machine":{
+        "kind":"fact","description":"A machine","behavior":"record",
+        "fields":{"ram_gb":{"type":"integer"}}}}});
+    let file = home.path().join("machines.json");
+    fs::write(&file, package.to_string()).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "machines", "*"]);
+    let typed = server.ok(&[
+        "remember",
+        "--scope",
+        "fleet:a",
+        "--type",
+        "machine",
+        "--fields",
+        "{\"ram_gb\":128}",
+    ]);
+    assert_eq!(typed["memory"]["validation"]["status"], "complete");
+    assert!(server.stop().success());
+    assert_eq!(schema_v1::backups(&db).len(), 2);
+    let server = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
+    assert_eq!(schema_v1::backups(&db).len(), 2);
+}

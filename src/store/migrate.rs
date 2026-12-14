@@ -248,11 +248,17 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut fresh = Connection::open(home.path().join("fresh.db")).unwrap();
         create(&mut fresh).unwrap();
+        let schema_3 = format!(
+            "{}\n{}",
+            include_str!("schema.sql"),
+            include_str!("schema_v3.sql")
+        );
         let schemas = [
             include_str!("../../tests/support/schema_v1.sql"),
             include_str!("schema.sql"),
+            schema_3.as_str(),
         ];
-        for (from, schema) in (1..=2).zip(schemas) {
+        for (from, schema) in (1..=3).zip(schemas) {
             let path = home.path().join(format!("old-{from}.db"));
             let mut old = Connection::open(&path).unwrap();
             old.execute_batch(schema).unwrap();
