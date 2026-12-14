@@ -437,7 +437,7 @@ fn vocabulary_and_entity_events() {
 
 fn commitments(server: &TestServer) {
     let file = format!(
-        "{}/docs/packages/commitments.json",
+        "{}/docs/packages/commitments.toml",
         env!("CARGO_MANIFEST_DIR")
     );
     server.ok(&["package", "apply", "--in", &file]);

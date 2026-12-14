@@ -1297,10 +1297,10 @@ fn command(server: &TestServer, fake: &FakeEmbedder, line: &str) -> String {
         "revise" => {
             let package = concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/docs/packages/commitments.json"
+                "/docs/packages/commitments.toml"
             );
             let mut definition: Value =
-                serde_json::from_str(&fs::read_to_string(package).unwrap()).unwrap();
+                memi::package_file::load(std::path::Path::new(package)).unwrap();
             definition["views"]["by-person"]["description"] =
                 Value::from("Open promises to this person or agent, earliest due first (revised)");
             let file = server.home.path().join("commitments-revised.json");
@@ -1359,7 +1359,7 @@ fn structured(server: &TestServer) -> String {
     const DEMO: &str = "promises:demo";
     let package = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/docs/packages/commitments.json"
+        "/docs/packages/commitments.toml"
     );
     server.ok(&["package", "apply", "--in", package]);
     server.ok(&["package", "bind", "commitments", "promises:*"]);

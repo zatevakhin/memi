@@ -683,8 +683,8 @@ fn store_copy_rehearsal_documented_example() {
     let decoys_before = decoy_listing();
     // The user's files: the documented software vocabulary and a workspace vocabulary.
     fs::write(
-        path("work/docs/packages/software.json"),
-        include_str!("../docs/packages/software.json"),
+        path("work/docs/packages/software.toml"),
+        include_str!("../docs/packages/software.toml"),
     )
     .unwrap();
     fs::write(

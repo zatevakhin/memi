@@ -1885,7 +1885,7 @@ fn supersede_keeps_legacy_entities() {
 #[test]
 fn add_meaning_without_a_schema() {
     let server = TestServer::new();
-    let personal = format!("{}/docs/packages/personal.json", env!("CARGO_MANIFEST_DIR"));
+    let personal = format!("{}/docs/packages/personal.toml", env!("CARGO_MANIFEST_DIR"));
     server.ok(&["package", "apply", "--in", &personal]);
     server.ok(&["package", "bind", "personal", "life:*"]);
     let intention = server.ok(&[
@@ -1977,7 +1977,7 @@ fn bind_package(server: &TestServer, definition: serde_json::Value) {
 }
 
 fn starter(server: &TestServer, name: &str) {
-    let file = format!("{}/docs/packages/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let file = format!("{}/docs/packages/{name}.toml", env!("CARGO_MANIFEST_DIR"));
     server.ok(&["package", "apply", "--in", &file]);
     server.ok(&["package", "bind", name, "*"]);
 }
@@ -2465,11 +2465,11 @@ fn a_cursor_does_not_resume_a_different_question() {
     assert_eq!(server.ok(&same)["items"].as_array().unwrap().len(), 1);
     // A changed type revision (the package is applied again with a new description) is refused.
     let file = format!(
-        "{}/docs/packages/commitments.json",
+        "{}/docs/packages/commitments.toml",
         env!("CARGO_MANIFEST_DIR")
     );
     let mut definition: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        memi::package_file::load(std::path::Path::new(&file)).unwrap();
     definition["description"] = "Promises, revised".into();
     let revised = server.home.path().join("revised.json");
     std::fs::write(&revised, definition.to_string()).unwrap();
@@ -2578,14 +2578,12 @@ fn a_view_cannot_be_rewritten_by_its_caller() {
         fault(&server.run(&command), 1, "invalid_argument");
     }
     // A parameter in a field position is a definition error and never activates.
-    let mut definition: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(format!(
-            "{}/docs/packages/commitments.json",
+    let mut definition: serde_json::Value =
+        memi::package_file::load(std::path::Path::new(&format!(
+            "{}/docs/packages/commitments.toml",
             env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap(),
-    )
-    .unwrap();
+        )))
+        .unwrap();
     definition["views"]["by-person"]["query"]["where"][0]["field"] =
         serde_json::json!({"param":"person"});
     let file = server.home.path().join("bad.json");
@@ -2613,7 +2611,7 @@ fn a_view_cannot_be_rewritten_by_its_caller() {
 fn package_bindings_constrain_a_view() {
     let server = TestServer::new();
     let file = format!(
-        "{}/docs/packages/commitments.json",
+        "{}/docs/packages/commitments.toml",
         env!("CARGO_MANIFEST_DIR")
     );
     server.ok(&["package", "apply", "--in", &file]);
@@ -2650,7 +2648,7 @@ fn package_bindings_constrain_a_view() {
 fn a_type_is_looked_up_in_the_searched_scopes() {
     let server = TestServer::new();
     let file = format!(
-        "{}/docs/packages/commitments.json",
+        "{}/docs/packages/commitments.toml",
         env!("CARGO_MANIFEST_DIR")
     );
     server.ok(&["package", "apply", "--in", &file]);

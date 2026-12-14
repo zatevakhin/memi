@@ -2059,7 +2059,7 @@ async fn write_results_keep_their_one_line_text() {
     assert_eq!(text_block(&result), format!("{id}\t1\tcreated\tKept line"));
     // A complete typed record keeps the same first line.
     let file = format!(
-        "{}/docs/packages/commitments.json",
+        "{}/docs/packages/commitments.toml",
         env!("CARGO_MANIFEST_DIR")
     );
     server.ok(&["package", "apply", "--in", &file]);
@@ -2530,7 +2530,7 @@ async fn get_text_shows_the_whole_memory() {
 #[tokio::test]
 async fn get_text_shows_relations_to_things() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    let software = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
+    let software = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.toml");
     server.ok(&["package", "apply", "--in", software]);
     server.ok(&["package", "bind", "software", "s"]);
     let id = remember_in(&server, "s", "release planning", &[]);
@@ -2795,7 +2795,7 @@ async fn grouped_tool_rejects_a_call_missing_an_action_argument() {
 async fn typed_writes_through_the_agent_tools() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let file = format!(
-        "{}/docs/packages/commitments.json",
+        "{}/docs/packages/commitments.toml",
         env!("CARGO_MANIFEST_DIR")
     );
     server.ok(&["package", "apply", "--in", &file]);
@@ -2862,7 +2862,7 @@ fn error_text(reply: &CallToolResult) -> String {
 async fn a_write_conflict_shows_the_current_version_in_its_text() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let file = format!(
-        "{}/docs/packages/commitments.json",
+        "{}/docs/packages/commitments.toml",
         env!("CARGO_MANIFEST_DIR")
     );
     server.ok(&["package", "apply", "--in", &file]);

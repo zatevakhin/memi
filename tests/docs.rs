@@ -572,13 +572,16 @@ fn readme_links_resolve() {
 #[test]
 fn software_vocabulary_documented_example() {
     let server = TestServer::new();
-    let file: serde_json::Value =
-        serde_json::from_str(include_str!("../docs/packages/software.json")).unwrap();
+    let file = memi::package_file::parse(
+        memi::package_file::Format::Toml,
+        include_str!("../docs/packages/software.toml"),
+    )
+    .unwrap();
     let docs = server.home.path().join("docs/packages");
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(
-        docs.join("software.json"),
-        include_str!("../docs/packages/software.json"),
+        docs.join("software.toml"),
+        include_str!("../docs/packages/software.toml"),
     )
     .unwrap();
     // The "Defining and binding" block of docs/packages.md, run as written.
@@ -647,7 +650,7 @@ fn software_vocabulary_documented_example() {
 #[test]
 fn work_history_documented_example() {
     let server = TestServer::new();
-    let vocabulary = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
+    let vocabulary = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.toml");
     server.ok(&["package", "apply", "--in", vocabulary]);
     server.ok(&["package", "bind", "software", "project:*"]);
     let event = server.ok(&[
@@ -729,7 +732,7 @@ enum Plan<'a> {
 }
 
 fn starter(server: &TestServer, name: &str, pattern: &str) {
-    let file = format!("{}/docs/packages/{name}.json", env!("CARGO_MANIFEST_DIR"));
+    let file = format!("{}/docs/packages/{name}.toml", env!("CARGO_MANIFEST_DIR"));
     server.ok(&["package", "apply", "--in", &file]);
     server.ok(&["package", "bind", name, pattern]);
 }

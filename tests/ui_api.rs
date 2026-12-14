@@ -183,7 +183,7 @@ async fn ui_honors_the_existing_scope_policy() {
     seed.ok(&["write", "work information", "--scope", "work:alpha"]);
     let commitments = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/docs/packages/commitments.json"
+        "/docs/packages/commitments.toml"
     );
     seed.ok(&["package", "apply", "--in", commitments]);
     seed.ok(&["package", "bind", "commitments", "global"]);
@@ -268,7 +268,7 @@ async fn ui_serves_the_graph_read() {
         &["--ui", "--ui-port", "0"],
         &[("MEMI_TEST_SCALE", "0.01")],
     );
-    let software = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
+    let software = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.toml");
     server.ok(&["package", "apply", "--in", software]);
     let record = server.ok(&["write", "graph probe", "--entity", "host:node1"]);
     let id = record["memory"]["id"].as_str().unwrap();
@@ -552,7 +552,7 @@ async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
 fn commitments(server: &TestServer) {
     let package = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/docs/packages/commitments.json"
+        "/docs/packages/commitments.toml"
     );
     server.ok(&["package", "apply", "--in", package]);
     server.ok(&["package", "bind", "commitments", "promises:*"]);
@@ -739,13 +739,10 @@ async fn a_view_changes_between_pages() {
     assert_eq!(status, StatusCode::OK, "{waiting}");
     assert_eq!(waiting["items"].as_array().unwrap().len(), 1);
     // A new definition revision: the old cursor is refused, never answered with another list.
-    let mut definition: Value = serde_json::from_str(
-        &std::fs::read_to_string(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/docs/packages/commitments.json"
-        ))
-        .unwrap(),
-    )
+    let mut definition: Value = memi::package_file::load(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/docs/packages/commitments.toml"
+    )))
     .unwrap();
     definition["views"]["by-person"]["description"] = json!("Open promises, revised");
     let revised = server.home.path().join("revised.json");

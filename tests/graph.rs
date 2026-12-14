@@ -868,7 +868,7 @@ fn memory_gets_its_relations_to_things() {
 fn work_history_is_written_and_read_back() {
     // Owner item 9: the documented software vocabulary, as shipped.
     let server = TestServer::new();
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.json");
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.toml");
     server.ok(&["package", "apply", "--in", file]);
     server.ok(&["package", "bind", "software", "project:*"]);
     let session = session();

@@ -1143,7 +1143,7 @@ fn retired_mcp_tool_in_a_profile_is_refused_with_its_replacement() {
 fn catalog_and_package_check_read_without_changing_anything() {
     let server = TestServer::new();
     let file = format!(
-        "{}/docs/packages/commitments.json",
+        "{}/docs/packages/commitments.toml",
         env!("CARGO_MANIFEST_DIR")
     );
     server.ok(&["package", "apply", "--in", &file]);
@@ -1182,7 +1182,7 @@ fn catalog_and_package_check_read_without_changing_anything() {
 
 fn commitment(server: &TestServer) -> String {
     let file = format!(
-        "{}/docs/packages/commitments.json",
+        "{}/docs/packages/commitments.toml",
         env!("CARGO_MANIFEST_DIR")
     );
     server.ok(&["package", "apply", "--in", &file]);

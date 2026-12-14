@@ -288,8 +288,13 @@ pub fn compile(pattern: &str) -> Result<Regex> {
 /// local package file.
 pub fn core() -> Definition {
     static CORE_DEFINITION: std::sync::LazyLock<Definition> = std::sync::LazyLock::new(|| {
-        serde_json::from_str::<Definition>(include_str!("core.json"))
-            .expect("the embedded core package parses")
+        let value = crate::package_file::parse(
+            crate::package_file::Format::Toml,
+            include_str!("core.toml"),
+        )
+        .expect("the embedded core package parses");
+        serde_json::from_value::<Definition>(value)
+            .expect("the embedded core package is a definition")
             .normalized()
     });
     CORE_DEFINITION.clone()

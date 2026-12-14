@@ -1,10 +1,10 @@
 # Packages
 
-A package is a named, versioned set of definitions for one store: entity types, relation types, memory kinds and memory types. It is data (JSON), never code, and it only applies to the scopes it is bound to. All packages share one store, one set of scopes and one set of entities, so `person:alex` is the same Alex in every domain. Nothing requires a package: plain text with `memi write` works without one.
+A package is a named, versioned set of definitions for one store: entity types, relation types, memory kinds and memory types. It is data (a JSON, YAML or TOML file), never code, and it only applies to the scopes it is bound to. All packages share one store, one set of scopes and one set of entities, so `person:alex` is the same Alex in every domain. Nothing requires a package: plain text with `memi write` works without one.
 
 Entities are written as `<type>:<key>`, such as `person:alex` or `mr:webapp!61`. A type has a name, an optional anchored key pattern (`^...$`, matched with the `regex` crate in linear time), a case rule (`lower` lowercases the key, `exact` keeps it), a description and up to five examples that must pass its rules. A relation type has a name, the allowed `from` and `to` ends (`memory`, `entity` for any type, or type names), a description, an optional `inverse` label for the incoming direction and an optional closed list of `roles`. Names are unique per category across the store (entity types, relations, kinds and memory types), so packages never disagree about a name; a kind and a memory type may share a name. `supersedes`, `derived_from`, `mentions` and `near_duplicate` are reserved.
 
-A package file has `name`, `description` and any of `entities`, `relations`, `kinds` and `types`; the starter files in [`packages/`](packages/) show each section. The documented starters (`software`, `personal`, `infrastructure`, `commitments`) are not built in: apply the ones you want, or your own.
+A package file has `name`, `description` and any of `entities`, `relations`, `kinds` and `types`; the starter files in [`packages/`](packages/) (TOML) show each section. The documented starters (`software`, `personal`, `infrastructure`, `commitments`) are not built in: apply the ones you want, or your own.
 
 ## Core
 
@@ -15,13 +15,13 @@ The built-in package `core` applies to every scope. It is embedded data in the s
 Every other package is data, changed only by admin operations in a session whose scope policy allows every scope; a restricted session gets `permission_denied`. The MCP tool for changes is `memory_package`, in the `admin` toolset only; agents read definitions with `memory_catalog`. A read-only server refuses changes with `read_only`.
 
 ```sh
-memi package apply --in docs/packages/software.json
+memi package apply --in docs/packages/software.toml
 memi package bind software 'project:*'
 memi catalog --scope project:demo
 memi catalog
 ```
 
-`memi package apply --in FILE` reads the file in the CLI, so a relative path is resolved where the command runs. Apply is declarative: the stored definition becomes the file's, and anything missing from the file is removed, if no stored data uses it. Applying the same definition again is a no-op (`changed` false, the same `version`). Each change of a definition increments the package's `version` and is kept in its history; binding and unbinding are recorded without changing the version. Every change appends a `package.changed` event with the package, version and action, never the definition. A file is checked as a whole before anything is stored: an unknown field type, a default outside an enum, a duplicate name, a type whose kind no package defines or a malformed `derive` rule is refused with the path of the problem and nothing changes.
+`memi package apply --in FILE` reads the file in the CLI, so a relative path is resolved where the command runs. The format follows the extension: `.json`, `.yaml` or `.yml`, and `.toml`; each is read into the same definition, so the same package from any of them gives the same stored definition and version (a second apply reports `changed` false). Any other extension is refused with an error that names the supported ones, the content is never sniffed and there is no standard-input form. A syntax error names the file, the format and the line and column. TOML has no null, so write an absent value by leaving the key out; an unquoted TOML date such as `2026-01-02` is read as the string `"2026-01-02"`. The control protocol, MCP, export and the store carry the definition as JSON. Apply is declarative: the stored definition becomes the file's, and anything missing from the file is removed, if no stored data uses it. Applying the same definition again is a no-op (`changed` false, the same `version`). Each change of a definition increments the package's `version` and is kept in its history; binding and unbinding are recorded without changing the version. Every change appends a `package.changed` event with the package, version and action, never the definition. A file is checked as a whole before anything is stored: an unknown field type, a default outside an enum, a duplicate name, a type whose kind no package defines or a malformed `derive` rule is refused with the path of the problem and nothing changes.
 
 `memi package bind <package> <pattern>` binds a package to an exact scope, `*`, or `prefix*`, with the scope policy's syntax. The rules in effect for a scope are `core` plus the union of every package bound to a matching pattern, with no inheritance, overriding or separate identity spaces. A binding does not need the scope to exist, and binding twice is a no-op. Software, for example, supplies the `agent` entity type; a field that accepts `person` or `agent` works with `person` alone and leaves an `agent` value as an unresolved issue until a package that supplies it is bound.
 
@@ -123,7 +123,7 @@ memi link add "$exception" "$rule" --relation elaborates
 memi --no-touch context --scope demo --scope shared --query 'release procedure'
 ```
 
-Work history, with the [software package](packages/software.json) bound to `project:*`:
+Work history, with the [software package](packages/software.toml) bound to `project:*`:
 
 ```sh
 memi link add session:01abcdef-0000-4000-8000-000000000001 pr:webapp#1286 --relation worked_on --role worker --since 2026-12-01 --until 2026-12-03 --scope project:webapp
@@ -169,7 +169,7 @@ Rehearse on a copy of your store before you restart on the new binary. The rehea
 - Install the new version as you usually do. Your running server keeps the old binary until it restarts, so leave it running until the rehearsal is clean; anything that would start a stopped server (`memi mcp --start-server`, a service manager) would start the new binary on your live store.
 - Or build it to a path and put that path first on `PATH` in the shell that runs the block, for example `nix build --out-link /tmp/memi-new` in a memi checkout, then `PATH=/tmp/memi-new/bin:$PATH`.
 
-`memi version` shows which binary the shell finds. The rehearsal reads your store once, to copy it, and never writes to it. Your store is the path that `memi config show` reports as `server.db.value` while your server runs. Set `store` to that path, list your own vocabulary files and bindings after the software example, and run the block from the root of a memi checkout (for `docs/packages/software.json`) or adjust that path:
+`memi version` shows which binary the shell finds. The rehearsal reads your store once, to copy it, and never writes to it. Your store is the path that `memi config show` reports as `server.db.value` while your server runs. Set `store` to that path, list your own vocabulary files and bindings after the software example, and run the block from the root of a memi checkout (for `docs/packages/software.toml`) or adjust that path:
 
 <!-- tested: rehearsal -->
 ```sh
@@ -180,7 +180,7 @@ rehearse() { env -i PATH="$PATH" MEMI_HOME="$rehearsal" memi "$@"; }
 rehearse server start
 ls "$rehearsal"/memi.db.schema1-*.bak
 grep -E 'store (backed up|migrated)' "$rehearsal/state/server.log"
-rehearse package apply --in docs/packages/software.json
+rehearse package apply --in docs/packages/software.toml
 rehearse package bind software 'project:*'
 # Your own packages and bindings, for example:
 rehearse package apply --in workspace.json

@@ -1657,7 +1657,7 @@ fn entity_type_filter_in_recall() {
 // ─── Typed records with evidence (change add-knowledge-packages) ─────────────
 
 fn package(name: &str) -> String {
-    format!("{}/docs/packages/{name}.json", env!("CARGO_MANIFEST_DIR"))
+    format!("{}/docs/packages/{name}.toml", env!("CARGO_MANIFEST_DIR"))
 }
 
 fn typed_id(server: &TestServer, ty: &str, fields: Value, extra: &[&str]) -> String {
