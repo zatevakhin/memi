@@ -1167,7 +1167,7 @@ fn seed_rework(server: &TestServer, fake: &FakeEmbedder, graph: bool) {
         "inbox",
     ]);
     let mut lines = vec![
-        serde_json::json!({"type": "header", "format": "memi-export", "version": 3, "schema": 3, "exported_at": "2026-11-30T00:00:00Z"}),
+        serde_json::json!({"type": "header", "format": "memi-export", "version": 4, "schema": 4, "exported_at": "2026-11-30T00:00:00Z"}),
         // The fixture's custom relations, as in an export of a store that defined them.
         serde_json::json!({"type": "package", "version": 1, "created_at": "2026-08-01T00:00:00Z", "definition": {
         "name": "fixture", "description": "Relations of the browser fixture.", "relations": [
