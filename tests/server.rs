@@ -1162,3 +1162,86 @@ fn schema_3_upgrade_keeps_custom_vocabularies_and_untyped_records() {
     assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
     assert_eq!(schema_v1::backups(&db).len(), 2);
 }
+
+/// Runs the same package, typed writes, correction and evidence link on a store and returns
+/// what its reads report, without IDs or times.
+fn typed_parity_sequence(server: &TestServer, home: &std::path::Path) -> Vec<serde_json::Value> {
+    use serde_json::json;
+    let package = json!({"name":"parity","description":"Parity probe","types":{"machine":{
+        "kind":"fact","description":"One inventory per host","behavior":"current",
+        "identity":["host"],
+        "fields":{"host":{"type":"entity","accepts":["host"],"required":true},
+                  "ram_gb":{"type":"integer"}}}}});
+    let file = home.join("parity.json");
+    fs::write(&file, package.to_string()).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "parity", "parity"]);
+    let note = server.ok(&[
+        "remember",
+        "--scope",
+        "parity",
+        "Desk inventory conversation",
+    ]);
+    let note = note["memory"]["id"].as_str().unwrap().to_owned();
+    let write = |request: serde_json::Value| {
+        let file = home.join("parity-write.json");
+        fs::write(&file, request.to_string()).unwrap();
+        server.run(&["remember", "--in", file.to_str().unwrap()])
+    };
+    let created = support::server::ok(&write(json!({"scope":"parity","type":"machine",
+        "text":"Main box","fields":{"host":"host:desk","ram_gb":"lots"},"evidence":[note]})));
+    let id = created["memory"]["id"].as_str().unwrap().to_owned();
+    let fixed = server.ok(&[
+        "update",
+        &id,
+        "--expected-version",
+        "1",
+        "--fields",
+        "{\"ram_gb\":64}",
+    ]);
+    let conflict = fault(
+        &write(json!({"scope":"parity","type":"machine","fields":{"host":"host:desk"}})),
+        3,
+        "conflict",
+    );
+    let history = server.ok(&["history", &id]);
+    let found = server.ok(&["recall", "--scope", "parity", "--mode", "keyword", "64"]);
+    let got = server.ok(&["get", &id]);
+    let graph = server.ok(&["graph", "host:desk"]);
+    let memory = &got["memories"][0];
+    vec![
+        created["memory"]["validation"].clone(),
+        created["memory"]["fields"].clone(),
+        fixed["memory"]["validation"].clone(),
+        fixed["memory"]["fields"].clone(),
+        fixed["memory"]["version"].clone(),
+        fixed["memory"]["rendered_text"].clone(),
+        json!(conflict["details"]["id"] == json!(id)),
+        json!(history["versions"].as_array().unwrap().len()),
+        history["versions"][0]["snapshot"]["validation"].clone(),
+        json!(found["results"].as_array().unwrap().len()),
+        json!(found.to_string().contains(&id)),
+        memory["entities"].clone(),
+        json!(memory.to_string().contains(&note)),
+        json!(graph.to_string().contains(&id)),
+    ]
+}
+
+#[test]
+fn fresh_and_migrated_typed_behaviour_agree() {
+    let fresh = TestServer::new();
+    let expected = typed_parity_sequence(&fresh, fresh.home.path());
+    let home = TestHome::new();
+    v3_store(&home);
+    let migrated = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(migrated.ok(&["server", "status"])["store"]["schema"], 4);
+    let actual = typed_parity_sequence(&migrated, home.path());
+    assert_eq!(actual, expected);
+    // The sequence observed what it was meant to.
+    assert_eq!(expected[0]["status"], "incomplete", "{expected:?}");
+    assert_eq!(expected[2]["status"], "complete", "{expected:?}");
+    assert_eq!(expected[6], true, "{expected:?}");
+    assert_eq!(expected[10], true, "{expected:?}");
+    assert_eq!(expected[12], true, "{expected:?}");
+    assert_eq!(expected[13], true, "{expected:?}");
+}
