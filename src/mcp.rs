@@ -137,6 +137,15 @@ impl Profiles {
                 crate::model::validate_scope(scope)
                     .map_err(|error| Error::config(error.message))?;
             }
+            if let Selection::List(names) = &profile.toolset {
+                for tool in names {
+                    if let Some(replacement) = crate::retired::tool(tool) {
+                        return Err(Error::config(format!(
+                            "MCP profile `{name}` lists retired tool `{tool}`; use `{replacement}`"
+                        )));
+                    }
+                }
+            }
             for pattern in profile.scopes.iter().flatten() {
                 crate::model::validate_scope_pattern(pattern)
                     .map_err(|error| Error::config(error.message))?;

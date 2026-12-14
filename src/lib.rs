@@ -10,6 +10,7 @@ pub mod ops;
 pub mod paths;
 pub mod protocol;
 pub mod render;
+mod retired;
 pub mod retrieval;
 pub mod server;
 pub mod store;

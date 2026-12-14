@@ -41,13 +41,28 @@ pub struct WriteItem {
     #[serde(rename = "as")]
     pub label: Option<String>,
     /// Refused inside `writes`: a batch holds creations only, never another batch or a target.
-    #[serde(default, rename = "writes", skip_serializing, deserialize_with = "super::read::present")]
+    #[serde(
+        default,
+        rename = "writes",
+        skip_serializing,
+        deserialize_with = "super::read::present"
+    )]
     #[schemars(skip)]
     pub nested_writes: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "id", skip_serializing, deserialize_with = "super::read::present")]
+    #[serde(
+        default,
+        rename = "id",
+        skip_serializing,
+        deserialize_with = "super::read::present"
+    )]
     #[schemars(skip)]
     pub target_id: Option<serde::de::IgnoredAny>,
-    #[serde(default, rename = "supersede", skip_serializing, deserialize_with = "super::read::present")]
+    #[serde(
+        default,
+        rename = "supersede",
+        skip_serializing,
+        deserialize_with = "super::read::present"
+    )]
     #[schemars(skip)]
     pub target_supersede: Option<serde::de::IgnoredAny>,
     #[serde(flatten)]

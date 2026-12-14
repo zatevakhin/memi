@@ -1016,3 +1016,79 @@ fn text_rendering_of_a_get() {
     );
     assert_eq!(text, format!("{block}\n"));
 }
+
+#[test]
+fn retired_commands_name_their_replacement() {
+    let home = TestHome::new();
+    for (args, replacement) in [
+        (&["remember", "x"][..], "memi write [TEXT]"),
+        (&["update", "mem_x"], "memi write --id ID"),
+        (&["supersede", "mem_x"], "memi write --supersede ID"),
+        (&["list"], "memi query"),
+        (&["scopes"], "memi catalog --scopes"),
+        (&["purge", "mem_x"], "memi maintenance purge"),
+        (&["used", "mem_x"], "memi maintenance used"),
+        (&["describe-scope", "x"], "memi maintenance describe-scope"),
+        (&["package", "show"], "memi catalog"),
+        (&["package", "list"], "memi catalog"),
+    ] {
+        let error = fault(&home.run(args), 1, "invalid_argument");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(replacement), "{args:?}: {message}");
+        assert!(message.contains("retired"), "{args:?}: {message}");
+    }
+    // A batch line is refused the same way, and an unknown name gets no invented hint.
+    let batch = home.run_script("printf 'remember x\\n' | \"$MEMI_BIN\" exec");
+    let error = fault(&batch, 1, "invalid_argument");
+    assert!(error["message"].as_str().unwrap().contains("memi write"));
+    let error = fault(&home.run(&["frobnicate"]), 1, "invalid_argument");
+    assert!(!error["message"].as_str().unwrap().contains("retired"));
+}
+
+#[test]
+fn help_groups_the_primary_commands() {
+    let home = TestHome::new();
+    let help = home.run(&["--help"]);
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout).unwrap();
+    let (primary, others) = text
+        .split_once("Other commands:")
+        .expect("an Other commands section");
+    assert!(primary.contains("Primary commands:"));
+    for name in [
+        "context", "recall", "get", "write", "query", "catalog", "history",
+    ] {
+        assert!(
+            primary
+                .lines()
+                .any(|line| line.trim_start().starts_with(name)),
+            "{name} is primary"
+        );
+    }
+    for name in ["stats", "embeddings", "maintenance", "package", "view"] {
+        assert!(
+            others
+                .lines()
+                .any(|line| line.trim_start().starts_with(name)),
+            "{name} is not primary"
+        );
+        assert!(!primary.contains(&format!("\n  {name} ")), "{name}");
+    }
+    for old in ["remember", "scopes", "supersede"] {
+        assert!(!text.lines().any(|line| line.trim_start().starts_with(old)));
+    }
+}
+
+#[test]
+fn retired_mcp_tool_in_a_profile_is_refused_with_its_replacement() {
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[mcp.profiles.old]\ntoolset = ['memory_context', 'memory_remember']\n",
+    )
+    .unwrap();
+    let error = fault(&home.run(&["serve", "--mcp"]), 1, "invalid_config");
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("memory_remember"), "{message}");
+    assert!(message.contains("memory_write"), "{message}");
+}

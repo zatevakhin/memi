@@ -34,7 +34,7 @@
 - Why: keeps the atomic batch semantics unchanged; a patch inside a batch was not requested.
 - Contradicts a requirement or design decision: no
 - Status: accepted
-- Ruling: the requirement asks that `--in` carry `writes` for an atomic batch; nothing asks for patches inside a batch, and targets mixed with `writes` are refused before commit. Recorded in design.md. For task 2.1: an item that itself contains `writes` is currently ignored and committed, not refused as "Never guess intent" requires (review finding).
+- Ruling: the requirement asks that `--in` carry `writes` for an atomic batch; nothing asks for patches inside a batch, and targets mixed with `writes` are refused before commit. Recorded in design.md. Fixed in task 2.1 (review finding): an item that contains `writes`, `id` or `supersede` is refused with `invalid_argument` and its index before anything is written.
 
 ## DEV-5: `memi view remove` needs `--expected-version`
 - Ref: knowledge-query "Local views need no package fork" (CLI example without it)
@@ -72,7 +72,7 @@
 - `package show`, `package list` -> `catalog [--scope S] [--package P] [--type T] [--view V] [--search TEXT]`; `package check` keeps its name and now runs `catalog` with `check:true` (result under `.check`).
 - `used`, `consolidate`, `invalidate`, `restore`, `forget`, `purge`, `describe-scope` -> `maintenance <command>`.
 - New: `view save`, `view remove`.
-- Retired names fail with exit 1 as unknown subcommands (no aliases).
+- Retired names fail with exit 1 as unknown subcommands (no aliases). The error names the replacement (`details.replacement`); `memi --help` lists the seven primary commands apart from the rest.
 
 ### Control protocol (version 2; protocol 1 peers are refused at hello with `protocol_mismatch`)
 - Methods removed: `remember`, `update`, `supersede`, `list`, `scopes`, `package.show`, `package.list`, `package.check`, `used`, `consolidate`, `invalidate`, `restore`, `forget`, `purge`, `scope.describe`.
@@ -85,6 +85,9 @@
 - Tools added: `memory_write`, `memory_query`, `memory_view` (admin). `memory_catalog` now also covers scopes and `check`; `memory_package` keeps its actions and is now annotated `destructiveHint: true` (apply replaces a definition, unbind drops a binding), like `memory_view`.
 - `agent` toolset is exactly `memory_context`, `memory_recall`, `memory_get`, `memory_write`, `memory_query`, `memory_catalog`, `memory_history`. `memory_used`, `memory_consolidate`, `memory_invalidate`, `memory_restore`, `memory_forget`, `memory_purge`, `memory_describe_scope`, `memory_link`, `memory_stats`, `memory_similar`, `memory_events`, `memory_wait` and the rest are admin only.
 - Built-in `reader`: `memory_context`, `memory_recall`, `memory_get`, `memory_query`, `memory_catalog`, `memory_history`. `contributor`: reader plus `memory_write`.
+
+- A custom profile that lists a retired tool (`memory_remember`, `memory_update`, `memory_supersede`, `memory_list`, `memory_scopes`) fails configuration with `invalid_config` naming the replacement; the profile is not widened.
+- `write`: an item of `writes` containing `writes`, `id` or `supersede` is refused with `invalid_argument` (index in `details`).
 
 ### Output fields
 - `query`: `memories` -> `items`; adds `view` (`name`, `revision`, `columns`); items carry `id`, `version`, `scope`, `validation`.

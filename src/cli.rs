@@ -2390,8 +2390,8 @@ impl Cli {
                     "standard input and following are unavailable in a batch",
                 ));
             }
-            let parsed = parse_cli_from(std::iter::once("memi".to_owned()).chain(words))
-                .map_err(|error| invalid(&error.to_string()))?;
+            let parsed = parse_cli_from(std::iter::once("memi".to_owned()).chain(words.clone()))
+                .map_err(|error| invalid(&usage_error(&error, &words).message))?;
             if matches!(
                 parsed.command,
                 Cmd::Serve(_)
@@ -2622,6 +2622,67 @@ enum Outcome {
     DiagnosticFailure(&'static str, Value),
 }
 
+/// The seven primary commands, in the order `--help` lists them (the rest follow under their own
+/// heading).
+const PRIMARY: [&str; 7] = [
+    "context", "recall", "get", "write", "query", "catalog", "history",
+];
+
+/// Top-level help with the primary commands apart from the administrative and operational ones.
+fn group_help(command: Command) -> Command {
+    let line = |sub: &Command| {
+        let about = sub
+            .get_about()
+            .map(|about| about.to_string())
+            .unwrap_or_default();
+        let about = about
+            .split(". ")
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        let about = about.split_whitespace().collect::<Vec<_>>().join(" ");
+        format!("  {:<13}{about}", sub.get_name())
+    };
+    let primary: Vec<String> = PRIMARY
+        .iter()
+        .filter_map(|name| command.find_subcommand(name))
+        .map(line)
+        .collect();
+    let others: Vec<String> = command
+        .get_subcommands()
+        .filter(|sub| !PRIMARY.contains(&sub.get_name()) && sub.get_name() != "help")
+        .map(line)
+        .collect();
+    let template = format!(
+        "{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\nPrimary commands:\n{}\n\nOther commands:\n{}\n  help         Print this message or the help of the given subcommand(s)\n\nOptions:\n{{options}}",
+        primary.join("\n"),
+        others.join("\n"),
+    );
+    command.help_template(template)
+}
+
+/// A command line clap refused, as a usage error; a retired command names its replacement.
+fn usage_error(error: &clap::Error, words: &[String]) -> Error {
+    let positional: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .filter(|word| !word.starts_with('-'))
+        .collect();
+    match crate::retired::command(&positional) {
+        Some(replacement) => Error::usage(format!(
+            "`{}` was retired; use {replacement}. {}",
+            if positional.first() == Some(&"package") {
+                positional[..2].join(" ")
+            } else {
+                positional.first().copied().unwrap_or_default().to_owned()
+            },
+            error.to_string().lines().next().unwrap_or_default()
+        ))
+        .with_details(serde_json::json!({"replacement": replacement})),
+        None => Error::usage(error.to_string()),
+    }
+}
+
 fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
     args: impl IntoIterator<Item = T>,
 ) -> std::result::Result<Cli, clap::Error> {
@@ -2653,7 +2714,7 @@ fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
                 || render_flag(sub)
         })
     }
-    let matches = add_render_flag(Cli::command()).try_get_matches_from(args)?;
+    let matches = group_help(add_render_flag(Cli::command())).try_get_matches_from(args)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
     cli.text |= render_flag(&matches);
     if cli.text && cli.pretty {
@@ -2680,7 +2741,10 @@ pub async fn main() -> ExitCode {
             let _ = error.print();
             return ExitCode::from(code as u8);
         }
-        Err(error) => return fail(&Error::usage(error.to_string()), false, false),
+        Err(error) => {
+            let words: Vec<String> = std::env::args().skip(1).collect();
+            return fail(&usage_error(&error, &words), false, false);
+        }
     };
     // Load logging only after clap has handled help/version; enable no logging on quiet clients.
     let serving = matches!(cli.command, Cmd::Serve(_));
