@@ -61,6 +61,37 @@ fn wait_times_out_after_a_committed_write() {
 }
 
 #[test]
+fn waiting_does_not_undo_an_atomic_capture() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| b.errors = vec![(503, "down".into()); 20].into());
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let file = server.home.path().join("batch.json");
+    fs::write(
+        &file,
+        r#"{"scope":"s","writes":[{"text":"first of two"},{"text":"second of two"}]}"#,
+    )
+    .unwrap();
+    let error = fault(
+        &server.run(&["write", "--wait", "2s", "--in", file.to_str().unwrap()]),
+        4,
+        "timeout",
+    );
+    let ids = error["recovery"]["ids"].as_array().unwrap();
+    assert_eq!(ids.len(), 2, "{error}");
+    for id in ids {
+        let read = server.ok(&["get", id.as_str().unwrap()]);
+        assert!(
+            read["memories"][0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("of two")
+        );
+    }
+}
+
+#[test]
 fn wait_succeeds() {
     let home = TestHome::new();
     let fake = fake_embedder::FakeEmbedder::start();
@@ -809,8 +840,16 @@ fn connection_lost_after_sending() {
     assert_eq!(error["recovery"]["outcome"], "unknown");
     drop(crashed);
     let server = TestServer::start(TestHome::new(), &args, &[]);
-    assert_eq!(server.ok(&command)["created"], false);
+    let retry = server.ok(&command);
+    assert_eq!(retry["created"], false);
+    assert_eq!(retry["result"], "reused");
+    assert_eq!(retry["content_matches"], true);
     assert_eq!(server.ok(&["stats"])["total"], 1);
+    // A retry with different text reuses the original and says the content differs.
+    let altered = server.ok(&["write", "--key", "k1", "y"]);
+    assert_eq!(altered["memory"]["id"], retry["memory"]["id"]);
+    assert_eq!(altered["result"], "reused");
+    assert_eq!(altered["content_matches"], false);
 }
 
 #[test]

@@ -2022,6 +2022,29 @@ async fn write_results_keep_their_one_line_text() {
         .unwrap()
         .to_owned();
     assert_eq!(text_block(&result), format!("{id}\t1\tcreated\tKept line"));
+    // A complete typed record keeps the same first line.
+    let file = format!(
+        "{}/docs/packages/commitments.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    server.ok(&["package", "apply", "--in", &file]);
+    server.ok(&["package", "bind", "commitments", "*"]);
+    let typed = call(
+        &client,
+        "memory_write",
+        json!({"scope":"s","type":"commitment","text":"Review the proposal",
+            "fields":{"responsible":"person:me","beneficiary":"person:alex","due":"2027-01-08"}}),
+    )
+    .await;
+    let structured = typed.structured_content.as_ref().unwrap();
+    assert_eq!(
+        structured["memory"]["validation"]["status"], "complete",
+        "{structured}"
+    );
+    let id = structured["memory"]["id"].as_str().unwrap();
+    let first = text_block(&typed).lines().next().unwrap().to_owned();
+    assert!(first.starts_with(&format!("{id}\t1\tcreated\t")), "{first}");
+    assert!(first.ends_with("Review the proposal"), "{first}");
     cancel(client).await;
 }
 

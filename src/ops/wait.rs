@@ -92,31 +92,61 @@ pub(crate) async fn after_write(
     context: RequestContext,
     until: Instant,
 ) -> Result<Value> {
-    let id = result["memory"]["id"]
-        .as_str()
-        .expect("write returns a memory")
-        .to_owned();
-    let recovery = json!({"ids":[id],"memory":result["memory"]});
+    // A batch commits several memories together: wait for every one of them.
+    let mut ids: Vec<String> = result["items"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item["memory"]["id"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    if ids.is_empty() {
+        ids.push(
+            result["memory"]["id"]
+                .as_str()
+                .expect("write returns a memory")
+                .to_owned(),
+        );
+    }
+    let recovery = json!({"ids":ids,"memory":result["memory"]});
     context.committed(recovery.clone());
     let request = WaitRequest {
-        ids: vec![id],
+        ids: ids.clone(),
         pending: false,
         scopes: Vec::new(),
         timeout_ms: None,
     };
-    let mut observed = observe(server, request, context, Some(until))
+    let observed = observe(server, request, context, Some(until))
         .await
         .map_err(|mut error| {
             error.recovery = Some(recovery.clone());
             error
         })?;
-    result["memory"]["embedding"] = super::encode(observed.memories.remove(0).embedding)?;
-    if observed.failed != 0 {
+    let mut failed = None;
+    for memory in observed.memories {
+        let embedding = super::encode(&memory.embedding)?;
+        if memory.embedding.state == "failed" && failed.is_none() {
+            failed = Some(embedding.clone());
+        }
+        if result["memory"]["id"] == json!(memory.id) {
+            result["memory"]["embedding"] = embedding.clone();
+        }
+        if let Some(items) = result["items"].as_array_mut() {
+            for item in items {
+                if item["memory"]["id"] == json!(memory.id) {
+                    item["memory"]["embedding"] = embedding.clone();
+                }
+            }
+        }
+    }
+    if let Some(details) = failed {
         return Err(Error::new(
             "embedding_failed",
             "memory was committed but its embedding failed",
         )
-        .with_details(result["memory"]["embedding"].clone())
+        .with_details(details)
         .with_recovery(json!({"ids": recovery["ids"], "memory": result["memory"]})));
     }
     Ok(result)
