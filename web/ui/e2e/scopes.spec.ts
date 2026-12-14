@@ -32,7 +32,7 @@ test('picker_filters_and_groups_scopes', async ({ page, fixtureUrl }) => {
   const live = (name: string) => scopes.find((row) => row.scope === name)!.live;
   const fmt = (n: number) => n.toLocaleString('en-US');
 
-  // The picker reads its folded row with the `scopes` option `all`.
+  // The picker reads its folded row with the `catalog` scopes section and `all`.
   const scopesRead = page.waitForRequest((req) => req.url().endsWith('/api/catalog'));
   await page.goto(`${fixtureUrl}/#memories`);
   expect((await scopesRead).postDataJSON()).toEqual({ section: 'scopes', all: true });

@@ -1,4 +1,4 @@
-//! Helpers shared by `remember` and `update` for typed memories: type lookup, field merging
+//! Helpers shared by creating and patching writes of typed memories: type lookup, field merging
 //! with entity resolution, current-identity ownership, derived relations and evidence.
 
 use std::collections::{BTreeMap, HashMap};

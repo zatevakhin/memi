@@ -41,7 +41,7 @@ export const groupedScopes = (stats: Stats): Grouped<ScopeCounts> => groupScopes
 /** The limit of the bounded near-duplicate read. */
 export const NEAR_DUPLICATE_LIMIT = 50;
 
-/** The near-duplicate count from one `list` page of at most 50: `50+` when the server returned a cursor. */
+/** The near-duplicate count from one `query` page of at most 50: `50+` when the server returned a cursor. */
 export function nearDuplicateText(page: { items: unknown[]; next_cursor?: string }) {
   return page.next_cursor ? `${page.items.length}+` : String(page.items.length);
 }

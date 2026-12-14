@@ -1,5 +1,5 @@
-//! Package operations: the Agent reads `package.show|list|check` (tool `memory_catalog`) and the
-//! Admin changes `package.apply|bind|unbind` (tool `memory_package`)
+//! Package operations: the Agent previews a binding through `catalog` with `check` (tool
+//! `memory_catalog`) and the Admin changes `package.apply|bind|unbind` (tool `memory_package`)
 //! (design D7, D9, D10, D14, D16, D19).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

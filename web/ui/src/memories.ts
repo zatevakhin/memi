@@ -28,7 +28,7 @@ export function paging(state: Paging, action: Action): Paging {
   }
 }
 
-/** The `list` request. Kind and pinned are top-level arguments (the catalog flattens its filters). */
+/** The `query` request. Kind and pinned are top-level arguments (the catalog flattens its filters). */
 export function listParams({ criteria: c, cursors }: Paging) {
   return {
     scopes: [c.scope],

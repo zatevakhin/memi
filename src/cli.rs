@@ -1380,7 +1380,7 @@ impl Cli {
                     .await?,
             ),
             Cmd::Link { action } => {
-                // Like remember: `--scope` or MEMI_SCOPE; without them the server's default.
+                // Like a creating write: `--scope` or MEMI_SCOPE; without them the server's default.
                 let scope = (!self.scope.is_empty() || config.default_scope.source == "env")
                     .then(|| config.default_scope.value.clone());
                 match action {
