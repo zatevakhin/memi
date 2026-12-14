@@ -80,6 +80,9 @@ struct Cli {
     command: Cmd,
     #[arg(skip)]
     batch: Option<std::sync::Arc<tokio::sync::Mutex<client::Client>>>,
+    /// The `--scope` was copied from `memi exec`, not given on this line.
+    #[arg(skip)]
+    inherited_scope: bool,
 }
 
 /// The long help of `memi exec`: the batch format and an example (design V0).
@@ -1629,6 +1632,17 @@ impl Cli {
         // A creation names its scope (default scope when none was given); a patch never does;
         // a replacement moves scope only when asked.
         let create_scope = Some(config.default_scope.value.clone());
+        // A patch applies where the memory lives: an explicit --scope would be ignored, so it is
+        // refused rather than guessed at (one inherited from `memi exec` applies to creations only).
+        let scoped_patch = || -> Result<()> {
+            if self.scope.is_empty() || self.inherited_scope {
+                return Ok(());
+            }
+            Err(Error::usage(
+                "--scope does not apply to `write --id`: a patch keeps the memory's scope; \
+                 use `write --supersede ID --scope S` to move it",
+            ))
+        };
         if let Some(input) = &args.input {
             let inline = args.text.is_some()
                 || args.id.is_some()
@@ -1665,10 +1679,16 @@ impl Cli {
             };
             let mut request: WriteRequest = serde_json::from_str(&text)
                 .map_err(|error| Error::usage(format!("invalid write input: {error}")))?;
+            if request.id.is_some() {
+                scoped_patch()?;
+            }
             if request.id.is_none() && request.supersede.is_none() {
                 request.scope = request.scope.or(create_scope);
             }
             return Ok(request);
+        }
+        if args.id.is_some() {
+            scoped_patch()?;
         }
         let mut text = args.text.clone();
         let mut fields = args.fields.clone();
@@ -2424,6 +2444,7 @@ impl Cli {
             cli.config = cli.config.or_else(|| self.config.clone());
             if cli.scope.is_empty() {
                 cli.scope.clone_from(&self.scope);
+                cli.inherited_scope = !cli.scope.is_empty();
             }
             let (mut result, abort) = match Box::pin(cli.run()).await {
                 Ok(Outcome::DiagnosticFailure(_, result)) => {
@@ -2663,19 +2684,23 @@ fn group_help(command: Command) -> Command {
 
 /// A command line clap refused, as a usage error; a retired command names its replacement.
 fn usage_error(error: &clap::Error, words: &[String]) -> Error {
-    let positional: Vec<&str> = words
-        .iter()
-        .map(String::as_str)
-        .filter(|word| !word.starts_with('-'))
-        .collect();
-    match crate::retired::command(&positional) {
-        Some(replacement) => Error::usage(format!(
-            "`{}` was retired; use {replacement}. {}",
-            if positional.first() == Some(&"package") {
-                positional[..2].join(" ")
-            } else {
-                positional.first().copied().unwrap_or_default().to_owned()
-            },
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    // Only the subcommand clap refused is looked up, never a flag's value or a later argument.
+    let refused = match (error.kind(), error.get(ContextKind::InvalidSubcommand)) {
+        (ErrorKind::InvalidSubcommand, Some(ContextValue::String(word))) => Some(word.as_str()),
+        _ => None,
+    };
+    let retired = refused.and_then(|word| {
+        let index = words.iter().position(|w| w == word)?;
+        let name: Vec<&str> = match index.checked_sub(1).map(|i| words[i].as_str()) {
+            Some("package") => vec!["package", word],
+            _ => vec![word],
+        };
+        crate::retired::command(&name).map(|replacement| (name.join(" "), replacement))
+    });
+    match retired {
+        Some((name, replacement)) => Error::usage(format!(
+            "`{name}` was retired; use {replacement}. {}",
             error.to_string().lines().next().unwrap_or_default()
         ))
         .with_details(serde_json::json!({"replacement": replacement})),

@@ -1082,6 +1082,13 @@ fn retired_commands_name_their_replacement() {
     assert!(error["message"].as_str().unwrap().contains("memi write"));
     let error = fault(&home.run(&["frobnicate"]), 1, "invalid_argument");
     assert!(!error["message"].as_str().unwrap().contains("retired"));
+    // A retired word as an option's value is not the refused command.
+    let error = fault(
+        &home.run(&["--scope", "list", "query", "--frobnicate"]),
+        1,
+        "invalid_argument",
+    );
+    assert!(!error["message"].as_str().unwrap().contains("retired"));
 }
 
 #[test]
@@ -1245,8 +1252,14 @@ fn ambiguous_writes_fail_before_committing() {
     let id = commitment(&server);
     let total = || server.ok(&["stats"])["total"].clone();
     let before = total();
-    let file = server.home.path().join("request.json");
+    // One file per request: each case reads its own JSON.
+    let written = std::cell::Cell::new(0);
     let json = |value: serde_json::Value| {
+        written.set(written.get() + 1);
+        let file = server
+            .home
+            .path()
+            .join(format!("request-{}.json", written.get()));
         fs::write(&file, value.to_string()).unwrap();
         file.to_str().unwrap().to_owned()
     };
@@ -1256,6 +1269,8 @@ fn ambiguous_writes_fail_before_committing() {
     let nested = json(serde_json::json!({"writes":[{"text":"x","writes":[{"text":"y"}]}]}));
     let key_on_patch = json(serde_json::json!({"id": id, "idempotency_key": "k", "text": "z"}));
     let moved = json(serde_json::json!({"id": id, "scope": "elsewhere", "text": "z"}));
+    let create = json(serde_json::json!({"text": "a creation"}));
+    let patch = json(serde_json::json!({"id": id, "fields": {"status": "done"}}));
     let cases: Vec<Vec<&str>> = vec![
         vec!["write", "--id", &id, "--supersede", &id, "text"],
         vec!["write", "--expected-version", "2", "text"],
@@ -1267,6 +1282,20 @@ fn ambiguous_writes_fail_before_committing() {
         vec!["write", "--in", &key_on_patch],
         vec!["write", "--id", &id, "--key", "k", "z"],
         vec!["write", "--in", &moved],
+        // Input file mode mixed with inline mutation options.
+        vec!["write", "--in", &create, "--kind", "fact"],
+        vec!["write", "--in", &create, "inline text"],
+        // A patch keeps the memory's scope: an explicit --scope is refused, not ignored (DEV-8).
+        vec![
+            "write",
+            "--scope",
+            "elsewhere",
+            "--id",
+            &id,
+            "--fields",
+            r#"{"status":"done"}"#,
+        ],
+        vec!["write", "--scope", "elsewhere", "--in", &patch],
     ];
     for command in cases {
         let output = server.run(&command);
@@ -1276,4 +1305,13 @@ fn ambiguous_writes_fail_before_committing() {
     let read = server.ok(&["get", &id]);
     assert_eq!(read["memories"][0]["version"], 2);
     assert_eq!(read["memories"][0]["text"], "Review the proposal");
+    // A scope inherited from `memi exec` applies to the batch's creations, not to its patches.
+    let output = server.home.run_script(&format!(
+        "\"$MEMI_BIN\" exec --scope project:b <<'EOF'\nwrite \"a batch creation\"\nwrite --id {id} --fields '{{\"status\":\"done\"}}'\nEOF"
+    ));
+    assert!(output.status.success(), "{output:?}");
+    let lines = lines(&output);
+    assert_eq!(lines[0]["memory"]["scope"], "project:b", "{lines:?}");
+    assert_eq!(lines[1]["memory"]["fields"]["status"], "done", "{lines:?}");
+    assert_ne!(lines[1]["memory"]["scope"], "project:b", "{lines:?}");
 }
