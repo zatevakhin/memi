@@ -176,7 +176,7 @@ Rehearse on a copy of your store before you restart on the new binary. The rehea
 store=/path/to/memi.db
 rehearsal=$(mktemp -d)
 sqlite3 "$store" ".backup '$rehearsal/memi.db'"
-rehearse() { env -i PATH="$PATH" MEMI_HOME="$rehearsal" memi "$@"; }
+rehearse() { env -i PATH="$PATH" MEMI_HOME="$rehearsal" MEMI_HTTP=false memi "$@"; }
 rehearse server start
 ls "$rehearsal"/memi.db.schema1-*.bak
 grep -E 'store (backed up|migrated)' "$rehearsal/state/server.log"
@@ -192,7 +192,7 @@ rehearse server stop
 Why each step is safe:
 
 - `sqlite3 .backup` makes a consistent copy even while your server is running, and only reads the store.
-- `rehearse` runs `memi` with an empty environment except `PATH` and the temporary `MEMI_HOME`. `MEMI_DB`, `MEMI_SOCKET`, `MEMI_CONFIG`, `MEMI_MCP_PORT`, `MEMI_UI_PORT`, `MEMI_MCP_TOKEN` and every other `MEMI_*` variable in your shell are dropped, so they cannot point the rehearsal at your live store, socket, configuration or ports. The temporary home has no configuration file, so the rehearsal server opens no TCP port (the MCP and UI listeners are off) and listens only on `$rehearsal/run/memi.sock`.
+- `rehearse` runs `memi` with an empty environment except `PATH`, the temporary `MEMI_HOME` and `MEMI_HTTP=false`. `MEMI_DB`, `MEMI_SOCKET`, `MEMI_CONFIG`, `MEMI_HTTP_PORT`, `MEMI_MCP_TOKEN`, `MEMI_API_TOKEN` and every other `MEMI_*` variable in your shell are dropped, so they cannot point the rehearsal at your live store, socket, configuration or ports. The temporary home has no configuration file, and `MEMI_HTTP=false` turns off the HTTP listener, so the rehearsal server opens no TCP port and listens only on `$rehearsal/run/memi.sock` (and its MCP socket beside it).
 
 What to read:
 

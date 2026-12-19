@@ -2,7 +2,7 @@
 
 ## Purpose
 memi's optional web UI lets the store owner inspect memories, scopes, recall rankings, the
-embedding map and the live change feed in a browser. It is served by the server's UI listener and
+embedding map and the live change feed in a browser. It is served on the server's HTTP listener and
 reads in-process without writing to the store or recording usage, through the Overview, Memories,
 Recall, Activity, Map and Graph views. The Graph view draws the links and near-duplicates of one
 memory and its neighbours, up to two hops away.
@@ -11,14 +11,14 @@ memory and its neighbours, up to two hops away.
 
 ### Requirement: The UI serves a read-only HTTP API
 
-The UI listener SHALL serve the application at `/` and its bundled assets. `POST /api/<operation>` SHALL serve only `stats`, `catalog`, `query`, `get`, `history`, `recall`, `context`, `graph`, `embeddings.status` and `server.status`. `POST /api/map` SHALL serve the projection and `GET /api/events` the change feed. The UI SHALL require no credentials and SHALL NOT check Origin or Host. All reads SHALL honor server scope policy.
+With the UI enabled, the HTTP listener SHALL serve the application at `/` and its bundled assets. `POST /ui/api/<operation>` SHALL serve only `stats`, `catalog`, `query`, `get`, `history`, `recall`, `context`, `graph`, `embeddings.status` and `server.status`. `POST /ui/api/map` SHALL serve the projection and `GET /ui/api/events` the change feed. The UI SHALL require no credentials and SHALL NOT check Origin or Host. All reads SHALL honor server scope policy.
 
 #### Scenario: Embedded page and catalog reads
-- **WHEN** a client with no credentials requests `/`, a referenced asset and `POST /api/stats`, with Origin and Host headers different from the listen address
+- **WHEN** a client with no credentials requests `/`, a referenced asset and `POST /ui/api/stats`, with Origin and Host headers different from the listen address
 - **THEN** the page and asset load, and the stats equal the catalog result for the same request
 
 #### Scenario: UI refuses mutations
-- **WHEN** a client tries `POST /api/write`, `/api/maintenance.used`, `/api/package.apply`, `/api/view.save`, `/api/embeddings.reindex`, `/api/server.stop` or retired `/api/list` and `/api/scopes`
+- **WHEN** a client tries `POST /ui/api/write`, `/ui/api/maintenance.used`, `/ui/api/package.apply`, `/ui/api/view.save`, `/ui/api/embeddings.reindex`, `/ui/api/server.stop` or retired `/ui/api/list` and `/ui/api/scopes`
 - **THEN** each request returns HTTP 404 and no memory, usage, queue, package, view or server state changes
 
 #### Scenario: UI honors the existing scope policy
@@ -26,7 +26,7 @@ The UI listener SHALL serve the application at `/` and its bundled assets. `POST
 - **THEN** discovery omits hidden scopes and local definitions, explicit forbidden reads return `permission_denied` and no hidden counts are shown
 
 #### Scenario: UI serves the graph read
-- **WHEN** a client calls `POST /api/graph`, then `/api/package.bind`, `/api/entity.set`, `/api/entity.list` and `/api/link.add`
+- **WHEN** a client calls `POST /ui/api/graph`, then `/ui/api/package.bind`, `/ui/api/entity.set`, `/ui/api/entity.list` and `/ui/api/link.add`
 - **THEN** the first matches the passive graph read and all others return HTTP 404 and change nothing
 
 #### Scenario: Context preview is the actual briefing
@@ -43,7 +43,7 @@ UI reads, including linked records and the playground, SHALL NOT record accesses
 
 ### Requirement: The listener streams the change feed as SSE
 
-`GET /api/events` SHALL follow retained changes after `Last-Event-ID`; without it, it SHALL start at the current feed head. It SHALL send `text/event-stream` frames in sequence order, with `seq` as the SSE ID and the existing content-free event as data. It SHALL signal an expired cursor and end the stream; disconnecting SHALL cancel the follow.
+`GET /ui/api/events` SHALL follow retained changes after `Last-Event-ID`; without it, it SHALL start at the current feed head. It SHALL send `text/event-stream` frames in sequence order, with `seq` as the SSE ID and the existing content-free event as data. It SHALL signal an expired cursor and end the stream; disconnecting SHALL cancel the follow.
 
 #### Scenario: SSE sends only change events
 - **WHEN** an SSE client connects and a second client creates and updates a memory, reads it, and produces server log lines
@@ -155,7 +155,7 @@ Activity SHALL be a minimal live log of the change feed: the events received sin
 
 ### Requirement: The map API returns one projection row per eligible memory
 
-`POST /api/map` SHALL return one point for each allowed memory with a usable current embedding, aggregating its chunks. For an unchanged embedding generation and memory set the PCA coordinates SHALL be identical. Rows SHALL carry only ID, scope, kind, state and a short summary. Aligned XY and PCA component matrices SHALL be row-major little-endian Float32, base64-encoded.
+`POST /ui/api/map` SHALL return one point for each allowed memory with a usable current embedding, aggregating its chunks. For an unchanged embedding generation and memory set the PCA coordinates SHALL be identical. Rows SHALL carry only ID, scope, kind, state and a short summary. Aligned XY and PCA component matrices SHALL be row-major little-endian Float32, base64-encoded.
 
 #### Scenario: Projection is deterministic and policy filtered
 - **WHEN** a fixture has multi-chunk memories, a pending memory, and an embedded memory in a disallowed scope
@@ -171,7 +171,7 @@ Activity SHALL be a minimal live log of the change feed: the events received sin
 
 ### Requirement: The map API can locate the query in PCA space
 
-`POST /api/map` SHALL accept optional query text and project its embedding into the same PCA space as the response points, within the existing semantic time budget. If no compatible query vector is available it SHALL still return the points and indicate why there is no query point.
+`POST /ui/api/map` SHALL accept optional query text and project its embedding into the same PCA space as the response points, within the existing semantic time budget. If no compatible query vector is available it SHALL still return the points and indicate why there is no query point.
 
 #### Scenario: Query projection shares the displayed basis
 - **WHEN** a map request includes a query with a known fake embedding
@@ -295,7 +295,7 @@ Each memory node SHALL be a square filled with its kind's fixed colour, with sco
 
 ### Requirement: Graph centres on a thing
 
-The Graph SHALL also centre on a thing at `#graph/<type:key>`, read with one no-touch `POST /api/graph` of depth 2, with the same rings, 40-node cap, `N more` list, edge styles, legend and recentring as a memory centre. Activating a thing centre SHALL show its key, name, aliases, description and counts, from the `graph` result, beside the graph; clicking a memory node SHALL recentre on that memory.
+The Graph SHALL also centre on a thing at `#graph/<type:key>`, read with one no-touch `POST /ui/api/graph` of depth 2, with the same rings, 40-node cap, `N more` list, edge styles, legend and recentring as a memory centre. Activating a thing centre SHALL show its key, name, aliases, description and counts, from the `graph` result, beside the graph; clicking a memory node SHALL recentre on that memory.
 
 #### Scenario: Thing-centred graph recentres
 - **WHEN** a user clicks `host:node1` in a memory-centred graph, then a memory node around it, then goes Back
@@ -315,7 +315,7 @@ The shared detail view SHALL list a memory's entities and its relations to thing
 
 ### Requirement: The map API returns label terms for each row
 
-`POST /api/map` SHALL also return label terms: a list of readable words and, for each row, the indexes of the words found in its summary, topics and entity keys, as aligned little-endian UInt32 matrices, base64-encoded. Terms SHALL follow the server's stopword and stemming rules for each row's language, SHALL be shown unstemmed, SHALL occur in at least two returned rows, and SHALL be computed only from rows the scope policy allows.
+`POST /ui/api/map` SHALL also return label terms: a list of readable words and, for each row, the indexes of the words found in its summary, topics and entity keys, as aligned little-endian UInt32 matrices, base64-encoded. Terms SHALL follow the server's stopword and stemming rules for each row's language, SHALL be shown unstemmed, SHALL occur in at least two returned rows, and SHALL be computed only from rows the scope policy allows.
 
 #### Scenario: Label terms are deterministic and policy filtered
 - **WHEN** a fixture has two embedded memories in an allowed scope whose summaries share the word `deployments` and that both carry topic `scheduling` and entity `host:node1`, and two embedded memories in a disallowed scope sharing the word `zeppelin`, and the map is read twice
@@ -430,7 +430,7 @@ The Map toolbar SHALL have a `Labels` checkbox after Color by, on by default. Tu
 Clustering and naming SHALL take at most 240 ms for 10 000 points and 1.5 s for 50 000 points, and a map read of 10 000 memories with label terms SHALL return within 5 s, the bound of the other 10 000-memory reads.
 
 #### Scenario: Large maps label within budget
-- **WHEN** 10 000 and 50 000 synthetic points with terms are clustered and named, and 10 000 memories are read through `POST /api/map`
+- **WHEN** 10 000 and 50 000 synthetic points with terms are clustered and named, and 10 000 memories are read through `POST /ui/api/map`
 - **THEN** clustering and naming take at most 240 ms and 1.5 s, and the 10 000-memory read returns the terms within 5 s
 
 ### Requirement: People can inspect task context without changing it
@@ -483,7 +483,7 @@ A thing-centred Graph SHALL offer a paged view of visible memories mentioning th
 
 ### Requirement: A view runs the same question as an agent
 
-The UI SHALL request typed parameters, show required values, effective entity alternatives and validation errors, then call `POST /api/query` with the selected scope and view. Display the server's ordered results, searched scopes, warnings, revision and pagination. Offer the equivalent `memory_query` JSON without the cursor. Discard obsolete responses and keep parameter values out of URLs and persisted settings.
+The UI SHALL request typed parameters, show required values, effective entity alternatives and validation errors, then call `POST /ui/api/query` with the selected scope and view. Display the server's ordered results, searched scopes, warnings, revision and pagination. Offer the equivalent `memory_query` JSON without the cursor. Discard obsolete responses and keep parameter values out of URLs and persisted settings.
 
 #### Scenario: Compare a view with an agent
 - **WHEN** an owner runs `commitments.by-person` and an agent uses the displayed request with the same permissions, state and clock

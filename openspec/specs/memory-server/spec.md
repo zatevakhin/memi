@@ -3,8 +3,9 @@
 ## Purpose
 One long-running memi server owns each store and resumes pending embeddings after a restart.
 Its private Unix control socket serves concurrent JSON-RPC requests and streams with bounds,
-deadlines and cancellation. When enabled, a separate HTTP listener (loopback by default) serves the
-embedded read-only web UI. This capability also covers startup, status, logging, graceful shutdown,
+deadlines and cancellation. One HTTP listener (127.0.0.1:3040 by default) serves MCP at `/mcp`, the
+CLI API at `/api` and, when enabled, the embedded read-only web UI. This capability also covers
+startup, status, logging, graceful shutdown,
 store migrations, and builds with or without the UI.
 
 ## Requirements
@@ -94,11 +95,49 @@ By default, the server SHALL listen for control requests only on a Unix socket:
 - **WHEN** the socket path is longer than the platform's limit for Unix socket paths
 - **THEN** `memi serve` exits 1 with error code `invalid_config` naming the path and the limit
 
-### Requirement: TCP control access is opt-in
+### Requirement: One HTTP listener serves MCP, the CLI API and the UI
 
-When `control_port` is configured, the server SHALL also listen for control requests on TCP, on `control_host` (default `127.0.0.1`). A configured `control_token` SHALL be checked in `hello` before requests are accepted. Without a token, the listener SHALL accept connections and warn once at start if it binds beyond loopback. TCP SHALL use the same protocol as the Unix socket, without TLS.
+The server SHALL listen on one HTTP port, on `http_host` (default `127.0.0.1`) and `http_port` (default `3040`), each from a flag, then `MEMI_HTTP_HOST`/`MEMI_HTTP_PORT`, then `[server]`. It SHALL serve MCP at `/mcp` and `/mcp/<profile>`, the CLI control API at `/api`, and the web UI at `/` with its reads under `/ui/api/`. A bind failure SHALL fail startup with `invalid_config` naming the address and the settings.
 
-When a client URL is configured, the CLI SHALL use that TCP endpoint instead of the socket and SHALL NOT start a local server automatically.
+#### Scenario: One port, three paths
+- **WHEN** `memi serve --ui` runs
+- **THEN** one port serves the UI at `/`, MCP at `/mcp` and the CLI API at `/api`
+
+### Requirement: Each service on the HTTP listener has a switch
+
+`mcp` and `api` SHALL default on and `ui` off; a path whose service is off SHALL answer 404. `http = false` SHALL turn the listener off, leaving the Unix sockets, and the UI SHALL then be a configuration error. Switches SHALL come from `--http`, `--mcp`, `--api`, `--ui` (each `[=BOOL]`), then `MEMI_HTTP`, `MEMI_MCP`, `MEMI_API`, `MEMI_UI` (`true`, `false`, `1` or `0`), then `[server]`.
+
+#### Scenario: A switch turns its path off
+- **WHEN** `memi serve --mcp=false` runs, or `MEMI_API=false memi serve`
+- **THEN** `/mcp`, respectively `/api`, answers 404 and the other paths are served
+
+### Requirement: Each HTTP path has its own token
+
+`mcp_token` SHALL be required as a bearer token on `/mcp` only, and `api_token` on `/api` only; a path without a token is open, and the UI has no login. `/mcp` and `/api` SHALL refuse non-loopback browser origins. The server SHALL warn once at start when the UI, or `/api` without a token, is reachable beyond loopback.
+
+#### Scenario: Each token guards its own path
+- **WHEN** the server runs with `MEMI_MCP_TOKEN=a` and `MEMI_API_TOKEN=b`
+- **THEN** `/mcp` refuses requests without `Bearer a`, `/api` refuses requests without `Bearer b`, and neither accepts the other's token
+
+### Requirement: Remote CLI access uses /api
+
+`/api` SHALL accept an HTTP/1.1 `GET` with `Connection: Upgrade` and `Upgrade: memi-control`, answer `101`, and then run the control protocol on the upgraded connection exactly as on the Unix socket. A request without that upgrade SHALL get 426.
+
+#### Scenario: Remote round trip
+- **WHEN** a client with `--url http://host:port` and the server's API token writes, recalls and exports
+- **THEN** each command succeeds over the upgraded connection, the export streaming its records
+
+#### Scenario: Wrong token
+- **WHEN** the server has an API token and a client sends no token or a wrong one
+- **THEN** the CLI exits 3 with error code `unauthorized`
+
+### Requirement: A client URL replaces the socket
+
+When a client URL `http://host:port` is configured (`--url`, `MEMI_URL` or `[client] url`), the CLI SHALL connect to `<url>/api` with the client token (`--token`, `MEMI_TOKEN` or `[client] token`) as a bearer token, instead of the socket, and SHALL NOT start a local server automatically. `server start`, `stop` and `restart` SHALL refuse a remote URL.
+
+#### Scenario: No automatic start
+- **WHEN** `memi --start-server --url http://host:port write …` runs and nothing listens there
+- **THEN** it exits 2 with `daemon_unavailable` and no local server starts
 
 ### Requirement: The control protocol is JSON-RPC over newline-delimited JSON
 
@@ -199,7 +238,7 @@ It SHALL exit 0 in each case.
 `memi server start` SHALL accept every `memi serve` option, and run `memi serve` with those options in a new session. The new process's standard input SHALL be `/dev/null`, and its output SHALL go to `server.log` in the state directory. The command SHALL return only after the new server answers a status request through the socket, within `--timeout` (default 10 seconds).
 
 #### Scenario: Start and return
-- **WHEN** no server runs and `memi server start --mcp` runs
+- **WHEN** no server runs and `memi server start` runs
 - **THEN** it exits 0 with `outcome` `started` and a status showing MCP enabled, and the server keeps running after the command exits
 
 #### Scenario: Already running
@@ -216,11 +255,11 @@ It SHALL exit 0 in each case.
 
 ### Requirement: A detached server gets a flag token through its environment
 
-When `memi server start` or `memi server restart` is given `--mcp-token`, the token SHALL reach the detached server through `MEMI_MCP_TOKEN` in its environment, never on its command line. The server SHALL still report that token's source as `flag`. A foreground `memi serve --mcp-token` is unaffected.
+When `memi server start` or `memi server restart` is given `--mcp-token` or `--api-token`, the token SHALL reach the detached server through `MEMI_MCP_TOKEN` or `MEMI_API_TOKEN` in its environment, never on its command line. The server SHALL still report that token's source as `flag`. A foreground `memi serve --mcp-token` is unaffected.
 
 #### Scenario: Detached server token stays off the command line
-- **WHEN** `memi server start --mcp --mcp-port 0 --mcp-token s3cret` runs, or `memi server restart --mcp-token s3cret`
-- **THEN** the new server's command line does not contain `s3cret`, and its TCP listener requires `s3cret` as the bearer token
+- **WHEN** `memi server start --mcp-token s3cret` runs, or `memi server restart --mcp-token s3cret`
+- **THEN** the new server's command line does not contain `s3cret`, and `/mcp` requires `s3cret` as the bearer token
 
 ### Requirement: Stop and restart are graceful and verified
 
@@ -230,20 +269,20 @@ When `memi server start` or `memi server restart` is given `--mcp-token`, the to
 - **WHEN** no server runs and the PID file names an unrelated live process
 - **THEN** `memi server stop` exits 0 with `outcome` `already_stopped`, and that process is not signalled
 
-#### Scenario: Restart adds MCP
-- **WHEN** a server runs without MCP and `memi server restart --mcp` runs
-- **THEN** the new server has a new process ID, MCP enabled, and every memory the old server held
+#### Scenario: Restart turns MCP off
+- **WHEN** a server runs with MCP and `memi server restart --mcp=false` runs
+- **THEN** the new server has a new process ID, MCP disabled, and every memory the old server held
 
 #### Scenario: Restart keeps options
-- **WHEN** a server started with `--mcp --mcp-port 3040` is restarted without options
+- **WHEN** a server started with `--http-port 3040` is restarted without options
 - **THEN** the new server serves MCP over HTTP on port 3040 again
 
 ### Requirement: Restart needs a flag-only token again
 
-The running server never reveals its bearer token. When that token came only from a flag, `memi server restart` SHALL be given it again with `--mcp-token`. Otherwise `restart` SHALL refuse with exit 1 and error code `invalid_argument`, before stopping anything, and leave the running server untouched. A token from `MEMI_MCP_TOKEN` or `mcp_token` SHALL be read again from that source.
+The running server never reveals its bearer tokens. When a token came only from a flag, `memi server restart` SHALL be given it again with `--mcp-token` or `--api-token`. Otherwise `restart` SHALL refuse with exit 1 and error code `invalid_argument`, before stopping anything, and leave the running server untouched. A token from the environment or the file SHALL be read again from that source.
 
 #### Scenario: Restart refuses to drop flag token
-- **WHEN** a server started with `--mcp --mcp-port 3040 --mcp-token s3cret` is restarted without `--mcp-token`
+- **WHEN** a server started with `--mcp-token s3cret` is restarted without `--mcp-token`
 - **THEN** `memi server restart` exits 1 with error code `invalid_argument` and the same server keeps running; with `--mcp-token s3cret` the restart succeeds and the new server requires that token
 
 ### Requirement: Shutdown is graceful
@@ -278,41 +317,37 @@ Before listening, the server SHALL migrate a store created by an older memi to t
 - **WHEN** the migration of a schema 1 store fails part-way through
 - **THEN** `memi serve` exits with an error, and the store file still has schema 1 and the same bytes as before the start
 
-### Requirement: The web UI is an opt-in listener in the server process
+### Requirement: The web UI is opt-in on the HTTP listener
 
-`memi serve --ui` or `[server] ui = true` SHALL start the UI's HTTP listener in the same process, defaulting to `127.0.0.1:3041`. Host and port SHALL come from `--ui-host`/`--ui-port`, then `MEMI_UI_HOST`/`MEMI_UI_PORT`, then `[server] ui_host`/`ui_port`, then defaults. Port 0 SHALL select an ephemeral port. Without UI enablement no UI listener SHALL open.
+`memi serve --ui`, `MEMI_UI=true` or `[server] ui = true` SHALL serve the UI on the server's HTTP listener, at `/`. Port 0 SHALL select an ephemeral port. Without UI enablement `/` and `/ui/api/` SHALL answer 404.
 
 #### Scenario: UI is off by default
-- **WHEN** `memi serve` starts without `--ui` or `[server] ui = true`
-- **THEN** it opens no UI listener even if only `MEMI_UI_PORT` is set
+- **WHEN** `memi serve` starts without enabling the UI
+- **THEN** `ui.enabled` is false and `/` answers 404
 
 #### Scenario: UI binds to loopback by default
-- **WHEN** `memi serve --ui` starts with no UI host or port override
-- **THEN** the UI binds to `127.0.0.1:3041`, not to other interfaces
-
-#### Scenario: UI host and port follow precedence
-- **WHEN** a server starts with UI host and port set in configuration, then in separate runs overridden by environment and by flags
-- **THEN** the listener follows flag over environment over configuration, and port 0 is reported as the actual allocated port
+- **WHEN** `memi serve --ui` starts with no HTTP host or port override
+- **THEN** the UI is served at `http://127.0.0.1:3040/`, not on other interfaces
 
 ### Requirement: Detached lifecycle includes the UI listener
 
-`memi server start` and `memi server restart` SHALL accept `--ui`, `--ui-host` and `--ui-port`, and SHALL report readiness only after an enabled UI listener accepts connections. `memi server restart` without options SHALL keep the old server's UI options. A UI bind failure SHALL fail startup with `invalid_config` naming the address. Shutdown SHALL close the UI listener and end its event streams with `server_stopping`.
+`memi server start` and `memi server restart` SHALL accept `--ui`, `--http-host` and `--http-port`, and SHALL report readiness only after the HTTP listener accepts connections. `memi server restart` without options SHALL keep the old server's options and the HTTP settings it had from its environment. A bind failure SHALL fail startup with `invalid_config` naming the address. Shutdown SHALL close the HTTP listener and end the UI's event streams with `server_stopping`.
 
 #### Scenario: Start and restart keep the web UI available
-- **WHEN** `memi server start --ui --ui-host 127.0.0.1 --ui-port <port>` succeeds and `memi server restart` runs without options
+- **WHEN** `memi server start --ui --http-host 127.0.0.1 --http-port <port>` succeeds and `memi server restart` runs without options
 - **THEN** both commands return with a reachable UI at that address, and restart serves it from a new server PID
 
-#### Scenario: Restart can enable or move the UI
-- **WHEN** a server without the UI is restarted with `memi server restart --ui --ui-port 0`
-- **THEN** the new server serves the UI on the allocated port it reports
+#### Scenario: Restart can enable the UI
+- **WHEN** a server without the UI is restarted with `memi server restart --ui`
+- **THEN** the new server serves the UI on the HTTP port it reports
 
-#### Scenario: UI bind failure prevents readiness
-- **WHEN** another listener owns the address requested by `memi server start --ui --ui-port <port>`
-- **THEN** start exits 1 with error code `invalid_config` instead of reporting readiness, and `server.log` names the UI address
+#### Scenario: Bind failure prevents readiness
+- **WHEN** another listener owns the address requested by `memi server start --ui --http-port <port>`
+- **THEN** start exits 1 with error code `invalid_config` instead of reporting readiness, and `server.log` names the address and the settings
 
 #### Scenario: Stopping the server closes the UI
 - **WHEN** a UI event stream is open and `memi server stop` succeeds
-- **THEN** the stream ends with `server_stopping`, and the UI listener no longer accepts requests
+- **THEN** the stream ends with `server_stopping`, and the HTTP listener no longer accepts requests
 
 ### Requirement: Builds can omit the UI and Node
 

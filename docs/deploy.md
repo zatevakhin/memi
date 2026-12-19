@@ -2,6 +2,35 @@
 
 Run one `memi serve` per store. The service owns the database and runtime sockets; the CLI runs as the same user. The service can run with no embedding endpoint (keyword search only). For model setup, see `memi config init --help`.
 
+## The HTTP listener
+
+The server listens on one HTTP port, `127.0.0.1:3040` by default, with a path per service:
+
+| Path | Service | Switch (default) | Token |
+| --- | --- | --- | --- |
+| `/mcp`, `/mcp/<profile>` | [MCP](mcp.md) (Streamable HTTP) | `mcp` (on) | `mcp_token` |
+| `/api` | The CLI control API, for [remote CLI access](#remote-cli-access) | `api` (on) | `api_token` |
+| `/` | The read-only [web UI](ui.md), with its reads under `/ui/api/` | `ui` (off) | none: the UI has no login |
+
+Beside it, the server always listens on its private Unix control socket, and on `mcp.sock` when MCP is on. `http = false` turns the HTTP listener off, leaving only those sockets. When every service is off, no port is bound either.
+
+| Config key | Environment | Flag | Default |
+| --- | --- | --- | --- |
+| `[server] http` | `MEMI_HTTP` | `--http[=BOOL]` | `true` |
+| `[server] http_host` | `MEMI_HTTP_HOST` | `--http-host` | `127.0.0.1` |
+| `[server] http_port` | `MEMI_HTTP_PORT` | `--http-port` | `3040` |
+| `[server] mcp` | `MEMI_MCP` | `--mcp[=BOOL]` | `true` |
+| `[server] api` | `MEMI_API` | `--api[=BOOL]` | `true` |
+| `[server] ui` | `MEMI_UI` | `--ui[=BOOL]` | `false` |
+| `[server] mcp_token` | `MEMI_MCP_TOKEN` | `--mcp-token` | Unset |
+| `[server] api_token` | `MEMI_API_TOKEN` | `--api-token` | Unset |
+
+Flags override environment, which overrides the file. Switches in the environment accept `true`, `false`, `1` and `0`. A token is checked as `Authorization: Bearer <token>` on its own path only; a path without a token is open to anyone who can reach the port. Browser requests from a non-loopback `Origin` are refused on `/mcp` and `/api`. Prefer the environment or a protected config file over token flags; `server start` and `server restart` hand a flag token to the detached server through its environment, and a flag-only token must be passed again on restart. `memi server status` reports `http` (the bound address, which services are on and whether each token is set), and `mcp.url`, `api.url` and `ui.url`; `memi config show` reports each setting with its source and only the presence of tokens. If the address cannot be bound, the server does not start and names the address and these settings.
+
+memi does not serve TLS. Keep the listener on loopback and use an [SSH tunnel](#ssh-tunnels), a TLS reverse proxy or a trusted private network for remote use. The server warns at start when the UI, or `/api` without a token, is reachable beyond loopback.
+
+The embedding endpoint can also come from the environment, so a server can run without a config file: `MEMI_EMBEDDING_PRESET`, `MEMI_EMBEDDING_URL`, `MEMI_EMBEDDING_MODEL`, `MEMI_EMBEDDING_DIMS` and `MEMI_EMBEDDING_API_KEY_ENV` override the matching `[embedding]` keys, and setting any of them enables embedding as the `[embedding]` section does.
+
 ## systemd user service
 
 Install `memi` so it is available at `$HOME/.nix-profile/bin/memi`, or set `ExecStart` in the installed unit to your absolute binary path. Stop an existing detached server before starting the service for the same store.
@@ -25,7 +54,6 @@ Add this checkout as a flake input and include `inputs.memi.nixosModules.memi` i
   services.memi = {
     enable = true;
     mode = "user";
-    mcp.enable = true;
     settings.default_scope = "global";
   };
 }
@@ -33,17 +61,17 @@ Add this checkout as a flake input and include `inputs.memi.nixosModules.memi` i
 
 User mode starts one instance per user manager with the usual per-user paths. Configure `users.users.<name>.linger = true;` if it should start before login. In `mode = "system"`, one service runs as `memi` with `MEMI_HOME=/var/lib/memi`; use `sudo -u memi env MEMI_HOME=/var/lib/memi memi stats` to inspect that store. Manage it with `systemctl restart memi.service`.
 
-For optional TCP MCP, set `mcp.host` (normally `127.0.0.1`) and `mcp.port`. Set `mcp.tokenFile` to an absolute, runtime-provisioned secret path as a string, such as `"/run/secrets/memi-mcp-token"`. The service reads the credential into `MEMI_MCP_TOKEN` at launch. The secret value is not placed in the Nix store. Do not put secrets in `settings` or `extraArgs`, which become Nix store files. `settings` is rendered as the server's TOML; if assigning a client-side default such as a different scope, set it for your client separately.
+The module passes the [HTTP listener](#the-http-listener) settings as flags: `http.enable`, `http.host` (default `127.0.0.1`) and `http.port` (default `3040`), and the switches `mcp.enable`, `api.enable` (both on) and `ui.enable` (off). In user mode every instance uses the same port, so with more than one user set `http.enable = false` or give each user their own server outside the module. Set `mcp.tokenFile` and `api.tokenFile` to absolute, runtime-provisioned secret paths as strings, such as `"/run/secrets/memi-api-token"`. The service loads them with `LoadCredential` and reads them into `MEMI_MCP_TOKEN` and `MEMI_API_TOKEN` at launch. The secret values are not placed in the Nix store. Do not put secrets in `settings` or `extraArgs`, which become Nix store files. `settings` is rendered as the server's TOML; if assigning a client-side default such as a different scope, set it for your client separately.
 
 ## Containers
 
-Run the binary in the foreground, as a non-root user with a writable persistent mount for `MEMI_HOME`. For TCP MCP, inject `MEMI_MCP_HOST=0.0.0.0` and `MEMI_MCP_PORT=3040`; inject `MEMI_MCP_TOKEN` from your secret manager if needed. Bind any published host port to loopback unless there is a trusted TLS proxy or private transport in front. Inside the container:
+Run the binary in the foreground, as a non-root user with a writable persistent mount for `MEMI_HOME`. Inject `MEMI_HTTP_HOST=0.0.0.0` so the published port reaches the listener, and `MEMI_MCP_TOKEN` and `MEMI_API_TOKEN` from your secret manager. Bind any published host port to loopback unless there is a trusted TLS proxy or private transport in front. Inside the container:
 
 ```sh
-MEMI_HOME=/data/memi MEMI_MCP_HOST=0.0.0.0 MEMI_MCP_PORT=3040 memi serve --mcp
+MEMI_HOME=/data/memi MEMI_HTTP_HOST=0.0.0.0 memi serve
 ```
 
-Run CLI commands inside the container with the same `MEMI_HOME`. TCP carries only MCP, not the CLI control protocol.
+Run CLI commands inside the container with the same `MEMI_HOME`, or from another machine with `MEMI_URL=http://host:3040` and `MEMI_TOKEN`.
 
 ## Upgrade to store schema 4
 
@@ -64,7 +92,7 @@ printf 'Rehearsal: %s\n' "$rehearsal"
 before=$(sqlite3 -readonly "$store" 'PRAGMA user_version;')
 case "$before" in 1|2|3) ;; *) echo 'Expected schema 1, 2 or 3' >&2; exit 1 ;; esac
 sqlite3 -readonly "$store" ".backup '$rehearsal/memi.db'"
-rehearse() { env -i PATH="$PATH" HOME="$rehearsal" MEMI_HOME="$rehearsal" "$candidate" "$@"; }
+rehearse() { env -i PATH="$PATH" HOME="$rehearsal" MEMI_HOME="$rehearsal" MEMI_HTTP=false "$candidate" "$@"; }
 rehearse server start
 trap 'rehearse server stop >/dev/null' EXIT
 rehearse server status > "$rehearsal/status.json"
@@ -80,7 +108,7 @@ test "$(sqlite3 -readonly "$1" 'PRAGMA user_version;')" = "$before"
 printf 'Pre-upgrade backup: %s\n' "$1"
 ```
 
-The empty environment and temporary home prevent use of the live configuration, embedding endpoint or control socket. The rehearsal server listens only on its own `run/memi.sock`, with MCP and UI off. Keep the files private: the export and backup contain memory content.
+The empty environment and temporary home prevent use of the live configuration, embedding endpoint or control socket. `MEMI_HTTP=false` keeps the rehearsal server off TCP: it listens only on its own `run/memi.sock` and `run/mcp.sock`. Keep the files private: the export and backup contain memory content.
 
 Verify the backup with the previous binary, not by opening it with the candidate. Copy the backup to `memi.db` in a **second** temporary home. Use the same `env -i` wrapper with that home and the absolute path to the previous binary. Start it, check `server status` reports the starting schema, take an export with `--include-forgotten --include-vectors`, and stop it. Do not copy production configuration to either home.
 
@@ -111,31 +139,30 @@ Start the previous binary on the restored database. Verify its schema and smoke-
 
 ## Remote CLI access
 
-The TCP control listener is off by default. On the server, set a port; the host defaults to `127.0.0.1`:
+The CLI reaches a remote server through `/api` on its [HTTP listener](#the-http-listener). Give the client the server's base URL; the client adds `/api`:
 
 ```sh
-memi server start --control-host 0.0.0.0 --control-port 3042
-memi --url tcp://your-server:3042 recall "deployment notes"
+memi server start --http-host 0.0.0.0
+memi --url http://your-server:3040 recall "deployment notes"
 ```
 
-Without a token, anyone who can reach the port can use the control API. The server warns when binding beyond loopback without a token. Set `MEMI_CONTROL_TOKEN` on the server and `MEMI_TOKEN` to the same value on the client to require authentication. TCP does **not** use TLS: both data and tokens are sent in plaintext. Keep the listener on loopback and forward the port over SSH (see below), or use a trusted private network.
+The client asks the server to upgrade the HTTP connection on `/api` and then speaks the same [control protocol](protocol.md) as on the Unix socket, so streaming commands such as `export`, `exec` and `events --follow` work remotely. The client must run the same memi version as the server.
+
+Without `api_token`, anyone who can reach the port can use the control API. Set `MEMI_API_TOKEN` on the server and `MEMI_TOKEN` to the same value on the client to require it. HTTP does **not** use TLS here: data and tokens are sent in plaintext. Keep the listener on loopback and forward the port over SSH (see below), or use a trusted private network.
 
 | Config key | Environment | Flag | Default |
 | --- | --- | --- | --- |
-| `[server] control_host` | `MEMI_CONTROL_HOST` | `--control-host` | `127.0.0.1` |
-| `[server] control_port` | `MEMI_CONTROL_PORT` | `--control-port` | Unset (off) |
-| `[server] control_token` | `MEMI_CONTROL_TOKEN` | `--control-token` | Unset |
 | `[client] url` | `MEMI_URL` | `--url` | Unset (Unix socket) |
 | `[client] token` | `MEMI_TOKEN` | `--token` | Unset |
 
-Flags override environment, which overrides the file. Prefer environment or a protected config file over token flags; pass a flag-only server token again on restart. A remote URL takes precedence over the socket and disables automatic local startup. `server status` works remotely and reports the bound `control.address`; `server start`, `stop`, and `restart` require a local socket.
+The URL is `http://host:port` (or `https://` behind a TLS proxy), optionally with a path prefix, without credentials, query or fragment. A remote URL takes precedence over the socket and disables automatic local startup. `server status` works remotely; `server start`, `stop` and `restart` require a local socket.
 
 ## SSH tunnels
 
-Keep TCP MCP on loopback on the server: `memi server start --mcp --mcp-host 127.0.0.1 --mcp-port 3040`. On the client, forward that port:
+Keep the HTTP listener on loopback on the server (the default). On the client, forward its port:
 
 ```sh
 ssh -N -L 127.0.0.1:3040:127.0.0.1:3040 your-server
 ```
 
-Configure the MCP client for `http://127.0.0.1:3040/mcp` and send `Authorization: Bearer …` if the server requires a token. The tunnel encrypts traffic in transit; memi does not serve TLS itself. Use `memi mcp` or the Unix socket directly when the client is local.
+Then use `memi --url http://127.0.0.1:3040` for the CLI and `http://127.0.0.1:3040/mcp` for an MCP client, sending `Authorization: Bearer …` if the server requires a token. The tunnel encrypts traffic in transit; memi does not serve TLS itself. Use `memi mcp` or the Unix socket directly when the client is local.

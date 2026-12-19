@@ -196,8 +196,8 @@ Each setting SHALL come from, in order of precedence: command-line flags, `MEMI_
 - **THEN** `default_scope` is `c`, with source `flag`
 
 #### Scenario: Server settings are shown
-- **WHEN** the server was started with `--mcp` and `memi config show` runs
-- **THEN** the server section shows `mcp` true, with source `flag`
+- **WHEN** the server was started with `--mcp=false` and `memi config show` runs
+- **THEN** the server section shows `mcp` false, with source `flag`
 
 ### Requirement: config init writes a starter configuration
 
@@ -251,13 +251,13 @@ On SIGINT or SIGTERM, a waiting command SHALL stop waiting and exit 4 with error
 - **WHEN** `MEMI_HOME=/tmp/empty memi --version` runs
 - **THEN** it prints `memi <version> (<sha>)`, and `/tmp/empty` stays empty
 
-### Requirement: Configuration inspection shows the UI settings
+### Requirement: Configuration inspection shows the HTTP settings
 
-When a server is reachable, the server section of `memi config show` SHALL include `ui`, `ui_host` and `ui_port`, each with its source, as it does for the MCP settings. `ui_port` SHALL be the requested port; the bound URL is reported by `memi server status`.
+When a server is reachable, the server section of `memi config show` SHALL include `http`, `http_host`, `http_port`, `mcp`, `api` and `ui`, each with its source, and the presence (not the value) of `mcp_token` and `api_token`. `http_port` SHALL be the requested port; the bound address is reported by `memi server status`.
 
 #### Scenario: Server UI settings are shown
-- **WHEN** a server is started with `memi server start --ui --ui-port 0` and `memi config show` runs
-- **THEN** the server section shows `ui` true and `ui_port` 0, each with source `flag`, and `ui_host` `127.0.0.1` with source `default`
+- **WHEN** a server is started with `memi server start --ui --http-port 0` and `memi config show` runs
+- **THEN** the server section shows `ui` true and `http_port` 0, each with source `flag`, and `http_host` `127.0.0.1` with source `default`
 
 ### Requirement: One public operation map replaces the old commands
 

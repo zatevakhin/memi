@@ -1,8 +1,8 @@
 # memory-mcp Specification
 
 ## Purpose
-The memi server's optional MCP interface serves Streamable HTTP on a private Unix socket and,
-opt-in, over TCP (with an optional bearer token), and provides a stdio bridge. Every memi
+The memi server's MCP interface, on by default, serves Streamable HTTP on a private Unix socket and
+at `/mcp` on the server's HTTP listener (with an optional bearer token), and provides a stdio bridge. Every memi
 operation is a tool with the CLI's inputs and results. Session profiles govern tool access, scope
 and read-only policy; tools have concise descriptions and return structured content with a text
 rendering that stands on its own (rows with ID, scope, kind and summary; full records for
@@ -13,10 +13,10 @@ resources (including server health), prompts and the memi skill.
 
 ### Requirement: MCP is an add-on of the server
 
-`memi serve --mcp`, or `mcp = true` in the server configuration, SHALL enable MCP in the server process that serves the CLI. MCP sessions SHALL use the same store and change feed as CLI requests. When MCP is not enabled, the server SHALL open no MCP socket or port, and SHALL refuse MCP sessions with `mcp_disabled`.
+MCP SHALL be on by default in the server process that serves the CLI; `--mcp=false`, `MEMI_MCP=false` or `mcp = false` in the server configuration SHALL turn it off. MCP sessions SHALL use the same store and change feed as CLI requests. When MCP is not enabled, the server SHALL open no MCP socket or port, and SHALL refuse MCP sessions with `mcp_disabled`.
 
 #### Scenario: MCP disabled
-- **WHEN** the server runs without `--mcp` and `memi mcp` starts
+- **WHEN** the server runs with `--mcp=false` and `memi mcp` starts
 - **THEN** `memi mcp` exits 2 with error code `mcp_disabled` on stderr and writes nothing to stdout, and no `mcp.sock` exists
 
 #### Scenario: Shared store
@@ -51,16 +51,16 @@ With MCP enabled, the server SHALL serve MCP Streamable HTTP on `mcp.sock`, in t
 - **WHEN** no server runs and a client starts `memi mcp --start-server`
 - **THEN** a server is started with MCP enabled, and the session works
 
-### Requirement: MCP over TCP is opt-in with an optional token
+### Requirement: MCP is served on the HTTP listener with an optional token
 
-When an MCP port is set (`--mcp-port`, `MEMI_MCP_PORT` or `mcp_port` in the configuration), the server SHALL also serve MCP Streamable HTTP over TCP, with the same paths, on the host set by `--mcp-host`, `MEMI_MCP_HOST` or `mcp_host` (default `127.0.0.1`). When a token is set (`--mcp-token`, `MEMI_MCP_TOKEN` or `mcp_token`), every TCP request SHALL carry it as a bearer token. Without a token, TCP requests SHALL need no authentication.
+With MCP enabled, the server SHALL also serve MCP Streamable HTTP at `/mcp` and `/mcp/<profile>` on its HTTP listener (`http_host`, default `127.0.0.1`, and `http_port`, default `3040`). When a token is set (`--mcp-token`, `MEMI_MCP_TOKEN` or `mcp_token`), every request to those paths SHALL carry it as a bearer token. Without a token, they SHALL need no authentication.
 
 #### Scenario: Loopback listener without a token
-- **WHEN** `MEMI_MCP_PORT=3040 memi serve --mcp` runs and a client connects to `http://127.0.0.1:3040/mcp` without credentials
+- **WHEN** `memi serve` runs and a client connects to `http://127.0.0.1:3040/mcp` without credentials
 - **THEN** the session works
 
 #### Scenario: Host from the environment
-- **WHEN** `MEMI_MCP_HOST=0.0.0.0 MEMI_MCP_PORT=3040 memi serve --mcp` runs
+- **WHEN** `MEMI_HTTP_HOST=0.0.0.0 memi serve` runs
 - **THEN** the server accepts MCP connections on every interface at port 3040
 
 #### Scenario: Token required when set

@@ -1,8 +1,18 @@
 # Control protocol (version 2)
 
-Connect to the control Unix socket or an enabled [TCP control listener](deploy.md#remote-cli-access), not to an MCP HTTP endpoint. `memi server status` reports both addresses. Send UTF-8 JSON-RPC 2.0, one object per newline. The first request on every connection is `hello`; a version mismatch is reported and the connection closes.
+Connect to the control Unix socket, or to `/api` on the server's [HTTP listener](deploy.md#the-http-listener), not to an MCP endpoint. `memi server status` reports `socket` and `api.url`. Send UTF-8 JSON-RPC 2.0, one object per newline. The first request on every connection is `hello`; a version mismatch is reported and the connection closes.
 
-If the TCP listener requires a token, put it in `hello` as `params.token` and wait for success before sending any other request. A missing or wrong token returns `unauthorized` and closes the connection. Unix socket clients do not need a token. TCP has no TLS.
+Over HTTP, first upgrade the connection with an HTTP/1.1 request, then use the upgraded connection exactly like the socket:
+
+```http
+GET /api HTTP/1.1
+Host: 127.0.0.1:3040
+Connection: Upgrade
+Upgrade: memi-control
+Authorization: Bearer <api_token>
+```
+
+The server answers `101 Switching Protocols` with `Upgrade: memi-control`. If the server has an `api_token`, the `Authorization` header must carry it; a missing or wrong token gets `401` before any upgrade. A request without the upgrade gets `426 Upgrade Required`, a non-loopback browser `Origin` gets `403`, and `/api` is `404` when the API is off. Unix socket clients do not need a token. memi serves no TLS.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":2,"client":{"name":"example","version":"1"}}}
