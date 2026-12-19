@@ -242,7 +242,7 @@ function ServerBlock({ embeddings, server, loading }: { embeddings?: Embeddings;
             : <Status tone={healthTone(value.state)}>{value.state}: {value.error.message}</Status>,
         ]),
         ['MCP enabled', yesNo(server.mcp.enabled)], ['MCP sessions', server.mcp.sessions],
-        ['MCP socket', server.mcp.socket], ['MCP TCP', server.mcp.tcp],
+        ['MCP socket', server.mcp.socket], ['MCP URL', server.mcp.url],
       ]} /></div>
     </details>}
   </section>;

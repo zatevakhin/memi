@@ -26,11 +26,7 @@ async fn sse_sends_only_change_events() {
     let history = seed.ok(&["write", "historical record"]);
     seed.wait_embedding(history["memory"]["id"].as_str().unwrap(), "embedded");
     drop(seed);
-    let server = TestServer::start(
-        home,
-        &["--ui", "--ui-port", "0", "--allow-scope", "work:*", "-vv"],
-        &[],
-    );
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "work:*", "-vv"], &[]);
     let mut stream = TestSse::connect(&server.ui_url(), None).await;
     let ready = stream.recv().await.unwrap();
     assert_eq!(ready.name, "ready");
@@ -69,7 +65,7 @@ async fn sse_sends_only_change_events() {
 #[tokio::test]
 async fn sse_resumes_after_the_last_sequence() {
     let (home, _endpoint) = fixture("");
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     let url = server.ui_url();
     let mut stream = TestSse::connect(&url, None).await;
     let ready = stream.recv().await.unwrap();
@@ -103,11 +99,7 @@ async fn sse_resumes_after_the_last_sequence() {
 #[tokio::test]
 async fn sse_reports_a_retention_gap() {
     let (home, _endpoint) = fixture("[events]\nmax_events = 2");
-    let server = TestServer::start(
-        home,
-        &["--ui", "--ui-port", "0"],
-        &[("MEMI_TEST_SCALE", "0.001")],
-    );
+    let server = TestServer::start(home, &["--ui"], &[("MEMI_TEST_SCALE", "0.001")]);
     for n in 0..5 {
         let record = server.ok(&["write", &format!("retained event {n}")]);
         server.wait_embedding(record["memory"]["id"].as_str().unwrap(), "embedded");

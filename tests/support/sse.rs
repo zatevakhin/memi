@@ -23,7 +23,7 @@ impl TestSse {
             .connect_timeout(Duration::from_secs(2))
             .build()
             .unwrap();
-        let mut request = http.get(format!("{url}/api/events"));
+        let mut request = http.get(format!("{url}/ui/api/events"));
         if let Some(seq) = since {
             request = request.header("Last-Event-ID", seq.to_string());
         }

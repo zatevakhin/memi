@@ -73,7 +73,7 @@ type Source = {
  * Follows the change feed. EventSource reconnects with `Last-Event-ID` by itself; an expired cursor
  * ends that stream, so a new one is opened, which starts at the head. Returns a function that closes it.
  */
-export function follow(dispatch: (action: ActivityAction) => void, open: () => Source = () => new EventSource('/api/events')) {
+export function follow(dispatch: (action: ActivityAction) => void, open: () => Source = () => new EventSource('/ui/api/events')) {
   let source: Source | undefined, closed = false;
   const parse = (event: MessageEvent) => { try { return JSON.parse(event.data); } catch { return undefined; } };
   const start = () => {

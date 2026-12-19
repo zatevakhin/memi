@@ -4,7 +4,6 @@ use std::{
     collections::BTreeMap,
     fs::{self, Permissions},
     io::{self, Read},
-    net::IpAddr,
     os::unix::fs::PermissionsExt,
     sync::{
         Arc, Weak,
@@ -13,13 +12,7 @@ use std::{
     time::Duration,
 };
 
-use axum::{
-    Router,
-    extract::{Request, State},
-    middleware::{self, Next},
-    response::{IntoResponse, Response},
-};
-use hyper::{StatusCode, header};
+use axum::{Router, middleware};
 use rmcp::{
     ServerHandler, ServiceExt,
     model::*,
@@ -32,11 +25,9 @@ use rmcp::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
-    net::{TcpListener, UnixListener},
+    net::UnixListener,
     sync::mpsc,
     task::JoinSet,
     time::{Instant, timeout, timeout_at},
@@ -157,14 +148,13 @@ pub(crate) struct Engine {
     sessions: Arc<AtomicUsize>,
     stop: CancellationToken,
     socket: std::path::PathBuf,
-    tcp: Option<std::net::SocketAddr>,
-    token: Option<[u8; 32]>,
 }
 
-pub(crate) struct Listeners(UnixListener, Option<TcpListener>);
+pub(crate) struct Listeners(UnixListener);
 
 impl Engine {
-    pub(crate) async fn bind(config: &Config, profiles: Profiles) -> Result<(Self, Listeners)> {
+    /// Binds the MCP Unix socket; HTTP is served by the shared listener (`crate::http`).
+    pub(crate) fn bind(config: &Config, profiles: Profiles) -> Result<(Self, Listeners)> {
         let socket = config.paths.socket.with_file_name("mcp.sock");
         crate::paths::validate_socket_path(&socket)?;
         if socket == config.paths.socket || socket == config.paths.db {
@@ -172,22 +162,6 @@ impl Engine {
                 "MCP socket must differ from the control socket and store",
             ));
         }
-        let tcp = if let Some(port) = config.mcp_port.value {
-            Some(
-                TcpListener::bind((config.mcp_host.value.as_str(), port))
-                    .await
-                    .map_err(|error| {
-                        Error::config(format!("cannot bind MCP TCP listener: {error}"))
-                    })?,
-            )
-        } else {
-            None
-        };
-        let address = tcp
-            .as_ref()
-            .map(TcpListener::local_addr)
-            .transpose()
-            .map_err(listener_error)?;
         remove_socket(&socket).map_err(listener_error)?;
         let unix = UnixListener::bind(&socket).map_err(listener_error)?;
         let engine = Self {
@@ -196,32 +170,26 @@ impl Engine {
             sessions: Default::default(),
             stop: CancellationToken::new(),
             socket,
-            tcp: address,
-            token: config
-                .mcp_token
-                .value
-                .as_ref()
-                .map(|token| Sha256::digest(token).into()),
         };
         fs::set_permissions(&engine.socket, Permissions::from_mode(0o600))
             .map_err(listener_error)?;
-        Ok((engine, Listeners(unix, tcp)))
+        Ok((engine, Listeners(unix)))
     }
 
     pub(crate) fn status(&self) -> Value {
-        json!({"enabled":true,"socket":self.socket,"tcp":self.tcp,"token":self.token.is_some(),
+        json!({"enabled":true,"socket":self.socket,
             "sessions":self.sessions.load(Ordering::Relaxed),"profiles":self.profiles.profiles.keys().collect::<Vec<_>>()})
     }
 
     pub(crate) fn start(
         &self,
         server: &Arc<Server>,
-        Listeners(unix, tcp): Listeners,
+        Listeners(unix): Listeners,
     ) -> JoinSet<io::Result<()>> {
         let mut tasks = JoinSet::new();
         let router = self
             .router(server)
-            .layer(middleware::from_fn_with_state(None, check_http));
+            .layer(middleware::from_fn_with_state(None, crate::http::guard));
         let stop = self.stop.clone();
         tracing::info!(socket = %self.socket.display(), "MCP Unix listener");
         tasks.spawn(async move {
@@ -229,18 +197,6 @@ impl Engine {
                 .with_graceful_shutdown(stop.cancelled_owned())
                 .await
         });
-        if let Some(tcp) = tcp {
-            let stop = self.stop.clone();
-            let router = self
-                .router(server)
-                .layer(middleware::from_fn_with_state(self.token, check_http));
-            tracing::info!(address = ?self.tcp, "MCP TCP listener");
-            tasks.spawn(async move {
-                axum::serve(tcp, router)
-                    .with_graceful_shutdown(stop.cancelled_owned())
-                    .await
-            });
-        }
         tasks
     }
 
@@ -248,7 +204,8 @@ impl Engine {
         self.stop.cancel();
     }
 
-    fn router(&self, server: &Arc<Server>) -> Router {
+    /// `/mcp` and `/mcp/<profile>`, without access checks.
+    pub(crate) fn router(&self, server: &Arc<Server>) -> Router {
         let mut router = Router::new();
         let config = StreamableHttpServerConfig::default()
             .disable_allowed_hosts()
@@ -342,56 +299,6 @@ impl Drop for Engine {
     fn drop(&mut self) {
         let _ = remove_socket(&self.socket);
     }
-}
-
-async fn check_http(
-    State(token): State<Option<[u8; 32]>>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    for origin in request.headers().get_all(header::ORIGIN) {
-        let parsed = origin
-            .to_str()
-            .ok()
-            .and_then(|value| reqwest::Url::parse(value).ok());
-        if !parsed.is_some_and(|url| {
-            matches!(url.scheme(), "http" | "https")
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.path() == "/"
-                && url.query().is_none()
-                && url.fragment().is_none()
-                && url.host_str().is_some_and(|host| {
-                    host.eq_ignore_ascii_case("localhost")
-                        || host
-                            .trim_matches(['[', ']'])
-                            .parse::<IpAddr>()
-                            .is_ok_and(|ip| ip.is_loopback())
-                })
-        }) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-    }
-    if let Some(hash) = token {
-        let mut headers = request.headers().get_all(header::AUTHORIZATION).iter();
-        let authorized = headers
-            .next()
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split_once(' '))
-            .is_some_and(|(scheme, credential)| {
-                scheme.eq_ignore_ascii_case("bearer")
-                    && bool::from(hash.ct_eq(Sha256::digest(credential).as_slice()))
-            });
-        if !authorized || headers.next().is_some() {
-            return (
-                StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, "Bearer")],
-            )
-                .into_response();
-        }
-    }
-    request.headers_mut().remove(header::AUTHORIZATION);
-    next.run(request).await
 }
 
 fn listener_error(error: io::Error) -> Error {

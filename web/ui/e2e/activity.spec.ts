@@ -14,7 +14,7 @@ async function relay(target: string) {
   const streams = new Set<IncomingMessage['socket']>();
   let blocked = false;
   const server: Server = createServer((req, res) => {
-    const events = req.url === '/api/events';
+    const events = req.url === '/ui/api/events';
     if (events && blocked) { req.socket.destroy(); return; }
     const out = request({ host: upstream.hostname, port: upstream.port, path: req.url, method: req.method, headers: req.headers }, (answer) => {
       res.writeHead(answer.statusCode!, answer.headers);

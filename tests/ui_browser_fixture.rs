@@ -1860,7 +1860,7 @@ fn main() {
     let fake = FakeEmbedder::start();
     let home = TestHome::new();
     home.embedding_config(&fake.url, "batch_size = 1\n");
-    const ARGS: [&str; 6] = ["--ui", "--ui-port", "0", "--mcp", "--mcp-port", "0"];
+    const ARGS: [&str; 2] = ["--ui", "--mcp"];
     let mut server = TestServer::start(home.clone(), &ARGS, &[("MEMI_SCOPE", SCOPE)]);
     let map = env::var_os("MEMI_UI_FIXTURE_MAP").is_some();
     seed(&server, &fake, map);

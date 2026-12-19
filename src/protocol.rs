@@ -7,8 +7,6 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{mpsc, oneshot, watch},
@@ -211,7 +209,8 @@ fn too_large() -> Value {
 #[derive(Clone, Copy)]
 pub(crate) enum ControlTransport {
     Unix,
-    Tcp { token_hash: Option<[u8; 32]> },
+    /// An HTTP connection upgraded on `/api`; the HTTP layer has already checked the token.
+    Http,
 }
 
 pub(crate) async fn serve_connection(
@@ -225,7 +224,7 @@ pub(crate) async fn serve_connection(
     // Handshake before accepting parallel requests on the connection.
     let frame = tokio::select! {
         _ = stopping.wait_for(|v| *v) => return,
-        _ = tokio::time::sleep(WRITE_TIMEOUT), if matches!(transport, ControlTransport::Tcp { .. }) => return,
+        _ = tokio::time::sleep(WRITE_TIMEOUT), if matches!(transport, ControlTransport::Http) => return,
         frame = read_frame(&mut read) => frame,
     };
     let (hello, ready) = match frame {
@@ -238,21 +237,6 @@ pub(crate) async fn serve_connection(
                             id,
                             -32000,
                             Error::new("hello_required", "first request must be hello"),
-                        ),
-                        false,
-                    )
-                } else if let ControlTransport::Tcp {
-                    token_hash: Some(expected),
-                } = transport
-                    && !request.params["token"].as_str().is_some_and(|token| {
-                        bool::from(expected.ct_eq(Sha256::digest(token.as_bytes()).as_slice()))
-                    })
-                {
-                    (
-                        failure(
-                            id,
-                            -32000,
-                            Error::new("unauthorized", "missing or invalid control token"),
                         ),
                         false,
                     )

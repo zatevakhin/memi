@@ -92,7 +92,7 @@ async fn cancel(client: Client) {
 }
 
 fn address(server: &TestServer) -> String {
-    server.ok(&["server", "status"])["mcp"]["tcp"]
+    server.ok(&["server", "status"])["http"]["address"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -100,7 +100,7 @@ fn address(server: &TestServer) -> String {
 
 #[test]
 fn mcp_disabled() {
-    let server = TestServer::new();
+    let server = TestServer::start(TestHome::new(), &["--mcp=false"], &[]);
     let output = server.run(&["mcp"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
@@ -244,7 +244,7 @@ async fn bridge_with_opt_in_start() {
 
 #[tokio::test]
 async fn loopback_listener_without_a_token() {
-    let server = TestServer::start(TestHome::new(), &["--mcp"], &[("MEMI_MCP_PORT", "0")]);
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let address = address(&server);
     assert!(address.starts_with("127.0.0.1:"));
     let client = tcp(&address, "/mcp", None).await;
@@ -257,7 +257,7 @@ async fn host_from_the_environment() {
     let server = TestServer::start(
         TestHome::new(),
         &["--mcp"],
-        &[("MEMI_MCP_HOST", "0.0.0.0"), ("MEMI_MCP_PORT", "0")],
+        &[("MEMI_HTTP_HOST", "0.0.0.0")],
     );
     let address = address(&server);
     assert!(address.starts_with("0.0.0.0:"));
@@ -268,11 +268,7 @@ async fn host_from_the_environment() {
 
 #[tokio::test]
 async fn token_required_when_set() {
-    let server = TestServer::start(
-        TestHome::new(),
-        &["--mcp", "--mcp-port", "0"],
-        &[("MEMI_MCP_TOKEN", "s3cret")],
-    );
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[("MEMI_MCP_TOKEN", "s3cret")]);
     let address = address(&server);
     for credential in [None, Some("wrong")] {
         for method in [
@@ -307,7 +303,7 @@ async fn token_required_when_set() {
 async fn token_stays_secret() {
     let server = TestServer::start(
         TestHome::new(),
-        &["--mcp", "--mcp-port", "0"],
+        &["--mcp"],
         &[("MEMI_LOG", "debug"), ("MEMI_MCP_TOKEN", "s3cret")],
     );
     let client = tcp(&address(&server), "/mcp", Some("s3cret")).await;
@@ -326,7 +322,7 @@ async fn token_stays_secret() {
 
 #[tokio::test]
 async fn browser_origin_refused() {
-    let server = TestServer::start(TestHome::new(), &["--mcp", "--mcp-port", "0"], &[]);
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let url = format!("http://{}/mcp", address(&server));
     let response = http()
         .post(url)
@@ -1541,7 +1537,7 @@ async fn documented_connections() {
         let auth = token.map_or_else(String::new, |token| format!("mcp_token = {token:?}\n"));
         fs::write(
             home.path().join("config.toml"),
-            format!("[server]\nmcp = true\nmcp_port = 0\n{auth}\n{profile}"),
+            format!("[server]\nmcp = true\n{auth}\n{profile}"),
         )
         .unwrap();
         let server = TestServer::start(home, &[], &[]);

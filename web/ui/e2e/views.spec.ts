@@ -92,7 +92,7 @@ for (const width of [1440, 1024]) {
     await context.scopes(['brief:demo']);
     await context.query.fill('canary');
     // Enter in the query runs the preview.
-    const sent = page.waitForRequest((request) => request.url().endsWith('/api/context'));
+    const sent = page.waitForRequest((request) => request.url().endsWith('/ui/api/context'));
     await context.query.press('Enter');
     await sent;
     const items = page.getByRole('list').filter({ has: page.locator('li') }).locator('xpath=self::ol');
@@ -216,11 +216,11 @@ test.describe('views page', () => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     const seeded = JSON.parse(await control(fixtureUrl, 'structured')) as { open: string[]; waiting: string };
     // The UI forces no-touch reads: running the view and opening a row record no access.
-    const usage = async () => (await (await page.request.post(`${fixtureUrl}/api/get`, { data: { ids: [...seeded.open, seeded.waiting] } })).json())
+    const usage = async () => (await (await page.request.post(`${fixtureUrl}/ui/api/get`, { data: { ids: [...seeded.open, seeded.waiting] } })).json())
       .memories.map((memory: { id: string; usage: unknown }) => [memory.id, memory.usage]);
     const before = await usage();
     const requests: Record<string, unknown>[] = [];
-    page.on('request', (req) => { if (req.url().endsWith('/api/query')) requests.push(req.postDataJSON()); });
+    page.on('request', (req) => { if (req.url().endsWith('/ui/api/query')) requests.push(req.postDataJSON()); });
     await page.goto(`${fixtureUrl}/#views`);
     await shell(page, 'Views');
     // An empty parameter is refused before any request.
@@ -250,7 +250,7 @@ test.describe('views page', () => {
     await page.getByText('Equivalent memory_query request').click();
     const shown = JSON.parse(await page.getByLabel('memory_query request').innerText());
     expect(shown).toEqual({ scopes: ['promises:demo'], view: 'commitments.by-person', parameters: { person: 'person:alex' } });
-    const post = async (body: object) => (await page.request.post(`${fixtureUrl}/api/query`, { data: body })).json();
+    const post = async (body: object) => (await page.request.post(`${fixtureUrl}/ui/api/query`, { data: body })).json();
     const agentFirst = await post(shown);
     expect(agentFirst.items.map((item: { id: string }) => item.id)).toEqual(first);
     const agentSecond = await post({ ...shown, cursor: agentFirst.next_cursor });
@@ -273,7 +273,7 @@ test.describe('views page', () => {
     // Hold the Alex response until the Blair one has been shown.
     let release!: () => void;
     const gate = new Promise<void>((done) => { release = done; });
-    await page.route('**/api/query', async (route) => {
+    await page.route('**/ui/api/query', async (route) => {
       if (route.request().postData()?.includes('person:alex')) await gate;
       await route.continue();
     });
@@ -291,7 +291,7 @@ test.describe('views page', () => {
     await expect(page.getByRole('status').filter({ hasText: 'page 1' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Next' })).toHaveCount(0);
     // Nothing is restored from storage.
-    await page.unroute('**/api/query');
+    await page.unroute('**/ui/api/query');
     await page.reload();
     await page.getByRole('button', { name: 'Open commitments.by-person' }).click();
     await expect(form(page).getByLabel(/^person/)).toHaveValue('');

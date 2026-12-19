@@ -459,8 +459,8 @@ fn documented_ui_examples_work() {
         .collect();
     assert_eq!(blocks.len(), 2);
 
-    // The documented port 3041 is replaced by an ephemeral one through the environment.
-    let env = [("MEMI_UI_PORT", "0")];
+    // The documented port 3040 is replaced by an ephemeral one through the environment.
+    let env = [("MEMI_HTTP_PORT", "0")];
 
     // Foreground: the first block is `memi serve --ui`.
     assert_eq!(blocks[0], "memi serve --ui\n");
@@ -473,7 +473,7 @@ fn documented_ui_examples_work() {
     // Detached: run the commands in a temporary home, without the final stop.
     let home = TestHome::new();
     let mut script = String::from(
-        "set -o pipefail\nexport MEMI_UI_PORT=0\nmemi() { \"$MEMI_BIN\" --deadline 5s \"$@\"; }\n\
+        "set -o pipefail\nexport MEMI_HTTP_PORT=0\nmemi() { \"$MEMI_BIN\" --deadline 5s \"$@\"; }\n\
          trap 'memi server stop --timeout 2s >/dev/null 2>&1 || :' EXIT\n",
     );
     let mut stops = 0;
@@ -525,17 +525,17 @@ fn documented_ui_examples_work() {
         serde_json::json!({"value":true,"source":"flag"})
     );
     assert_eq!(
-        results[2]["server"]["ui_host"],
+        results[2]["server"]["http_host"],
         serde_json::json!({"value":"127.0.0.1","source":"default"})
     );
     assert_eq!(
-        results[2]["server"]["ui_port"],
+        results[2]["server"]["http_port"],
         serde_json::json!({"value":0,"source":"env"})
     );
     assert_eq!(results[3]["status"]["ui"]["enabled"], true);
     assert_eq!(results[4]["status"]["ui"]["enabled"], true);
     assert_eq!(
-        results[4]["status"]["config"]["ui_port"],
+        results[4]["status"]["config"]["http_port"],
         serde_json::json!({"value":0,"source":"flag"})
     );
     let last = results[5]["ui"]["url"].as_str().unwrap();
@@ -1118,7 +1118,7 @@ fn ui_views_documented_example_matches_an_agent() {
         .map(|block| block.split_once("```\n").expect("unterminated example").0)
         .collect();
     assert_eq!(blocks.len(), 1);
-    let server = TestServer::start(TestHome::new(), &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(TestHome::new(), &["--ui"], &[]);
     let script = format!(
         "set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\n{}",
         blocks[0].replace(
@@ -1155,7 +1155,7 @@ fn ui_views_documented_example_matches_an_agent() {
             .no_proxy()
             .build()
             .unwrap()
-            .post(format!("{}/api/query", server.ui_url()))
+            .post(format!("{}/ui/api/query", server.ui_url()))
             .json(&request)
             .send()
             .await

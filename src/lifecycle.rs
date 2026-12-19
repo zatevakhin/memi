@@ -46,7 +46,7 @@ pub(crate) async fn start_with_tokens(
     paths: &Paths,
     options: &[String],
     mcp_token: Option<&str>,
-    control_token: Option<&str>,
+    api_token: Option<&str>,
     bound: Duration,
 ) -> Result<Value> {
     let deadline = Instant::now()
@@ -80,9 +80,9 @@ pub(crate) async fn start_with_tokens(
     for (token, key, marker) in [
         (mcp_token, "MEMI_MCP_TOKEN", crate::config::TOKEN_FROM_FLAG),
         (
-            control_token,
-            "MEMI_CONTROL_TOKEN",
-            crate::config::CONTROL_TOKEN_FROM_FLAG,
+            api_token,
+            "MEMI_API_TOKEN",
+            crate::config::API_TOKEN_FROM_FLAG,
         ),
     ] {
         if let Some(token) = token {

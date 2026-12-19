@@ -183,7 +183,7 @@ fn neighbours_and_check_on_10k_memories() {
     }
 }
 
-/// Design D10: `POST /api/map` with label terms on 10 000 memories (and `MEMI_PERF_COUNT` when
+/// Design D10: `POST /ui/api/map` with label terms on 10 000 memories (and `MEMI_PERF_COUNT` when
 /// set) returns within 5 s. The terms step alone is timed by the ignored unit test
 /// `terms_step_on_10k_rows` in `src/ui/map_terms.rs`.
 #[tokio::test]
@@ -201,7 +201,7 @@ async fn map_labels_on_10k_memories() {
         let fake = fake_embedder::FakeEmbedder::start();
         let home = TestHome::new();
         home.embedding_config(&fake.url, &format!("dims = {DIMS}"));
-        let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+        let server = TestServer::start(home, &["--ui"], &[]);
         server.ok(&[
             "write",
             "--scope",
@@ -269,7 +269,7 @@ async fn map_labels_on_10k_memories() {
             .expect("map fixture import timed out");
         assert_eq!(ok(&output)["imported"], count);
 
-        let url = format!("{}/api/map", server.ui_url());
+        let url = format!("{}/ui/api/map", server.ui_url());
         let client = reqwest::Client::builder()
             .tls_certs_only([])
             .no_proxy()

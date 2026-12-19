@@ -26,7 +26,7 @@ fn fixture(extra: &str) -> (TestHome, FakeEmbedder, Client) {
 
 async fn post(http: &Client, url: &str, operation: &str, args: Value) -> (StatusCode, Value) {
     let response = http
-        .post(format!("{url}/api/{operation}"))
+        .post(format!("{url}/ui/api/{operation}"))
         .json(&args)
         .send()
         .await
@@ -37,7 +37,7 @@ async fn post(http: &Client, url: &str, operation: &str, args: Value) -> (Status
 #[tokio::test]
 async fn embedded_page_and_catalog_reads() {
     let (home, _endpoint, _) = fixture("");
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     let record = server.ok(&["write", "browser inspection"]);
     // Settle the embedding first: the two `stats` reads below must see the same pending/embedded counts.
     server.wait_embedding(record["memory"]["id"].as_str().unwrap(), "embedded");
@@ -111,7 +111,7 @@ async fn embedded_page_and_catalog_reads() {
 #[tokio::test]
 async fn ui_refuses_mutations() {
     let (home, _endpoint, http) = fixture("");
-    let mut server = TestServer::start(home.clone(), &["--ui", "--ui-port", "0"], &[]);
+    let mut server = TestServer::start(home.clone(), &["--ui"], &[]);
     let record = server.ok(&["write", "protected record"]);
     let id = record["memory"]["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
@@ -155,7 +155,7 @@ async fn ui_refuses_mutations() {
         (reqwest::Method::PUT, "map"),
     ] {
         let response = http
-            .request(method, format!("{url}/api/{path}"))
+            .request(method, format!("{url}/ui/api/{path}"))
             .send()
             .await
             .unwrap();
@@ -209,11 +209,7 @@ async fn ui_honors_the_existing_scope_policy() {
         ]);
     }
     drop(seed);
-    let server = TestServer::start(
-        home,
-        &["--ui", "--ui-port", "0", "--allow-scope", "work:*"],
-        &[],
-    );
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "work:*"], &[]);
     let url = server.ui_url();
     let (status, scopes) = post(&http, &url, "catalog", json!({"section":"scopes"})).await;
     assert_eq!(status, StatusCode::OK);
@@ -263,11 +259,7 @@ async fn ui_honors_the_existing_scope_policy() {
 #[tokio::test]
 async fn ui_serves_the_graph_read() {
     let (home, _endpoint, http) = fixture("");
-    let server = TestServer::start(
-        home,
-        &["--ui", "--ui-port", "0"],
-        &[("MEMI_TEST_SCALE", "0.01")],
-    );
+    let server = TestServer::start(home, &["--ui"], &[("MEMI_TEST_SCALE", "0.01")]);
     let software = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.toml");
     server.ok(&["package", "apply", "--in", software]);
     let record = server.ok(&["write", "graph probe", "--entity", "host:node1"]);
@@ -325,11 +317,7 @@ async fn ui_serves_the_graph_read() {
 #[tokio::test]
 async fn ui_probes_leave_usage_unchanged() {
     let (home, _endpoint, http) = fixture("");
-    let server = TestServer::start(
-        home,
-        &["--ui", "--ui-port", "0"],
-        &[("MEMI_TEST_SCALE", "0.01")],
-    );
+    let server = TestServer::start(home, &["--ui"], &[("MEMI_TEST_SCALE", "0.01")]);
     let record = server.ok(&["write", "aurora inspection"]);
     let id = record["memory"]["id"].as_str().unwrap();
     // Observe real scheduled flushes using a separate control memory.
@@ -370,11 +358,7 @@ async fn ui_probes_leave_usage_unchanged() {
 #[tokio::test]
 async fn context_preview_is_the_actual_briefing() {
     let (home, _endpoint, http) = fixture("");
-    let server = TestServer::start(
-        home,
-        &["--ui", "--ui-port", "0"],
-        &[("MEMI_TEST_SCALE", "0.01")],
-    );
+    let server = TestServer::start(home, &["--ui"], &[("MEMI_TEST_SCALE", "0.01")]);
     let record = server.ok(&["write", "aurora inspection checklist", "--scope", "work:a"]);
     let id = record["memory"]["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
@@ -427,11 +411,7 @@ async fn ui_context_honors_the_existing_scope_policy() {
     seed.ok(&["write", "private information"]);
     seed.ok(&["write", "work information", "--scope", "work:alpha"]);
     drop(seed);
-    let server = TestServer::start(
-        home,
-        &["--ui", "--ui-port", "0", "--allow-scope", "work:*"],
-        &[],
-    );
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "work:*"], &[]);
     let url = server.ui_url();
     let (status, body) = post(&http, &url, "context", json!({"scopes":["global"]})).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
@@ -479,7 +459,7 @@ async fn ui_entity_reads_follow_policy_and_leave_usage_unchanged() {
     drop(seed);
     let server = TestServer::start(
         home,
-        &["--ui", "--ui-port", "0", "--allow-scope", "work:*"],
+        &["--ui", "--allow-scope", "work:*"],
         &[("MEMI_TEST_SCALE", "0.01")],
     );
     let control = server.ok(&["write", "control record", "--scope", "work:alpha"]);
@@ -596,7 +576,7 @@ fn commitments(server: &TestServer) {
 #[tokio::test]
 async fn ui_discovery_lists_packages_kinds_types_and_local_views() {
     let (home, _endpoint, http) = fixture("");
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     // Only core: no types and no views, but its kinds are named by the same read.
     let (status, core) = post(&http, &server.ui_url(), "catalog", json!({"search":""})).await;
     assert_eq!(status, StatusCode::OK, "{core}");
@@ -636,11 +616,7 @@ async fn ui_discovery_lists_packages_kinds_types_and_local_views() {
 #[tokio::test]
 async fn compare_a_view_with_an_agent() {
     let (home, _endpoint, http) = fixture("");
-    let server = TestServer::start(
-        home,
-        &["--ui", "--ui-port", "0"],
-        &[("MEMI_TEST_SCALE", "0.01")],
-    );
+    let server = TestServer::start(home, &["--ui"], &[("MEMI_TEST_SCALE", "0.01")]);
     commitments(&server);
     let control = server.ok(&["write", "control record"]);
     let control = control["memory"]["id"].as_str().unwrap();
@@ -726,7 +702,7 @@ async fn compare_a_view_with_an_agent() {
 #[tokio::test]
 async fn a_view_changes_between_pages() {
     let (home, _endpoint, http) = fixture("");
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     commitments(&server);
     let url = server.ui_url();
     let by_person = json!({

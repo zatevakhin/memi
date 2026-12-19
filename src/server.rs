@@ -1,7 +1,6 @@
 use std::{
     fs::{self, File, OpenOptions, Permissions},
     io,
-    net::SocketAddr,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::Arc,
@@ -10,12 +9,11 @@ use std::{
 
 use fs2::FileExt;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    net::{TcpListener, UnixListener},
+    net::UnixListener,
     signal::unix::{SignalKind, signal},
-    sync::{Semaphore, watch},
+    sync::{Semaphore, mpsc, watch},
     task::JoinSet,
     time::timeout,
 };
@@ -52,8 +50,7 @@ pub struct Shared {
     pub(crate) semantic_budget: Duration,
     pub(crate) near_duplicate_threshold: f64,
     pub(crate) mcp: Option<crate::mcp::Engine>,
-    ui_url: Option<String>,
-    control_address: Option<SocketAddr>,
+    http: crate::http::Status,
     pub(crate) usage: Accumulator,
     pub(crate) recall_counts_as_use: bool,
     pub(crate) retrieval_weights: crate::retrieval::Weights,
@@ -182,14 +179,20 @@ impl Server {
             json!("ok"),
             |error| json!({"state":"degraded", "error":error}),
         );
+        let mut mcp = self.mcp.as_ref().map_or_else(
+            || json!({"enabled": false, "sessions": 0}),
+            crate::mcp::Engine::status,
+        );
+        mcp["url"] = json!(self.http.mcp_url());
+        mcp["token"] = json!(self.http.mcp_token);
         Ok(json!({
             "state": if error.is_some() { "degraded" } else { "running" }, "pid": std::process::id(), "version": crate::VERSION,
             "build": crate::BUILD, "protocol": protocol::VERSION, "started_at": self.started_at,
             "store": {"path": self.paths.db, "schema": SCHEMA, "size_bytes": fs::metadata(&self.paths.db).map_or(0, |m| m.len())},
-            "socket": self.paths.socket, "mcp": self.mcp.as_ref().map_or_else(|| json!({"enabled": false, "sessions": 0}), |engine| engine.status()),
+            "socket": self.paths.socket, "http": self.http.to_json(), "mcp": mcp,
+            "api": self.http.api_json(),
             "embedding": embedding,
-            "ui": {"enabled": self.ui_url.is_some(), "url": self.ui_url},
-            "control": {"address": self.control_address},
+            "ui": {"enabled": self.http.ui, "url": self.http.ui_url()},
             "subsystems": {"store": "ok", "embedding":subsystem, "mcp":"ok"},
             "options": self.options, "config": self.settings
         }))
@@ -294,35 +297,13 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     let _socket_lock = lock(&paths.socket_lock(), &paths.pid_hint())?;
     let mut interrupt = signal(SignalKind::interrupt()).map_err(server_io)?;
     let mut terminate = signal(SignalKind::terminate()).map_err(server_io)?;
-    #[cfg(feature = "ui")]
-    let (ui_listener, ui_url) = if config.ui.value {
-        let (listener, url) = crate::ui::bind(&config).await?;
-        (Some(listener), Some(url))
-    } else {
-        (None, None)
-    };
-    #[cfg(not(feature = "ui"))]
-    let ui_url = None;
-    let tcp_listener = if let Some(port) = config.control_port.value {
-        let host = config.control_host.value.as_str();
-        Some(TcpListener::bind((host, port)).await.map_err(|error| {
-            Error::config(format!(
-                "cannot bind control TCP listener on {host}:{port}: {error}"
-            ))
-        })?)
-    } else {
-        None
-    };
-    let control_address = tcp_listener
+    let http_listener = crate::http::bind(&config).await?;
+    let http_address = http_listener
         .as_ref()
-        .map(TcpListener::local_addr)
+        .map(tokio::net::TcpListener::local_addr)
         .transpose()
         .map_err(server_io)?;
-    let token_hash = config
-        .control_token
-        .value
-        .as_ref()
-        .map(|token| Sha256::digest(token.as_bytes()).into());
+    let http = crate::http::Status::new(&config, http_address);
     let store = Store::open(&paths.db)?;
     crate::embed::worker::configure(&store, embed.clone()).await?;
     remove_socket(&paths.socket)
@@ -334,7 +315,7 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     fs::set_permissions(&paths.socket, Permissions::from_mode(0o600)).map_err(server_io)?;
     let (mcp, listeners) = if config.mcp.value {
         let profiles = std::mem::take(&mut config.mcp_profiles).resolve()?;
-        let (engine, listeners) = crate::mcp::Engine::bind(&config, profiles).await?;
+        let (engine, listeners) = crate::mcp::Engine::bind(&config, profiles)?;
         (Some(engine), Some(listeners))
     } else {
         (None, None)
@@ -351,8 +332,7 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
             store,
             paths,
             mcp,
-            ui_url,
-            control_address,
+            http,
             max_text_bytes,
             embed,
             embedding_worker: Default::default(),
@@ -373,14 +353,19 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
         (Some(engine), Some(listeners)) => engine.start(&server, listeners),
         _ => JoinSet::new(),
     };
-    #[cfg(feature = "ui")]
-    if let Some(listener) = ui_listener {
-        listener_tasks.spawn(crate::ui::serve(
-            listener,
-            Arc::downgrade(&server),
-            server.stopping.subscribe(),
-            config.deadline.value,
-        ));
+    let (upgrades, mut upgraded) = mpsc::channel(16);
+    if let Some(listener) = http_listener {
+        let router = crate::http::router(&server, &config, upgrades);
+        let mut stopping = server.stopping.subscribe();
+        listener_tasks.spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = stopping.wait_for(|stopping| *stopping).await;
+                })
+                .await
+        });
+    } else {
+        drop(upgrades);
     }
     let embedding_task = server.embed.as_ref().map(|client| {
         let server = server.clone();
@@ -421,13 +406,7 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     });
     let slots = Arc::new(Semaphore::new(CONNECTION_LIMIT));
     let mut connections = JoinSet::new();
-    if let Some(address) = control_address
-        && !address.ip().is_loopback()
-        && token_hash.is_none()
-    {
-        tracing::warn!(%address, "control TCP listener is reachable beyond loopback without a token");
-    }
-    tracing::info!(socket = %server.paths.socket.display(), ?control_address, pid = std::process::id(), "ready");
+    tracing::info!(socket = %server.paths.socket.display(), http = ?http_address, mcp = http.mcp, api = http.api, ui = http.ui, pid = std::process::id(), "ready");
     loop {
         tokio::select! {
             _ = interrupt.recv() => break,
@@ -445,18 +424,13 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
                 };
                 accept_control(stream.into_split(), &server, &slots, &mut connections, ControlTransport::Unix).await;
             }
-            accepted = async { tcp_listener.as_ref().expect("enabled TCP listener").accept().await }, if tcp_listener.is_some() => {
-                let Ok((stream, _)) = accepted else {
-                    tracing::warn!("control TCP accept failed");
-                    break;
-                };
-                let _ = stream.set_nodelay(true);
-                accept_control(stream.into_split(), &server, &slots, &mut connections, ControlTransport::Tcp { token_hash }).await;
+            Some(stream) = upgraded.recv() => {
+                accept_control(tokio::io::split(stream), &server, &slots, &mut connections, ControlTransport::Http).await;
             }
         }
     }
     drop(listener);
-    drop(tcp_listener);
+    upgraded.close();
     server.stopping.send_replace(true);
     if let Some(engine) = &server.mcp {
         engine.stop();

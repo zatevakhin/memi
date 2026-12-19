@@ -160,7 +160,7 @@ fn stale_pid_file() {
 #[test]
 fn start_and_return() {
     let home = TestHome::new();
-    let started = ok(&home.run(&["server", "start", "--mcp"]));
+    let started = ok(&home.run(&["server", "start"]));
     assert_eq!(started["outcome"], "started");
     assert_eq!(started["status"]["mcp"]["enabled"], true);
     let running = ok(&home.run(&["server", "status"]));
@@ -169,12 +169,13 @@ fn start_and_return() {
 }
 
 #[test]
-fn restart_adds_mcp() {
+fn restart_turns_mcp_off() {
     let server = TestServer::new();
     let record = server.ok(&["write", "still here after restart"]);
-    let restarted = server.ok(&["server", "restart", "--mcp"]);
+    let restarted = server.ok(&["server", "restart", "--mcp=false"]);
     assert_ne!(restarted["status"]["pid"], server.pid());
-    assert_eq!(restarted["status"]["mcp"]["enabled"], true);
+    assert_eq!(restarted["status"]["mcp"]["enabled"], false);
+    assert_eq!(restarted["status"]["http"]["mcp"], false);
     let result = server.ok(&[
         "--no-touch",
         "get",
@@ -200,11 +201,15 @@ async fn restart_keeps_options() {
     let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = probe.local_addr().unwrap().port().to_string();
     drop(probe);
-    let server = TestServer::start(TestHome::new(), &["--mcp", "--mcp-port", &port], &[]);
+    let server = TestServer::start(TestHome::new(), &["--http-port", &port], &[]);
     let before = server.ok(&["server", "status"]);
     let restarted = server.ok(&["server", "restart"]);
     assert_ne!(before["pid"], restarted["status"]["pid"]);
-    assert_eq!(before["mcp"]["tcp"], restarted["status"]["mcp"]["tcp"]);
+    assert_eq!(before["mcp"]["url"], restarted["status"]["mcp"]["url"]);
+    assert_eq!(
+        restarted["status"]["mcp"]["url"],
+        format!("http://127.0.0.1:{port}/mcp")
+    );
     tokio::time::timeout(Duration::from_secs(8), async {
         let http = reqwest::Client::builder()
             .tls_certs_only([])
@@ -229,11 +234,7 @@ async fn restart_keeps_options() {
 
 #[test]
 fn restart_refuses_to_drop_flag_token() {
-    let server = TestServer::start(
-        TestHome::new(),
-        &["--mcp", "--mcp-port", "0", "--mcp-token", "flag-secret"],
-        &[],
-    );
+    let server = TestServer::start(TestHome::new(), &["--mcp-token", "flag-secret"], &[]);
     let before = server.ok(&["server", "status"]);
     assert_eq!(before["mcp"]["token"], true);
     assert!(!before.to_string().contains("flag-secret"));
@@ -264,10 +265,10 @@ fn command_line(pid: &Value) -> String {
     }
 }
 
-/// HTTP status of an unauthenticated-or-bearer POST to `/mcp` on the server's TCP listener.
+/// HTTP status of a bearer POST to `/mcp` on the server's HTTP listener.
 fn mcp_status(status: &Value, token: &str) -> u16 {
     use std::io::{Read, Write};
-    let address = status["mcp"]["tcp"].as_str().expect("tcp address");
+    let address = status["http"]["address"].as_str().expect("http address");
     let mut stream = std::net::TcpStream::connect(address).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -287,22 +288,14 @@ fn mcp_status(status: &Value, token: &str) -> u16 {
 fn detached_server_token_stays_off_the_command_line() {
     let home = TestHome::new();
     let started = ok(&home
-        .command(&[
-            "server",
-            "start",
-            "--mcp",
-            "--mcp-port",
-            "0",
-            "--mcp-token",
-            "flag-secret",
-        ])
+        .command(&["server", "start", "--mcp-token", "flag-secret"])
         // An unrelated environment token must neither win nor make the flag token reusable.
         .env("MEMI_MCP_TOKEN", "env-secret")
         .output()
         .unwrap());
     let pid = started["status"]["pid"].clone();
     let args = command_line(&pid);
-    assert!(args.contains("serve") && args.contains("--mcp"), "{args}");
+    assert!(args.contains("serve"), "{args}");
     assert!(!args.contains("secret"), "{args}");
     assert_eq!(started["status"]["mcp"]["token"], true);
     assert_eq!(
@@ -329,8 +322,8 @@ fn detached_server_token_stays_off_the_command_line() {
     ok(&home.run(&["server", "stop"]));
 }
 
-fn control_url(status: &Value) -> String {
-    format!("tcp://{}", status["control"]["address"].as_str().unwrap())
+fn api_url(status: &Value) -> String {
+    format!("http://{}", status["http"]["address"].as_str().unwrap())
 }
 
 fn remote_round_trip(client: &TestHome, url: &str, token: Option<&str>) {
@@ -347,16 +340,12 @@ fn remote_round_trip(client: &TestHome, url: &str, token: Option<&str>) {
 }
 
 #[test]
-fn tcp_control_without_token_takes_precedence_over_a_live_socket() {
-    let local = TestServer::new();
-    assert!(local.ok(&["server", "status"])["control"]["address"].is_null());
-    let remote = TestServer::start(
-        TestHome::new(),
-        &["--control-host", "0.0.0.0", "--control-port", "0"],
-        &[],
-    );
+fn remote_api_without_token_takes_precedence_over_a_live_socket() {
+    let local = TestServer::start(TestHome::new(), &["--http=false"], &[]);
+    assert_eq!(local.ok(&["server", "status"])["http"]["enabled"], false);
+    let remote = TestServer::start(TestHome::new(), &["--http-host", "0.0.0.0"], &[]);
     let status = remote.ok(&["server", "status"]);
-    let url = control_url(&status).replace("0.0.0.0", "127.0.0.1");
+    let url = api_url(&status).replace("0.0.0.0", "127.0.0.1");
     remote_round_trip(&local.home, &url, None);
     assert_eq!(
         local.ok(&["--url", &url, "server", "status"])["pid"],
@@ -366,14 +355,11 @@ fn tcp_control_without_token_takes_precedence_over_a_live_socket() {
 }
 
 #[test]
-fn tcp_control_token_is_required_and_redacted() {
-    let server = TestServer::start(
-        TestHome::new(),
-        &["--control-port", "0", "--control-token", "server-secret"],
-        &[],
-    );
+fn remote_api_token_is_required_and_redacted() {
+    let server = TestServer::start(TestHome::new(), &["--api-token", "server-secret"], &[]);
     let status = server.ok(&["server", "status"]); // Unix requires no token.
-    let url = control_url(&status);
+    assert_eq!(status["api"]["token"], true);
+    let url = api_url(&status);
     let client = TestHome::new().with_socket("missing.sock");
     remote_round_trip(&client, &url, Some("server-secret"));
     for args in [
@@ -382,7 +368,7 @@ fn tcp_control_token_is_required_and_redacted() {
     ] {
         let output = client.run(&[args, vec!["server", "status"]].concat());
         let fault = fault(&output, 3, "unauthorized");
-        assert_eq!(fault["message"], "missing or invalid control token");
+        assert_eq!(fault["message"], "missing or invalid API token");
         for stream in [&output.stdout, &output.stderr] {
             assert!(!String::from_utf8_lossy(stream).contains("secret"));
         }
@@ -397,58 +383,46 @@ fn tcp_control_token_is_required_and_redacted() {
         serde_json::json!({"value":true,"source":"flag"})
     );
     assert_eq!(
-        config["server"]["control_token"],
+        config["server"]["api_token"],
         serde_json::json!({"value":true,"source":"flag"})
     );
     assert!(!config.to_string().contains("server-secret"));
 }
 
 #[test]
-fn tcp_control_detached_start_and_restart_keep_token_off_argv() {
+fn remote_api_detached_start_and_restart_keep_token_off_argv() {
     let home = TestHome::new();
     fs::write(
         home.path().join("config.toml"),
-        "[server]\ncontrol_token = 'file-secret'\ncontrol_port = 0\n",
+        "[server]\napi_token = 'file-secret'\nhttp_port = 0\n",
     )
     .unwrap();
     let started = ok(&home
-        .command(&[
-            "server",
-            "start",
-            "--control-port",
-            "0",
-            "--control-token",
-            "flag-secret",
-        ])
-        .env("MEMI_CONTROL_TOKEN", "env-secret")
-        .env("MEMI_CONTROL_HOST", "127.0.0.1")
-        .env("MEMI_CONTROL_PORT", "invalid")
+        .command(&["server", "start", "--api-token", "flag-secret"])
+        .env("MEMI_API_TOKEN", "env-secret")
+        .env("MEMI_HTTP_HOST", "127.0.0.1")
         .output()
         .unwrap());
     let status = &started["status"];
     assert_eq!(
-        status["config"]["control_host"],
+        status["config"]["http_host"],
         serde_json::json!({"value":"127.0.0.1","source":"env"})
     );
     assert_eq!(
-        status["config"]["control_port"],
-        serde_json::json!({"value":0,"source":"flag"})
-    );
-    assert_eq!(
-        status["config"]["control_token"],
+        status["config"]["api_token"],
         serde_json::json!({"value":true,"source":"flag"})
     );
     assert!(!command_line(&status["pid"]).contains("secret"));
     fault(&home.run(&["server", "restart"]), 1, "invalid_argument");
     assert_eq!(ok(&home.run(&["server", "status"]))["pid"], status["pid"]);
-    let next = ok(&home.run(&["server", "restart", "--control-token", "flag-secret"]));
+    let next = ok(&home.run(&["server", "restart", "--api-token", "flag-secret"]));
     let status = &next["status"];
     assert!(!command_line(&status["pid"]).contains("secret"));
-    let url = control_url(status);
+    let url = api_url(status);
     let client = TestHome::new();
     fs::write(
         client.path().join("config.toml"),
-        "[client]\nurl = 'tcp://invalid:12'\ntoken = 'file-secret'\n",
+        "[client]\nurl = 'http://invalid:12'\ntoken = 'file-secret'\n",
     )
     .unwrap();
     let got = ok(&client
@@ -462,14 +436,14 @@ fn tcp_control_detached_start_and_restart_keep_token_off_argv() {
         got["token"],
         serde_json::json!({"value":true,"source":"env"})
     );
-    assert_eq!(got["server"]["control_token"]["source"], "flag");
+    assert_eq!(got["server"]["api_token"]["source"], "flag");
 }
 
 #[test]
-fn unavailable_tcp_control_does_not_start_a_local_server() {
+fn unavailable_remote_api_does_not_start_a_local_server() {
     let port = tokio::net::TcpSocket::new_v4().unwrap();
     port.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let url = format!("tcp://{}", port.local_addr().unwrap());
+    let url = format!("http://{}", port.local_addr().unwrap());
     let client = TestHome::new();
     fault(
         &client.run(&[

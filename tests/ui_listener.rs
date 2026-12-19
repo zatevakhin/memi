@@ -42,104 +42,59 @@ async fn reachable(status: &Value) {
 #[test]
 fn ui_is_off_by_default() {
     let (home, _endpoint) = fixture("");
-    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = probe.local_addr().unwrap().port().to_string();
-    let server = TestServer::start(home, &[], &[("MEMI_UI_PORT", &port)]);
+    let server = TestServer::start(home, &[], &[]);
+    let status = server.ok(&["server", "status"]);
+    assert_eq!(status["ui"], json!({"enabled":false,"url":null}));
+    assert_eq!(status["http"]["ui"], false);
     assert_eq!(
-        server.ok(&["server", "status"])["ui"],
-        json!({"enabled":false,"url":null})
-    );
-    assert_eq!(
-        server.ok(&["config", "show"])["server"]["ui_port"],
-        json!({"value":port.parse::<u16>().unwrap(),"source":"env"})
+        server.ok(&["config", "show"])["server"]["ui"],
+        json!({"value":false,"source":"default"})
     );
 }
 
 #[tokio::test]
-async fn ui_binds_to_loopback_by_default() {
+async fn ui_shares_the_http_listener_on_loopback() {
     let (home, _endpoint) = fixture("");
-    let disabled = TestServer::start(home.clone(), &[], &[]);
-    let settings = disabled.ok(&["config", "show"]);
-    assert_eq!(
-        settings["server"]["ui_port"],
-        json!({"value":3041,"source":"default"})
-    );
-    drop(disabled);
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     let status = server.ok(&["server", "status"]);
     assert_eq!(address(&status).host_str(), Some("127.0.0.1"));
+    assert_eq!(
+        status["ui"]["url"],
+        format!("http://{}", status["http"]["address"].as_str().unwrap())
+    );
     reachable(&status).await;
-}
-
-#[test]
-fn ui_host_and_port_follow_precedence() {
-    let (home, _endpoint) = fixture("[server]\nui = true\nui_host = '0.0.0.0'\nui_port = 0");
-    let env = [("MEMI_UI_HOST", "127.0.0.1"), ("MEMI_UI_PORT", "0")];
-    for (args, env, host, source) in [
-        (&[][..], &[][..], "0.0.0.0", "file"),
-        (&[][..], &env[..], "127.0.0.1", "env"),
-        (
-            &["--ui-host", "0.0.0.0", "--ui-port", "0"][..],
-            &env[..],
-            "0.0.0.0",
-            "flag",
-        ),
-    ] {
-        let server = TestServer::start(home.clone(), args, env);
-        assert_eq!(
-            address(&server.ok(&["server", "status"])).host_str(),
-            Some(host)
-        );
-        let settings = server.ok(&["config", "show"]);
-        assert_eq!(
-            settings["server"]["ui_host"],
-            json!({"value":host,"source":source})
-        );
-        assert_eq!(
-            settings["server"]["ui_port"],
-            json!({"value":0,"source":source})
-        );
-    }
 }
 
 #[tokio::test]
 async fn start_and_restart_keep_the_web_ui_available() {
     let (home, _endpoint) = fixture("");
-    let start = ok(&home.run(&[
-        "server",
-        "start",
-        "--ui",
-        "--ui-host",
-        "127.0.0.1",
-        "--ui-port",
-        "0",
-    ]));
+    let start = ok(&home.run(&["server", "start", "--ui", "--http-host", "127.0.0.1"]));
     reachable(&start["status"]).await;
     let restart = ok(&home.run(&["server", "restart"]));
     reachable(&restart["status"]).await;
     assert_ne!(start["status"]["pid"], restart["status"]["pid"]);
     assert_eq!(
-        restart["status"]["config"]["ui_host"],
+        restart["status"]["config"]["http_host"],
         json!({"value":"127.0.0.1","source":"flag"})
     );
     assert_eq!(
-        restart["status"]["config"]["ui_port"],
-        json!({"value":0,"source":"flag"})
+        restart["status"]["config"]["ui"],
+        json!({"value":true,"source":"flag"})
     );
 }
 
 #[tokio::test]
-async fn restart_can_enable_or_move_the_ui() {
+async fn restart_can_enable_the_ui() {
     let (home, _endpoint) = fixture("");
     let server = TestServer::start(home, &[], &[]);
     assert_eq!(server.ok(&["server", "status"])["ui"]["enabled"], false);
-    let restart = server.ok(&["server", "restart", "--ui", "--ui-port", "0"]);
+    let restart = server.ok(&["server", "restart", "--ui"]);
     assert_ne!(restart["status"]["pid"], server.pid());
     reachable(&restart["status"]).await;
 }
 
 #[test]
-fn ui_bind_failure_prevents_readiness() {
+fn bind_failure_prevents_readiness() {
     let (home, _endpoint) = fixture("");
     let probe = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = probe.local_addr().unwrap();
@@ -148,7 +103,7 @@ fn ui_bind_failure_prevents_readiness() {
             "server",
             "start",
             "--ui",
-            "--ui-port",
+            "--http-port",
             &addr.port().to_string(),
         ]),
         1,
@@ -157,21 +112,9 @@ fn ui_bind_failure_prevents_readiness() {
     assert!(!home.socket().exists());
     let log = fs::read_to_string(home.path().join("state/server.log")).unwrap();
     assert!(
-        log.contains(&format!("cannot bind UI listener at {addr}")),
+        log.contains(&format!("cannot bind the HTTP listener at {addr}"))
+            && log.contains("http_port"),
         "{log}"
-    );
-}
-
-#[tokio::test]
-async fn status_reports_the_live_ui_url() {
-    let (home, _endpoint) = fixture("");
-    let server = TestServer::start(home.clone(), &["--ui", "--ui-port", "0"], &[]);
-    reachable(&server.ok(&["server", "status"])).await;
-    drop(server);
-    let server = TestServer::start(home, &[], &[]);
-    assert_eq!(
-        server.ok(&["server", "status"])["ui"],
-        json!({"enabled":false,"url":null})
     );
 }
 
@@ -180,7 +123,7 @@ async fn stopping_the_server_closes_the_ui() {
     #[path = "support/sse.rs"]
     mod sse;
     let (home, _endpoint) = fixture("");
-    let mut server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let mut server = TestServer::start(home, &["--ui"], &[]);
     let url = server.ui_url();
     let mut stream = sse::TestSse::connect(&url, None).await;
     assert_eq!(stream.recv().await.unwrap().name, "ready");
@@ -202,18 +145,18 @@ async fn stopping_the_server_closes_the_ui() {
 #[test]
 fn server_ui_settings_are_shown() {
     let (home, _endpoint) = fixture("");
-    ok(&home.run(&["server", "start", "--ui", "--ui-port", "0"]));
+    ok(&home.run(&["server", "start", "--ui"]));
     let config = ok(&home.run(&["config", "show"]));
     assert_eq!(
         config["server"]["ui"],
         json!({"value":true,"source":"flag"})
     );
     assert_eq!(
-        config["server"]["ui_host"],
+        config["server"]["http_host"],
         json!({"value":"127.0.0.1","source":"default"})
     );
     assert_eq!(
-        config["server"]["ui_port"],
-        json!({"value":0,"source":"flag"})
+        config["server"]["http_port"],
+        json!({"value":0,"source":"env"})
     );
 }

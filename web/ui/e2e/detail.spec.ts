@@ -13,7 +13,7 @@ const text = (page: Page) => panel(page).locator('.memory-text').first();
 const group = (page: Page, name: string) => panel(page).getByRole('group', { name, exact: true });
 
 async function read(page: Page, url: string, operation: string, data: object) {
-  const response = await page.request.post(`${url}/api/${operation}`, { data });
+  const response = await page.request.post(`${url}/ui/api/${operation}`, { data });
   expect(response.ok()).toBe(true);
   return response.json();
 }
@@ -31,7 +31,7 @@ async function inView(page: Page) {
 
 test('detail_puts_the_record_essentials_first', async ({ page, fixtureUrl }) => {
   const gets: object[] = [];
-  page.on('request', (request) => { if (request.url().endsWith('/api/get')) gets.push(request.postDataJSON()); });
+  page.on('request', (request) => { if (request.url().endsWith('/ui/api/get')) gets.push(request.postDataJSON()); });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${fixtureUrl}/#memories/${hero}`);
   const record = (await read(page, fixtureUrl, 'get', { ids: [hero], include_forgotten: true })).memories[0];
@@ -316,7 +316,7 @@ test('detail_marks_missing_evidence_unavailable', async ({ page, fixtureUrl }) =
 test('inspect_a_machine_and_its_history', async ({ page, fixtureUrl }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   const seeded = JSON.parse(await control(fixtureUrl, 'domain')) as { second: string; note: string };
-  const usage = async () => (await (await page.request.post(`${fixtureUrl}/api/get`, { data: { ids: [seeded.second] } })).json()).memories[0].usage;
+  const usage = async () => (await (await page.request.post(`${fixtureUrl}/ui/api/get`, { data: { ids: [seeded.second] } })).json()).memories[0].usage;
   const before = await usage();
   await page.goto(`${fixtureUrl}/#memories/${seeded.second}`);
   const detail = panel(page);

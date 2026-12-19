@@ -13,10 +13,8 @@ use axum::{
 };
 use rust_embed::RustEmbed;
 use serde_json::{Value, json};
-use tokio::{net::TcpListener, sync::watch};
 
 use crate::{
-    config::Config,
     error::{Error, Result},
     ops,
     protocol::{self, RequestContext},
@@ -24,32 +22,14 @@ use crate::{
     server::Server,
 };
 
-pub(crate) async fn bind(config: &Config) -> Result<(TcpListener, String)> {
-    let host = config.ui_host.value.as_str();
-    let port = config.ui_port.value;
-    let address = if host.contains(':') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
-    let bind_error =
-        |error| Error::config(format!("cannot bind UI listener at {address}: {error}"));
-    let listener = TcpListener::bind((host, port)).await.map_err(bind_error)?;
-    let bound = listener.local_addr().map_err(bind_error)?;
-    Ok((listener, format!("http://{bound}")))
-}
-
 mod events;
 mod map;
 mod map_terms;
 
-pub(crate) async fn serve(
-    listener: TcpListener,
-    server: Weak<Server>,
-    mut stopping: watch::Receiver<bool>,
-    deadline: Duration,
-) -> std::io::Result<()> {
-    let app = Router::new()
+/// The UI's routes on the shared HTTP listener: the page and its assets at `/` and `/assets`,
+/// and its read-only JSON operations under `/ui/api`.
+pub(crate) fn router(server: Weak<Server>, deadline: Duration) -> Router {
+    Router::new()
         .route(
             "/",
             get(|headers: HeaderMap| async move { asset("index.html", &headers) }),
@@ -60,18 +40,13 @@ pub(crate) async fn serve(
                 asset(&format!("assets/{path}"), &headers)
             }),
         )
-        .route("/api/{operation}", post(read))
-        .route("/api/events", get(events::follow))
-        .route("/api/map", post(map::project))
+        .route("/ui/api/{operation}", post(read))
+        .route("/ui/api/events", get(events::follow))
+        .route("/ui/api/map", post(map::project))
         // An unlisted operation is 404 whatever the method, not 405 with an `Allow` hint.
         .method_not_allowed_fallback(|| async { unknown_operation() })
         .layer(DefaultBodyLimit::max(protocol::MAX_FRAME))
-        .with_state(Ui { server, deadline });
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            let _ = stopping.wait_for(|stopping| *stopping).await;
-        })
-        .await
+        .with_state(Ui { server, deadline })
 }
 
 #[derive(Clone)]

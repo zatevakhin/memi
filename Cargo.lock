@@ -1457,6 +1457,7 @@ dependencies = [
  "fs2",
  "humantime",
  "hyper",
+ "hyper-util",
  "libc",
  "mime_guess",
  "nalgebra",

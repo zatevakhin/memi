@@ -78,7 +78,7 @@ const tokenColor = (page: Page, name: string) => page.evaluate((token) => {
 }, name);
 
 async function mapRows(page: Page, fixtureUrl: string, query?: string) {
-  const response = await page.request.post(`${fixtureUrl}/api/map`, { data: query ? { query } : {} });
+  const response = await page.request.post(`${fixtureUrl}/ui/api/map`, { data: query ? { query } : {} });
   expect(response.ok()).toBe(true);
   return decodeMap(await response.json() as MapResponse);
 }
@@ -107,7 +107,7 @@ const legendText = (grouped: Grouped) => [
 
 function watch(page: Page) {
   const maps: Request[] = [];
-  page.on('request', (request) => { if (request.url().endsWith('/api/map')) maps.push(request); });
+  page.on('request', (request) => { if (request.url().endsWith('/ui/api/map')) maps.push(request); });
   return { maps };
 }
 
@@ -316,7 +316,7 @@ async function run(page: Page, query: string, mode: string) {
   await recall.query.fill(query);
   await recall.mode.selectOption(mode);
   await recall.limit('6');
-  const response = page.waitForResponse((r) => r.url().endsWith('/api/recall'));
+  const response = page.waitForResponse((r) => r.url().endsWith('/ui/api/recall'));
   await recall.run.click();
   const { results } = await (await response).json() as { results: { id: string }[] };
   await expect(page.getByRole('table', { name: 'Recall results' }).locator('tbody tr')).toHaveCount(results.length);
@@ -332,7 +332,7 @@ test('map_overlays_the_latest_playground_results', async ({ page, fixtureUrl }) 
   const shown = ids.filter((id) => api.rows.some((row) => row.id === id));
   expect(shown.length).toBeGreaterThan(2);
 
-  const first = page.waitForRequest((request) => request.url().endsWith('/api/map'));
+  const first = page.waitForRequest((request) => request.url().endsWith('/ui/api/map'));
   await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Map' }).click();
   expect((await first).postDataJSON()).toEqual({ query: 'certificate rotation' });
   await ready(page);
@@ -377,11 +377,11 @@ test('map_overlays_the_latest_playground_results', async ({ page, fixtureUrl }) 
   // Opened in the saved UMAP, the map asks for no query projection until PCA is shown.
   await page.getByLabel('Projection').selectOption('umap');
   await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Recall' }).click();
-  const umapRequest = page.waitForRequest((request) => request.url().endsWith('/api/map'));
+  const umapRequest = page.waitForRequest((request) => request.url().endsWith('/ui/api/map'));
   await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Map' }).click();
   expect((await umapRequest).postDataJSON()).toEqual({});
   await expect(status(page)).toHaveText(`${api.rows.length} points, UMAP of the PCA components`, { timeout: 60_000 });
-  const pcaRequest = page.waitForRequest((request) => request.url().endsWith('/api/map'));
+  const pcaRequest = page.waitForRequest((request) => request.url().endsWith('/ui/api/map'));
   await page.getByLabel('Projection').selectOption('pca');
   expect((await pcaRequest).postDataJSON()).toEqual({ query: 'certificate rotation' });
   await ready(page);
@@ -391,7 +391,7 @@ test('map_overlays_the_latest_playground_results', async ({ page, fixtureUrl }) 
   await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Recall' }).click();
   const keywordIds = await run(page, 'guidance', 'keyword');
   expect(keywordIds.length).toBeGreaterThan(0);
-  const second = page.waitForRequest((request) => request.url().endsWith('/api/map'));
+  const second = page.waitForRequest((request) => request.url().endsWith('/ui/api/map'));
   await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Map' }).click();
   expect((await second).postDataJSON()).toEqual({});
   await ready(page);
@@ -418,19 +418,19 @@ test.describe('unavailable', () => {
 
   test('map_handles_unavailable_data', async ({ page, fixtureUrl }) => {
         // No usable embeddings: the empty text depends on the embedding status and never draws a point.
-    await page.route('**/api/map', (route) => route.fulfill({ json: { rows: [], component_dim: 0, xy_f32le: '', components_f32le: '', ...noTerms(0) } }));
+    await page.route('**/ui/api/map', (route) => route.fulfill({ json: { rows: [], component_dim: 0, xy_f32le: '', components_f32le: '', ...noTerms(0) } }));
     await page.goto(`${fixtureUrl}/#map`);
     await expect(page.getByText('No memories have a usable embedding.')).toBeVisible();
     await expect(plot(page)).toHaveCount(0);
     await expect(legend(page)).toHaveCount(0);
-    await page.route('**/api/embeddings.status', (route) => route.fulfill({ json: {
+    await page.route('**/ui/api/embeddings.status', (route) => route.fulfill({ json: {
       model: null, dims: null, endpoint: null, worker: 'disabled', embedded: 0, pending: 0, failed: 0, reembedding: false,
       last_success: null, last_error: null, consecutive_failures: 0, circuit: 'closed',
     } }));
     await page.reload();
     await expect(page.getByText('No embeddings are configured, so there is nothing to plot.')).toBeVisible();
-    await page.unroute('**/api/embeddings.status');
-    await page.route('**/api/embeddings.status', (route) => route.fulfill({ json: {
+    await page.unroute('**/ui/api/embeddings.status');
+    await page.route('**/ui/api/embeddings.status', (route) => route.fulfill({ json: {
       model: 'fake', dims: 768, endpoint: 'http://fake/v1', worker: 'running', embedded: 2, pending: 5, failed: 1, reembedding: true,
       last_success: null, last_error: null, consecutive_failures: 0, circuit: 'closed',
     } }));
@@ -438,14 +438,14 @@ test.describe('unavailable', () => {
     await expect(page.getByText('Re-embedding is in progress (2 embedded, 5 pending, 1 failed).', { exact: false })).toBeVisible();
 
     // A failed request is reported, not hidden.
-    await page.unroute('**/api/map');
-    await page.route('**/api/map', (route) => route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: 'store is busy', retryable: true } } }));
+    await page.unroute('**/ui/api/map');
+    await page.route('**/ui/api/map', (route) => route.fulfill({ status: 503, json: { error: { code: 'unavailable', message: 'store is busy', retryable: true } } }));
     await page.reload();
     await expect(page.getByRole('alert')).toHaveText('Could not load map: store is busy');
 
     // Too few points for UMAP: it says so and PCA stays usable.
-    await page.unroute('**/api/map');
-    await page.route('**/api/map', (route) => route.fulfill({ json: stub(3) }));
+    await page.unroute('**/ui/api/map');
+    await page.route('**/ui/api/map', (route) => route.fulfill({ json: stub(3) }));
     await page.reload();
     await expect(status(page)).toHaveText('3 points, PCA of 2 components');
     await ready(page);
@@ -458,8 +458,8 @@ test.describe('unavailable', () => {
     await expect(status(page)).toHaveText('3 points, PCA of 2 components');
 
     // Embeddings that coincide: UMAP has nothing to separate.
-    await page.unroute('**/api/map');
-    await page.route('**/api/map', (route) => route.fulfill({ json: stub(5, () => [0.5, 0.5]) }));
+    await page.unroute('**/ui/api/map');
+    await page.route('**/ui/api/map', (route) => route.fulfill({ json: stub(5, () => [0.5, 0.5]) }));
     await page.reload();
     await page.getByLabel('Projection').selectOption('umap');
     await expect(page.getByRole('alert')).toHaveText('UMAP cannot separate points that have identical embeddings.');
@@ -694,7 +694,7 @@ test.describe('rework data', () => {
   test('map_kind_colours_are_fixed', async ({ page, fixtureUrl }) => {
     test.setTimeout(240_000);
     await labelsOff(page);
-    const raw = await (await page.request.post(`${fixtureUrl}/api/map`, { data: {} })).json() as MapResponse;
+    const raw = await (await page.request.post(`${fixtureUrl}/ui/api/map`, { data: {} })).json() as MapResponse;
     const api = decodeMap(raw);
     const present = [...new Set(api.rows.map((row) => row.kind))].sort();
     expect(present.length, `kinds in the fixture: ${present.join(', ')}`).toBeGreaterThanOrEqual(4);
@@ -712,7 +712,7 @@ test.describe('rework data', () => {
 
     for (const pass of ['stored', 'rotated'] as const) {
       if (pass === 'rotated') {
-        await page.route('**/api/map', (route) => route.fulfill({ json: rotated }));
+        await page.route('**/ui/api/map', (route) => route.fulfill({ json: rotated }));
         await page.reload();
         await ready(page);
         await expect(plot(page)).toHaveAttribute('data-grouping', 'kind');
@@ -750,7 +750,7 @@ test.describe('rework data', () => {
     }
 
     // Captures of the stored data coloured by kind in PCA, with the detail closed and open.
-    await page.unroute('**/api/map');
+    await page.unroute('**/ui/api/map');
     await page.reload();
     await ready(page);
     await expect(plot(page)).toHaveAttribute('data-grouping', 'kind');
@@ -774,7 +774,7 @@ test.describe('rework data', () => {
 
   test('map_fits_the_plot_area', async ({ page, fixtureUrl }) => {
     test.setTimeout(300_000);
-    const response = await page.request.post(`${fixtureUrl}/api/map`, { data: {} });
+    const response = await page.request.post(`${fixtureUrl}/ui/api/map`, { data: {} });
     const raw = await response.json() as MapResponse;
     const real = decodeMap(raw);
     // The fixture's outlier probes are far from every topic in the embedding, but not on the first two PCA axes,
@@ -794,7 +794,7 @@ test.describe('rework data', () => {
     })();
     const fitAll = page.getByRole('button', { name: 'Fit all' });
     for (const pass of ['rework', 'far outliers'] as const) {
-      if (pass === 'far outliers') await page.route('**/api/map', (route) => route.fulfill({ json: far }));
+      if (pass === 'far outliers') await page.route('**/ui/api/map', (route) => route.fulfill({ json: far }));
       const api = pass === 'rework' ? real : decodeMap(far);
       const added = pass === 'rework' ? [] : [0, 1, 2].map((k) => real.rows.length + k);
       await page.setViewportSize({ width: 1440, height: 1000 });
@@ -845,7 +845,7 @@ test.describe('rework data', () => {
         await expect.poll(() => canvasImage(page)).toBe(first);
       }
     }
-    await page.unroute('**/api/map');
+    await page.unroute('**/ui/api/map');
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.reload();
     await ready(page);

@@ -3,7 +3,7 @@ use std::{path::Path, time::Duration};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader},
-    net::{TcpStream, UnixStream},
+    net::UnixStream,
     time::{Instant, timeout_at},
 };
 
@@ -15,21 +15,27 @@ use crate::{
 type Reader = BufReader<Box<dyn AsyncRead + Send + Unpin>>;
 type Writer = Box<dyn AsyncWrite + Send + Unpin>;
 
-pub(crate) fn control_address(url: &str) -> Result<&str> {
-    let invalid = || Error::config("client URL must be tcp://host:port (no credentials or path)");
-    let address = url.strip_prefix("tcp://").ok_or_else(invalid)?;
-    if address.contains(['@', '/', '\\', '?', '#', '%'])
-        || address
-            .bytes()
-            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+/// The HTTP upgrade token of the control protocol on `/api`.
+pub(crate) const UPGRADE: &str = "memi-control";
+
+/// The `/api` endpoint for a client URL `http(s)://host[:port][/prefix]`.
+pub(crate) fn api_url(url: &str) -> Result<reqwest::Url> {
+    let invalid =
+        || Error::config("client URL must be http://host:port (no credentials, query or fragment)");
+    let mut parsed = reqwest::Url::parse(url).map_err(|_| invalid())?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.has_host()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || parsed.port() == Some(0)
     {
         return Err(invalid());
     }
-    let parsed = reqwest::Url::parse(url).map_err(|_| invalid())?;
-    if !parsed.has_host() || !parsed.port().is_some_and(|port| port != 0) {
-        return Err(invalid());
-    }
-    Ok(address)
+    let path = format!("{}/api", parsed.path().trim_end_matches('/'));
+    parsed.set_path(&path);
+    Ok(parsed)
 }
 
 pub struct Client {
@@ -49,28 +55,74 @@ impl Client {
                 .await
                 .map_err(|_| protocol::unavailable())?;
             let (reader, writer) = stream.into_split();
-            Self::handshake(reader, writer, None).await
+            Self::handshake(reader, writer).await
         })
         .await
         .map_err(|_| protocol::deadline_error())?
     }
 
-    pub(crate) async fn connect_tcp(
+    /// Connects to `/api` of a remote server and upgrades the HTTP connection to the line protocol.
+    pub(crate) async fn connect_http(
         url: &str,
         token: Option<&str>,
         deadline: Instant,
     ) -> Result<Self> {
-        let address = control_address(url)?;
+        let endpoint = api_url(url)?;
+        let shown = crate::config::redacted_url(endpoint.as_str());
         timeout_at(deadline, async {
-            let stream = TcpStream::connect(address).await.map_err(|error| {
+            let mut builder = reqwest::Client::builder()
+                .http1_only()
+                .no_proxy()
+                .tcp_nodelay(true)
+                .redirect(reqwest::redirect::Policy::none());
+            if endpoint.scheme() == "http" {
+                // Plain HTTP uses no TLS: do not require system CA certificates, which minimal
+                // containers and build sandboxes lack.
+                builder = builder.tls_certs_only([]);
+            }
+            let http = builder.build().map_err(|error| {
                 Error::new(
-                    "daemon_unavailable",
-                    format!("cannot connect to memi at {address}: {error}"),
+                    "internal_error",
+                    format!("cannot build HTTP client: {error}"),
                 )
             })?;
-            let _ = stream.set_nodelay(true);
-            let (reader, writer) = stream.into_split();
-            Self::handshake(reader, writer, token).await
+            let mut request = http
+                .get(endpoint.clone())
+                .header(reqwest::header::CONNECTION, "upgrade")
+                .header(reqwest::header::UPGRADE, UPGRADE);
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            let response = request.send().await.map_err(|error| {
+                Error::new(
+                    "daemon_unavailable",
+                    format!("cannot connect to memi at {shown}: {error}"),
+                )
+            })?;
+            let status = response.status();
+            if status != reqwest::StatusCode::SWITCHING_PROTOCOLS {
+                return Err(match status.as_u16() {
+                    401 => Error::new("unauthorized", "missing or invalid API token"),
+                    403 => Error::new("permission_denied", "the server refused this origin"),
+                    404 => Error::new(
+                        "daemon_unavailable",
+                        format!("no memi API at {shown}; is the API enabled on the server?"),
+                    ),
+                    503 => Error::new("busy", "too many connections"),
+                    _ => Error::new(
+                        "daemon_unavailable",
+                        format!("memi API at {shown} answered HTTP {status}"),
+                    ),
+                });
+            }
+            let upgraded = response.upgrade().await.map_err(|error| {
+                Error::new(
+                    "connection_lost",
+                    format!("cannot upgrade the connection to {shown}: {error}"),
+                )
+            })?;
+            let (reader, writer) = tokio::io::split(upgraded);
+            Self::handshake(reader, writer).await
         })
         .await
         .map_err(|_| protocol::deadline_error())?
@@ -79,17 +131,13 @@ impl Client {
     async fn handshake(
         reader: impl AsyncRead + Send + Unpin + 'static,
         writer: impl AsyncWrite + Send + Unpin + 'static,
-        token: Option<&str>,
     ) -> Result<Self> {
         let mut client = Self {
             reader: BufReader::new(Box::new(reader)),
             writer: Box::new(writer),
             next_id: 1,
         };
-        let mut params = json!({"protocol": protocol::VERSION,"client":{"name":"memi","version":crate::VERSION}});
-        if let Some(token) = token {
-            params["token"] = json!(token);
-        }
+        let params = json!({"protocol": protocol::VERSION,"client":{"name":"memi","version":crate::VERSION}});
         let result = client.exchange("hello", params, false, |_| Ok(())).await?;
         if result["protocol"] != protocol::VERSION {
             return Err(protocol::protocol_mismatch(&result["protocol"]));

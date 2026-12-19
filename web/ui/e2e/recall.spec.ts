@@ -22,14 +22,14 @@ async function run(page: Page, query: string, mode: string, limit = '10') {
   await recall.query.fill(query);
   await recall.mode.selectOption(mode);
   await recall.limit(limit);
-  const request = page.waitForRequest((req) => req.url().endsWith('/api/recall'));
+  const request = page.waitForRequest((req) => req.url().endsWith('/ui/api/recall'));
   await recall.run.click();
   return request;
 }
 
 /** Presses Enter in the query box and returns the recall request it sent. */
 async function enter(page: Page) {
-  const request = page.waitForRequest((req) => req.url().endsWith('/api/recall'));
+  const request = page.waitForRequest((req) => req.url().endsWith('/ui/api/recall'));
   await recallForm(page).query.press('Enter');
   return request;
 }
@@ -48,7 +48,7 @@ const expected = (match: Match, absent = 'absent') => [
 
 /** The same request through the read API (no-touch, always explained). */
 async function direct(page: Page, fixtureUrl: string, body: unknown) {
-  const response = await page.request.post(`${fixtureUrl}/api/recall`, { data: body });
+  const response = await page.request.post(`${fixtureUrl}/ui/api/recall`, { data: body });
   expect(response.ok()).toBe(true);
   return (await response.json() as { results: Match[] }).results;
 }
@@ -83,7 +83,7 @@ test.describe('rework data', () => {
     await expect(recall.picker).toHaveText(/fleet:\*/);
     // Enter in the picker search filters scopes; it does not run recall.
     let sent = 0;
-    page.on('request', (req) => { if (req.url().endsWith('/api/recall')) sent += 1; });
+    page.on('request', (req) => { if (req.url().endsWith('/ui/api/recall')) sent += 1; });
     await recall.picker.click();
     await recall.dialog.getByRole('searchbox', { name: 'Search scopes' }).fill('rig6');
     await recall.dialog.getByRole('searchbox', { name: 'Search scopes' }).press('Enter');
@@ -160,7 +160,7 @@ test.describe('rework data', () => {
 
   test('group_selection_sends_a_pattern', async ({ page, fixtureUrl }) => {
     test.setTimeout(120_000);
-    const listed: { scope: string }[] = (await (await page.request.post(`${fixtureUrl}/api/catalog`, { data: { section: 'scopes' } })).json()).scopes;
+    const listed: { scope: string }[] = (await (await page.request.post(`${fixtureUrl}/ui/api/catalog`, { data: { section: 'scopes' } })).json()).scopes;
     const fleet = listed.map((row) => row.scope).filter((name) => name.startsWith('fleet:')).sort();
     expect(fleet.length).toBeGreaterThan(2);
     const dropped = fleet.includes('fleet:rig6') ? 'fleet:rig6' : fleet[0];
@@ -292,7 +292,7 @@ test('playground_shows_degraded_semantic_signals', async ({ page, fixtureUrl }) 
   await expect(degraded).toContainText('semantic: endpoint_unavailable');
   await expect(degraded).toContainText('Results use the remaining signals');
   await expect(rows(page).first()).toBeVisible();
-  const response = await page.request.post(`${fixtureUrl}/api/recall`, {
+  const response = await page.request.post(`${fixtureUrl}/ui/api/recall`, {
     data: { query: 'replica switchover failover', mode: 'hybrid', scopes: [scope], limit: 8 },
   });
   const { results, degraded: reasons } = await response.json() as { results: Match[]; degraded: { signal: string; reason: string }[] };
@@ -360,13 +360,13 @@ test.describe('context preview', () => {
     await context.query.fill('canary');
     await context.scopes(['brief:demo']);
     await context.budget.fill('230');
-    const sent = page.waitForRequest((request) => request.url().endsWith('/api/context'));
+    const sent = page.waitForRequest((request) => request.url().endsWith('/ui/api/context'));
     await context.preview.click();
     expect((await sent).postDataJSON()).toEqual({ scopes: ['brief:demo'], query: 'canary', budget: 230 });
     await expect(diagnostics(page)).toBeVisible();
 
     // The Markdown is the operation's own text, verbatim.
-    const direct = await (await page.request.post(`${fixtureUrl}/api/context`, { data: { scopes: ['brief:demo'], query: 'canary', budget: 230 } })).json();
+    const direct = await (await page.request.post(`${fixtureUrl}/ui/api/context`, { data: { scopes: ['brief:demo'], query: 'canary', budget: 230 } })).json();
     await expect(briefingBody(page)).toHaveText(direct.text);
     expect(direct.truncated).toBe(true);
     expect(direct.text).not.toContain(ids.oversized);
@@ -406,7 +406,7 @@ test.describe('context preview', () => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     const held: { release?: () => void } = {};
     const requests: string[] = [];
-    await page.route((url) => url.pathname === '/api/context', async (route) => {
+    await page.route((url) => url.pathname === '/ui/api/context', async (route) => {
       const body = route.request().postDataJSON() as { query: string };
       requests.push(body.query);
       try {
@@ -467,7 +467,7 @@ test.describe('context preview', () => {
       const context = contextForm(page);
       await expect(context.query).toHaveValue('rig6 gpu driver');
       await expect(context.picker).toHaveText(/fleet:rig6/);
-      const sent = page.waitForRequest((request) => request.url().endsWith('/api/context'));
+      const sent = page.waitForRequest((request) => request.url().endsWith('/ui/api/context'));
       await context.preview.click();
       expect((await sent).postDataJSON()).toEqual({ scopes: ['fleet:rig6'], query: 'rig6 gpu driver', budget: 4000 });
       await expect(briefingBody(page)).toBeVisible();
@@ -484,7 +484,7 @@ test.describe('context preview', () => {
       await expect(briefingBody(page)).toHaveText(text);
       // A bad budget sends nothing.
       let posts = 0;
-      page.on('request', (request) => { if (request.url().endsWith('/api/context')) posts += 1; });
+      page.on('request', (request) => { if (request.url().endsWith('/ui/api/context')) posts += 1; });
       await context.budget.fill('1.5');
       await context.preview.click();
       await expect(page.getByRole('alert')).toContainText('whole number');
@@ -504,7 +504,7 @@ test.describe('related leads', () => {
     await recall.scopes(['evidence:demo']);
     await recall.mode.selectOption('keyword');
     const send = async () => {
-      const request = page.waitForRequest((req) => req.url().endsWith('/api/recall'));
+      const request = page.waitForRequest((req) => req.url().endsWith('/ui/api/recall'));
       await recall.run.click();
       await expect(rows(page).first()).toBeVisible();
       return (await request).postDataJSON();
