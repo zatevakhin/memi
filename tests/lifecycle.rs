@@ -329,6 +329,162 @@ fn detached_server_token_stays_off_the_command_line() {
     ok(&home.run(&["server", "stop"]));
 }
 
+fn control_url(status: &Value) -> String {
+    format!("tcp://{}", status["control"]["address"].as_str().unwrap())
+}
+
+fn remote_round_trip(client: &TestHome, url: &str, token: Option<&str>) {
+    let mut args = vec!["--url", url];
+    if let Some(token) = token {
+        args.extend(["--token", token]);
+    }
+    let mut write = args.clone();
+    write.extend(["write", "remote control round trip"]);
+    let memory = ok(&client.run(&write));
+    args.extend(["recall", "round trip", "--mode", "keyword"]);
+    let recalled = ok(&client.run(&args));
+    assert_eq!(recalled["results"][0]["id"], memory["memory"]["id"]);
+}
+
+#[test]
+fn tcp_control_without_token_takes_precedence_over_a_live_socket() {
+    let local = TestServer::new();
+    assert!(local.ok(&["server", "status"])["control"]["address"].is_null());
+    let remote = TestServer::start(
+        TestHome::new(),
+        &["--control-host", "0.0.0.0", "--control-port", "0"],
+        &[],
+    );
+    let status = remote.ok(&["server", "status"]);
+    let url = control_url(&status).replace("0.0.0.0", "127.0.0.1");
+    remote_round_trip(&local.home, &url, None);
+    assert_eq!(
+        local.ok(&["--url", &url, "server", "status"])["pid"],
+        remote.pid()
+    );
+    assert_eq!(remote.stderr().matches("without a token").count(), 1);
+}
+
+#[test]
+fn tcp_control_token_is_required_and_redacted() {
+    let server = TestServer::start(
+        TestHome::new(),
+        &["--control-port", "0", "--control-token", "server-secret"],
+        &[],
+    );
+    let status = server.ok(&["server", "status"]); // Unix requires no token.
+    let url = control_url(&status);
+    let client = TestHome::new().with_socket("missing.sock");
+    remote_round_trip(&client, &url, Some("server-secret"));
+    for args in [
+        vec!["--url", &url],
+        vec!["--url", &url, "--token", "wrong-secret"],
+    ] {
+        let output = client.run(&[args, vec!["server", "status"]].concat());
+        let fault = fault(&output, 3, "unauthorized");
+        assert_eq!(fault["message"], "missing or invalid control token");
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(!String::from_utf8_lossy(stream).contains("secret"));
+        }
+    }
+    let config = ok(&client.run(&["--url", &url, "--token", "server-secret", "config", "show"]));
+    assert_eq!(
+        config["url"],
+        serde_json::json!({"value":url,"source":"flag"})
+    );
+    assert_eq!(
+        config["token"],
+        serde_json::json!({"value":true,"source":"flag"})
+    );
+    assert_eq!(
+        config["server"]["control_token"],
+        serde_json::json!({"value":true,"source":"flag"})
+    );
+    assert!(!config.to_string().contains("server-secret"));
+}
+
+#[test]
+fn tcp_control_detached_start_and_restart_keep_token_off_argv() {
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[server]\ncontrol_token = 'file-secret'\ncontrol_port = 0\n",
+    )
+    .unwrap();
+    let started = ok(&home
+        .command(&[
+            "server",
+            "start",
+            "--control-port",
+            "0",
+            "--control-token",
+            "flag-secret",
+        ])
+        .env("MEMI_CONTROL_TOKEN", "env-secret")
+        .env("MEMI_CONTROL_HOST", "127.0.0.1")
+        .env("MEMI_CONTROL_PORT", "invalid")
+        .output()
+        .unwrap());
+    let status = &started["status"];
+    assert_eq!(
+        status["config"]["control_host"],
+        serde_json::json!({"value":"127.0.0.1","source":"env"})
+    );
+    assert_eq!(
+        status["config"]["control_port"],
+        serde_json::json!({"value":0,"source":"flag"})
+    );
+    assert_eq!(
+        status["config"]["control_token"],
+        serde_json::json!({"value":true,"source":"flag"})
+    );
+    assert!(!command_line(&status["pid"]).contains("secret"));
+    fault(&home.run(&["server", "restart"]), 1, "invalid_argument");
+    assert_eq!(ok(&home.run(&["server", "status"]))["pid"], status["pid"]);
+    let next = ok(&home.run(&["server", "restart", "--control-token", "flag-secret"]));
+    let status = &next["status"];
+    assert!(!command_line(&status["pid"]).contains("secret"));
+    let url = control_url(status);
+    let client = TestHome::new();
+    fs::write(
+        client.path().join("config.toml"),
+        "[client]\nurl = 'tcp://invalid:12'\ntoken = 'file-secret'\n",
+    )
+    .unwrap();
+    let got = ok(&client
+        .command(&["config", "show"])
+        .env("MEMI_URL", &url)
+        .env("MEMI_TOKEN", "flag-secret")
+        .output()
+        .unwrap());
+    assert_eq!(got["url"], serde_json::json!({"value":url,"source":"env"}));
+    assert_eq!(
+        got["token"],
+        serde_json::json!({"value":true,"source":"env"})
+    );
+    assert_eq!(got["server"]["control_token"]["source"], "flag");
+}
+
+#[test]
+fn unavailable_tcp_control_does_not_start_a_local_server() {
+    let port = tokio::net::TcpSocket::new_v4().unwrap();
+    port.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let url = format!("tcp://{}", port.local_addr().unwrap());
+    let client = TestHome::new();
+    fault(
+        &client.run(&[
+            "--start-server",
+            "--url",
+            &url,
+            "write",
+            "must not be written",
+        ]),
+        2,
+        "daemon_unavailable",
+    );
+    assert!(!client.socket().exists());
+}
+
 #[test]
 fn one_previous_run_is_kept() {
     let home = TestHome::new();
