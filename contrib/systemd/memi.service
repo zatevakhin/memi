@@ -2,7 +2,9 @@
 Description=memi memory server
 
 [Service]
-ExecStart=%h/.nix-profile/bin/memi serve --mcp
+# One HTTP port, 127.0.0.1:3040: MCP at /mcp and the CLI API at /api. Add --ui for the web UI;
+# set MEMI_MCP_TOKEN and MEMI_API_TOKEN with an EnvironmentFile= or systemctl --user edit.
+ExecStart=%h/.nix-profile/bin/memi serve
 Restart=on-failure
 
 [Install]

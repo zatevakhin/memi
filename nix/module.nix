@@ -3,17 +3,26 @@ let
   cfg = config.services.memi;
   toml = pkgs.formats.toml { };
   configFile = toml.generate "memi-config.toml" cfg.settings;
+  switch = name: value: "--${name}=${lib.boolToString value}";
+  tokens = lib.filter (token: token.file != null) [
+    { name = "mcp-token"; variable = "MEMI_MCP_TOKEN"; file = cfg.mcp.tokenFile; }
+    { name = "api-token"; variable = "MEMI_API_TOKEN"; file = cfg.api.tokenFile; }
+  ];
   start = pkgs.writeShellScript "start-memi" ''
     set -eu
-    ${lib.optionalString (cfg.mcp.tokenFile != null) ''
-      MEMI_MCP_TOKEN="$(${pkgs.coreutils}/bin/cat -- "$CREDENTIALS_DIRECTORY/mcp-token")"
-      export MEMI_MCP_TOKEN
-    ''}
+    ${lib.concatMapStrings (token: ''
+      ${token.variable}="$(${pkgs.coreutils}/bin/cat -- "$CREDENTIALS_DIRECTORY/${token.name}")"
+      export ${token.variable}
+    '') tokens}
     exec ${lib.getExe cfg.package} ${lib.escapeShellArgs (
-      [ "--config" configFile "serve" ]
-      ++ lib.optional cfg.mcp.enable "--mcp"
-      ++ lib.optionals (cfg.mcp.host != null) [ "--mcp-host" cfg.mcp.host ]
-      ++ lib.optionals (cfg.mcp.port != null) [ "--mcp-port" (toString cfg.mcp.port) ]
+      [ "--config" configFile "serve"
+        (switch "http" cfg.http.enable)
+        "--http-host" cfg.http.host
+        "--http-port" (toString cfg.http.port)
+        (switch "mcp" cfg.mcp.enable)
+        (switch "api" cfg.api.enable)
+        (switch "ui" cfg.ui.enable)
+      ]
       ++ cfg.extraArgs
     )}
   '';
@@ -23,8 +32,8 @@ let
     serviceConfig = {
       ExecStart = start;
       Restart = "on-failure";
-    } // lib.optionalAttrs (cfg.mcp.tokenFile != null) {
-      LoadCredential = "mcp-token:${cfg.mcp.tokenFile}";
+    } // lib.optionalAttrs (tokens != [ ]) {
+      LoadCredential = map (token: "${token.name}:${token.file}") tokens;
     } // lib.optionalAttrs (cfg.mode == "system") {
       User = "memi";
       Group = "memi";
@@ -32,6 +41,11 @@ let
       StateDirectoryMode = "0700";
       Environment = "MEMI_HOME=/var/lib/memi";
     };
+  };
+  tokenFile = what: lib.mkOption {
+    type = lib.types.nullOr lib.types.str;
+    default = null;
+    description = "Absolute runtime path to a secret file, read into ${what} at service start.";
   };
 in {
   options.services.memi = {
@@ -45,23 +59,43 @@ in {
       default = "user";
       description = "Run a service for each user manager, or one system service as memi.";
     };
-    mcp = {
-      enable = lib.mkEnableOption "the memi MCP listener";
+    http = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Serve the HTTP listener (MCP at /mcp, the CLI API at /api, the UI at /). Off leaves only the Unix sockets.";
+      };
       host = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        description = "Address for the optional TCP MCP listener.";
+        type = lib.types.str;
+        default = "127.0.0.1";
+        description = "Address of the HTTP listener.";
       };
       port = lib.mkOption {
-        type = lib.types.nullOr lib.types.port;
-        default = null;
-        description = "Port for the optional TCP MCP listener.";
+        type = lib.types.port;
+        default = 3040;
+        description = "Port of the HTTP listener.";
       };
-      tokenFile = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        description = "Absolute runtime path to a secret file, read into MEMI_MCP_TOKEN at service start.";
+    };
+    mcp = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Serve MCP at /mcp and on mcp.sock.";
       };
+      tokenFile = tokenFile "MEMI_MCP_TOKEN (the bearer token for /mcp)";
+    };
+    api = {
+      enable = lib.mkOption {
+        type = lib.types.bool;
+        default = true;
+        description = "Serve the CLI API at /api.";
+      };
+      tokenFile = tokenFile "MEMI_API_TOKEN (the bearer token for /api)";
+    };
+    ui.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Serve the read-only web UI at /. It has no login.";
     };
     extraArgs = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -76,10 +110,10 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = [ {
-      assertion = cfg.mcp.tokenFile == null || lib.hasPrefix "/" cfg.mcp.tokenFile;
-      message = "services.memi.mcp.tokenFile must be an absolute runtime path.";
-    } ];
+    assertions = map (token: {
+      assertion = lib.hasPrefix "/" token.file;
+      message = "services.memi.${lib.removeSuffix "-token" token.name}.tokenFile must be an absolute runtime path.";
+    }) tokens;
     environment.systemPackages = [ cfg.package ];
     systemd.user.services.memi = lib.mkIf (cfg.mode == "user") service;
     systemd.services.memi = lib.mkIf (cfg.mode == "system") service;
