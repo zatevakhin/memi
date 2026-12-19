@@ -225,15 +225,15 @@ Recall SHALL include insights by default, and SHALL exclude them with `include_i
 
 ### Requirement: Recall degrades instead of blocking
 
-Hybrid recall SHALL wait for the query embedding no longer than the semantic budget (default 1500 ms). It SHALL then answer from keyword and structured signals, with `degraded` naming the semantic signal and a reason: `endpoint_unavailable`, `endpoint_timeout`, `circuit_open` or `not_configured`. Semantic-mode recall SHALL instead fail with `embedding_unavailable`.
+Hybrid recall SHALL wait for the query embedding no longer than the semantic budget (default 3000 ms). It SHALL then answer from keyword and structured signals, with `degraded` naming the semantic signal and a reason: `endpoint_unavailable`, `endpoint_timeout`, `circuit_open` or `not_configured`. Semantic-mode recall SHALL instead fail with `embedding_unavailable`.
 
 #### Scenario: Endpoint down
 - **WHEN** the embedding endpoint refuses connections and `memi recall "postgres"` runs
 - **THEN** memi exits 0 within 3 seconds with keyword results, and `degraded` contains `{"signal":"semantic","reason":"endpoint_unavailable"}`
 
 #### Scenario: Endpoint slower than the budget
-- **WHEN** the endpoint answers after 5 seconds and the semantic budget is 1500 ms
-- **THEN** recall returns within 2.5 seconds with `degraded` reason `endpoint_timeout`
+- **WHEN** the endpoint answers after 5 seconds and the semantic budget is 3000 ms
+- **THEN** recall returns within 4.5 seconds with `degraded` reason `endpoint_timeout`
 
 #### Scenario: Semantic mode fails without the endpoint
 - **WHEN** the endpoint is down and `memi recall --mode semantic "x"` runs
