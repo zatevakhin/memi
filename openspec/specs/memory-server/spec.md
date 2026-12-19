@@ -79,7 +79,7 @@ A client SHALL start a server only when given `--start-server`, or when `MEMI_ST
 
 ### Requirement: The control socket is private
 
-The server SHALL listen for control requests only on a Unix socket:
+By default, the server SHALL listen for control requests only on a Unix socket:
 - `$MEMI_HOME/run/memi.sock` when `MEMI_HOME` is set;
 - else `$XDG_RUNTIME_DIR/memi/memi.sock`;
 - else `run/memi.sock` under memi's state directory.
@@ -94,9 +94,15 @@ The server SHALL listen for control requests only on a Unix socket:
 - **WHEN** the socket path is longer than the platform's limit for Unix socket paths
 - **THEN** `memi serve` exits 1 with error code `invalid_config` naming the path and the limit
 
+### Requirement: TCP control access is opt-in
+
+When `control_port` is configured, the server SHALL also listen for control requests on TCP, on `control_host` (default `127.0.0.1`). A configured `control_token` SHALL be checked in `hello` before requests are accepted. Without a token, the listener SHALL accept connections and warn once at start if it binds beyond loopback. TCP SHALL use the same protocol as the Unix socket, without TLS.
+
+When a client URL is configured, the CLI SHALL use that TCP endpoint instead of the socket and SHALL NOT start a local server automatically.
+
 ### Requirement: The control protocol is JSON-RPC over newline-delimited JSON
 
-On the control socket, clients and the server SHALL exchange JSON-RPC 2.0 messages, one JSON object per line. Each method SHALL be a memi operation name. A result SHALL be the object the CLI prints, without `ok`. `docs/protocol.md` SHALL document the protocol, with examples for a client using a raw socket.
+On either control transport, clients and the server SHALL exchange JSON-RPC 2.0 messages, one JSON object per line. Each method SHALL be a memi operation name. A result SHALL be the object the CLI prints, without `ok`. `docs/protocol.md` SHALL document the protocol, with examples for a client using a raw socket.
 
 #### Scenario: Third-party client
 - **WHEN** a script connects to the control socket, sends `hello`, then `{"jsonrpc":"2.0","id":2,"method":"stats","params":{}}`

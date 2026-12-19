@@ -25,7 +25,7 @@ to install it in your profile. With the Rust toolchain from `rust-toolchain.toml
 
 Run `memi serve` in the foreground or use `memi server start` for a detached server. The CLI does not start one automatically unless you pass `--start-server`. For a managed service, see [Deployment](docs/deploy.md). For a read-only browser view of the store, see the [Web UI](docs/ui.md).
 
-Keyword search works without an embedder. To enable semantic search, configure an OpenAI-compatible embedding endpoint (see `memi config init --help`). Your server owns the SQLite store; the CLI talks only to its private Unix socket.
+Keyword search works without an embedder. To enable semantic search, configure an OpenAI-compatible embedding endpoint (see `memi config init --help`). Your server owns the SQLite store; the CLI uses its private Unix socket by default. For direct TCP connections, see [remote CLI access](docs/deploy.md#remote-cli-access).
 
 <!-- tested: quickstart -->
 ```sh
