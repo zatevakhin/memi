@@ -53,7 +53,7 @@ Dropped without replacement: the default value of `--order` (omit it for newest 
 
 Added: `write`, `query`, `catalog`, `view.save`, `view.remove`. `package.apply`, `package.bind` and `package.unbind` are unchanged. The test fault `crash_after_commit:remember` is now `crash_after_commit:write`.
 
-The embedded UI reads memories with `POST /api/query` and scopes with `POST /api/catalog` (`section: "scopes"`); `/api/list` and `/api/scopes` are gone.
+The embedded UI reads memories with `POST /ui/api/query` and scopes with `POST /ui/api/catalog` (`section: "scopes"`); `/ui/api/list` and `/ui/api/scopes` are gone.
 
 ## MCP tools and profiles
 

@@ -4,7 +4,7 @@ A read-only browser UI served by `memi serve`. It lists and shows memories and t
 
 ## Start it
 
-The UI is off by default. In the foreground:
+The UI is off by default. It is served on the server's one HTTP port (default `127.0.0.1:3040`), next to MCP at `/mcp` and the CLI API at `/api`. In the foreground:
 
 ```sh
 memi serve --ui
@@ -17,37 +17,37 @@ memi server start --ui
 memi server status
 memi config show
 memi server restart
-memi server restart --ui --ui-host 127.0.0.1 --ui-port 0
+memi server restart --ui --http-host 127.0.0.1 --http-port 0
 memi server stop
 ```
 
-- `memi server status` reports `ui.enabled` and `ui.url`, the address the listener actually bound. Open that URL.
-- `memi config show` reports `server.ui`, `ui_host` and `ui_port` with their sources (`flag`, `env`, `file`, `default`). The port shown is the requested one; `0` asks for a free port.
-- `memi server restart` with no options keeps the previous options, including `--ui`, the host and the requested port. Any option you pass replaces them all, so repeat `--ui`. To turn the UI off, `memi server stop`, remove `ui = true` from the file if set, and `memi server start` without `--ui`.
-- If the address cannot be bound, startup fails with `invalid_config` and the server does not become ready.
+- `memi server status` reports `ui.enabled` and `ui.url`, the address the HTTP listener actually bound. Open that URL.
+- `memi config show` reports `server.ui`, `http_host` and `http_port` with their sources (`flag`, `env`, `file`, `default`). The port shown is the requested one; `0` asks for a free port.
+- `memi server restart` with no options keeps the previous options, including `--ui`, and the HTTP settings the previous server had from flags or its environment. Any option you pass replaces the previous options, so repeat `--ui`. To turn the UI off, `memi server restart --ui=false`.
+- If the address cannot be bound, startup fails with `invalid_config`, naming the address and the settings to change, and the server does not become ready.
 
 ## Settings
 
-Highest first: flags, then environment, then `[server]` in `config.toml`.
+Highest first: flags, then environment, then `[server]` in `config.toml`. The environment accepts `true`, `false`, `1` and `0` for switches.
 
 | Flag | Environment | `[server]` | Default |
 |---|---|---|---|
-| `--ui` | | `ui` | off |
-| `--ui-host` | `MEMI_UI_HOST` | `ui_host` | `127.0.0.1` |
-| `--ui-port` | `MEMI_UI_PORT` | `ui_port` | `3041` |
+| `--ui[=BOOL]` | `MEMI_UI` | `ui` | off |
+| `--http-host` | `MEMI_HTTP_HOST` | `http_host` | `127.0.0.1` |
+| `--http-port` | `MEMI_HTTP_PORT` | `http_port` | `3040` |
 
 ```toml
 [server]
 ui = true
-ui_host = "127.0.0.1"
-ui_port = 3041
+http_host = "127.0.0.1"
+http_port = 3040
 ```
 
-The UI listener is separate from the control socket and from MCP, and works with or without `--mcp`.
+The UI needs the HTTP listener: `ui = true` with `http = false` is a configuration error. It works with or without MCP and the CLI API (`mcp = false`, `api = false`). The page and its assets are at `/` and `/assets/`; its JSON reads are at `/ui/api/<operation>`, `/ui/api/events` and `/ui/api/map`.
 
 ## Network exposure
 
-The default `127.0.0.1` accepts local connections only. If you bind another address, for example `--ui-host 0.0.0.0`, anyone who can reach that address and port has read-only access to every memory the server's scope policy allows: text, metadata, history, usage counts and the change feed, plus the server status (paths, PID, options and effective settings, with secrets redacted). There is no authentication, token or Origin/Host check. They can also run recall and preview context, which send query text to the configured embedding endpoint. A wildcard host is a listen address, not a browsing address: open `ui.url` with a host name or IP that reaches the machine.
+**The UI has no login.** The default `127.0.0.1` accepts local connections only. If you bind another address, for example `--http-host 0.0.0.0`, anyone who can reach that address and port has read-only access to every memory the server's scope policy allows: text, metadata, history, usage counts and the change feed, plus the server status (paths, PID, options and effective settings, with secrets redacted). The MCP and API tokens do not protect the UI, and the UI has no Origin/Host check. They can also run recall and preview context, which send query text to the configured embedding endpoint. The server logs one warning at start when the UI is enabled on a non-loopback address. A wildcard host is a listen address, not a browsing address: open `ui.url` with a host name or IP that reaches the machine.
 
 ## Reads only
 
@@ -79,7 +79,7 @@ Packages add kinds, typed records and saved questions without a UI rebuild. **Vi
 
 The search box filters what the catalog returned by name and description. Descriptions, definitions and locators are shown as text; nothing in a package is interpreted as markup or run. The catalog is discoverable only for scopes the server policy allows, so hidden scopes and their local views are absent.
 
-`Open view` asks for the scope (a local view runs in its own scope) and one typed field per parameter: dates, timestamps, numbers and enum values are checked before anything is sent, and an entity may be a canonical key or an alias, resolved by the server. `Run` calls `POST /api/query` with the selected scope, view and parameters, and shows the server's pages as they come: rows in the server's order, the searched scopes, the definition revision, warnings, `Previous` and `Next` following the opaque cursor. Declared `columns` come first, else the type's fields; a value of `false` or `0` is a value, a field with no value says `Missing`, and a rejected input says `Rejected` with the reason. ID and version stay in the row, and a row opens the shared detail view. An empty result, an unavailable view, a rejected parameter, an expired cursor and a scope you may not read each have their own message, and a failed page is never replaced by a list without the view. Changing the question starts again on page one and a slower earlier response is ignored.
+`Open view` asks for the scope (a local view runs in its own scope) and one typed field per parameter: dates, timestamps, numbers and enum values are checked before anything is sent, and an entity may be a canonical key or an alias, resolved by the server. `Run` calls `POST /ui/api/query` with the selected scope, view and parameters, and shows the server's pages as they come: rows in the server's order, the searched scopes, the definition revision, warnings, `Previous` and `Next` following the opaque cursor. Declared `columns` come first, else the type's fields; a value of `false` or `0` is a value, a field with no value says `Missing`, and a rejected input says `Rejected` with the reason. ID and version stay in the row, and a row opens the shared detail view. An empty result, an unavailable view, a rejected parameter, an expired cursor and a scope you may not read each have their own message, and a failed page is never replaced by a list without the view. Changing the question starts again on page one and a slower earlier response is ignored.
 
 Under `Equivalent memory_query request` the page shows the arguments an agent would send, without the cursor. The parameters are kept in the page only: not in the URL, the browser's storage or any other request, so a reload asks for them again. Run the same request as an agent to compare; every page has the same IDs, versions and order (the page's reads record no access, so usage stays unchanged):
 

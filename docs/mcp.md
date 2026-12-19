@@ -1,6 +1,6 @@
 # Connect to memi over MCP
 
-MCP runs inside the same server as the CLI. Start it with `memi server start --mcp`, set `[server] mcp = true` in `config.toml`, or run `memi server restart --mcp` if the server is already running. All transports share the same store. `memi server status` reports the MCP socket and the TCP address, if configured.
+MCP runs inside the same server as the CLI and is on by default: `memi serve` or `memi server start` serves it on the private `mcp.sock` and at `/mcp` on the server's one [HTTP listener](deploy.md#the-http-listener) (default `http://127.0.0.1:3040/mcp`). Turn it off with `[server] mcp = false`, `MEMI_MCP=false` or `--mcp=false`. All transports share the same store. `memi server status` reports the MCP socket (`mcp.socket`) and URL (`mcp.url`).
 
 ## Stdio (Claude Code)
 
@@ -8,7 +8,7 @@ MCP runs inside the same server as the CLI. Start it with `memi server start --m
 claude mcp add memi -- memi mcp --start-server
 ```
 
-`memi mcp` uses the private control socket by default and also supports [remote CLI access](deploy.md#remote-cli-access). Omit `--start-server` to require an already running server. The flag starts a server only if none is running; it will not restart a server that has MCP disabled. Pass `--profile NAME` after `memi mcp` to select a profile, or set `MEMI_MCP_PROFILE=NAME` in its environment; the flag wins over the variable, and without either the profile is `default`. No token is needed on the Unix socket; a TCP control listener uses the control token if configured, not the MCP HTTP bearer token.
+`memi mcp` uses the private control socket by default and also supports [remote CLI access](deploy.md#remote-cli-access). Omit `--start-server` to require an already running server. The flag starts a server only if none is running; it will not restart a server that has MCP disabled. Pass `--profile NAME` after `memi mcp` to select a profile, or set `MEMI_MCP_PROFILE=NAME` in its environment; the flag wins over the variable, and without either the profile is `default`. No token is needed on the Unix socket; over `/api`, the CLI sends the API token if configured, not the MCP bearer token.
 
 ## Streamable HTTP over a Unix socket
 
@@ -20,22 +20,22 @@ StreamableHttpClientTransport::from_unix_socket(socket_path, "http://localhost/m
 
 ## Streamable HTTP over TCP
 
-TCP is opt-in. By default it binds to loopback:
+The HTTP listener binds to loopback by default:
 
 ```sh
-memi server start --mcp --mcp-port 3040
+memi server start
 claude mcp add --transport http memi http://127.0.0.1:3040/mcp
 ```
 
-For authenticated TCP, supply `MEMI_MCP_TOKEN` in the server's environment before starting it, and configure the client to send `Authorization: Bearer <token>` on every request:
+For authenticated MCP, supply `MEMI_MCP_TOKEN` in the server's environment before starting it, and configure the client to send `Authorization: Bearer <token>` on every request:
 
 ```sh
-memi server start --mcp --mcp-port 3040
+memi server start
 claude mcp add --transport http memi http://127.0.0.1:3040/mcp \
   --header "Authorization: Bearer $MEMI_MCP_TOKEN"
 ```
 
-The settings may come from flags (`--mcp-host`, `--mcp-port`, `--mcp-token`), then environment (`MEMI_MCP_HOST`, `MEMI_MCP_PORT`, `MEMI_MCP_TOKEN`), then `[server]` (`mcp_host`, `mcp_port`, `mcp_token`). Prefer the environment or a protected configuration file over putting a token on a command line. `memi server start` and `memi server restart` hand a `--mcp-token` to the background server through its environment, not its command line. Supply a flag-only token again when restarting, or configure the token in the environment or file before the initial start; without it, `memi server restart` refuses with `invalid_argument` and leaves the running server untouched. TCP does not implement TLS; use an SSH tunnel or TLS reverse proxy for remote use. Non-loopback browser origins are refused.
+The token may come from `--mcp-token`, then `MEMI_MCP_TOKEN`, then `[server] mcp_token`; it protects `/mcp` only, and `/api` has its own `api_token`. The address is `http_host` and `http_port` ([settings](deploy.md#the-http-listener)). Prefer the environment or a protected configuration file over putting a token on a command line. `memi server start` and `memi server restart` hand a `--mcp-token` to the background server through its environment, not its command line. Supply a flag-only token again when restarting, or configure the token in the environment or file before the initial start; without it, `memi server restart` refuses with `invalid_argument` and leaves the running server untouched. memi does not implement TLS; use an SSH tunnel or TLS reverse proxy for remote use. Non-loopback browser origins are refused.
 
 ## Tool results
 

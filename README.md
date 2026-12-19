@@ -4,11 +4,13 @@ A local-first, global memory for AI agents. Agents decide what to keep and in wh
 stores, indexes and retrieves. It is one binary with three faces:
 
 - `memi serve`: the server. It is the only process that opens the SQLite store, and it owns all
-  background work: embedding and the change feed. It listens on a private Unix socket.
+  background work: embedding and the change feed. It listens on a private Unix socket and on one
+  HTTP port (default `127.0.0.1:3040`): MCP at `/mcp`, the CLI API at `/api` and, if enabled, the
+  web UI at `/`.
 - `memi …`: the CLI. Each command is a short request to the server, so no command blocks on long work.
-- `memi serve --mcp`: adds MCP to the same server. It is reachable over a private `mcp.sock`
-  (Streamable HTTP), through the `memi mcp` stdio bridge, or optionally over TCP with an optional
-  token.
+- MCP, on by default in the same server. It is reachable over a private `mcp.sock`
+  (Streamable HTTP), through the `memi mcp` stdio bridge, or at `/mcp` on the HTTP port with an
+  optional token.
 
 Everything lives in one SQLite file: memory records with usage counters, an FTS5 keyword index,
 sqlite-vec vectors, the embedding queue and the change feed. Recall ranks by relevance, importance,
@@ -25,11 +27,11 @@ to install it in your profile. With the Rust toolchain from `rust-toolchain.toml
 
 Run `memi serve` in the foreground or use `memi server start` for a detached server. The CLI does not start one automatically unless you pass `--start-server`. For a managed service, see [Deployment](docs/deploy.md). For a read-only browser view of the store, see the [Web UI](docs/ui.md).
 
-Keyword search works without an embedder. To enable semantic search, configure an OpenAI-compatible embedding endpoint (see `memi config init --help`). Your server owns the SQLite store; the CLI uses its private Unix socket by default. For direct TCP connections, see [remote CLI access](docs/deploy.md#remote-cli-access).
+Keyword search works without an embedder. To enable semantic search, configure an OpenAI-compatible embedding endpoint (see `memi config init --help`). Your server owns the SQLite store; the CLI uses its private Unix socket by default. To use a server on another machine, pass `--url http://host:3040` (see [remote CLI access](docs/deploy.md#remote-cli-access)).
 
 <!-- tested: quickstart -->
 ```sh
-memi server start --mcp
+memi server start
 memi server status
 memi write --scope myapp --kind preference 'Prefer focused commits'
 memi recall --scope myapp --mode keyword 'focused commits'
@@ -45,17 +47,17 @@ Sync Markdown explicitly with `memi sources sync ./notes --source notes --scope 
 
 ## MCP
 
-With `--mcp` enabled, register `memi mcp` as a stdio command in your client:
+Register `memi mcp` as a stdio command in your client:
 
 ```json
 {"command":"memi","args":["mcp"]}
 ```
 
-The bridge uses the running server's default agent profile. For administration, pass `--profile admin`. The server also listens on the private `mcp.sock`; `memi server status` reports its path. To connect over TCP, configure a listener and use the `/mcp` endpoint. See [MCP configuration](docs/mcp.md) and [deployment examples](docs/deploy.md).
+The bridge uses the running server's default agent profile. For administration, pass `--profile admin`. The server also listens on the private `mcp.sock`; `memi server status` reports its path. Over HTTP, use `http://127.0.0.1:3040/mcp`. See [MCP configuration](docs/mcp.md) and [deployment examples](docs/deploy.md).
 
 ## Web UI
 
-The UI is off by default. Start it with `memi serve --ui` or `memi server start --ui`, then open the `ui.url` that `memi server status` reports (default `http://127.0.0.1:3041`). It browses memories and typed records, shows the packages and saved questions the server offers and runs them with typed parameters through the same `query` an agent uses, previews the briefing an agent would receive for a task, runs recall, follows the change feed, plots the embeddings and draws a memory's links or a thing as a graph, without recording any access or use. It is read-only: it applies and edits nothing. The default build needs Node and npm unless `MEMI_UI_DIST` names a prebuilt UI directory; `--no-default-features` builds without the UI. Settings, network exposure, how to use the Map and the Graph, and the development commands are in the [Web UI guide](docs/ui.md).
+The UI is off by default. Start it with `memi serve --ui` or `memi server start --ui`, then open the `ui.url` that `memi server status` reports (default `http://127.0.0.1:3040`). It has no login. It browses memories and typed records, shows the packages and saved questions the server offers and runs them with typed parameters through the same `query` an agent uses, previews the briefing an agent would receive for a task, runs recall, follows the change feed, plots the embeddings and draws a memory's links or a thing as a graph, without recording any access or use. It is read-only: it applies and edits nothing. The default build needs Node and npm unless `MEMI_UI_DIST` names a prebuilt UI directory; `--no-default-features` builds without the UI. Settings, network exposure, how to use the Map and the Graph, and the development commands are in the [Web UI guide](docs/ui.md).
 
 ## Specification
 
