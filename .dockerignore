@@ -1,0 +1,12 @@
+.git
+.direnv
+target/
+**/node_modules
+result
+result-*
+web/ui/dist
+web/ui/artifacts
+web/ui/.build.lock
+# The image builds with the Rust image's stable toolchain; the file would make rustup fetch the
+# development components it lists.
+rust-toolchain.toml
