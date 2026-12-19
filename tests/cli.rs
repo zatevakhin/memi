@@ -1057,41 +1057,6 @@ fn text_rendering_of_a_get() {
 }
 
 #[test]
-fn retired_commands_name_their_replacement() {
-    let home = TestHome::new();
-    for (args, replacement) in [
-        (&["remember", "x"][..], "memi write [TEXT]"),
-        (&["update", "mem_x"], "memi write --id ID"),
-        (&["supersede", "mem_x"], "memi write --supersede ID"),
-        (&["list"], "memi query"),
-        (&["scopes"], "memi catalog --scopes"),
-        (&["purge", "mem_x"], "memi maintenance purge"),
-        (&["used", "mem_x"], "memi maintenance used"),
-        (&["describe-scope", "x"], "memi maintenance describe-scope"),
-        (&["package", "show"], "memi catalog"),
-        (&["package", "list"], "memi catalog"),
-    ] {
-        let error = fault(&home.run(args), 1, "invalid_argument");
-        let message = error["message"].as_str().unwrap();
-        assert!(message.contains(replacement), "{args:?}: {message}");
-        assert!(message.contains("retired"), "{args:?}: {message}");
-    }
-    // A batch line is refused the same way, and an unknown name gets no invented hint.
-    let batch = home.run_script("printf 'remember x\\n' | \"$MEMI_BIN\" exec");
-    let error = fault(&batch, 1, "invalid_argument");
-    assert!(error["message"].as_str().unwrap().contains("memi write"));
-    let error = fault(&home.run(&["frobnicate"]), 1, "invalid_argument");
-    assert!(!error["message"].as_str().unwrap().contains("retired"));
-    // A retired word as an option's value is not the refused command.
-    let error = fault(
-        &home.run(&["--scope", "list", "query", "--frobnicate"]),
-        1,
-        "invalid_argument",
-    );
-    assert!(!error["message"].as_str().unwrap().contains("retired"));
-}
-
-#[test]
 fn help_groups_the_primary_commands() {
     let home = TestHome::new();
     let help = home.run(&["--help"]);
@@ -1120,13 +1085,10 @@ fn help_groups_the_primary_commands() {
         );
         assert!(!primary.contains(&format!("\n  {name} ")), "{name}");
     }
-    for old in ["remember", "scopes", "supersede"] {
-        assert!(!text.lines().any(|line| line.trim_start().starts_with(old)));
-    }
 }
 
 #[test]
-fn retired_mcp_tool_in_a_profile_is_refused_with_its_replacement() {
+fn unknown_mcp_tool_in_a_profile_is_refused() {
     let home = TestHome::new();
     fs::write(
         home.path().join("config.toml"),
@@ -1135,8 +1097,10 @@ fn retired_mcp_tool_in_a_profile_is_refused_with_its_replacement() {
     .unwrap();
     let error = fault(&home.run(&["serve", "--mcp"]), 1, "invalid_config");
     let message = error["message"].as_str().unwrap();
-    assert!(message.contains("memory_remember"), "{message}");
-    assert!(message.contains("memory_write"), "{message}");
+    assert!(
+        message.contains("unknown tool `memory_remember`"),
+        "{message}"
+    );
 }
 
 #[test]
@@ -1171,13 +1135,6 @@ fn catalog_and_package_check_read_without_changing_anything() {
     let none = server.ok(&["catalog", "--scopes", "--prefix", "other"]);
     assert!(none["scopes"].as_array().unwrap().is_empty());
     assert_eq!(usage(), before, "discovery records no usage");
-    // The retired spellings are gone.
-    fault(
-        &server.run(&["package", "show", "commitments"]),
-        1,
-        "invalid_argument",
-    );
-    fault(&server.run(&["scopes"]), 1, "invalid_argument");
 }
 
 fn commitment(server: &TestServer) -> String {

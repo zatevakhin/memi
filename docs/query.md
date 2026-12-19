@@ -1,6 +1,6 @@
 # Querying and views
 
-`recall` ranks candidates by relevance and may leave records out. `query` answers an exact question: it returns every matching record, in a stable order, a page at a time. It needs no embedding endpoint and never reinforces anything. `catalog` shows what you can ask and `write` changes records; see the [migration guide](migration.md) if you are upgrading from the old command names.
+`recall` ranks candidates by relevance and may leave records out. `query` answers an exact question: it returns every matching record, in a stable order, a page at a time. It needs no embedding endpoint and never reinforces anything. `catalog` shows what you can ask and `write` changes records.
 
 The examples below run against an empty store with the starter [`commitments` package](packages/commitments.toml) bound to the `personal` scope. They are tested.
 

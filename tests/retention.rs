@@ -69,12 +69,6 @@ fn purge_needs_confirmation() {
         server.ok(&["get", "--include-forgotten", &id])["memories"][0]["id"],
         id
     );
-    // The retired top-level name neither purges nor skips the confirmation.
-    fault(&server.run(&["purge", "--yes", &id]), 1, "invalid_argument");
-    assert_eq!(
-        server.ok(&["get", "--include-forgotten", &id])["memories"][0]["id"],
-        id
-    );
 }
 
 #[test]

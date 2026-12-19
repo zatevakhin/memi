@@ -2502,8 +2502,8 @@ impl Cli {
                     "standard input and following are unavailable in a batch",
                 ));
             }
-            let parsed = parse_cli_from(std::iter::once("memi".to_owned()).chain(words.clone()))
-                .map_err(|error| invalid(&usage_error(&error, &words).message))?;
+            let parsed = parse_cli_from(std::iter::once("memi".to_owned()).chain(words))
+                .map_err(|error| invalid(&error.to_string()))?;
             if matches!(
                 parsed.command,
                 Cmd::Serve(_)
@@ -2777,32 +2777,6 @@ fn group_help(command: Command) -> Command {
     command.help_template(template)
 }
 
-/// A command line clap refused, as a usage error; a retired command names its replacement.
-fn usage_error(error: &clap::Error, words: &[String]) -> Error {
-    use clap::error::{ContextKind, ContextValue, ErrorKind};
-    // Only the subcommand clap refused is looked up, never a flag's value or a later argument.
-    let refused = match (error.kind(), error.get(ContextKind::InvalidSubcommand)) {
-        (ErrorKind::InvalidSubcommand, Some(ContextValue::String(word))) => Some(word.as_str()),
-        _ => None,
-    };
-    let retired = refused.and_then(|word| {
-        let index = words.iter().position(|w| w == word)?;
-        let name: Vec<&str> = match index.checked_sub(1).map(|i| words[i].as_str()) {
-            Some("package") => vec!["package", word],
-            _ => vec![word],
-        };
-        crate::retired::command(&name).map(|replacement| (name.join(" "), replacement))
-    });
-    match retired {
-        Some((name, replacement)) => Error::usage(format!(
-            "`{name}` was retired; use {replacement}. {}",
-            error.to_string().lines().next().unwrap_or_default()
-        ))
-        .with_details(serde_json::json!({"replacement": replacement})),
-        None => Error::usage(error.to_string()),
-    }
-}
-
 fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
     args: impl IntoIterator<Item = T>,
 ) -> std::result::Result<Cli, clap::Error> {
@@ -2862,8 +2836,7 @@ pub async fn main() -> ExitCode {
             return ExitCode::from(code as u8);
         }
         Err(error) => {
-            let words: Vec<String> = std::env::args().skip(1).collect();
-            return fail(&usage_error(&error, &words), false, false);
+            return fail(&Error::usage(error.to_string()), false, false);
         }
     };
     // Load logging only after clap has handled help/version; enable no logging on quiet clients.
