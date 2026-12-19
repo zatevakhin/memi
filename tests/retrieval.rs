@@ -893,52 +893,6 @@ fn cyclic_lineage_cannot_confirm_support() {
 }
 
 #[test]
-fn migrated_insight_has_an_unknown_baseline() {
-    use support::schema_v1::{self, V1Link, V1Memory};
-    let home = TestHome::new();
-    let db = home.path().join("memi.db");
-    let source = "01900000-0000-7000-8000-000000000001";
-    let insight = "01900000-0000-7000-8000-000000000002";
-    schema_v1::build(
-        &db,
-        &[
-            V1Memory {
-                id: source,
-                scope: "s",
-                text: "legacy source",
-                entities: &[],
-            },
-            V1Memory {
-                id: insight,
-                scope: "s",
-                text: "legacy synthesis",
-                entities: &[],
-            },
-        ],
-        &[V1Link {
-            from: insight,
-            to: source,
-            relation: "derived_from",
-            created_at: schema_v1::CREATED,
-        }],
-    );
-    rusqlite::Connection::open(db)
-        .unwrap()
-        .execute(
-            "UPDATE memories SET kind='insight' WHERE public_id=?1",
-            [insight],
-        )
-        .unwrap();
-    let server = TestServer::start(home, &[], &[]);
-    let got = server.ok(&["get", "--no-touch", insight]);
-    assert_eq!(got["memories"][0]["support"], "needs_review");
-    assert_eq!(
-        got["memories"][0]["derived_from"],
-        json!([{"id":source,"state":"live","reason":"unknown_baseline"}])
-    );
-}
-
-#[test]
 fn insights_excluded() {
     let server = TestServer::new();
     insight(&server, "global");

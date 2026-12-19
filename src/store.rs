@@ -5,7 +5,6 @@ use tokio::sync::{Mutex, broadcast, mpsc, oneshot};
 
 pub(crate) mod entities;
 pub mod events;
-pub(crate) mod migrate;
 pub(crate) mod records;
 use events::{Event, Outbox};
 
@@ -32,19 +31,17 @@ impl Store {
         let mut writer = Connection::open_with_flags(path, flags)?;
         writer.busy_timeout(Duration::from_secs(5))?;
         let version: u32 = writer.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version > SCHEMA {
+        if version != 0 && version != SCHEMA {
             return Err(Error::new(
-                "schema_too_new",
-                format!("store schema {version} is newer than supported schema {SCHEMA}"),
+                "schema_unsupported",
+                format!("unsupported store schema {version}; this memi uses schema {SCHEMA}"),
             ));
         }
         setup(&writer)?;
         if version == 0 {
-            migrate::create(&mut writer)?;
-        } else if version < SCHEMA {
-            migrate::upgrade(&mut writer, path, version)?;
+            create(&mut writer)?;
         }
-        // Do not change the on-disk journal mode if migration fails.
+        // Do not change the on-disk journal mode before the schema is known.
         writer.pragma_update(None, "journal_mode", "WAL")?;
         let (return_reader, readers) = mpsc::unbounded_channel();
         for _ in 0..READERS {
@@ -177,6 +174,20 @@ impl Drop for Reader {
             let _ = self.pool.send(reader);
         }
     }
+}
+
+/// Creates the current schema in an empty store, in one transaction.
+pub(crate) fn create(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(include_str!("store/schema.sql"))?;
+    tx.execute(
+        "INSERT INTO meta (key,value) VALUES ('store_id',?1), ('creator_version',?2)",
+        (uuid::Uuid::now_v7().to_string(), crate::VERSION),
+    )?;
+    tx.pragma_update(None, "user_version", SCHEMA)?;
+    tx.commit()?;
+    tracing::info!(schema = SCHEMA, "store created");
+    Ok(())
 }
 
 fn closed() -> Error {

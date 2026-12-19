@@ -1,5 +1,5 @@
 //! Entities as nodes (design D13): resolution with aliases, the `memory_entities` index,
-//! removal of unreferenced uncurated entities, re-resolution (also in the 1 -> 2 migration, D21), and the
+//! removal of unreferenced uncurated entities, re-resolution, and the
 //! write-time check of entity strings with the closest valid form (D5, D8).
 
 use std::{
@@ -258,8 +258,8 @@ pub(crate) struct Reindexed {
 }
 
 /// Re-resolves every stored entity string (memories in any state) under the store's current
-/// vocabularies, bindings and aliases: after apply, bind, unbind and alias changes, and in the
-/// schema 1 -> 2 migration (design D13, D21). Stored strings are never rewritten.
+/// vocabularies, bindings and aliases: after apply, bind, unbind and alias changes (design
+/// D13). Stored strings are never rewritten.
 pub(crate) fn reindex(tx: &Transaction<'_>) -> Result<Reindexed> {
     reindex_with(tx, true)
 }
@@ -677,7 +677,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut conn = Connection::open(home.path().join("memi.db")).unwrap();
         conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-        super::super::migrate::create(&mut conn).unwrap();
+        super::super::create(&mut conn).unwrap();
         conn.execute(
             "INSERT INTO scopes (id,name,created_at,updated_at) VALUES (1,'s','t','t')",
             [],

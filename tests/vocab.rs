@@ -8,10 +8,7 @@ mod mcp_client;
 use std::fs;
 
 use serde_json::{Value, json};
-use support::{
-    schema_v1::{self, V1Memory},
-    server::{TestHome, TestServer, fault, ok},
-};
+use support::server::{TestHome, TestServer, fault, ok};
 
 /// A small software vocabulary for tests (the documented example is `docs/packages/`).
 fn software() -> Value {
@@ -47,22 +44,6 @@ fn apply(server: &TestServer, definition: &Value) -> Value {
     ));
     fs::write(&file, definition.to_string()).unwrap();
     server.ok(&["package", "apply", "--in", file.to_str().unwrap()])
-}
-
-/// A server on a migrated schema 1 store holding one memory `LEGACY` with `entities`.
-fn legacy_server(scope: &str, entities: &[&str]) -> TestServer {
-    let home = TestHome::new();
-    schema_v1::build(
-        &home.path().join("memi.db"),
-        &[V1Memory {
-            id: LEGACY,
-            scope,
-            text: "legacy entities",
-            entities,
-        }],
-        &[],
-    );
-    TestServer::start(home, &[], &[])
 }
 
 fn restricted(home: &TestHome) {
@@ -354,107 +335,6 @@ fn list_shows_bindings_and_versions() {
     assert_eq!(core["bindings"], json!([]));
 }
 
-// ─── Check (task 3.1) ────────────────────────────────────────────────────────
-
-const LEGACY: &str = "01900000-0000-7000-8000-0000000000c1";
-
-#[test]
-fn check_lists_legacy_strings() {
-    let home = TestHome::new();
-    schema_v1::build(
-        &home.path().join("memi.db"),
-        &[V1Memory {
-            id: LEGACY,
-            scope: "s",
-            text: "legacy entities",
-            entities: &["Node1", "mr:WebApp!61", "person:alex"],
-        }],
-        &[],
-    );
-    let server = TestServer::start(home, &[], &[]);
-    let checked = server.ok(&["package", "check"])["check"].clone();
-    let items = checked["items"].as_array().unwrap();
-    let rule = |value: &str| {
-        items
-            .iter()
-            .find(|item| item["value"] == value)
-            .map(|item| item["rule"].as_str().unwrap().to_owned())
-    };
-    assert_eq!(rule("Node1").as_deref(), Some("entity_untyped"));
-    assert_eq!(rule("mr:WebApp!61").as_deref(), Some("entity_type_unknown"));
-    assert_eq!(rule("person:alex"), None);
-    assert_eq!(checked["total"], 2);
-    assert_eq!(
-        checked["counts"],
-        json!({"entity_type_unknown":1,"entity_untyped":1})
-    );
-    assert_eq!(items[0]["memory"], LEGACY);
-    assert_eq!(items[0]["scope"], "s");
-}
-
-#[test]
-fn check_tries_a_binding_first() {
-    // Since V2 a write refuses the unbound type, so the string is legacy data.
-    let server = legacy_server("project:a", &["mr:WebApp!61"]);
-    apply(&server, &software());
-    let checked = server.ok(&[
-        "package",
-        "check",
-        "--name",
-        "software",
-        "--scope",
-        "project:*",
-    ])["check"]
-        .clone();
-    assert_eq!(checked["total"], 1, "{checked}");
-    let item = &checked["items"][0];
-    assert_eq!(item["value"], "mr:WebApp!61");
-    assert_eq!(item["rule"], "entity_not_canonical");
-    assert_eq!(item["suggestion"], "mr:webapp!61");
-    // Without --name the string is checked as it is bound now: unknown type.
-    assert_eq!(
-        server.ok(&["package", "check"])["check"]["items"][0]["rule"],
-        "entity_type_unknown"
-    );
-    let listed = server.ok(&["catalog"]);
-    assert!(
-        listed["packages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|v| v["bindings"] == json!([]))
-    );
-}
-
-#[test]
-fn check_reads_only_allowed_scopes() {
-    let run = |with_hidden: bool| {
-        let home = TestHome::new();
-        let mut memories = vec![V1Memory {
-            id: "01900000-0000-7000-8000-0000000000d1",
-            scope: "work:a",
-            text: "visible",
-            entities: &["Node1"],
-        }];
-        if with_hidden {
-            memories.push(V1Memory {
-                id: "01900000-0000-7000-8000-0000000000d2",
-                scope: "home:a",
-                text: "hidden",
-                entities: &["Node2", "thing:x"],
-            });
-        }
-        schema_v1::build(&home.path().join("memi.db"), &memories, &[]);
-        restricted(&home);
-        let server = TestServer::start(home, &[], &[]);
-        server.ok(&["package", "check"])["check"].clone()
-    };
-    let with = run(true);
-    let without = run(false);
-    assert_eq!(with, without);
-    assert_eq!(with["total"], 1);
-}
-
 // ─── Narrowing (task 3.2) ────────────────────────────────────────────────────
 
 #[test]
@@ -535,39 +415,6 @@ fn unused_type_can_be_removed() {
     assert_eq!(
         server.ok(&["catalog", "--package", "software"])["packages"][0]["version"],
         2
-    );
-}
-
-/// Review of V1 (DEV-12): a string `check` already lists as not canonical still blocks a
-/// pattern change that makes its canonical form invalid, while an unrelated narrowing passes.
-#[test]
-fn narrowing_refuses_a_listed_item_that_breaks_anew() {
-    // Since V2 a write stores the canonical form, so the non-canonical string is legacy data.
-    let server = legacy_server("project:a", &["mr:WebApp!612"]);
-    let mut definition = software();
-    apply(&server, &definition);
-    server.ok(&["package", "bind", "software", "project:*"]);
-    assert_eq!(
-        server.ok(&["package", "check"])["check"]["items"][0]["rule"],
-        "entity_not_canonical"
-    );
-    // Unrelated narrowing: the listed item keeps its rule, so it does not block.
-    definition["entities"]
-        .as_array_mut()
-        .unwrap()
-        .retain(|t| t["name"] != "ci");
-    apply(&server, &definition);
-    // The new pattern makes `mr:webapp!612` invalid: refused.
-    for ty in definition["entities"].as_array_mut().unwrap() {
-        if ty["name"] == "mr" {
-            ty["pattern"] = json!("^[a-z]+![0-9]{2}$");
-        }
-    }
-    let error = fault(&ok_or_fault(&server, &definition), 3, "invalid_state");
-    assert_eq!(error["details"]["violations"][0]["value"], "mr:WebApp!612");
-    assert_eq!(
-        error["details"]["violations"][0]["rule"],
-        "entity_key_invalid"
     );
 }
 
@@ -740,18 +587,6 @@ async fn every_write_refuses_an_unknown_type() {
     assert_eq!(rule(&error), "entity_type_unknown");
     mcp_client::cancel(client).await;
     assert_eq!(state(), before);
-}
-
-#[test]
-fn old_data_does_not_block_other_changes() {
-    let server = legacy_server("global", &["Node1"]);
-    server.ok(&["write", "--id", LEGACY, "--pin"]);
-    let updated = server.ok(&["write", "--id", LEGACY, "--summary", "s"]);
-    assert_eq!(updated["memory"]["entities"], json!(["Node1"]), "{updated}");
-    let memory = server.ok(&["get", "--no-touch", LEGACY])["memories"][0].clone();
-    assert_eq!(memory["entities"], json!(["Node1"]));
-    assert_eq!(memory["pinned"], true);
-    assert_eq!(memory["summary"], "s");
 }
 
 #[test]
@@ -958,43 +793,6 @@ fn unknown_relations_and_roles_are_refused() {
     );
     assert_eq!(rule(&error), "relation_role_not_allowed", "{error}");
     assert_eq!(error["details"]["violations"][0]["package"], "work");
-}
-
-#[test]
-fn a_legacy_relation_can_be_removed() {
-    const A: &str = "01900000-0000-7000-8000-0000000000a1";
-    const B: &str = "01900000-0000-7000-8000-0000000000b1";
-    let home = TestHome::new();
-    schema_v1::build(
-        &home.path().join("memi.db"),
-        &[
-            V1Memory {
-                id: A,
-                scope: "s",
-                text: "a",
-                entities: &[],
-            },
-            V1Memory {
-                id: B,
-                scope: "s",
-                text: "b",
-                entities: &[],
-            },
-        ],
-        &[schema_v1::V1Link {
-            from: A,
-            to: B,
-            relation: "split_from",
-            created_at: schema_v1::CREATED,
-        }],
-    );
-    let server = TestServer::start(home, &[], &[]);
-    let before = &server.ok(&["get", A])["memories"][0]["links"]["outgoing"];
-    assert_eq!(before[0]["relation"], "split_from", "{before}");
-    let removed = server.ok(&["link", "remove", A, B, "--relation", "split_from"]);
-    assert_eq!(removed["changed"], true);
-    let after = &server.ok(&["get", A])["memories"][0]["links"]["outgoing"];
-    assert_eq!(after, &json!([]));
 }
 
 // ─── Packages describe data (change add-knowledge-packages) ──────────────────
