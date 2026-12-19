@@ -5,7 +5,7 @@ export class ApiFailure extends Error {
 }
 
 export async function read<T>(operation: string, params: object = {}, signal?: AbortSignal): Promise<T> {
-  const response = await fetch(`/api/${operation}`, {
+  const response = await fetch(`/ui/api/${operation}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params), signal,
   });
@@ -41,7 +41,7 @@ export type ServerStatus = {
   state: string; pid: number; version: string; protocol: number; started_at: string;
   store: { path: string; schema: number; size_bytes: number }; socket: string;
   ui: { enabled: boolean; url: string | null };
-  mcp: { enabled: boolean; sessions: number; socket?: string | null; tcp?: string | null };
+  mcp: { enabled: boolean; sessions: number; socket?: string | null; url?: string | null };
   subsystems: Record<string, string | { state: string; error: ApiError }>;
   config: { default_scope: { value: string } };
 };

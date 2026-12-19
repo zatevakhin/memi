@@ -55,7 +55,7 @@ struct Cli {
     #[arg(
         long,
         global = true,
-        help = "Connect to a remote memi server at tcp://host:port"
+        help = "Connect to a remote memi server at http://host:port"
     )]
     url: Option<String>,
     #[arg(long, global = true, help = "Token for a remote memi server")]
@@ -851,26 +851,30 @@ struct ServeOptions {
     read_only: bool,
     #[arg(long = "allow-scope")]
     allowed_scopes: Vec<String>,
+    /// Serve the HTTP listener (`--http=false` for the Unix sockets only).
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_name = "BOOL")]
+    http: Option<bool>,
+    /// HTTP listen address [default: 127.0.0.1].
     #[arg(long)]
-    mcp: bool,
+    http_host: Option<String>,
+    /// HTTP listen port [default: 3040].
     #[arg(long)]
-    mcp_host: Option<String>,
-    #[arg(long)]
-    mcp_port: Option<u16>,
+    http_port: Option<u16>,
+    /// Serve MCP at /mcp and on mcp.sock [default: true].
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_name = "BOOL")]
+    mcp: Option<bool>,
+    /// Serve the CLI API at /api [default: true].
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_name = "BOOL")]
+    api: Option<bool>,
+    /// Serve the web UI at / [default: false]. The UI has no login.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true", value_name = "BOOL")]
+    ui: Option<bool>,
+    /// Bearer token for /mcp (prefer MEMI_MCP_TOKEN).
     #[arg(long)]
     mcp_token: Option<String>,
+    /// Bearer token for /api (prefer MEMI_API_TOKEN).
     #[arg(long)]
-    control_host: Option<String>,
-    #[arg(long)]
-    control_port: Option<u16>,
-    #[arg(long)]
-    control_token: Option<String>,
-    #[arg(long)]
-    ui: bool,
-    #[arg(long)]
-    ui_host: Option<String>,
-    #[arg(long)]
-    ui_port: Option<u16>,
+    api_token: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -1000,16 +1004,14 @@ impl Cli {
             start_server: self.start_server,
             read_only: options.read_only,
             allowed_scopes: &options.allowed_scopes,
+            http: options.http,
+            http_host: options.http_host.as_deref(),
+            http_port: options.http_port,
             mcp: options.mcp,
-            mcp_host: options.mcp_host.as_deref(),
-            mcp_port: options.mcp_port,
-            mcp_token: options.mcp_token.as_deref(),
-            control_host: options.control_host.as_deref(),
-            control_port: options.control_port,
-            control_token: options.control_token.as_deref(),
+            api: options.api,
             ui: options.ui,
-            ui_host: options.ui_host.as_deref(),
-            ui_port: options.ui_port,
+            mcp_token: options.mcp_token.as_deref(),
+            api_token: options.api_token.as_deref(),
         }
     }
 
@@ -1033,29 +1035,21 @@ impl Cli {
         if options.read_only {
             args.push("--read-only".into());
         }
-        if options.mcp {
-            args.push("--mcp".into());
+        for (flag, value) in [
+            ("--http", options.http),
+            ("--mcp", options.mcp),
+            ("--api", options.api),
+            ("--ui", options.ui),
+        ] {
+            if let Some(value) = value {
+                args.push(format!("{flag}={value}"));
+            }
         }
-        if let Some(host) = &options.mcp_host {
-            args.extend(["--mcp-host".into(), host.clone()]);
+        if let Some(host) = &options.http_host {
+            args.extend(["--http-host".into(), host.clone()]);
         }
-        if let Some(port) = options.mcp_port {
-            args.extend(["--mcp-port".into(), port.to_string()]);
-        }
-        if let Some(host) = &options.control_host {
-            args.extend(["--control-host".into(), host.clone()]);
-        }
-        if let Some(port) = options.control_port {
-            args.extend(["--control-port".into(), port.to_string()]);
-        }
-        if options.ui {
-            args.push("--ui".into());
-        }
-        if let Some(host) = &options.ui_host {
-            args.extend(["--ui-host".into(), host.clone()]);
-        }
-        if let Some(port) = options.ui_port {
-            args.extend(["--ui-port".into(), port.to_string()]);
+        if let Some(port) = options.http_port {
+            args.extend(["--http-port".into(), port.to_string()]);
         }
         for pattern in &options.allowed_scopes {
             args.extend(["--allow-scope".into(), pattern.clone()]);
@@ -1113,7 +1107,7 @@ impl Cli {
                         &paths,
                         &self.serve_args(options)?,
                         options.mcp_token.as_deref(),
-                        options.control_token.as_deref(),
+                        options.api_token.as_deref(),
                         *timeout,
                     )
                     .await?,
@@ -1141,7 +1135,7 @@ impl Cli {
                             && error.code == "daemon_unavailable" =>
                     {
                         let args = self.serve_args(&ServeOptions {
-                            mcp: true,
+                            mcp: Some(true),
                             ..Default::default()
                         })?;
                         lifecycle::start(paths, &args, Duration::from_secs(10)).await?;
@@ -1211,7 +1205,7 @@ impl Cli {
                     return Err(Error::usage("server restart requires a local socket"));
                 }
                 let token = options.mcp_token.as_deref();
-                let control_token = options.control_token.as_deref();
+                let api_token = options.api_token.as_deref();
                 let previous = lifecycle::status(paths, deadline).await?;
                 let args = self.serve_args(options)?;
                 let reuse_options = args.is_empty();
@@ -1231,28 +1225,38 @@ impl Cli {
                     unreachable!()
                 };
                 let next = Config::load(restarted.overrides(options))?;
-                if reuse_options && previous["ui"]["enabled"] == true {
-                    // The restart caller might not inherit the original server's UI environment.
-                    // Retain the requested port, not the live port from the URL.
+                if reuse_options {
+                    // The restart caller might not inherit the original server's environment.
+                    // Retain the requested port, not the bound one.
                     let settings = &previous["config"];
-                    if !next.ui.value {
-                        args.push("--ui".into());
+                    for (key, flag, current) in [
+                        ("http", "--http", next.http.value),
+                        ("mcp", "--mcp", next.mcp.value),
+                        ("api", "--api", next.api.value),
+                        ("ui", "--ui", next.ui.value),
+                    ] {
+                        if let Some(value) = settings[key]["value"].as_bool()
+                            && value != current
+                        {
+                            args.push(format!("{flag}={value}"));
+                        }
                     }
-                    if let Some(host) = settings["ui_host"]["value"].as_str()
-                        && host != next.ui_host.value
+                    if let Some(host) = settings["http_host"]["value"].as_str()
+                        && host != next.http_host.value
                     {
-                        args.extend(["--ui-host".into(), host.into()]);
+                        args.extend(["--http-host".into(), host.into()]);
                     }
-                    if let Some(port) = settings["ui_port"]["value"].as_u64()
-                        && port != u64::from(next.ui_port.value)
+                    if let Some(port) = settings["http_port"]["value"].as_u64()
+                        && port != u64::from(next.http_port.value)
                     {
-                        args.extend(["--ui-port".into(), port.to_string()]);
+                        args.extend(["--http-port".into(), port.to_string()]);
                     }
                 }
-                if previous["mcp"]["token"] == true
+                let serves_http =
+                    |enabled: &Value| previous["http"]["enabled"] == true && *enabled == true;
+                if serves_http(&previous["http"]["mcp"])
+                    && previous["http"]["mcp_token"] == true
                     && token.is_none()
-                    && next.mcp.value
-                    && next.mcp_port.value.is_some()
                     && (next.mcp_token.value.is_none()
                         || (reuse_options && previous["config"]["mcp_token"]["source"] == "flag"))
                 {
@@ -1260,24 +1264,21 @@ impl Cli {
                         "restart requires the MCP token; pass --mcp-token again or explicitly switch to MEMI_MCP_TOKEN or the config file",
                     ));
                 }
-                if previous["control"]["address"].is_string()
-                    && previous["config"]["control_token"]["value"] == true
-                    && control_token.is_none()
-                    && next.control_port.value.is_some()
-                    && (next.control_token.value.is_none()
-                        || (reuse_options
-                            && previous["config"]["control_token"]["source"] == "flag"))
+                if serves_http(&previous["http"]["api"])
+                    && previous["http"]["api_token"] == true
+                    && api_token.is_none()
+                    && (next.api_token.value.is_none()
+                        || (reuse_options && previous["config"]["api_token"]["source"] == "flag"))
                 {
                     return Err(Error::usage(
-                        "restart requires the control token; pass --control-token again or explicitly switch to MEMI_CONTROL_TOKEN or the config file",
+                        "restart requires the API token; pass --api-token again or explicitly switch to MEMI_API_TOKEN or the config file",
                     ));
                 }
                 lifecycle::stop(paths, Duration::from_secs(30)).await?;
                 let paths = next.paths;
                 (
                     "server restart",
-                    lifecycle::start_with_tokens(&paths, &args, token, control_token, *timeout)
-                        .await?,
+                    lifecycle::start_with_tokens(&paths, &args, token, api_token, *timeout).await?,
                 )
             }
             Cmd::Import {
@@ -2155,7 +2156,7 @@ impl Cli {
         deadline: tokio::time::Instant,
     ) -> Result<client::Client> {
         if let Some(url) = &config.url.value {
-            client::Client::connect_tcp(url, config.token.value.as_deref(), deadline).await
+            client::Client::connect_http(url, config.token.value.as_deref(), deadline).await
         } else {
             client::Client::connect(&config.paths.socket, deadline).await
         }

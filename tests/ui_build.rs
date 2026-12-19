@@ -12,7 +12,7 @@ async fn embedded_assets_need_no_runtime_frontend() {
     let endpoint = FakeEmbedder::start();
     home.embedding_config(&endpoint.url, "");
     // TestHome sets cwd to the empty temporary home and clears the child's PATH.
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[("PATH", "")]);
+    let server = TestServer::start(home, &["--ui"], &[("PATH", "")]);
     let status = server.ok(&["server", "status"]);
     let url = status["ui"]["url"].as_str().unwrap();
     let http = reqwest::Client::builder()
@@ -70,13 +70,9 @@ fn featureless_build_rejects_ui_enablement() {
     assert_eq!(server.ok(&["server", "status"])["ui"]["enabled"], false);
     server.ok(&["stats"]);
     drop(server);
-    let error = fault(
-        &home.run(&["serve", "--ui", "--ui-port", "0"]),
-        1,
-        "invalid_config",
-    );
+    let error = fault(&home.run(&["serve", "--ui"]), 1, "invalid_config");
     assert!(error["message"].as_str().unwrap().contains("feature `ui`"));
-    home.embedding_config(&endpoint.url, "[server]\nui = true\nui_port = 0");
+    home.embedding_config(&endpoint.url, "[server]\nui = true");
     let error = fault(&home.run(&["server", "start"]), 1, "invalid_config");
     assert!(
         error["details"]["last_lines"]
@@ -94,7 +90,7 @@ async fn assets_are_served_compressed() {
     let home = TestHome::new();
     let endpoint = FakeEmbedder::start();
     home.embedding_config(&endpoint.url, "");
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     let url = server.ui_url();
     // No automatic decompression: the test sets and inspects `Accept-Encoding` itself.
     let http = reqwest::Client::builder()

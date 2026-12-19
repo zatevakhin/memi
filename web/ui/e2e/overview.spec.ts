@@ -53,7 +53,7 @@ const stateOrder = ['live', 'superseded', 'invalidated', 'inactive', 'forgotten'
 const kindOrder = ['note', 'fact', 'preference', 'procedure', 'event', 'insight'];
 
 async function api(page: Page, url: string, operation: string, data: object = {}) {
-  const response = await page.request.post(`${url}/api/${operation}`, { data });
+  const response = await page.request.post(`${url}/ui/api/${operation}`, { data });
   expect(response.ok()).toBe(true);
   return response.json();
 }
@@ -76,7 +76,7 @@ test.describe('re-embedding in progress', () => {
 
   test('overview_reflects_the_running_server', async ({ page, fixtureUrl }) => {
     test.setTimeout(150_000);
-    const response = (op: string) => page.waitForResponse(`${fixtureUrl}/api/${op}`).then((r) => r.json());
+    const response = (op: string) => page.waitForResponse(`${fixtureUrl}/ui/api/${op}`).then((r) => r.json());
     const statuses = Promise.all(['stats', 'embeddings.status', 'server.status'].map(response));
     await page.goto(fixtureUrl);
     const [stats, embeddings, server] = await statuses as [Stats, Record<string, never>, Record<string, never>];
@@ -124,7 +124,7 @@ test.describe('re-embedding in progress', () => {
     await expect(value('PID')).toBeHidden();
     await more.locator('summary').click();
     await expect(value('PID')).toHaveText(String(server.pid));
-    await expect(value('MCP TCP')).toHaveText(server.mcp.tcp);
+    await expect(value('MCP URL')).toHaveText(server.mcp.url);
     await expect(value('Store size').locator('span')).toHaveAttribute('title', `${server.store.size_bytes} bytes`);
     await expect(value('Store size')).toHaveText(/^\d+(\.\d)? (B|KiB|MiB|GiB)$/);
     await more.locator('summary').click();
@@ -136,7 +136,7 @@ test.describe('rework data', () => {
 
   test('overview_shows_what_needs_attention', async ({ page, fixtureUrl }) => {
     const lists: Record<string, unknown>[] = [];
-    page.on('request', (req) => { if (req.url().endsWith('/api/query')) lists.push(req.postDataJSON()); });
+    page.on('request', (req) => { if (req.url().endsWith('/ui/api/query')) lists.push(req.postDataJSON()); });
     const seeded = JSON.parse(await control(fixtureUrl, 'review')) as { unsupported: string; changed: string };
     await page.goto(fixtureUrl);
     const stats: Stats = await api(page, fixtureUrl, 'stats');
@@ -291,7 +291,7 @@ test('incomplete_does_not_mean_false', async ({ page, fixtureUrl }) => {
   // Missing information and stale evidence are separate rows with their own counts.
   await expect(value('Incomplete records')).toContainText(/^1\s*\(beneficiary missing\)/);
   await expect(value('Insights to review')).toContainText('2 (1 unsupported, 1 with changed sources)');
-  const incompleteRequest = page.waitForRequest((req) => req.url().endsWith('/api/query') && req.postDataJSON().validation === 'incomplete');
+  const incompleteRequest = page.waitForRequest((req) => req.url().endsWith('/ui/api/query') && req.postDataJSON().validation === 'incomplete');
   await page.reload();
   expect((await incompleteRequest).postDataJSON()).toEqual({ scopes: ['*'], validation: 'incomplete', limit: 50 });
 
@@ -318,7 +318,7 @@ test('incomplete_does_not_mean_false', async ({ page, fixtureUrl }) => {
   expect(await table.getByRole('rowheader').allInnerTexts()).toEqual(expect.arrayContaining(['Unsupported insight', 'Changed insight']));
   await expect(table.getByRole('rowheader').filter({ hasText: 'A promise nobody is owed' })).toHaveCount(0);
   for (const id of [seeded.unsupported, seeded.changed]) {
-    const record = (await (await page.request.post(`${fixtureUrl}/api/get`, { data: { ids: [id] } })).json()).memories[0];
+    const record = (await (await page.request.post(`${fixtureUrl}/ui/api/get`, { data: { ids: [id] } })).json()).memories[0];
     expect(record.state).toBe('live');
   }
 });

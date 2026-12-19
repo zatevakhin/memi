@@ -8,7 +8,7 @@ export type MapResponse = {
   query_xy_f32le?: string; query_unavailable?: string;
 };
 
-/** A decoded `POST /api/map` response. Row `i` owns `x[i]`, `y[i]` and `components[i * dim .. (i + 1) * dim]`. */
+/** A decoded `POST /ui/api/map` response. Row `i` owns `x[i]`, `y[i]` and `components[i * dim .. (i + 1) * dim]`. */
 export type Projection = {
   rows: MapRow[]; dim: number;
   x: Float32Array<ArrayBuffer>; y: Float32Array<ArrayBuffer>; components: Float32Array<ArrayBuffer>;

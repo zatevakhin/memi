@@ -60,7 +60,7 @@ async fn project(server: &TestServer, query: Option<&str>) -> Value {
         .timeout(Duration::from_secs(3))
         .build()
         .unwrap()
-        .post(format!("{}/api/map", server.ui_url()))
+        .post(format!("{}/ui/api/map", server.ui_url()))
         .json(&body)
         .send()
         .await
@@ -111,11 +111,7 @@ async fn projection_is_deterministic_and_policy_filtered() {
     seed.wait_embedding(&hidden, "embedded");
     drop(seed);
     endpoint.configure(|b| b.latency = Duration::from_secs(2));
-    let server = TestServer::start(
-        home,
-        &["--ui", "--ui-port", "0", "--allow-scope", "work:*"],
-        &[],
-    );
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "work:*"], &[]);
     let pending = remember(&server, "still pending", "work:test");
     server.wait_embedding(&pending, "pending");
     let response = project(&server, None).await;
@@ -153,7 +149,7 @@ async fn projection_is_deterministic_and_policy_filtered() {
 #[tokio::test]
 async fn projection_follows_changed_embeddings() {
     let (home, endpoint) = fixture();
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     let ids = seed_axes(&server, &endpoint);
     let before = project(&server, None).await;
     assert_eq!(before["rows"].as_array().unwrap().len(), 3);
@@ -176,7 +172,7 @@ async fn projection_follows_changed_embeddings() {
 #[tokio::test]
 async fn empty_or_degenerate_projection_is_finite() {
     let (home, endpoint) = fixture();
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     let empty = project(&server, Some("no basis yet")).await;
     assert_eq!(empty["rows"], json!([]));
     assert_eq!(empty["component_dim"], 0);
@@ -201,7 +197,7 @@ async fn empty_or_degenerate_projection_is_finite() {
 #[tokio::test]
 async fn query_projection_shares_the_displayed_basis() {
     let (home, endpoint) = fixture();
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     seed_axes(&server, &endpoint);
     set_vector(&endpoint, "map-query: beneath", [0.0, 0.0, -2.0]);
     let response = project(&server, Some("beneath")).await;
@@ -223,7 +219,7 @@ async fn query_projection_shares_the_displayed_basis() {
 #[tokio::test]
 async fn query_projection_respects_the_semantic_budget() {
     let (home, endpoint) = fixture();
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     seed_axes(&server, &endpoint);
     let before = project(&server, None).await;
     endpoint.configure(|b| b.latency = Duration::from_secs(2));
@@ -319,11 +315,7 @@ async fn label_terms_are_deterministic_and_policy_filtered() {
     remember_with(&seed, &endpoint, "zeppelin hangar", "global", &[], 3);
     remember_with(&seed, &endpoint, "zeppelin runway", "global", &[], 4);
     drop(seed);
-    let server = TestServer::start(
-        home,
-        &["--ui", "--ui-port", "0", "--allow-scope", "work:*"],
-        &[],
-    );
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "work:*"], &[]);
     let response = project(&server, None).await;
     assert_eq!(project(&server, None).await, response);
     assert_eq!(response["rows"].as_array().unwrap().len(), 2);
@@ -336,7 +328,7 @@ async fn label_terms_are_deterministic_and_policy_filtered() {
 #[tokio::test]
 async fn label_terms_follow_each_rows_language() {
     let (home, endpoint) = fixture();
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     let texts = [
         "the team reviewed the deployments of the new cluster in the morning",
         "there were many deployments to the old cluster at the end of the week",
@@ -368,7 +360,7 @@ async fn label_terms_follow_each_rows_language() {
 #[tokio::test]
 async fn label_terms_skip_rare_words_and_numbers() {
     let (home, endpoint) = fixture();
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     let long = "k".repeat(40);
     remember_with(
         &server,
@@ -396,7 +388,7 @@ async fn label_terms_skip_rare_words_and_numbers() {
 #[tokio::test]
 async fn label_terms_of_an_empty_map_are_empty() {
     let (home, endpoint) = fixture();
-    let server = TestServer::start(home, &["--ui", "--ui-port", "0"], &[]);
+    let server = TestServer::start(home, &["--ui"], &[]);
     let empty = project(&server, None).await;
     assert_eq!(empty["terms"], json!([]));
     assert!(u32s(&empty["row_terms_u32le"]).is_empty());

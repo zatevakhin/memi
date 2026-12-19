@@ -36,6 +36,7 @@ flate2 = { version = "1", optional = true }
 fs2 = "0.4"
 humantime = "2"
 hyper = "1"
+hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 mime_guess = { version = "2", optional = true }
 nalgebra = { version = "0.34", default-features = false, features = ["std"], optional = true }

@@ -69,6 +69,8 @@ impl TestHome {
         command
             .env_clear()
             .env("HOME", self.path())
+            // Tests bind an ephemeral HTTP port, never the default 3040.
+            .env("MEMI_HTTP_PORT", "0")
             .current_dir(self.path())
             .args(args)
             .stdin(Stdio::null());
@@ -105,6 +107,7 @@ impl TestHome {
             .env_clear()
             .env("HOME", self.path())
             .env("MEMI_HOME", self.path())
+            .env("MEMI_HTTP_PORT", "0")
             .env("MEMI_BIN", env!("CARGO_BIN_EXE_memi"))
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .current_dir(self.path())

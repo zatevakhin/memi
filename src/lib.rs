@@ -3,6 +3,7 @@ pub mod client;
 pub mod config;
 pub mod embed;
 pub mod error;
+mod http;
 pub mod lifecycle;
 mod mcp;
 pub mod model;

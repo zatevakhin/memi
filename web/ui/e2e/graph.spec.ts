@@ -28,7 +28,7 @@ async function ready(page: Page, id: string) {
 }
 
 async function read(page: Page, url: string, operation: string, data: object) {
-  const response = await page.request.post(`${url}/api/${operation}`, { data });
+  const response = await page.request.post(`${url}/ui/api/${operation}`, { data });
   expect(response.ok()).toBe(true);
   return response.json();
 }
@@ -44,7 +44,7 @@ async function positions(page: Page) {
 /** The `get` requests of the page. */
 function gets(page: Page) {
   const bodies: { ids: string[] }[] = [];
-  page.on('request', (request) => { if (request.url().endsWith('/api/get')) bodies.push(request.postDataJSON()); });
+  page.on('request', (request) => { if (request.url().endsWith('/ui/api/get')) bodies.push(request.postDataJSON()); });
   return bodies;
 }
 
@@ -499,7 +499,7 @@ test('thing_centred_graph_recentres', async ({ page, fixtureUrl }) => {
   await page.setViewportSize({ width: 1440, height: 1000 });
   const id = await probe(page, fixtureUrl, 'Things probe');
   const graphs: object[] = [];
-  page.on('request', (request) => { if (request.url().endsWith('/api/graph')) graphs.push(request.postDataJSON()); });
+  page.on('request', (request) => { if (request.url().endsWith('/ui/api/graph')) graphs.push(request.postDataJSON()); });
   await page.goto(`${fixtureUrl}/#graph/${id}`);
   await ready(page, id);
   await thing(page, 'host:node1').locator('circle.graph-circle').click();
@@ -543,7 +543,7 @@ test('entity_reading_view_reads_beyond_the_graph_sample', async ({ page, fixture
   test.setTimeout(240_000);
   const ids = JSON.parse(await control(fixtureUrl, 'entity', 150_000)) as { key: string; facts: string[]; events: string[]; related: string };
   const lists: Record<string, unknown>[] = [];
-  page.on('request', (request) => { if (request.url().endsWith('/api/query')) lists.push(request.postDataJSON()); });
+  page.on('request', (request) => { if (request.url().endsWith('/ui/api/query')) lists.push(request.postDataJSON()); });
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(`${fixtureUrl}/#graph/${ids.key}`);
   await expect(plot(page)).toHaveAttribute('data-state', 'ready');

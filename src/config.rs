@@ -17,7 +17,10 @@ use crate::{
 /// Set to `1` by `server start` and `server restart` in the detached server's environment when
 /// `MEMI_MCP_TOKEN` carries a token given with `--mcp-token`.
 pub(crate) const TOKEN_FROM_FLAG: &str = "MEMI_MCP_TOKEN_FROM_FLAG";
-pub(crate) const CONTROL_TOKEN_FROM_FLAG: &str = "MEMI_CONTROL_TOKEN_FROM_FLAG";
+pub(crate) const API_TOKEN_FROM_FLAG: &str = "MEMI_API_TOKEN_FROM_FLAG";
+
+/// The default port of the shared HTTP listener.
+pub const DEFAULT_HTTP_PORT: u16 = 3040;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -44,16 +47,14 @@ struct McpConfig {
 struct ServerConfig {
     read_only: Option<bool>,
     max_text_bytes: Option<usize>,
+    http: Option<bool>,
+    http_host: Option<String>,
+    http_port: Option<u16>,
     mcp: Option<bool>,
-    mcp_host: Option<String>,
-    mcp_port: Option<u16>,
-    mcp_token: Option<String>,
-    control_host: Option<String>,
-    control_port: Option<u16>,
-    control_token: Option<String>,
+    api: Option<bool>,
     ui: Option<bool>,
-    ui_host: Option<String>,
-    ui_port: Option<u16>,
+    mcp_token: Option<String>,
+    api_token: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -134,18 +135,17 @@ pub struct Config {
     pub event_retention: Setting<crate::ops::feed::Retention>,
     pub allowed_scopes: Setting<Option<Vec<String>>>,
     pub embedding: Option<EmbeddingConfig>,
+    embedding_sources: std::collections::BTreeMap<&'static str, &'static str>,
+    pub(crate) http: Setting<bool>,
+    pub(crate) http_host: Setting<String>,
+    pub(crate) http_port: Setting<u16>,
     pub(crate) mcp: Setting<bool>,
-    pub(crate) mcp_host: Setting<String>,
-    pub(crate) mcp_port: Setting<Option<u16>>,
+    pub(crate) api: Setting<bool>,
+    pub(crate) ui: Setting<bool>,
     pub(crate) mcp_token: Setting<Option<String>>,
-    pub(crate) control_host: Setting<String>,
-    pub(crate) control_port: Setting<Option<u16>>,
-    pub(crate) control_token: Setting<Option<String>>,
+    pub(crate) api_token: Setting<Option<String>>,
     pub(crate) mcp_output_schema: Setting<bool>,
     pub(crate) mcp_profiles: crate::mcp::Profiles,
-    pub(crate) ui: Setting<bool>,
-    pub(crate) ui_host: Setting<String>,
-    pub(crate) ui_port: Setting<u16>,
     socket_source: &'static str,
     db_source: &'static str,
 }
@@ -162,16 +162,14 @@ pub struct Overrides<'a> {
     pub start_server: bool,
     pub read_only: bool,
     pub allowed_scopes: &'a [String],
-    pub mcp: bool,
-    pub mcp_host: Option<&'a str>,
-    pub mcp_port: Option<u16>,
+    pub http: Option<bool>,
+    pub http_host: Option<&'a str>,
+    pub http_port: Option<u16>,
+    pub mcp: Option<bool>,
+    pub api: Option<bool>,
+    pub ui: Option<bool>,
     pub mcp_token: Option<&'a str>,
-    pub control_host: Option<&'a str>,
-    pub control_port: Option<u16>,
-    pub control_token: Option<&'a str>,
-    pub ui: bool,
-    pub ui_host: Option<&'a str>,
-    pub ui_port: Option<u16>,
+    pub api_token: Option<&'a str>,
 }
 
 impl Config {
@@ -179,7 +177,8 @@ impl Config {
         let mut paths = Paths::resolve(flags.db, flags.config, flags.socket)?;
         let file = load_file(&paths.config)?;
         let config_file_exists = file.is_some();
-        let file = file.unwrap_or_default();
+        let mut file = file.unwrap_or_default();
+        let (embedding, embedding_sources) = embedding_with_env(file.embedding.take())?;
         let socket_source = path_source(flags.socket, "MEMI_SOCKET", file.client.socket.as_deref());
         if socket_source == "file"
             && let Some(path) = file.client.socket
@@ -188,7 +187,7 @@ impl Config {
         }
         let url = optional_string(flags.url, "MEMI_URL", file.client.url, None)?;
         if let Some(url) = &url.value {
-            crate::client::control_address(url)?;
+            crate::client::api_url(url)?;
         } else {
             paths.validate_socket()?;
         }
@@ -264,35 +263,38 @@ impl Config {
         for pattern in allowed_scopes.value.iter().flatten() {
             crate::model::validate_scope_pattern(pattern).map_err(|e| Error::config(e.message))?;
         }
-        let mcp = choose(flags.mcp.then_some(true), None, file.server.mcp, false);
-        let mcp_host = choose(
-            flags.mcp_host.map(str::to_owned),
-            env_string("MEMI_MCP_HOST")?,
-            file.server.mcp_host,
-            "127.0.0.1".into(),
-        );
-        let mcp_port = choose(
-            flags.mcp_port.map(Some),
-            env_port("MEMI_MCP_PORT", flags.mcp_port)?.map(Some),
-            file.server.mcp_port.map(Some),
-            None,
-        );
-        let ui = choose(flags.ui.then_some(true), None, file.server.ui, false);
-        let ui_host = choose(
-            flags.ui_host.map(str::to_owned),
-            if flags.ui_host.is_none() {
-                env_string("MEMI_UI_HOST")?
+        let switch = |flag: Option<bool>, key: &str, file: Option<bool>, fallback: bool| {
+            Ok::<_, Error>(choose(
+                flag,
+                if flag.is_none() { env_bool(key)? } else { None },
+                file,
+                fallback,
+            ))
+        };
+        let http = switch(flags.http, "MEMI_HTTP", file.server.http, true)?;
+        let mcp = switch(flags.mcp, "MEMI_MCP", file.server.mcp, true)?;
+        let api = switch(flags.api, "MEMI_API", file.server.api, true)?;
+        let ui = switch(flags.ui, "MEMI_UI", file.server.ui, false)?;
+        if ui.value && !http.value {
+            return Err(Error::config(
+                "the UI needs the HTTP listener; turn on server.http (MEMI_HTTP, --http) or turn off server.ui",
+            ));
+        }
+        let http_host = choose(
+            flags.http_host.map(str::to_owned),
+            if flags.http_host.is_none() {
+                env_string("MEMI_HTTP_HOST")?
             } else {
                 None
             },
-            file.server.ui_host,
+            file.server.http_host,
             "127.0.0.1".into(),
         );
-        let ui_port = choose(
-            flags.ui_port,
-            env_port("MEMI_UI_PORT", flags.ui_port)?,
-            file.server.ui_port,
-            3041,
+        let http_port = choose(
+            flags.http_port,
+            env_port("MEMI_HTTP_PORT", flags.http_port)?,
+            file.server.http_port,
+            DEFAULT_HTTP_PORT,
         );
         let mcp_token = optional_string(
             flags.mcp_token,
@@ -300,45 +302,27 @@ impl Config {
             file.server.mcp_token,
             Some(TOKEN_FROM_FLAG),
         )?;
-        let control_host = choose(
-            flags.control_host.map(str::to_owned),
-            if flags.control_host.is_none() {
-                env_string("MEMI_CONTROL_HOST")?
-            } else {
-                None
-            },
-            file.server.control_host,
-            "127.0.0.1".into(),
-        );
-        let control_port = choose(
-            flags.control_port.map(Some),
-            env_port("MEMI_CONTROL_PORT", flags.control_port)?.map(Some),
-            file.server.control_port.map(Some),
-            None,
-        );
-        let control_token = optional_string(
-            flags.control_token,
-            "MEMI_CONTROL_TOKEN",
-            file.server.control_token,
-            Some(CONTROL_TOKEN_FROM_FLAG),
+        let api_token = optional_string(
+            flags.api_token,
+            "MEMI_API_TOKEN",
+            file.server.api_token,
+            Some(API_TOKEN_FROM_FLAG),
         )?;
         Ok(Self {
             paths,
             config_file_exists,
+            http,
+            http_host,
+            http_port,
             mcp,
-            mcp_host,
-            mcp_port,
+            api,
+            ui,
             mcp_token,
-            control_host,
-            control_port,
-            control_token,
+            api_token,
             url,
             token,
             mcp_output_schema: choose(None, None, file.mcp.output_schema, false),
             mcp_profiles: file.mcp.profiles,
-            ui,
-            ui_host,
-            ui_port,
             default_scope,
             deadline,
             start_server,
@@ -350,7 +334,8 @@ impl Config {
             near_duplicate_threshold,
             event_retention,
             allowed_scopes,
-            embedding: file.embedding,
+            embedding,
+            embedding_sources,
             socket_source,
             db_source: path_source(flags.db, "MEMI_DB", None),
         })
@@ -366,10 +351,16 @@ impl Config {
         json!({"default_scope":self.default_scope, "socket":{"value":self.paths.socket,"source":self.socket_source},
             "db":{"value":self.paths.db,"source":self.db_source}, "read_only":self.read_only, "max_text_bytes":self.max_text_bytes,
             "semantic_budget_ms":self.semantic_budget_ms, "near_duplicate_threshold":self.near_duplicate_threshold, "recall_counts_as_use": self.recall_counts_as_use, "weights":self.retrieval_weights, "allowed_scopes":self.allowed_scopes, "events":self.event_retention,
-            "embedding":self.embedding_settings(), "mcp":self.mcp, "mcp_host":self.mcp_host,
-            "mcp_port":self.mcp_port, "mcp_token":token_presence(&self.mcp_token),
-            "control_host":self.control_host, "control_port":self.control_port, "control_token":token_presence(&self.control_token),
-            "mcp_output_schema":self.mcp_output_schema, "ui":self.ui, "ui_host":self.ui_host, "ui_port":self.ui_port})
+            "embedding":self.embedding_settings(), "http":self.http, "http_host":self.http_host, "http_port":self.http_port,
+            "mcp":self.mcp, "api":self.api, "ui":self.ui,
+            "mcp_token":token_presence(&self.mcp_token), "api_token":token_presence(&self.api_token),
+            "mcp_output_schema":self.mcp_output_schema})
+    }
+
+    /// The address to bind, if the HTTP listener is on and serves at least one path.
+    pub(crate) fn http_address(&self) -> Option<(&str, u16)> {
+        (self.http.value && (self.mcp.value || self.api.value || self.ui.value))
+            .then_some((self.http_host.value.as_str(), self.http_port.value))
     }
 
     fn embedding_settings(&self) -> Value {
@@ -388,11 +379,65 @@ impl Config {
         if obj.contains_key("api_key_env") {
             obj.insert("api_key_env".into(), json!("[redacted]"));
         }
-        for v in obj.values_mut() {
-            *v = json!({"value":*v, "source":"file"});
+        for (key, v) in obj.iter_mut() {
+            let source = self
+                .embedding_sources
+                .get(key.as_str())
+                .copied()
+                .unwrap_or("file");
+            *v = json!({"value":*v, "source":source});
         }
         value
     }
+}
+
+/// Applies `MEMI_EMBEDDING_*` over the `[embedding]` section; any of them enables embedding.
+fn embedding_with_env(
+    mut embedding: Option<EmbeddingConfig>,
+) -> Result<(
+    Option<EmbeddingConfig>,
+    std::collections::BTreeMap<&'static str, &'static str>,
+)> {
+    let mut sources = std::collections::BTreeMap::new();
+    let mut set =
+        |key: &'static str, apply: &mut dyn FnMut(&mut EmbeddingConfig, String) -> Result<()>| {
+            let variable = format!("MEMI_EMBEDDING_{}", key.to_ascii_uppercase());
+            if let Some(value) = env_string(&variable)?.filter(|value| !value.is_empty()) {
+                apply(embedding.get_or_insert_with(Default::default), value)?;
+                sources.insert(key, "env");
+            }
+            Ok::<_, Error>(())
+        };
+    set("preset", &mut |config, value| {
+        config.preset = Some(value);
+        Ok(())
+    })?;
+    set("url", &mut |config, value| {
+        config.url = Some(value);
+        Ok(())
+    })?;
+    set("model", &mut |config, value| {
+        config.model = Some(value);
+        Ok(())
+    })?;
+    set("dims", &mut |config, value| {
+        config.dims = Some(
+            value
+                .parse()
+                .map_err(|_| Error::config("MEMI_EMBEDDING_DIMS must be a positive integer"))?,
+        );
+        Ok(())
+    })?;
+    set("api_key_env", &mut |config, value| {
+        config.api_key_env = Some(value);
+        Ok(())
+    })?;
+    if !sources.is_empty()
+        && let Some(config) = &embedding
+    {
+        crate::embed::Settings::resolve(config)?;
+    }
+    Ok((embedding, sources))
 }
 
 pub(crate) fn redacted_url(url: &str) -> String {
@@ -511,7 +556,7 @@ fn env_bool(key: &str) -> Result<Option<bool>> {
         .map(|value| match value.as_str() {
             "1" | "true" => Ok(true),
             "0" | "false" => Ok(false),
-            _ => Err(Error::config(format!("{key} must be 1 or 0"))),
+            _ => Err(Error::config(format!("{key} must be true, false, 1 or 0"))),
         })
         .transpose()
 }
