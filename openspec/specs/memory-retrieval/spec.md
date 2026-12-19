@@ -331,9 +331,9 @@ The documentation SHALL give an agent a generic procedure and report template fo
 - **WHEN** a live fact supports insight A, A supports insight B, and the fact is pinned and then its text is corrected in place
 - **THEN** the pin alone leaves both supported; after correction both need review and A identifies the edited premise
 
-#### Scenario: Unavailable and legacy evidence
-- **WHEN** all sources of one insight are expired, forgotten, inactive, invalidated, purged or superseded and another migrated insight has live sources but no captured versions
-- **THEN** the first is `unsupported`, the second `needs_review`, and no purged text is disclosed
+#### Scenario: Unavailable evidence
+- **WHEN** all sources of an insight are expired, forgotten, inactive, invalidated, purged or superseded
+- **THEN** it is `unsupported`, and no purged text is disclosed
 
 ### Requirement: Agents see support warnings before relying on an insight
 

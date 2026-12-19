@@ -36,10 +36,6 @@ A write whose entity resolves to a new canonical key SHALL create that entity, w
 
 `memi entity add|set|alias|unalias|remove` and the admin tool `memory_entity` SHALL be the only way to set an entity's name, description, metadata and aliases, in a session whose policy allows every scope. An alias SHALL be a key of the same type and SHALL not equal a canonical key or alias of that type. Removal SHALL clear the curated attributes and aliases.
 
-#### Scenario: Alias makes a short ID findable
-- **WHEN** a memory mentions `session:<full-id>`, another legacy memory stores `session:01abcdef`, and `memi entity alias session:<full-id> session:01abcdef` runs, then `memi query --entity session:<full-id>`
-- **THEN** both memories are listed, and neither memory's `version` changed
-
 #### Scenario: Conflicting alias is refused
 - **WHEN** entities `host:node1` and `host:node2` exist and `memi entity alias host:node2 host:node1` runs
 - **THEN** memi exits 1 with error code `invalid_argument` naming `host:node1`
