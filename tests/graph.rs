@@ -8,10 +8,7 @@ mod mcp_client;
 use std::fs;
 
 use serde_json::{Value, json};
-use support::{
-    schema_v1::{self, V1Memory},
-    server::{TestHome, TestServer, fault},
-};
+use support::server::{TestHome, TestServer, fault};
 
 const FULL: &str = "01abcdef-0000-4000-8000-000000000001";
 
@@ -203,40 +200,6 @@ fn binding_re_resolves_stored_strings() {
 }
 
 // ─── Entity group (task 5.2) ─────────────────────────────────────────────────
-
-const LEGACY: &str = "01900000-0000-7000-8000-0000000000e1";
-
-#[test]
-fn alias_makes_a_short_id_findable() {
-    let home = TestHome::new();
-    schema_v1::build(
-        &home.path().join("memi.db"),
-        &[V1Memory {
-            id: LEGACY,
-            scope: "project:a",
-            text: "legacy short session",
-            entities: &["session:01abcdef"],
-        }],
-        &[],
-    );
-    let server = TestServer::start(home, &[], &[]);
-    apply_and_bind(&server, &software(), "project:*");
-    let full = format!("session:{FULL}");
-    let memory = remember(&server, &["--scope", "project:a", "--entity", &full, "x"]);
-    let id = memory["id"].as_str().unwrap().to_owned();
-    let version =
-        |id: &str| server.ok(&["get", "--no-touch", id])["memories"][0]["version"].clone();
-    let before = (version(&id), version(LEGACY));
-    let list = ["query", "--scope", "project:a", "--entity", &full];
-    let listed = server.ok(&list);
-    assert_eq!(ids(&listed, "items"), vec![id.clone()], "{listed}");
-    server.ok(&["entity", "alias", &full, "session:01abcdef"]);
-    let listed = server.ok(&list);
-    let mut expected = vec![LEGACY.to_owned(), id.clone()];
-    expected.sort();
-    assert_eq!(ids(&listed, "items"), expected, "{listed}");
-    assert_eq!((version(&id), version(LEGACY)), before);
-}
 
 #[test]
 fn conflicting_alias_is_refused() {

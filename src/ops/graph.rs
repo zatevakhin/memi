@@ -875,7 +875,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let mut conn = Connection::open(home.path().join("memi.db")).unwrap();
         conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-        crate::store::migrate::create(&mut conn).unwrap();
+        crate::store::create(&mut conn).unwrap();
         conn.execute(
             "INSERT INTO scopes (id,name,created_at,updated_at) VALUES (1,'s','t','t')",
             [],

@@ -68,7 +68,7 @@ impl Error {
             | "connection_lost"
             | "store_unavailable"
             | "store_busy"
-            | "schema_too_new"
+            | "schema_unsupported"
             | "server_stopping"
             | "embedding_unavailable" => 2,
             "timeout" | "interrupted" => 4,
