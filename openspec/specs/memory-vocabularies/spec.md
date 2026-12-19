@@ -109,11 +109,11 @@ A violation error SHALL name the first violation's value, rule, type or relation
 
 ### Requirement: Vocabularies change only through admin operations
 
-Only `memi package apply|bind|unbind` and admin `memory_package` with those actions SHALL mutate packages in a writable session allowed every scope. Applying a full definition replaces it atomically, recording change history and incrementing version on actual definition changes only. CLI resolves `--in` locally; MCP sends inline JSON. The `vocab` commands and tools including incremental add operations SHALL be removed.
+Only `memi package apply|bind|unbind` and admin `memory_package` with those actions SHALL mutate packages in a writable session allowed every scope. Applying a full definition replaces it atomically, recording change history and incrementing version on actual definition changes only. CLI resolves `--in` locally; MCP sends inline JSON.
 
 #### Scenario: Agents cannot extend a vocabulary
-- **WHEN** a default agent attempts `memory_package` or a retired vocabulary tool
-- **THEN** neither is advertised or callable and no definition changes
+- **WHEN** a default agent attempts `memory_package`
+- **THEN** it is not advertised or callable and no definition changes
 
 #### Scenario: Additive change bumps the version
 - **WHEN** software 1 is applied twice with the same added `backports` relation

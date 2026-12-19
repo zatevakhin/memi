@@ -18,7 +18,7 @@ Seven tools do the everyday work: `memory_context`, `memory_recall`, `memory_get
 - Recall and query rows carry a short `neighbours` summary. Ask for `memory_recall` with `related: true` only when follow-up leads would help. Read leads as pointers, not answers. Recall and task context warn about explicit qualifications and conflicts; review both IDs rather than assuming either claim wins.
 - `memory_history` shows the earlier versions of one memory; `memory_get` reads full records by ID.
 
-The `memi serve` process owns the store and serves MCP by default. MCP and CLI operations share that store and respect the server's scope and read-only policies. For a stdio client, launch `memi mcp`. From a shell, use `memi recall`, `memi query`, `memi catalog`, `memi write` and `memi get`; their normal output is JSON. The retired names (`remember`, `update`, `supersede`, `list`, `scopes`, `package show|list`) no longer exist; see `docs/migration.md` for the replacements.
+The `memi serve` process owns the store and serves MCP by default. MCP and CLI operations share that store and respect the server's scope and read-only policies. For a stdio client, launch `memi mcp`. From a shell, use `memi recall`, `memi query`, `memi catalog`, `memi write` and `memi get`; their normal output is JSON.
 
 CLI context JSON and MCP `memory_context` structured output include `.used_chars`
 for the size of `.text`, `.truncated` for budget omissions, and `.degraded[]`

@@ -18,7 +18,7 @@ With the UI enabled, the HTTP listener SHALL serve the application at `/` and it
 - **THEN** the page and asset load, and the stats equal the catalog result for the same request
 
 #### Scenario: UI refuses mutations
-- **WHEN** a client tries `POST /ui/api/write`, `/ui/api/maintenance.used`, `/ui/api/package.apply`, `/ui/api/view.save`, `/ui/api/embeddings.reindex`, `/ui/api/server.stop` or retired `/ui/api/list` and `/ui/api/scopes`
+- **WHEN** a client tries `POST /ui/api/write`, `/ui/api/maintenance.used`, `/ui/api/package.apply`, `/ui/api/view.save`, `/ui/api/embeddings.reindex` or `/ui/api/server.stop`
 - **THEN** each request returns HTTP 404 and no memory, usage, queue, package, view or server state changes
 
 #### Scenario: UI honors the existing scope policy

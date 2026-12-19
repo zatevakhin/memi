@@ -1501,7 +1501,7 @@ async fn skill_explains_vocabularies() {
     }
     assert!(text.contains("`type:key`"), "{text}");
     assert!(text.contains("`person:alex`"), "{text}");
-    // Package discovery, a view reuse and a typed write are shown, and no retired tool.
+    // Package discovery, a view reuse and a typed write are shown.
     for piece in [
         "\"search\":\"commitment\"",
         "commitments.by-person",
@@ -1509,15 +1509,6 @@ async fn skill_explains_vocabularies() {
         "`memory_write` without a target",
     ] {
         assert!(text.contains(piece), "{piece} in {text}");
-    }
-    for retired in [
-        "memory_remember",
-        "memory_update",
-        "memory_supersede",
-        "memory_list",
-        "memory_scopes",
-    ] {
-        assert!(!text.contains(retired), "{retired} in {text}");
     }
     cancel(client).await;
 }

@@ -51,7 +51,7 @@ The UI needs the HTTP listener: `ui = true` with `http = false` is a configurati
 
 ## Reads only
 
-The UI answers a fixed set of read operations (`stats`, `catalog`, `query`, `get`, `history`, `recall`, `context`, `graph`, `embeddings.status`, `server.status`, plus `map` and the `events` feed) and refuses everything else with HTTP 404, including the retired `list` and `scopes` reads (use `query` and `catalog` with `section: "scopes"`). Browsing, detail views, saved questions, the Context preview and the Recall playground never record access, use or recall appearances, so looking at a memory does not strengthen it. The browser never connects to an embedding service and never fetches a reference: every read goes through the server. `memi get` and the MCP `memory_get` tool record access unless you pass `--no-touch` or `no_touch`.
+The UI answers a fixed set of read operations (`stats`, `catalog`, `query`, `get`, `history`, `recall`, `context`, `graph`, `embeddings.status`, `server.status`, plus `map` and the `events` feed) and refuses everything else with HTTP 404. Browsing, detail views, saved questions, the Context preview and the Recall playground never record access, use or recall appearances, so looking at a memory does not strengthen it. The browser never connects to an embedding service and never fetches a reference: every read goes through the server. `memi get` and the MCP `memory_get` tool record access unless you pass `--no-touch` or `no_touch`.
 
 ## Theme
 

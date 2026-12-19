@@ -259,13 +259,9 @@ When a server is reachable, the server section of `memi config show` SHALL inclu
 - **WHEN** a server is started with `memi server start --ui --http-port 0` and `memi config show` runs
 - **THEN** the server section shows `ui` true and `http_port` 0, each with source `flag`, and `http_host` `127.0.0.1` with source `default`
 
-### Requirement: One public operation map replaces the old commands
+### Requirement: One public operation map
 
-`memi --help` SHALL group `context`, `recall`, `get`, `write`, `query`, `catalog` and `history` as primary. `write` replaces remember, update and supersede; `query` replaces list; `catalog` replaces scopes and vocabulary discovery. `package` replaces vocabulary administration and `view` manages local views. `used`, `consolidate`, `invalidate`, `restore`, `forget`, `purge` and `describe-scope` SHALL move under `memi maintenance` with the same protections. No retired aliases SHALL run.
-
-#### Scenario: Upgrade is explicit across interfaces
-- **WHEN** a user upgrades, reads help and completions, invokes `memi remember` or `memi list`, or sends a retired RPC method after a successful protocol 2 hello
-- **THEN** current guidance uses the replacements, old CLI names fail before writes with exit 1, removed methods are unknown, and a protocol 1 peer is refused at hello with `protocol_mismatch`
+`memi --help` SHALL group `context`, `recall`, `get`, `write`, `query`, `catalog` and `history` as primary. `write` creates, patches and replaces; `query` lists; `catalog` shows scopes and vocabularies. `package` administers vocabularies and `view` manages local views. `used`, `consolidate`, `invalidate`, `restore`, `forget`, `purge` and `describe-scope` SHALL be under `memi maintenance`.
 
 #### Scenario: Retention is still deliberate
 - **WHEN** `memi maintenance purge` is attempted without the existing confirmation
@@ -294,11 +290,3 @@ A single result SHALL include `result`, `created`, `memory` with public ID and v
 #### Scenario: Waiting did not undo an atomic capture
 - **WHEN** a write with two items commits and an explicit embedding wait subsequently times out
 - **THEN** the CLI exits 4 with both committed IDs in recovery and both are readable
-
-### Requirement: The breaking release teaches the new surface
-
-The release SHALL update README, command examples, help, completions, HTTP consumers, MCP prompts and skill, control protocol, configuration samples, test fixtures and current spec examples. A migration table SHALL name retired commands, JSON selectors, RPC methods, profile entries, new counterparts and intentional removals. Historical material SHALL NOT be rewritten. An obsolete configured tool name SHALL fail configuration with an actionable hint, never widen a profile.
-
-#### Scenario: A client author can switch without guesswork
-- **WHEN** an agent follows the published map for a prior list, remember, supersede, scopes and vocabulary workflow
-- **THEN** it can run the equivalent query, write, catalog and package workflow without old tools, including reading `.items[].id`, `.items[].version` and `.memory.id`

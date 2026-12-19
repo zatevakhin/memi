@@ -113,7 +113,7 @@ Sessions SHALL choose a profile by URL path or, for `memi mcp`, by `--profile`, 
 
 ### Requirement: Every CLI operation is an MCP tool
 
-Every operational request SHALL map to a tool in the unrestricted admin catalog. Primary tools use `memory_<command>`. Groups use an `action`; maintenance keeps individual `memory_<subcommand>` tools. Package reads use `memory_catalog`, package changes `memory_package`, saved view changes `memory_view`. CLI-only commands remain serve, server, mcp, exec, config, completions, version and help. Request names use snake case. Retired tools SHALL NOT remain aliases.
+Every operational request SHALL map to a tool in the unrestricted admin catalog. Primary tools use `memory_<command>`. Groups use an `action`; maintenance keeps individual `memory_<subcommand>` tools. Package reads use `memory_catalog`, package changes `memory_package`, saved view changes `memory_view`. CLI-only commands remain serve, server, mcp, exec, config, completions, version and help. Request names use snake case.
 
 #### Scenario: Parity check
 - **WHEN** the operation registry and admin tools are compared
@@ -295,7 +295,7 @@ Clients negotiating the MCP Skills extension SHALL see the repository `memi` ski
 
 #### Scenario: Skill explains vocabularies
 - **WHEN** a client reads the skill
-- **THEN** it demonstrates `type:key`, package discovery, plain and typed writes and use of an existing view without relying on retired tools
+- **THEN** it demonstrates `type:key`, package discovery, plain and typed writes and use of an existing view
 
 ### Requirement: Server instructions describe this memory
 
