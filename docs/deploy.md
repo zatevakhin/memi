@@ -89,8 +89,8 @@ services:
     volumes:
       - memi-data:/data
     environment:
-      MEMI_MCP_TOKEN: ${MEMI_MCP_TOKEN}
-      MEMI_API_TOKEN: ${MEMI_API_TOKEN}
+      MEMI_MCP_TOKEN: ${MEMI_MCP_TOKEN:?set MEMI_MCP_TOKEN}
+      MEMI_API_TOKEN: ${MEMI_API_TOKEN:?set MEMI_API_TOKEN}
       MEMI_EMBEDDING_PRESET: embeddinggemma-2
       MEMI_EMBEDDING_URL: http://embedder:8080/v1
 volumes:
