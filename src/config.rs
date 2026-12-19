@@ -236,7 +236,7 @@ impl Config {
             return Err(Error::config("server.max_text_bytes must be positive"));
         }
         let recall_counts_as_use = choose(None, None, file.retrieval.recall_counts_as_use, false);
-        let semantic_budget_ms = choose(None, None, file.retrieval.semantic_budget_ms, 1500);
+        let semantic_budget_ms = choose(None, None, file.retrieval.semantic_budget_ms, 3000);
         if semantic_budget_ms.value == 0 {
             return Err(Error::config(
                 "retrieval.semantic_budget_ms must be positive",
