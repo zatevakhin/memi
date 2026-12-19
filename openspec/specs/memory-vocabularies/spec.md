@@ -71,10 +71,6 @@ A relation write SHALL name a relation in effect for its scope, with ends whose 
 - **WHEN** `memi link add <a> <b> --relation split_from` and `memi link add session:<id> pr:demo#1 --relation worked_on --role boss` run in a scope bound to `software`
 - **THEN** both exit 1 with error code `invalid_argument`, with rules `relation_unknown` and `relation_role_not_allowed`
 
-#### Scenario: A legacy relation can be removed
-- **WHEN** a store migrated from schema 1 has a `split_from` link from `<a>` to `<b>`, and `memi link remove <a> <b> --relation split_from` runs
-- **THEN** it exits 0 with `changed` true, and `memi get <a>` lists no `split_from` link
-
 ### Requirement: Every write path enforces the vocabularies
 
 remember, update, supersede, consolidate and link add SHALL refuse a violation with `invalid_argument` and write nothing, through the CLI, the protocol and MCP alike. Import SHALL refuse the violating record and import the rest. Sources sync SHALL skip the violating document with an error diagnostic. A write SHALL check only the fields it sets.
@@ -86,10 +82,6 @@ remember, update, supersede, consolidate and link add SHALL refuse a violation w
 #### Scenario: CLI and MCP report the same violation
 - **WHEN** `memi write --entity 'mr:WebApp !61' "x"` and `memory_write` with the same entity run in a scope bound to `software`
 - **THEN** the CLI error and the tool's `structuredContent` have the same message and `details`
-
-#### Scenario: Old data does not block other changes
-- **WHEN** a migrated memory still has the entity `Node1`, and `memi write --id <id> --pin` and `memi write --id <id> --summary s` run
-- **THEN** both exit 0, and the memory still has the entity `Node1`
 
 ### Requirement: Violations name the rule and the closest valid form
 

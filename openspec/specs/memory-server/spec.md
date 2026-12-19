@@ -6,7 +6,7 @@ Its private Unix control socket serves concurrent JSON-RPC requests and streams 
 deadlines and cancellation. One HTTP listener (127.0.0.1:3040 by default) serves MCP at `/mcp`, the
 CLI API at `/api` and, when enabled, the embedded read-only web UI. This capability also covers
 startup, status, logging, graceful shutdown,
-store migrations, and builds with or without the UI.
+store creation, and builds with or without the UI.
 
 ## Requirements
 
@@ -301,21 +301,17 @@ The server SHALL read its configuration and environment when it starts; later ch
 - **WHEN** the configuration file is not valid TOML and `memi serve` starts
 - **THEN** it exits 1 with error code `invalid_config` naming the file and line, and the file is unchanged
 
-### Requirement: The store is migrated when the server starts
+### Requirement: The server opens only the current store schema
 
-Before listening, the server SHALL migrate a store created by an older memi to the current schema, in one transaction, after writing a consistent copy of the store beside it as `<store>.schema<old>-<UTC time>.bak`. If the copy or the migration fails, the server SHALL exit and the store file SHALL stay unchanged. A store whose schema is newer than this memi knows SHALL make `memi serve` exit 2 with `schema_too_new`, and the file SHALL stay unchanged.
+On an empty store the server SHALL create schema 4 in one transaction before listening. A store with any other schema SHALL make `memi serve` exit 2 with `schema_unsupported`, naming the schema, before listening, and the file SHALL stay unchanged. memi has no store migrations.
 
-#### Scenario: Newer store is refused
-- **WHEN** a store's schema version is greater than the binary's and `memi serve` starts
-- **THEN** it exits 2 with error code `schema_too_new`, and the file is unchanged
+#### Scenario: Fresh store
+- **WHEN** `memi serve` starts without a store
+- **THEN** `memi server status` reports schema 4 and the file has `user_version` 4
 
-#### Scenario: Schema 1 store is migrated with a backup
-- **WHEN** `memi serve` starts on a schema 1 store holding memories with entities `person:Alex` and `Node1` and a `related` link
-- **THEN** a `memi.db.schema1-<time>.bak` file opens as the unchanged schema 1 store, the server answers `memi get` with both memories unchanged and the link, and `memi entity show person:alex` returns the entity
-
-#### Scenario: Failed migration leaves the store unchanged
-- **WHEN** the migration of a schema 1 store fails part-way through
-- **THEN** `memi serve` exits with an error, and the store file still has schema 1 and the same bytes as before the start
+#### Scenario: Unsupported store is refused
+- **WHEN** a store's schema version is 3, or greater than 4, and `memi serve` starts
+- **THEN** it exits 2 with error code `schema_unsupported` and `unsupported store schema <N>`, and the file is unchanged
 
 ### Requirement: The web UI is opt-in on the HTTP listener
 
@@ -376,23 +372,3 @@ The default build SHALL build the UI from `web/ui` and embed it, rebuilding when
 #### Scenario: Assets are served compressed
 - **WHEN** a client requests a compressible asset with and without `Accept-Encoding: gzip`
 - **THEN** it receives gzip with `Content-Encoding: gzip`, or the identical uncompressed bytes, and a matching `If-None-Match` gets 304
-
-### Requirement: Schema 4 upgrades structure without interpreting content
-
-Fresh and upgraded stores SHALL report schema 4. Every schema 3 memory and historical version SHALL remain untyped with empty fields. Preserve IDs, scopes, states, timestamps, text, summary, metadata, history, usage, keys, sources, provenance, references, evidence, entities, aliases, links, event sequence and reusable vectors. Convert vocabularies with their names, definitions, versions, history and bindings into packages. No agent or model SHALL be needed.
-
-#### Scenario: An existing domain survives startup
-- **WHEN** a schema 3 store contains a customized software vocabulary, overlapping bindings, a forgotten record, an insight, a note with metadata matching a new type and embedded records
-- **THEN** the server exposes the original knowledge, custom rules and support, the note is still untyped, duplicate keys still resolve, and no existing vector rebuild is requested solely because of migration
-
-#### Scenario: One backup for the full chain
-- **WHEN** a schema 1, 2 or 3 store is upgraded and then restarted
-- **THEN** one consistent pre-upgrade backup opens with its original server, all intermediate conversion guarantees hold, only schema 4 is served and the restart creates no further backup
-
-#### Scenario: Upgrade failure is recoverable
-- **WHEN** the backup fails, conversion cannot preserve a custom definition or a failure is injected in the last migration step
-- **THEN** startup fails before serving, identifies the failure, leaves the original store unchanged and preserves any completed backup
-
-#### Scenario: Fresh and migrated behavior agree
-- **WHEN** the same package, typed writes, corrections and evidence links are applied to a fresh and a migrated store with equivalent inputs
-- **THEN** both support the same validation, identity conflicts, history, searches and graph reads

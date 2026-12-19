@@ -267,10 +267,6 @@ Before every update, memi SHALL save the memory's previous version. `history` SH
 - **WHEN** a pinned fact with topics, entities, metadata and expiry is replaced with new text and importance 0.3
 - **THEN** pin, kind, topics, explicit entities and metadata survive, expiry is null, summary follows the new text and importance is 0.3
 
-#### Scenario: Supersede keeps legacy entities
-- **WHEN** a replacement omits explicit entities on a migrated note containing `Node1`
-- **THEN** the unchanged legacy string is retained without revalidation
-
 ### Requirement: Invalidate marks a memory as no longer true
 
 `invalidate` SHALL set `state` `invalidated` and `invalidated_at` on up to 100 live memories, with an optional reason, without creating a replacement. `restore` SHALL return an invalidated memory to `live` and clear `invalidated_at`.
@@ -298,10 +294,6 @@ A memory SHALL be pinned by setting `pinned` true when remembering or updating i
 #### Scenario: Reserved relation is refused
 - **WHEN** `memi link add <a> <b> --relation derived_from` runs
 - **THEN** memi exits 1 with error code `invalid_argument`
-
-#### Scenario: Link keeps its shape after the migration
-- **WHEN** a schema 1 store with a `related` link from `<a>` to `<b>` is migrated and `memi get <a>` runs
-- **THEN** `links.outgoing` holds one item with `from` `<a>`, `to` `<b>`, `relation` `related` and the original `created_at`
 
 ### Requirement: Consolidate creates an insight from source memories
 
