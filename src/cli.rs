@@ -52,6 +52,14 @@ use crate::{
 struct Cli {
     #[arg(long, global = true)]
     socket: Option<PathBuf>,
+    #[arg(
+        long,
+        global = true,
+        help = "Connect to a remote memi server at tcp://host:port"
+    )]
+    url: Option<String>,
+    #[arg(long, global = true, help = "Token for a remote memi server")]
+    token: Option<String>,
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     #[arg(long, global = true, value_parser = positive_duration)]
@@ -852,6 +860,12 @@ struct ServeOptions {
     #[arg(long)]
     mcp_token: Option<String>,
     #[arg(long)]
+    control_host: Option<String>,
+    #[arg(long)]
+    control_port: Option<u16>,
+    #[arg(long)]
+    control_token: Option<String>,
+    #[arg(long)]
     ui: bool,
     #[arg(long)]
     ui_host: Option<String>,
@@ -969,6 +983,18 @@ impl Cli {
             db: options.db.as_deref(),
             config: self.config.as_deref(),
             socket: self.socket.as_deref(),
+            // `config init --url` names the embedding endpoint, not the control server.
+            url: if matches!(
+                self.command,
+                Cmd::Config {
+                    action: ConfigAction::Init { .. }
+                }
+            ) {
+                None
+            } else {
+                self.url.as_deref()
+            },
+            token: self.token.as_deref(),
             scope: self.scope.last().map(String::as_str),
             deadline: self.deadline,
             start_server: self.start_server,
@@ -978,6 +1004,9 @@ impl Cli {
             mcp_host: options.mcp_host.as_deref(),
             mcp_port: options.mcp_port,
             mcp_token: options.mcp_token.as_deref(),
+            control_host: options.control_host.as_deref(),
+            control_port: options.control_port,
+            control_token: options.control_token.as_deref(),
             ui: options.ui,
             ui_host: options.ui_host.as_deref(),
             ui_port: options.ui_port,
@@ -1012,6 +1041,12 @@ impl Cli {
         }
         if let Some(port) = options.mcp_port {
             args.extend(["--mcp-port".into(), port.to_string()]);
+        }
+        if let Some(host) = &options.control_host {
+            args.extend(["--control-host".into(), host.clone()]);
+        }
+        if let Some(port) = options.control_port {
+            args.extend(["--control-port".into(), port.to_string()]);
         }
         if options.ui {
             args.push("--ui".into());
@@ -1057,8 +1092,14 @@ impl Cli {
             Cmd::Server {
                 action: Lifecycle::Start { options, timeout },
             } => {
+                if self.url.is_some() || std::env::var_os("MEMI_URL").is_some() {
+                    return Err(Error::usage("server start requires a local socket"));
+                }
                 // Let the child validate its config, so early failures have its exit status and log.
                 let paths = match Config::load(self.overrides(options)) {
+                    Ok(config) if config.url.value.is_some() => {
+                        return Err(Error::usage("server start requires a local socket"));
+                    }
                     Ok(config) => config.paths,
                     Err(_) => Paths::resolve(
                         options.db.as_deref(),
@@ -1068,10 +1109,11 @@ impl Cli {
                 };
                 return Ok(Outcome::Result(
                     "server start",
-                    lifecycle::start_with_token(
+                    lifecycle::start_with_tokens(
                         &paths,
                         &self.serve_args(options)?,
                         options.mcp_token.as_deref(),
+                        options.control_token.as_deref(),
                         *timeout,
                     )
                     .await?,
@@ -1089,11 +1131,14 @@ impl Cli {
                     let at = tokio::time::Instant::now()
                         .checked_add(deadline)
                         .ok_or_else(|| Error::usage("deadline is too large"))?;
-                    crate::mcp::connect(&paths.socket, profile, at).await
+                    let client = self.connect_at(&config, at).await?;
+                    crate::mcp::attach_client(client, profile, at).await
                 };
                 let client = match connect().await {
                     Err(error)
-                        if config.start_server.value && error.code == "daemon_unavailable" =>
+                        if config.url.value.is_none()
+                            && config.start_server.value
+                            && error.code == "daemon_unavailable" =>
                     {
                         let args = self.serve_args(&ServeOptions {
                             mcp: true,
@@ -1127,7 +1172,7 @@ impl Cli {
                 action: ConfigAction::Show,
             } => {
                 let mut result = config.show_client();
-                let status = if self.batch.is_some() {
+                let status = if self.batch.is_some() || config.url.value.is_some() {
                     self.request(&config, "server.status", json!({}), false)
                         .await
                 } else {
@@ -1142,14 +1187,31 @@ impl Cli {
             }
             Cmd::Server {
                 action: Lifecycle::Status,
-            } => ("server status", lifecycle::status(paths, deadline).await?),
+            } => {
+                let status = if config.url.value.is_some() {
+                    self.request(&config, "server.status", json!({}), false)
+                        .await?
+                } else {
+                    lifecycle::status(paths, deadline).await?
+                };
+                ("server status", status)
+            }
             Cmd::Server {
                 action: Lifecycle::Stop { timeout },
-            } => ("server stop", lifecycle::stop(paths, *timeout).await?),
+            } => {
+                if config.url.value.is_some() {
+                    return Err(Error::usage("server stop requires a local socket"));
+                }
+                ("server stop", lifecycle::stop(paths, *timeout).await?)
+            }
             Cmd::Server {
                 action: Lifecycle::Restart { options, timeout },
             } => {
+                if config.url.value.is_some() {
+                    return Err(Error::usage("server restart requires a local socket"));
+                }
                 let token = options.mcp_token.as_deref();
+                let control_token = options.control_token.as_deref();
                 let previous = lifecycle::status(paths, deadline).await?;
                 let args = self.serve_args(options)?;
                 let reuse_options = args.is_empty();
@@ -1198,11 +1260,24 @@ impl Cli {
                         "restart requires the MCP token; pass --mcp-token again or explicitly switch to MEMI_MCP_TOKEN or the config file",
                     ));
                 }
+                if previous["control"]["address"].is_string()
+                    && previous["config"]["control_token"]["value"] == true
+                    && control_token.is_none()
+                    && next.control_port.value.is_some()
+                    && (next.control_token.value.is_none()
+                        || (reuse_options
+                            && previous["config"]["control_token"]["source"] == "flag"))
+                {
+                    return Err(Error::usage(
+                        "restart requires the control token; pass --control-token again or explicitly switch to MEMI_CONTROL_TOKEN or the config file",
+                    ));
+                }
                 lifecycle::stop(paths, Duration::from_secs(30)).await?;
                 let paths = next.paths;
                 (
                     "server restart",
-                    lifecycle::start_with_token(&paths, &args, token, *timeout).await?,
+                    lifecycle::start_with_tokens(&paths, &args, token, control_token, *timeout)
+                        .await?,
                 )
             }
             Cmd::Import {
@@ -2032,6 +2107,9 @@ impl Cli {
         };
         let server = match config {
             Ok(config) => self.operation(&config, DoctorRequest {}).await,
+            Err(error) if self.url.is_some() || std::env::var_os("MEMI_URL").is_some() => {
+                Err(error)
+            }
             Err(_) => match Paths::resolve(None, self.config.as_deref(), self.socket.as_deref()) {
                 Ok(paths) => {
                     client::call(
@@ -2071,15 +2149,31 @@ impl Cli {
         }
     }
 
+    async fn connect_at(
+        &self,
+        config: &Config,
+        deadline: tokio::time::Instant,
+    ) -> Result<client::Client> {
+        if let Some(url) = &config.url.value {
+            client::Client::connect_tcp(url, config.token.value.as_deref(), deadline).await
+        } else {
+            client::Client::connect(&config.paths.socket, deadline).await
+        }
+    }
+
     async fn connect(&self, config: &Config) -> Result<client::Client> {
-        let connect = || {
-            client::Client::connect(
-                &config.paths.socket,
-                tokio::time::Instant::now() + config.deadline.value,
-            )
+        let connect = || async {
+            let deadline = tokio::time::Instant::now()
+                .checked_add(config.deadline.value)
+                .ok_or_else(|| Error::usage("deadline is too large"))?;
+            self.connect_at(config, deadline).await
         };
         match connect().await {
-            Err(error) if config.start_server.value && error.code == "daemon_unavailable" => {
+            Err(error)
+                if config.url.value.is_none()
+                    && config.start_server.value
+                    && error.code == "daemon_unavailable" =>
+            {
                 lifecycle::start(
                     &config.paths,
                     &self.serve_args(&ServeOptions::default())?,
@@ -2607,18 +2701,21 @@ impl Cli {
                 )
                 .await;
         }
-        let call = || {
-            client::call(
-                &config.paths.socket,
-                method,
-                params.clone(),
-                config.deadline.value,
-                self.no_touch,
-                mutation,
-            )
+        let call = || async {
+            let deadline = tokio::time::Instant::now()
+                .checked_add(config.deadline.value)
+                .ok_or_else(|| Error::usage("deadline is too large"))?;
+            self.connect_at(config, deadline)
+                .await?
+                .request(method, params.clone(), deadline, self.no_touch, mutation)
+                .await
         };
         match call().await {
-            Err(error) if config.start_server.value && error.code == "daemon_unavailable" => {
+            Err(error)
+                if config.url.value.is_none()
+                    && config.start_server.value
+                    && error.code == "daemon_unavailable" =>
+            {
                 lifecycle::start(
                     &config.paths,
                     &self.serve_args(&ServeOptions::default())?,

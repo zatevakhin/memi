@@ -109,6 +109,27 @@ mv "$saved/restore.db" "$store"
 
 Start the previous binary on the restored database. Verify its schema and smoke-test before reopening writes. **Writes after the upgrade are not in the restored backup**; recover them separately if needed. If the initial migration failed and the store is still at its starting version, do not replace the unchanged store unnecessarily.
 
+## Remote CLI access
+
+The TCP control listener is off by default. On the server, set a port; the host defaults to `127.0.0.1`:
+
+```sh
+memi server start --control-host 0.0.0.0 --control-port 3042
+memi --url tcp://your-server:3042 recall "deployment notes"
+```
+
+Without a token, anyone who can reach the port can use the control API. The server warns when binding beyond loopback without a token. Set `MEMI_CONTROL_TOKEN` on the server and `MEMI_TOKEN` to the same value on the client to require authentication. TCP does **not** use TLS: both data and tokens are sent in plaintext. Keep the listener on loopback and forward the port over SSH (see below), or use a trusted private network.
+
+| Config key | Environment | Flag | Default |
+| --- | --- | --- | --- |
+| `[server] control_host` | `MEMI_CONTROL_HOST` | `--control-host` | `127.0.0.1` |
+| `[server] control_port` | `MEMI_CONTROL_PORT` | `--control-port` | Unset (off) |
+| `[server] control_token` | `MEMI_CONTROL_TOKEN` | `--control-token` | Unset |
+| `[client] url` | `MEMI_URL` | `--url` | Unset (Unix socket) |
+| `[client] token` | `MEMI_TOKEN` | `--token` | Unset |
+
+Flags override environment, which overrides the file. Prefer environment or a protected config file over token flags; pass a flag-only server token again on restart. A remote URL takes precedence over the socket and disables automatic local startup. `server status` works remotely and reports the bound `control.address`; `server start`, `stop`, and `restart` require a local socket.
+
 ## SSH tunnels
 
 Keep TCP MCP on loopback on the server: `memi server start --mcp --mcp-host 127.0.0.1 --mcp-port 3040`. On the client, forward that port:

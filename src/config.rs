@@ -17,6 +17,7 @@ use crate::{
 /// Set to `1` by `server start` and `server restart` in the detached server's environment when
 /// `MEMI_MCP_TOKEN` carries a token given with `--mcp-token`.
 pub(crate) const TOKEN_FROM_FLAG: &str = "MEMI_MCP_TOKEN_FROM_FLAG";
+pub(crate) const CONTROL_TOKEN_FROM_FLAG: &str = "MEMI_CONTROL_TOKEN_FROM_FLAG";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -47,6 +48,9 @@ struct ServerConfig {
     mcp_host: Option<String>,
     mcp_port: Option<u16>,
     mcp_token: Option<String>,
+    control_host: Option<String>,
+    control_port: Option<u16>,
+    control_token: Option<String>,
     ui: Option<bool>,
     ui_host: Option<String>,
     ui_port: Option<u16>,
@@ -56,6 +60,8 @@ struct ServerConfig {
 #[serde(default)]
 struct ClientConfig {
     socket: Option<std::path::PathBuf>,
+    url: Option<String>,
+    token: Option<String>,
     deadline_secs: Option<u64>,
     start_server: Option<bool>,
 }
@@ -117,6 +123,8 @@ pub struct Config {
     pub default_scope: Setting<String>,
     pub deadline: Setting<Duration>,
     pub start_server: Setting<bool>,
+    pub(crate) url: Setting<Option<String>>,
+    pub(crate) token: Setting<Option<String>>,
     pub read_only: Setting<bool>,
     pub max_text_bytes: Setting<usize>,
     pub recall_counts_as_use: Setting<bool>,
@@ -130,6 +138,9 @@ pub struct Config {
     pub(crate) mcp_host: Setting<String>,
     pub(crate) mcp_port: Setting<Option<u16>>,
     pub(crate) mcp_token: Setting<Option<String>>,
+    pub(crate) control_host: Setting<String>,
+    pub(crate) control_port: Setting<Option<u16>>,
+    pub(crate) control_token: Setting<Option<String>>,
     pub(crate) mcp_output_schema: Setting<bool>,
     pub(crate) mcp_profiles: crate::mcp::Profiles,
     pub(crate) ui: Setting<bool>,
@@ -144,6 +155,8 @@ pub struct Overrides<'a> {
     pub db: Option<&'a Path>,
     pub config: Option<&'a Path>,
     pub socket: Option<&'a Path>,
+    pub url: Option<&'a str>,
+    pub token: Option<&'a str>,
     pub scope: Option<&'a str>,
     pub deadline: Option<Duration>,
     pub start_server: bool,
@@ -153,6 +166,9 @@ pub struct Overrides<'a> {
     pub mcp_host: Option<&'a str>,
     pub mcp_port: Option<u16>,
     pub mcp_token: Option<&'a str>,
+    pub control_host: Option<&'a str>,
+    pub control_port: Option<u16>,
+    pub control_token: Option<&'a str>,
     pub ui: bool,
     pub ui_host: Option<&'a str>,
     pub ui_port: Option<u16>,
@@ -170,7 +186,13 @@ impl Config {
         {
             paths.socket = absolute(path)?;
         }
-        paths.validate_socket()?;
+        let url = optional_string(flags.url, "MEMI_URL", file.client.url, None)?;
+        if let Some(url) = &url.value {
+            crate::client::control_address(url)?;
+        } else {
+            paths.validate_socket()?;
+        }
+        let token = optional_string(flags.token, "MEMI_TOKEN", file.client.token, None)?;
         let default_scope = choose(
             flags.scope.map(ToOwned::to_owned),
             env_string("MEMI_SCOPE")?,
@@ -272,22 +294,34 @@ impl Config {
             file.server.ui_port,
             3041,
         );
-        // `server start` hands a flag token to the detached server through the environment, so
-        // that it never appears on the command line; the marker keeps its source `flag`.
-        let env_token = env_string("MEMI_MCP_TOKEN")?;
-        let (flag_token, env_token) = match (flags.mcp_token, env_token) {
-            (Some(token), env_token) => (Some(token.to_owned()), env_token),
-            (None, Some(token)) if env::var_os(TOKEN_FROM_FLAG).is_some_and(|v| v == "1") => {
-                (Some(token), None)
-            }
-            (None, env_token) => (None, env_token),
-        };
-        let mcp_token = choose(
-            flag_token.map(Some),
-            env_token.map(Some),
-            file.server.mcp_token.map(Some),
+        let mcp_token = optional_string(
+            flags.mcp_token,
+            "MEMI_MCP_TOKEN",
+            file.server.mcp_token,
+            Some(TOKEN_FROM_FLAG),
+        )?;
+        let control_host = choose(
+            flags.control_host.map(str::to_owned),
+            if flags.control_host.is_none() {
+                env_string("MEMI_CONTROL_HOST")?
+            } else {
+                None
+            },
+            file.server.control_host,
+            "127.0.0.1".into(),
+        );
+        let control_port = choose(
+            flags.control_port.map(Some),
+            env_port("MEMI_CONTROL_PORT", flags.control_port)?.map(Some),
+            file.server.control_port.map(Some),
             None,
         );
+        let control_token = optional_string(
+            flags.control_token,
+            "MEMI_CONTROL_TOKEN",
+            file.server.control_token,
+            Some(CONTROL_TOKEN_FROM_FLAG),
+        )?;
         Ok(Self {
             paths,
             config_file_exists,
@@ -295,6 +329,11 @@ impl Config {
             mcp_host,
             mcp_port,
             mcp_token,
+            control_host,
+            control_port,
+            control_token,
+            url,
+            token,
             mcp_output_schema: choose(None, None, file.mcp.output_schema, false),
             mcp_profiles: file.mcp.profiles,
             ui,
@@ -320,7 +359,7 @@ impl Config {
     pub fn show_client(&self) -> Value {
         json!({"default_scope": self.default_scope, "socket": {"value":self.paths.socket,"source":self.socket_source},
             "deadline_secs":{"value":self.deadline.value.as_secs_f64(),"source":self.deadline.source}, "start_server":self.start_server,
-            "embedding":self.embedding_settings()})
+            "url":self.url, "token":token_presence(&self.token), "embedding":self.embedding_settings()})
     }
 
     pub fn show_server(&self) -> Value {
@@ -328,7 +367,8 @@ impl Config {
             "db":{"value":self.paths.db,"source":self.db_source}, "read_only":self.read_only, "max_text_bytes":self.max_text_bytes,
             "semantic_budget_ms":self.semantic_budget_ms, "near_duplicate_threshold":self.near_duplicate_threshold, "recall_counts_as_use": self.recall_counts_as_use, "weights":self.retrieval_weights, "allowed_scopes":self.allowed_scopes, "events":self.event_retention,
             "embedding":self.embedding_settings(), "mcp":self.mcp, "mcp_host":self.mcp_host,
-            "mcp_port":self.mcp_port, "mcp_token":{"value":self.mcp_token.value.is_some(), "source":self.mcp_token.source},
+            "mcp_port":self.mcp_port, "mcp_token":token_presence(&self.mcp_token),
+            "control_host":self.control_host, "control_port":self.control_port, "control_token":token_presence(&self.control_token),
             "mcp_output_schema":self.mcp_output_schema, "ui":self.ui, "ui_host":self.ui_host, "ui_port":self.ui_port})
     }
 
@@ -430,6 +470,30 @@ pub(crate) fn mcp_profile(flag: Option<&str>) -> Result<String> {
     Ok(env_string("MEMI_MCP_PROFILE")?
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "default".to_owned()))
+}
+
+fn optional_string(
+    flag: Option<&str>,
+    key: &str,
+    file: Option<String>,
+    flag_marker: Option<&str>,
+) -> Result<Setting<Option<String>>> {
+    let (flag, env) = if let Some(flag) = flag {
+        (Some(flag.to_owned()), None)
+    } else {
+        let value = env_string(key)?;
+        // Detached servers receive flag tokens via the environment, not their argv.
+        if flag_marker.is_some_and(|key| env::var_os(key).is_some_and(|v| v == "1")) {
+            (value, None)
+        } else {
+            (None, value)
+        }
+    };
+    Ok(choose(flag.map(Some), env.map(Some), file.map(Some), None))
+}
+
+fn token_presence(token: &Setting<Option<String>>) -> Value {
+    json!({"value":token.value.is_some(), "source":token.source})
 }
 
 fn env_string(key: &str) -> Result<Option<String>> {

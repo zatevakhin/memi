@@ -1,6 +1,8 @@
 # Control protocol (version 2)
 
-Connect to the control Unix socket, not to an MCP endpoint. Resolve it with `memi server status` or use `$MEMI_HOME/run/memi.sock` in an isolated store. Send UTF-8 JSON-RPC 2.0, one object per newline. The first request on every connection is `hello`; a version mismatch is reported and the connection closes.
+Connect to the control Unix socket or an enabled [TCP control listener](deploy.md#remote-cli-access), not to an MCP HTTP endpoint. `memi server status` reports both addresses. Send UTF-8 JSON-RPC 2.0, one object per newline. The first request on every connection is `hello`; a version mismatch is reported and the connection closes.
+
+If the TCP listener requires a token, put it in `hello` as `params.token` and wait for success before sending any other request. A missing or wrong token returns `unauthorized` and closes the connection. Unix socket clients do not need a token. TCP has no TLS.
 
 ```json
 {"jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":2,"client":{"name":"example","version":"1"}}}

@@ -6,7 +6,6 @@ use std::{
     io::{self, Read},
     net::IpAddr,
     os::unix::fs::PermissionsExt,
-    path::Path,
     sync::{
         Arc, Weak,
         atomic::{AtomicUsize, Ordering},
@@ -36,11 +35,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::{
-    io::{AsyncWriteExt, BufReader},
-    net::{
-        TcpListener, UnixListener,
-        unix::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    net::{TcpListener, UnixListener},
     sync::mpsc,
     task::JoinSet,
     time::{Instant, timeout, timeout_at},
@@ -289,8 +285,8 @@ impl Engine {
         server: Arc<Server>,
         id: Value,
         params: Value,
-        reader: BufReader<OwnedReadHalf>,
-        mut writer: OwnedWriteHalf,
+        reader: BufReader<impl AsyncRead + Send + Unpin + 'static>,
+        mut writer: impl AsyncWrite + Send + Unpin + 'static,
     ) {
         let name = params.get("profile").map_or(Some("default"), Value::as_str);
         let result = server
@@ -1107,8 +1103,11 @@ fn render_tool(method: &str, value: &Value) -> String {
     crate::render::text(method, value)
 }
 
-pub(crate) async fn connect(path: &Path, profile: &str, deadline: Instant) -> Result<Client> {
-    let mut client = Client::connect(path, deadline).await?;
+pub(crate) async fn attach_client(
+    mut client: Client,
+    profile: &str,
+    deadline: Instant,
+) -> Result<Client> {
     timeout_at(
         deadline,
         client.exchange(

@@ -1,6 +1,7 @@
 use std::{
     fs::{self, File, OpenOptions, Permissions},
     io,
+    net::SocketAddr,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::Path,
     sync::Arc,
@@ -9,8 +10,10 @@ use std::{
 
 use fs2::FileExt;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{
-    net::UnixListener,
+    io::{AsyncRead, AsyncWrite},
+    net::{TcpListener, UnixListener},
     signal::unix::{SignalKind, signal},
     sync::{Semaphore, watch},
     task::JoinSet,
@@ -21,7 +24,7 @@ use crate::{
     config::Config,
     error::{Error, Result},
     paths::{Paths, create_private_dir, remove_socket},
-    protocol::{self, RequestContext},
+    protocol::{self, ControlTransport, RequestContext},
     store::{SCHEMA, Store},
     usage::{self, Accumulator},
 };
@@ -50,6 +53,7 @@ pub struct Shared {
     pub(crate) near_duplicate_threshold: f64,
     pub(crate) mcp: Option<crate::mcp::Engine>,
     ui_url: Option<String>,
+    control_address: Option<SocketAddr>,
     pub(crate) usage: Accumulator,
     pub(crate) recall_counts_as_use: bool,
     pub(crate) retrieval_weights: crate::retrieval::Weights,
@@ -185,6 +189,7 @@ impl Server {
             "socket": self.paths.socket, "mcp": self.mcp.as_ref().map_or_else(|| json!({"enabled": false, "sessions": 0}), |engine| engine.status()),
             "embedding": embedding,
             "ui": {"enabled": self.ui_url.is_some(), "url": self.ui_url},
+            "control": {"address": self.control_address},
             "subsystems": {"store": "ok", "embedding":subsystem, "mcp":"ok"},
             "options": self.options, "config": self.settings
         }))
@@ -298,6 +303,26 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     };
     #[cfg(not(feature = "ui"))]
     let ui_url = None;
+    let tcp_listener = if let Some(port) = config.control_port.value {
+        let host = config.control_host.value.as_str();
+        Some(TcpListener::bind((host, port)).await.map_err(|error| {
+            Error::config(format!(
+                "cannot bind control TCP listener on {host}:{port}: {error}"
+            ))
+        })?)
+    } else {
+        None
+    };
+    let control_address = tcp_listener
+        .as_ref()
+        .map(TcpListener::local_addr)
+        .transpose()
+        .map_err(server_io)?;
+    let token_hash = config
+        .control_token
+        .value
+        .as_ref()
+        .map(|token| Sha256::digest(token.as_bytes()).into());
     let store = Store::open(&paths.db)?;
     crate::embed::worker::configure(&store, embed.clone()).await?;
     remove_socket(&paths.socket)
@@ -327,6 +352,7 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
             paths,
             mcp,
             ui_url,
+            control_address,
             max_text_bytes,
             embed,
             embedding_worker: Default::default(),
@@ -395,7 +421,13 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     });
     let slots = Arc::new(Semaphore::new(CONNECTION_LIMIT));
     let mut connections = JoinSet::new();
-    tracing::info!(socket = %server.paths.socket.display(), pid = std::process::id(), "ready");
+    if let Some(address) = control_address
+        && !address.ip().is_loopback()
+        && token_hash.is_none()
+    {
+        tracing::warn!(%address, "control TCP listener is reachable beyond loopback without a token");
+    }
+    tracing::info!(socket = %server.paths.socket.display(), ?control_address, pid = std::process::id(), "ready");
     loop {
         tokio::select! {
             _ = interrupt.recv() => break,
@@ -411,21 +443,20 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
                     tracing::warn!("control socket accept failed");
                     break;
                 };
-                let Ok(slot) = slots.clone().try_acquire_owned() else {
-                    let mut stream = stream;
-                    let fault = protocol::failure(Value::Null, -32000, Error::new("busy", "too many connections"));
-                    let _ = timeout(Duration::from_millis(100), protocol::write_frame(&mut stream, &fault)).await;
-                    continue;
+                accept_control(stream.into_split(), &server, &slots, &mut connections, ControlTransport::Unix).await;
+            }
+            accepted = async { tcp_listener.as_ref().expect("enabled TCP listener").accept().await }, if tcp_listener.is_some() => {
+                let Ok((stream, _)) = accepted else {
+                    tracing::warn!("control TCP accept failed");
+                    break;
                 };
-                let server = server.clone();
-                connections.spawn(async move {
-                    let _slot = slot;
-                    protocol::serve_connection(stream, server).await;
-                });
+                let _ = stream.set_nodelay(true);
+                accept_control(stream.into_split(), &server, &slots, &mut connections, ControlTransport::Tcp { token_hash }).await;
             }
         }
     }
     drop(listener);
+    drop(tcp_listener);
     server.stopping.send_replace(true);
     if let Some(engine) = &server.mcp {
         engine.stop();
@@ -462,6 +493,36 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     drop(cleanup);
     tracing::info!("stopped");
     Ok(())
+}
+
+async fn accept_control(
+    (read, mut write): (
+        impl AsyncRead + Send + Unpin + 'static,
+        impl AsyncWrite + Send + Unpin + 'static,
+    ),
+    server: &Arc<Server>,
+    slots: &Arc<Semaphore>,
+    connections: &mut JoinSet<()>,
+    transport: ControlTransport,
+) {
+    let Ok(slot) = slots.clone().try_acquire_owned() else {
+        let fault = protocol::failure(
+            Value::Null,
+            -32000,
+            Error::new("busy", "too many connections"),
+        );
+        let _ = timeout(
+            Duration::from_millis(100),
+            protocol::write_frame(&mut write, &fault),
+        )
+        .await;
+        return;
+    };
+    let server = server.clone();
+    connections.spawn(async move {
+        let _slot = slot;
+        protocol::serve_connection(read, write, server, transport).await;
+    });
 }
 
 fn write_pid_hint(path: &Path) -> io::Result<()> {

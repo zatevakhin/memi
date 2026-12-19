@@ -2,11 +2,8 @@ use std::{path::Path, time::Duration};
 
 use serde_json::{Value, json};
 use tokio::{
-    io::BufReader,
-    net::{
-        UnixStream,
-        unix::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    io::{AsyncRead, AsyncWrite, BufReader},
+    net::{TcpStream, UnixStream},
     time::{Instant, timeout_at},
 };
 
@@ -15,34 +12,85 @@ use crate::{
     protocol::{self, Frame},
 };
 
+type Reader = BufReader<Box<dyn AsyncRead + Send + Unpin>>;
+type Writer = Box<dyn AsyncWrite + Send + Unpin>;
+
+pub(crate) fn control_address(url: &str) -> Result<&str> {
+    let invalid = || Error::config("client URL must be tcp://host:port (no credentials or path)");
+    let address = url.strip_prefix("tcp://").ok_or_else(invalid)?;
+    if address.contains(['@', '/', '\\', '?', '#', '%'])
+        || address
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return Err(invalid());
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|_| invalid())?;
+    if !parsed.has_host() || !parsed.port().is_some_and(|port| port != 0) {
+        return Err(invalid());
+    }
+    Ok(address)
+}
+
 pub struct Client {
-    reader: BufReader<OwnedReadHalf>,
-    writer: OwnedWriteHalf,
+    reader: Reader,
+    writer: Writer,
     next_id: u64,
 }
 
 impl Client {
-    pub(crate) fn into_streams(self) -> (BufReader<OwnedReadHalf>, OwnedWriteHalf) {
+    pub(crate) fn into_streams(self) -> (Reader, Writer) {
         (self.reader, self.writer)
     }
 
     pub async fn connect(path: &Path, deadline: Instant) -> Result<Self> {
-        timeout_at(deadline, Self::handshake(path))
-            .await
-            .map_err(|_| protocol::deadline_error())?
+        timeout_at(deadline, async {
+            let stream = UnixStream::connect(path)
+                .await
+                .map_err(|_| protocol::unavailable())?;
+            let (reader, writer) = stream.into_split();
+            Self::handshake(reader, writer, None).await
+        })
+        .await
+        .map_err(|_| protocol::deadline_error())?
     }
 
-    async fn handshake(path: &Path) -> Result<Self> {
-        let stream = UnixStream::connect(path)
-            .await
-            .map_err(|_| protocol::unavailable())?;
-        let (reader, writer) = stream.into_split();
+    pub(crate) async fn connect_tcp(
+        url: &str,
+        token: Option<&str>,
+        deadline: Instant,
+    ) -> Result<Self> {
+        let address = control_address(url)?;
+        timeout_at(deadline, async {
+            let stream = TcpStream::connect(address).await.map_err(|error| {
+                Error::new(
+                    "daemon_unavailable",
+                    format!("cannot connect to memi at {address}: {error}"),
+                )
+            })?;
+            let _ = stream.set_nodelay(true);
+            let (reader, writer) = stream.into_split();
+            Self::handshake(reader, writer, token).await
+        })
+        .await
+        .map_err(|_| protocol::deadline_error())?
+    }
+
+    async fn handshake(
+        reader: impl AsyncRead + Send + Unpin + 'static,
+        writer: impl AsyncWrite + Send + Unpin + 'static,
+        token: Option<&str>,
+    ) -> Result<Self> {
         let mut client = Self {
-            reader: BufReader::new(reader),
-            writer,
+            reader: BufReader::new(Box::new(reader)),
+            writer: Box::new(writer),
             next_id: 1,
         };
-        let result = client.exchange("hello", json!({"protocol": protocol::VERSION,"client":{"name":"memi","version":crate::VERSION}}), false, |_| Ok(())).await?;
+        let mut params = json!({"protocol": protocol::VERSION,"client":{"name":"memi","version":crate::VERSION}});
+        if let Some(token) = token {
+            params["token"] = json!(token);
+        }
+        let result = client.exchange("hello", params, false, |_| Ok(())).await?;
         if result["protocol"] != protocol::VERSION {
             return Err(protocol::protocol_mismatch(&result["protocol"]));
         }

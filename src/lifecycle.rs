@@ -39,13 +39,14 @@ pub async fn status(paths: &Paths, bound: Duration) -> Result<Value> {
 }
 
 pub async fn start(paths: &Paths, options: &[String], bound: Duration) -> Result<Value> {
-    start_with_token(paths, options, None, bound).await
+    start_with_tokens(paths, options, None, None, bound).await
 }
 
-pub(crate) async fn start_with_token(
+pub(crate) async fn start_with_tokens(
     paths: &Paths,
     options: &[String],
-    token: Option<&str>,
+    mcp_token: Option<&str>,
+    control_token: Option<&str>,
     bound: Duration,
 ) -> Result<Value> {
     let deadline = Instant::now()
@@ -76,14 +77,18 @@ pub(crate) async fn start_with_token(
         .stdout(log.try_clone().map_err(lifecycle_io)?)
         .stderr(log);
     // A flag token goes through the environment, never the child's command line.
-    match token {
-        Some(token) => {
-            command
-                .env("MEMI_MCP_TOKEN", token)
-                .env(crate::config::TOKEN_FROM_FLAG, "1");
-        }
-        None => {
-            command.env_remove(crate::config::TOKEN_FROM_FLAG);
+    for (token, key, marker) in [
+        (mcp_token, "MEMI_MCP_TOKEN", crate::config::TOKEN_FROM_FLAG),
+        (
+            control_token,
+            "MEMI_CONTROL_TOKEN",
+            crate::config::CONTROL_TOKEN_FROM_FLAG,
+        ),
+    ] {
+        if let Some(token) = token {
+            command.env(key, token).env(marker, "1");
+        } else {
+            command.env_remove(marker);
         }
     }
     // setsid only invokes a POSIX syscall in the child before exec.
