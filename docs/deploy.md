@@ -63,15 +63,45 @@ User mode starts one instance per user manager with the usual per-user paths. Co
 
 The module passes the [HTTP listener](#the-http-listener) settings as flags: `http.enable`, `http.host` (default `127.0.0.1`) and `http.port` (default `3040`), and the switches `mcp.enable`, `api.enable` (both on) and `ui.enable` (off). In user mode every instance uses the same port, so with more than one user set `http.enable = false` or give each user their own server outside the module. Set `mcp.tokenFile` and `api.tokenFile` to absolute, runtime-provisioned secret paths as strings, such as `"/run/secrets/memi-api-token"`. The service loads them with `LoadCredential` and reads them into `MEMI_MCP_TOKEN` and `MEMI_API_TOKEN` at launch. The secret values are not placed in the Nix store. Do not put secrets in `settings` or `extraArgs`, which become Nix store files. `settings` is rendered as the server's TOML; if assigning a client-side default such as a different scope, set it for your client separately.
 
-## Containers
+## Docker
 
-Run the binary in the foreground, as a non-root user with a writable persistent mount for `MEMI_HOME`. Inject `MEMI_HTTP_HOST=0.0.0.0` so the published port reaches the listener, and `MEMI_MCP_TOKEN` and `MEMI_API_TOKEN` from your secret manager. Bind any published host port to loopback unless there is a trusted TLS proxy or private transport in front. Inside the container:
+The image `ghcr.io/zatevakhin/memi` (linux/amd64 and linux/arm64) runs `memi serve` as a non-root user with `MEMI_HOME=/data` and the HTTP listener on `0.0.0.0:3040` inside the container. Keep `/data` on a volume: it holds the store, the configuration and the sockets. Publish the port on loopback unless a TLS proxy or a trusted private network is in front, and pass the tokens through the environment:
 
 ```sh
-MEMI_HOME=/data/memi MEMI_HTTP_HOST=0.0.0.0 memi serve
+docker run -d --name memi \
+  -v memi-data:/data \
+  -p 127.0.0.1:3040:3040 \
+  -e MEMI_MCP_TOKEN -e MEMI_API_TOKEN \
+  -e MEMI_EMBEDDING_PRESET=embeddinggemma-2 \
+  -e MEMI_EMBEDDING_URL=http://embedder:8080/v1 \
+  ghcr.io/zatevakhin/memi:0.2
 ```
 
-Run CLI commands inside the container with the same `MEMI_HOME`, or from another machine with `MEMI_URL=http://host:3040` and `MEMI_TOKEN`.
+The same with Compose:
+
+```yaml
+services:
+  memi:
+    image: ghcr.io/zatevakhin/memi:0.2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3040:3040"
+    volumes:
+      - memi-data:/data
+    environment:
+      MEMI_MCP_TOKEN: ${MEMI_MCP_TOKEN}
+      MEMI_API_TOKEN: ${MEMI_API_TOKEN}
+      MEMI_EMBEDDING_PRESET: embeddinggemma-2
+      MEMI_EMBEDDING_URL: http://embedder:8080/v1
+volumes:
+  memi-data:
+```
+
+- Embeddings come from the `MEMI_EMBEDDING_*` variables ([above](#the-http-listener)) or from an `[embedding]` section in `/data/config.toml`; without either, search is keyword-only. Any other setting goes in `/data/config.toml` too.
+- MCP is at `http://127.0.0.1:3040/mcp` with `Authorization: Bearer $MEMI_MCP_TOKEN`.
+- The web UI is off. `MEMI_UI=true` serves it at `/`; it has **no login**, so anyone who reaches the port can read every memory.
+- The health check runs `memi server status` in the container; so can you: `docker exec memi memi server status`. CLI commands work the same way inside the container.
+- From another machine, set `MEMI_URL=http://host:3040` and `MEMI_TOKEN` to the API token. The CLI must be the same memi version as the server.
 
 ## Upgrade to store schema 4
 

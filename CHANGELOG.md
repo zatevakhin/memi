@@ -3,3 +3,4 @@
 ## 0.2.0
 
 - breaking: the three ports are replaced by http_host/http_port; control_token is now api_token
+- multi-arch Docker image at ghcr.io/zatevakhin/memi (linux/amd64, linux/arm64)
