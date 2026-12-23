@@ -115,7 +115,7 @@ fn snapshot(conn: &Connection, policy: &ScopePolicy) -> Result<Snapshot> {
         "SELECT m.public_id,s.name,m.kind,m.status,m.expires_at,m.summary,v.embedding,
         m.topics_json,m.entities_json
         FROM memory_vectors v JOIN memories m ON m.id=v.memory_id JOIN scopes s ON s.id=m.scope_id
-        ORDER BY m.public_id,v.chunk",
+        WHERE m.status<>'forgotten' ORDER BY m.public_id,v.chunk",
     )?;
     let mut rows = stmt.query([])?;
     let mut record: Option<(Row, RowText)> = None;

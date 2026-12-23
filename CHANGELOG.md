@@ -3,6 +3,7 @@
 ## Unreleased
 
 - graph: live neighbours come before records in any other state, so the limit of 100 nodes cuts those first
+- web UI: the Map no longer shows forgotten records
 
 ## 0.2.0
 
