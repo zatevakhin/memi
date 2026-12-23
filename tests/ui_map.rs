@@ -88,6 +88,32 @@ fn close(actual: &[f32], expected: &[f32]) {
 }
 
 #[tokio::test]
+async fn projection_leaves_out_forgotten_memories() {
+    let (home, endpoint) = fixture();
+    let server = TestServer::start(home, &["--ui"], &[]);
+    let [forgotten, invalidated, live] = seed_axes(&server, &endpoint);
+    server.ok(&["maintenance", "invalidate", &invalidated]);
+    server.ok(&["maintenance", "forget", &forgotten]);
+    let response = project(&server, None).await;
+    let rows: Vec<_> = response["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["id"].as_str().unwrap(), row["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(rows, [(&*invalidated, "invalidated"), (&*live, "live")]);
+    assert!(!response.to_string().contains("positive axis"));
+    server.ok(&["maintenance", "restore", &forgotten]);
+    assert_eq!(
+        project(&server, None).await["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[tokio::test]
 async fn projection_is_deterministic_and_policy_filtered() {
     let (home, endpoint) = fixture();
     let seed = TestServer::start(home.clone(), &[], &[]);
