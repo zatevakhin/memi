@@ -1,3 +1,5 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
 use axum::{
     Json,
     extract::{State, rejection::JsonRejection},
@@ -6,6 +8,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nalgebra::DMatrix;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{
     ApiError, Ui,
@@ -17,6 +20,7 @@ use crate::{
     model,
     retrieval::semantic,
     server::{ScopePolicy, Server},
+    vocab::Catalog,
 };
 
 #[derive(Deserialize)]
@@ -29,6 +33,8 @@ struct Row {
     id: String,
     scope: String,
     kind: String,
+    #[serde(rename = "type")]
+    type_name: Option<String>,
     state: String,
     summary: String,
 }
@@ -52,8 +58,10 @@ struct Snapshot {
     generation: Option<String>,
     dims: usize,
     rows: Vec<Row>,
-    /// Summary, topics and entities of each row, outside the serialized `Row`.
+    /// The words people wrote or read of each row, outside the serialized `Row`.
     texts: Vec<RowText>,
+    /// Keys of the entities of the rows, without their type.
+    keys: HashSet<String>,
     vectors: Vec<f64>,
 }
 
@@ -105,15 +113,18 @@ fn snapshot(conn: &Connection, policy: &ScopePolicy) -> Result<Snapshot> {
         dims,
         rows: Vec::new(),
         texts: Vec::new(),
+        keys: HashSet::new(),
         vectors: Vec::new(),
     };
     if dims == 0 || !table_exists(&tx)? {
         return Ok(snapshot);
     }
     let now = model::timestamp(model::now());
+    let texts = string_fields(&Catalog::load(&tx)?.discoverable(policy));
+    let names = entity_names(&tx)?;
     let mut stmt = tx.prepare(
         "SELECT m.public_id,s.name,m.kind,m.status,m.expires_at,m.summary,v.embedding,
-        m.topics_json,m.entities_json
+        m.topics_json,m.entities_json,m.type,m.summary_defaulted,m.fields_json,m.text
         FROM memory_vectors v JOIN memories m ON m.id=v.memory_id JOIN scopes s ON s.id=m.scope_id
         WHERE m.status<>'forgotten' ORDER BY m.public_id,v.chunk",
     )?;
@@ -135,16 +146,36 @@ fn snapshot(conn: &Connection, policy: &ScopePolicy) -> Result<Snapshot> {
             let list = |index| -> Result<Vec<String>> {
                 Ok(serde_json::from_str(&row.get::<_, String>(index)?).unwrap_or_default())
             };
+            let type_name: Option<String> = row.get(9)?;
+            let entities = list(8)?;
             let text = RowText {
-                summary: summary.clone(),
+                text: match type_name.as_deref() {
+                    None => summary.clone(),
+                    Some(name) => typed_text(
+                        (!row.get::<_, bool>(10)?).then_some(summary.as_str()),
+                        texts.get(name).map_or(&[], Vec::as_slice),
+                        &row.get::<_, String>(11)?,
+                        &row.get::<_, String>(12)?,
+                    ),
+                },
                 topics: list(7)?,
-                entities: list(8)?,
+                entities: entities
+                    .iter()
+                    .filter_map(|entity| names.get(entity).cloned())
+                    .collect(),
             };
+            snapshot.keys.extend(entities.iter().map(|entity| {
+                let key = entity
+                    .split_once(':')
+                    .map_or(entity.as_str(), |(_, key)| key);
+                key.to_lowercase()
+            }));
             record = Some((
                 Row {
                     id,
                     scope,
                     kind: row.get(2)?,
+                    type_name,
                     state: model::effective_state(
                         &row.get::<_, String>(3)?,
                         expires_at.as_deref(),
@@ -165,6 +196,39 @@ fn snapshot(conn: &Connection, policy: &ScopePolicy) -> Result<Snapshot> {
         snapshot.push(record, &mut sum);
     }
     Ok(snapshot)
+}
+
+/// The text fields of each type.
+fn string_fields(catalog: &Catalog) -> HashMap<String, Vec<String>> {
+    catalog
+        .vocabularies
+        .iter()
+        .flat_map(|stored| &stored.definition.types)
+        .map(|(name, ty)| {
+            let fields = ty
+                .fields
+                .iter()
+                .filter(|(_, def)| def.field_type == "string");
+            (name.clone(), fields.map(|(name, _)| name.clone()).collect())
+        })
+        .collect()
+}
+
+/// The names of entities by `type:key`, for those that have one.
+fn entity_names(conn: &Connection) -> Result<HashMap<String, String>> {
+    let mut stmt = conn.prepare("SELECT type||':'||key,name FROM entities WHERE trim(name)<>''")?;
+    let names = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(names.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What a person wrote of a typed record: its summary, its text fields and its text. The summary
+/// the engine makes for one names every field and value, so it is no such text.
+fn typed_text(summary: Option<&str>, strings: &[String], fields: &str, text: &str) -> String {
+    let fields: BTreeMap<String, Value> = serde_json::from_str(fields).unwrap_or_default();
+    let mut parts: Vec<_> = summary.map(str::to_owned).into_iter().collect();
+    let values = strings.iter().filter_map(|name| fields.get(name)?.as_str());
+    parts.extend(values.chain([text]).map(model::default_summary));
+    parts.join("\n")
 }
 
 impl Snapshot {
@@ -204,6 +268,7 @@ fn fit(
     let Snapshot {
         rows,
         texts,
+        keys,
         dims,
         vectors,
         ..
@@ -302,7 +367,7 @@ fn fit(
             None,
         ),
     };
-    let labels = map_terms::build(&texts);
+    let labels = map_terms::build(&texts, &keys);
     MapResult {
         rows,
         component_dim,
@@ -328,6 +393,7 @@ mod tests {
                 id: n.to_string(),
                 scope: "work".into(),
                 kind: "note".into(),
+                type_name: None,
                 state: "live".into(),
                 summary: String::new(),
             })
@@ -338,6 +404,7 @@ mod tests {
             dims: 3,
             rows,
             texts,
+            keys: HashSet::new(),
             vectors: vectors.concat(),
         };
         fit(snapshot, Some(Ok(query.to_vec())))

@@ -125,8 +125,8 @@ async fn stopping_the_server_closes_the_ui() {
     let (home, _endpoint) = fixture("");
     let mut server = TestServer::start(home, &["--ui"], &[]);
     let url = server.ui_url();
-    let mut stream = sse::TestSse::connect(&url, None).await;
-    assert_eq!(stream.recv().await.unwrap().name, "ready");
+    let mut stream = sse::TestSse::open(&format!("{url}/ui/api/activity"), None).await;
+    assert_eq!(stream.recv().await.unwrap().name, "recent");
     let stopped = tokio::task::spawn_blocking(move || server.stop());
     let done = stream.recv().await.unwrap();
     assert_eq!(done.name, "done");

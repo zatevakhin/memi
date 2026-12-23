@@ -553,6 +553,40 @@ fn start(walk: &mut Walk<'_>, value: &str) -> Result<GraphNode> {
     })
 }
 
+/// Every visible relation of an entity, derived ones included, each with its other end: by
+/// relation, those from the entity first, then newest first. The graph shows at most 100 nodes;
+/// the UI pages through these.
+#[cfg(feature = "ui")]
+pub(crate) fn relations_of(
+    conn: &Connection,
+    policy: &ScopePolicy,
+    entity: &str,
+) -> Result<(GraphNode, Vec<(GraphEdge, GraphNode)>)> {
+    let mut walk = Walk {
+        conn,
+        policy,
+        scopes: &[],
+        include_forgotten: false,
+        now: model::timestamp(model::now()),
+        memories: HashMap::new(),
+    };
+    let first = start(&mut walk, entity)?;
+    let mut found = walk.edges(&(kind_of(&first.kind), first.id.clone()))?;
+    found.retain(|candidate| candidate.category == 0);
+    found.sort_by(|a, b| {
+        a.edge
+            .relation
+            .cmp(&b.edge.relation)
+            .then_with(|| (a.edge.from != first.id).cmp(&(b.edge.from != first.id)))
+            .then_with(|| b.time.cmp(&a.time))
+            .then_with(|| a.other.id.cmp(&b.other.id))
+            .then_with(|| a.edge.role.cmp(&b.edge.role))
+            .then_with(|| a.edge.scope.cmp(&b.edge.scope))
+    });
+    let relations = found.into_iter().map(|c| (c.edge, c.other)).collect();
+    Ok((first, relations))
+}
+
 pub(crate) async fn graph(server: &Server, request: GraphRequest) -> Result<GraphResult> {
     let depth = request.depth.unwrap_or(1);
     if !(1..=3).contains(&depth) {

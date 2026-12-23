@@ -22,9 +22,16 @@ use crate::{
     server::Server,
 };
 
+mod activity;
+mod entities;
+mod entity;
 mod events;
 mod map;
 mod map_terms;
+mod matching;
+mod overview;
+mod selected;
+mod title;
 
 /// The UI's routes on the shared HTTP listener: the page and its assets at `/` and `/assets`,
 /// and its read-only JSON operations under `/ui/api`.
@@ -41,8 +48,17 @@ pub(crate) fn router(server: Weak<Server>, deadline: Duration) -> Router {
             }),
         )
         .route("/ui/api/{operation}", post(read))
+        .route("/ui/api/activity", get(activity::follow))
+        .route("/ui/api/changes", post(entity::changes))
+        .route("/ui/api/entities", post(entities::list))
         .route("/ui/api/events", get(events::follow))
+        .route("/ui/api/failed", post(matching::failed))
         .route("/ui/api/map", post(map::project))
+        .route("/ui/api/overview", post(overview::read))
+        .route("/ui/api/records", post(matching::records))
+        .route("/ui/api/relations", post(entity::relations))
+        .route("/ui/api/search", post(matching::search))
+        .route("/ui/api/tally", post(matching::tally))
         // An unlisted operation is 404 whatever the method, not 405 with an `Allow` hint.
         .method_not_allowed_fallback(|| async { unknown_operation() })
         .layer(DefaultBodyLimit::max(protocol::MAX_FRAME))
@@ -122,6 +138,8 @@ async fn read(
             | "recall"
             | "context"
             | "graph"
+            | "entity.list"
+            | "entity.show"
             | "embeddings.status"
             | "server.status"
     ) {

@@ -153,6 +153,9 @@ async fn ui_refuses_mutations() {
         (reqwest::Method::DELETE, "stats"),
         (reqwest::Method::POST, "events"),
         (reqwest::Method::PUT, "map"),
+        (reqwest::Method::POST, "activity"),
+        (reqwest::Method::GET, "overview"),
+        (reqwest::Method::GET, "entities"),
     ] {
         let response = http
             .request(method, format!("{url}/ui/api/{path}"))
@@ -290,7 +293,10 @@ async fn ui_serves_the_graph_read() {
             json!({"package":"software","pattern":"project:*"}),
         ),
         ("entity.set", json!({"entity":"person:alex","name":"Alex"})),
-        ("entity.list", json!({})),
+        (
+            "entity.alias",
+            json!({"entity":"person:alex","alias":"person:al"}),
+        ),
         (
             "link.add",
             json!({"from":id,"to":"org:acme","relation":"about"}),
@@ -303,6 +309,21 @@ async fn ui_serves_the_graph_read() {
         );
     }
     assert_eq!(state(), changed);
+    // The entity reads answer as the CLI does.
+    for (operation, args, cli) in [
+        ("entity.list", json!({}), vec!["entity", "list"]),
+        (
+            "entity.show",
+            json!({"entity":"person:alex"}),
+            vec!["entity", "show", "person:alex"],
+        ),
+    ] {
+        let (status, body) = post(&http, &url, operation, args).await;
+        assert_eq!(status, StatusCode::OK, "{operation}: {body}");
+        let mut cli = server.ok(&cli);
+        cli.as_object_mut().unwrap().remove("ok");
+        assert_eq!(body, cli, "{operation}");
+    }
     server.ok(&["get", control]);
     tokio::time::timeout(Duration::from_secs(5), async {
         while usage(control)["access_count"] == 0 {
@@ -318,7 +339,7 @@ async fn ui_serves_the_graph_read() {
 async fn ui_probes_leave_usage_unchanged() {
     let (home, _endpoint, http) = fixture("");
     let server = TestServer::start(home, &["--ui"], &[("MEMI_TEST_SCALE", "0.01")]);
-    let record = server.ok(&["write", "aurora inspection"]);
+    let record = server.ok(&["write", "aurora inspection", "--entity", "device:aurora"]);
     let id = record["memory"]["id"].as_str().unwrap();
     // Observe real scheduled flushes using a separate control memory.
     let control = server.ok(&["write", "control record"]);
@@ -336,6 +357,19 @@ async fn ui_probes_leave_usage_unchanged() {
             "recall",
             json!({"query":"aurora","mode":"keyword","explain":false,"_meta":{"no_touch":false}}),
         ),
+        ("overview", json!({})),
+        ("entities", json!({})),
+        ("entity.list", json!({})),
+        ("map", json!({})),
+        (
+            "search",
+            json!({"query":"aurora","mode":"keyword","_meta":{"no_touch":false}}),
+        ),
+        ("records", json!({"_meta":{"no_touch":false}})),
+        ("tally", json!({})),
+        ("failed", json!({})),
+        ("changes", json!({"entity":"device:aurora"})),
+        ("relations", json!({"entity":"device:aurora"})),
     ] {
         let (status, result) = post(&http, &url, operation, args).await;
         assert_eq!(status, StatusCode::OK, "{operation}: {result}");
@@ -344,6 +378,14 @@ async fn ui_probes_leave_usage_unchanged() {
             assert!(result["results"][0]["explain"].is_object());
         }
     }
+    let mut activity = http
+        .get(format!("{url}/ui/api/activity"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(activity.chunk().await.unwrap().is_some());
     server.ok(&["get", control]);
     tokio::time::timeout(Duration::from_secs(5), async {
         while usage(control)["access_count"] == 0 {

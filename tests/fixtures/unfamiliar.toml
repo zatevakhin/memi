@@ -1,0 +1,79 @@
+# A package of invented names, for tests that prove the UI and its reads know no vocabulary.
+# It uses every field type, a type named like a kind, an entity type named like a memory type,
+# a type that is one entity (`tove`), and text that would be markup if anything interpreted it.
+name = "jabber"
+description = "Invented words: <b>not markup</b> & \"quoted\""
+
+entities = [
+  { name = "vorpal", pattern = '^[a-z0-9][a-z0-9._-]*$', case = "lower", description = "A vorpal thing", examples = ["snicker"] },
+  { name = "rath_9", case = "exact", description = "A mome rath, as written", examples = ["Out/Grabe"] },
+  { name = "blicket", case = "lower", description = "Shares its name with a memory type", examples = ["dax"] }
+]
+
+relations = [
+  { name = "galumphs", from = ["vorpal"], to = ["rath_9"], description = "The vorpal thing galumphs to the rath", inverse = "galumphed_by", roles = ["beamish", "uffish"] },
+  { name = "burbles", from = ["memory"], to = ["memory", "vorpal"], description = "The memory burbles at the target" }
+]
+
+[kinds]
+wug = { description = "Something wuggish" }
+frabjous = { description = "A frabjous day" }
+
+[types.tove]
+kind = "wug"
+description = "What is known about one vorpal thing"
+behavior = "current"
+identity = ["gyre"]
+
+[types.tove.fields]
+gyre = { type = "entity", accepts = ["vorpal"], required = true, description = "The vorpal thing itself" }
+slithy = { type = "boolean", description = "Whether it is slithy" }
+mimsy = { type = "enum", values = ["borogove", "bandersnatch"], default = "borogove" }
+wabe = { type = "integer", description = "Turns in the wabe" }
+
+# A memory type may share its name with a kind.
+[types.wug]
+kind = "wug"
+description = "Shares its name with its kind"
+behavior = "record"
+
+[types.wug.fields]
+whiffle = { type = "string", required = true }
+
+[types.blicket]
+kind = "frabjous"
+description = "A callooh between a vorpal thing and a rath"
+behavior = "event"
+derive = [{ from = "chortle", relation = "galumphs", to = "manxome" }]
+
+[types.blicket.fields]
+chortle = { type = "entity", accepts = ["vorpal"], required = true }
+manxome = { type = "entity", accepts = ["rath_9"] }
+tulgey = { type = "entity", accepts = ["vorpal", "rath_9", "blicket"], description = "Any of three entity types" }
+brillig = { type = "date" }
+snicker_at = { type = "datetime" }
+frumious = { type = "number" }
+jaws = { type = "string", description = "<img src=x onerror=alert(1)>" }
+
+[views.uffish]
+description = "Which callooh happened to this vorpal thing since a day?"
+columns = ["brillig", "manxome", "frumious"]
+
+[views.uffish.parameters]
+thing = { type = "entity", accepts = ["vorpal"], description = "The vorpal thing" }
+day = { type = "date" }
+
+[views.uffish.query]
+type = "blicket"
+where = [
+  { field = "chortle", op = "eq", value = { param = "thing" } },
+  { field = "brillig", op = "gte", value = { param = "day" } }
+]
+order_by = { field = "brillig", direction = "desc" }
+
+[views.slithy-toves]
+description = "Every slithy tove"
+
+[views.slithy-toves.query]
+type = "tove"
+where = [{ field = "slithy", op = "eq", value = true }]

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Row, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -129,9 +129,49 @@ fn all_ids_visible(conn: &Connection, ids: &[String], policy: &ScopePolicy) -> R
     Ok(true)
 }
 
-fn bounds(conn: &Connection) -> Result<(i64, i64)> {
+/// The oldest retained and the newest assigned sequence number.
+pub(crate) fn bounds(conn: &Connection) -> Result<(i64, i64)> {
     Ok(conn.query_row("SELECT COALESCE((SELECT min(seq) FROM events), COALESCE((SELECT seq FROM sqlite_sequence WHERE name='events'),0)+1),
         COALESCE((SELECT seq FROM sqlite_sequence WHERE name='events'),0)", [], |r| Ok((r.get(0)?,r.get(1)?)))?)
+}
+
+/// The columns `visible_event` reads, before a `WHERE`.
+pub(crate) const SELECT_EVENT: &str =
+    "SELECT e.seq,e.time,e.kind,s.name,e.ids_json,e.data_json FROM events e
+    LEFT JOIN scopes s ON s.id=e.scope_id";
+
+/// The event of a `SELECT_EVENT` row, when `wanted` accepts its kind and scope and the policy
+/// allows it. An event that can name records of several scopes is hidden from a restricted
+/// session unless every ID is a record it may read.
+pub(crate) fn visible_event(
+    conn: &Connection,
+    policy: &ScopePolicy,
+    row: &Row<'_>,
+    wanted: impl Fn(&str, Option<&str>) -> bool,
+) -> Result<Option<Event>> {
+    let kind: String = row.get(2)?;
+    let scope: Option<String> = row.get(3)?;
+    if scope.as_deref().is_some_and(|scope| !policy.allows(scope))
+        || !wanted(&kind, scope.as_deref())
+    {
+        return Ok(None);
+    }
+    let decode = |e| {
+        let _: serde_json::Error = e;
+        Error::new("store_unavailable", "invalid event payload")
+    };
+    let ids: Vec<String> = serde_json::from_str(&row.get::<_, String>(4)?).map_err(decode)?;
+    if policy.restricted() && can_cross_scopes(&kind) && !all_ids_visible(conn, &ids, policy)? {
+        return Ok(None);
+    }
+    Ok(Some(Event {
+        seq: row.get(0)?,
+        time: row.get(1)?,
+        kind,
+        scope,
+        ids,
+        data: serde_json::from_str(&row.get::<_, String>(5)?).map_err(decode)?,
+    }))
 }
 
 fn page(
@@ -149,42 +189,19 @@ fn page(
         events: Vec::new(),
         next_since: since,
     };
-    let mut stmt = conn.prepare_cached(
-        "SELECT e.seq,e.time,e.kind,s.name,e.ids_json,e.data_json FROM events e
-        LEFT JOIN scopes s ON s.id=e.scope_id WHERE e.seq>?1 AND e.seq<=?2 ORDER BY e.seq",
-    )?;
+    let mut stmt = conn.prepare_cached(&format!(
+        "{SELECT_EVENT} WHERE e.seq>?1 AND e.seq<=?2 ORDER BY e.seq"
+    ))?;
     let mut rows = stmt.query(params![since, end])?;
     while let Some(row) = rows.next()? {
-        let seq = row.get(0)?;
-        let kind: String = row.get(2)?;
-        let scope: Option<String> = row.get(3)?;
-        if request.matches(policy, &kind, scope.as_deref()) {
-            let decode = |e| {
-                let _: serde_json::Error = e;
-                Error::new("store_unavailable", "invalid event payload")
-            };
-            let ids: Vec<String> =
-                serde_json::from_str(&row.get::<_, String>(4)?).map_err(decode)?;
-            if policy.restricted()
-                && can_cross_scopes(&kind)
-                && !all_ids_visible(conn, &ids, policy)?
-            {
-                result.next_since = seq;
-                continue;
-            }
+        let wanted = |kind: &str, scope: Option<&str>| request.matches(policy, kind, scope);
+        if let Some(event) = visible_event(conn, policy, row, wanted)? {
             if result.events.len() == limit as usize {
                 return Ok(result);
             }
-            result.events.push(Event {
-                seq,
-                time: row.get(1)?,
-                kind,
-                scope,
-                ids,
-                data: serde_json::from_str(&row.get::<_, String>(5)?).map_err(decode)?,
-            });
+            result.events.push(event);
         }
-        result.next_since = seq;
+        result.next_since = row.get(0)?;
     }
     result.next_since = result.next_since.max(end);
     Ok(result)
