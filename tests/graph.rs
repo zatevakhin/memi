@@ -1209,6 +1209,61 @@ fn graph_is_capped() {
 }
 
 #[test]
+fn graph_has_live_neighbours_first() {
+    let server = TestServer::new();
+    let write = |count: usize, text: &str| {
+        let lines: String = (0..count)
+            .map(|n| format!("write --entity person:alex \"{text} {n}\"\n"))
+            .collect();
+        let file = server.home.path().join("many.txt");
+        fs::write(&file, lines).unwrap();
+        let output = server.run(&["exec", "--in", file.to_str().unwrap()]);
+        assert!(output.status.success(), "{output:?}");
+    };
+    write(60, "current");
+    write(90, "past");
+    let mut cursor: Option<String> = None;
+    let mut past = Vec::new();
+    loop {
+        let mut args = vec!["query", "--text-contains", "past", "--limit", "100"];
+        if let Some(cursor) = &cursor {
+            args.extend(["--cursor", cursor]);
+        }
+        let page = server.ok(&args);
+        past.extend(ids(&page, "items"));
+        cursor = page["next_cursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(past.len(), 90);
+    let mut args = vec!["maintenance", "invalidate"];
+    args.extend(past.iter().map(String::as_str));
+    server.ok(&args);
+    // A relation, which otherwise comes before every mention.
+    server.ok(&[
+        "link",
+        "add",
+        &past[0],
+        "person:alex",
+        "--relation",
+        "about",
+    ]);
+
+    let graph = server.ok(&["graph", "person:alex"]);
+    let states: Vec<_> = graph["nodes"].as_array().unwrap()[1..]
+        .iter()
+        .map(|node| node["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states.len(), 99);
+    assert!(states[..60].iter().all(|state| *state == "live"));
+    assert!(states[60..].iter().all(|state| *state == "invalidated"));
+    assert_eq!(graph["nodes"][61]["id"], past[0]);
+    assert_eq!(graph["truncated"], true);
+    assert_eq!(server.ok(&["graph", "person:alex"]), graph);
+}
+
+#[test]
 fn graph_of_an_invisible_node() {
     let home = TestHome::new();
     let hidden;

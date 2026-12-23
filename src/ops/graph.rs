@@ -466,6 +466,16 @@ impl Walk<'_> {
     }
 }
 
+impl Candidate {
+    /// Whether the other end is a memory in another state than live.
+    fn not_live(&self) -> bool {
+        self.other
+            .state
+            .as_deref()
+            .is_some_and(|state| state != "live")
+    }
+}
+
 struct Candidate {
     /// 0 typed relations, 1 mentions, 2 near-duplicates (design D14).
     category: u8,
@@ -588,11 +598,13 @@ fn read(
         for node in &frontier {
             candidates.extend(walk.edges(node)?);
         }
-        // D14: typed relations, then mentions, then near-duplicates; newest first.
-        // Ties are broken by the edge itself, so the cap cuts the same nodes every time.
+        // What is live comes first, so the cap cuts the rest before it. Then D14: typed
+        // relations, then mentions, then near-duplicates; newest first. Ties are broken by
+        // the edge itself, so the cap cuts the same nodes every time.
         candidates.sort_by(|a, b| {
-            a.category
-                .cmp(&b.category)
+            a.not_live()
+                .cmp(&b.not_live())
+                .then_with(|| a.category.cmp(&b.category))
                 .then_with(|| b.time.cmp(&a.time))
                 .then_with(|| a.edge.relation.cmp(&b.edge.relation))
                 .then_with(|| a.edge.from.cmp(&b.edge.from))
