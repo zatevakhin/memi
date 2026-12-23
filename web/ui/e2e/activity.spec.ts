@@ -1,115 +1,142 @@
 import type { Page } from '@playwright/test';
-import { createServer, request, type IncomingMessage, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { control, expect, screenshots, test } from './fixture';
+import { expect, noSideways, open, panel, pick, test } from './fixture';
 
-const scope = 'work:platform';
+const lines = (page: Page) => page.locator('main .event');
+const title = (page: Page) => page.locator('main .event .title');
 
-/**
- * A pass-through to the fixture server that can cut its event streams, standing in for a dropped network.
- * While blocked, new event-stream connections are reset, so EventSource keeps retrying.
- */
-async function relay(target: string) {
-  const upstream = new URL(target);
-  const streams = new Set<IncomingMessage['socket']>();
-  let blocked = false;
-  const server: Server = createServer((req, res) => {
-    const events = req.url === '/ui/api/events';
-    if (events && blocked) { req.socket.destroy(); return; }
-    const out = request({ host: upstream.hostname, port: upstream.port, path: req.url, method: req.method, headers: req.headers }, (answer) => {
-      res.writeHead(answer.statusCode!, answer.headers);
-      res.flushHeaders();
-      answer.pipe(res);
-    });
-    out.on('error', () => res.destroy());
-    if (events) {
-      streams.add(req.socket);
-      res.once('close', () => { streams.delete(req.socket); out.destroy(); });
-    }
-    req.pipe(out);
+test('Activity shows what happened before it opened', async ({ page, memi }) => {
+  await memi.batch(Array.from({ length: 300 }, (_, n) => ({ text: `Record ${n}` })));
+  await memi.run('wait', '--pending');
+  await open(page, memi, 'activity');
+  await expect(lines(page)).toHaveCount(200);
+  await expect(title(page).first()).toHaveText('Record 299');
+  await expect(page.getByText('Older changes are not listed.')).toBeVisible();
+  await expect(page.getByText('embedded', { exact: true })).toHaveCount(0);
+  for (const text of ['One more', 'Two more']) await memi.write({ text });
+  await expect(lines(page)).toHaveCount(202);
+  const all = await title(page).allTextContents();
+  expect(all.slice(0, 3)).toEqual(['Two more', 'One more', 'Record 299']);
+  expect(new Set(all).size).toBe(202);
+  // The engine's own work comes when asked for, and in the same place.
+  await page.getByRole('checkbox', { name: 'Background work' }).check();
+  await expect(page.getByText('embedded', { exact: true }).first()).toBeVisible();
+});
+
+test('Activity recovers from a long break', async ({ page, memi }) => {
+  await memi.write({ text: 'Before the break' });
+  await open(page, memi, 'activity');
+  await expect(title(page)).toHaveText(['Before the break']);
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+  await memi.server('stop');
+  await expect(page.getByText('Disconnected, trying again')).toBeVisible();
+  await expect(title(page)).toHaveText(['Before the break']);
+  // A short break loses nothing.
+  await memi.server('start');
+  await memi.write({ text: 'After a short break' });
+  await expect(title(page)).toHaveText(['After a short break', 'Before the break'], { timeout: 15_000 });
+  await expect(page.getByText(/may be missing/)).toHaveCount(0);
+  // After a long one more has happened than a stream opens with.
+  await page.route('**/ui/api/activity*', (route) => route.abort());
+  await memi.server('stop');
+  await expect(page.getByText('Disconnected, trying again')).toBeVisible();
+  await memi.server('start');
+  await memi.batch(Array.from({ length: 250 }, (_, n) => ({ text: `Meanwhile ${n}` })));
+  await page.unroute('**/ui/api/activity*');
+  await expect(title(page).first()).toHaveText('Meanwhile 249', { timeout: 15_000 });
+  await expect(lines(page)).toHaveCount(200);
+  await expect(page.getByText(/^Some changes after .* may be missing$/)).toBeVisible();
+  await expect(page.getByText('Connected', { exact: true })).toBeVisible();
+});
+
+test('New lines wait while the reader is on a line or further down', async ({ page, memi }) => {
+  await memi.batch(Array.from({ length: 60 }, (_, n) => ({ text: `Record ${n}` })));
+  await open(page, memi, 'activity');
+  const row = lines(page).filter({ hasText: 'Record 57' });
+  await row.hover();
+  const there = await row.boundingBox();
+  await memi.batch([{ text: 'New one' }, { text: 'New two' }]);
+  await expect(page.getByRole('button', { name: '2 new' })).toBeVisible();
+  expect(await row.boundingBox()).toEqual(there);
+  await page.mouse.move(2, 2);
+  await expect(title(page).first()).toHaveText('New two');
+  await page.mouse.wheel(0, 600);
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(300);
+  await memi.write({ text: 'New three' });
+  await page.getByRole('button', { name: '1 new' }).click();
+  await expect(title(page).first()).toHaveText('New three');
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
+});
+
+test('Selects look like the button for the scopes', async ({ page, memi }) => {
+  await memi.install('home');
+  await memi.write({ type: 'tove', fields: { gyre: 'vorpal:one' } });
+  await open(page, memi, 'activity');
+  const looks = (name: RegExp) => page.getByRole('main').locator('button').filter({ hasText: name }).evaluate((one) => {
+    const { height, borderColor, borderRadius, backgroundColor, color, fontSize } = getComputedStyle(one);
+    return { height, borderColor, borderRadius, backgroundColor, color, fontSize };
   });
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  return {
-    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    cut: () => { blocked = true; streams.forEach((socket) => socket.destroy()); },
-    restore: () => { blocked = false; },
-    close: () => { server.closeAllConnections(); server.close(); },
-  };
-}
+  const scopes = await looks(/^\s*Scopes\s*All\s*$/);
+  expect(await looks(/^\s*Types\s*All\s*$/)).toEqual(scopes);
+  expect(await looks(/^\s*Changes\s*All\s*$/)).toEqual(scopes);
+});
 
-const table = (page: Page) => page.getByRole('table', { name: 'Changes' });
-const rows = (page: Page) => table(page).locator('tbody tr');
-const sequences = async (page: Page) => (await rows(page).locator('td:first-child').allTextContents()).map(Number);
-const connection = (page: Page) => page.getByRole('status', { name: 'Connection' });
+test('Activity is limited to a type, a scope and what happened', async ({ page, memi }) => {
+  await memi.install('home');
+  await memi.write({ type: 'tove', fields: { gyre: 'vorpal:one' } });
+  const old = await memi.write({ text: 'The kiln is cold' });
+  await memi.run('write', '--supersede', old, 'The kiln is hot');
+  await memi.run('entity', 'set', 'vorpal:one', '--name', 'Snicker Snack');
+  await memi.write({ text: 'Elsewhere', scope: 'away' });
+  await open(page, memi, 'activity');
+  await expect(lines(page).filter({ hasText: 'Package jabber' }).first()).toBeVisible();
+  await expect(lines(page).filter({ hasText: 'replaced' })).toContainText('The kiln is hotinstead of The kiln is cold');
 
-test('activity_shows_the_latest_live_changes', async ({ page, fixtureUrl }) => {
-  test.setTimeout(100_000);
-  const live = await relay(fixtureUrl);
-  try {
-    await page.goto(`${live.url}/#activity`);
-    await expect(connection(page)).toContainText('Live');
-    // The stream starts at the head: seeded history is not replayed.
-    await expect(page.getByText('No changes yet')).toBeVisible();
+  await pick(page, 'Types', 'tove', 'tove');
+  await expect(lines(page)).toHaveCount(1);
+  await page.mouse.move(2, 2);
+  await memi.write({ text: 'No tove' });
+  await memi.write({ type: 'tove', fields: { gyre: 'vorpal:two' } });
+  await expect(lines(page)).toHaveCount(2);
+  await expect(lines(page).first()).toContainText('new');
+  await page.getByRole('button', { name: 'Clear Types' }).click();
 
-    const first = await control(fixtureUrl, `remember ${scope} Rollback window opens at 02:00 UTC`);
-    await control(fixtureUrl, 'remember oncall/emea Pager rotation changes on Monday');
-    await control(fixtureUrl, 'churn 4');
-    await expect(rows(page).first()).toBeVisible();
-    await expect.poll(() => rows(page).count()).toBe(8);
-    const kinds = await rows(page).locator('td:nth-child(3)').allTextContents();
-    expect(new Set(kinds)).toEqual(new Set(['memory.created', 'embedding.completed', 'memory.updated']));
-    const firstRow = rows(page).filter({ has: page.getByRole('link', { name: first }) }).first();
-    await expect(firstRow.locator('td:nth-child(4)')).toHaveText(scope);
-    expect((await sequences(page)).every((seq, index, all) => index === 0 || seq < all[index - 1])).toBe(true);
+  await page.getByRole('combobox', { name: /^Changes/ }).click();
+  await page.getByRole('option', { name: 'Entities' }).click();
+  await expect(title(page)).toHaveText(['Snicker Snack']);
+  await lines(page).first().click();
+  await expect(page.getByRole('heading', { name: 'Snicker Snack', level: 1 })).toBeVisible();
+  await page.goBack();
+  // What it is limited to stays, and so does a record's place under the panel.
+  await expect(title(page)).toHaveText(['Snicker Snack']);
+  await page.getByRole('combobox', { name: /^Changes/ }).click();
+  await page.getByRole('option', { name: 'Restored' }).click();
+  await expect(page.getByText('No such change is recorded.')).toBeVisible();
+  await page.getByRole('button', { name: 'Show all' }).click();
+  await lines(page).filter({ hasText: 'Elsewhere' }).click();
+  await expect(panel(page)).toContainText('Elsewhere');
+  await page.keyboard.press('Escape');
+  await expect(lines(page).filter({ hasText: 'Elsewhere' })).toBeFocused();
+  for (const width of [1024, 390]) { await page.setViewportSize({ width, height: 800 }); await noSideways(page); }
+});
 
-    // A row's memory ID opens that memory's detail, beside the log.
-    const panel = page.getByRole('complementary', { name: 'Memory detail' });
-    await page.getByRole('link', { name: first }).first().click();
-    await expect(page).toHaveURL(new RegExp(`#activity/${first}$`));
-    await expect(panel.locator('.memory-text').first()).toHaveText('Rollback window opens at 02:00 UTC');
-    await expect(connection(page)).toContainText('Live');
-    await page.evaluate(() => window.scrollTo(0, 0));
-    await screenshots(page, 'activity');
-    await panel.getByRole('link', { name: 'Close' }).click();
-    await expect(panel).toHaveCount(0);
-    // A row about one memory opens it from anywhere on the row.
-    await firstRow.locator('td:nth-child(2)').click();
-    await expect(page).toHaveURL(new RegExp(`#activity/${first}$`));
-    await panel.getByRole('link', { name: 'Close' }).click();
-    await expect(panel).toHaveCount(0);
-
-    // More than 200 changes keep the latest 200, newest first.
-    await control(fixtureUrl, 'churn 200');
-    await expect.poll(async () => (await sequences(page))[0] - (await sequences(page)).at(-1)!, { timeout: 30_000 }).toBe(199);
-    let seen = await sequences(page);
-    expect(seen).toHaveLength(200);
-    expect(new Set(seen).size).toBe(200);
-    const head = seen[0];
-
-    // Drop the connection, change while it is down, then let it reconnect.
-    live.cut();
-    await expect(connection(page)).toContainText('Disconnected, reconnecting');
-    const during = await control(fixtureUrl, `remember ${scope} Written while the stream was down`);
-    live.restore();
-    await expect(connection(page)).toContainText('Live', { timeout: 20_000 });
-    const last = await control(fixtureUrl, `remember ${scope} Written after the stream returned`);
-    await expect(page.getByRole('link', { name: last }).first()).toBeVisible();
-    await expect(page.getByRole('link', { name: during }).first()).toBeVisible();
-    seen = await sequences(page);
-    expect(seen).toHaveLength(200);
-    expect(new Set(seen).size).toBe(200);
-    expect(seen.every((seq, index) => index === 0 || seq === seen[index - 1] - 1)).toBe(true);
-    expect(seen[0]).toBeGreaterThan(head + 3);
-    await expect(rows(page).first().getByRole('link', { name: last })).toBeVisible();
-
-    await page.getByRole('link', { name: last }).first().click();
-    await expect(panel.locator('.memory-text').first()).toHaveText('Written after the stream returned');
-    // Leaving Activity closes the stream; coming back starts again at the head.
-    await page.getByRole('link', { name: 'Overview' }).click();
-    await page.getByRole('link', { name: 'Activity' }).click();
-    await expect(connection(page)).toContainText('Live');
-    await expect(page.getByText('No changes yet')).toBeVisible();
-  } finally {
-    live.close();
-  }
+for (const [locale, form] of [['en-US', /^\d\d:\d\d\s[AP]M$/], ['en-GB', /^\d\d:\d\d$/]] as const) test.describe(locale, () => {
+  test.use({ locale });
+  test('Times have room in front of what happened', async ({ page, memi }) => {
+    await memi.batch([{ text: 'One' }, { text: 'Two' }]);
+    await open(page, memi, 'activity');
+    await expect(lines(page)).toHaveCount(2);
+    await expect(lines(page).first().locator('time')).toHaveText(form);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 800 });
+      const rows = await lines(page).evaluateAll((all) => all.map((line) => {
+        const text = document.createRange();
+        text.selectNodeContents(line.querySelector('time')!);
+        const [time, what, title] = [text, line.querySelector('.what')!, line.querySelector('.about')!].map((one) => one.getBoundingClientRect());
+        return { gap: innerWidth > 760 ? what.left - time.right : time.left - title.right, left: what.left };
+      }));
+      for (const { gap } of rows) expect(gap).toBeGreaterThanOrEqual(8);
+      expect(new Set(rows.map(({ left }) => left)).size).toBe(1);
+      await noSideways(page);
+    }
+  });
 });

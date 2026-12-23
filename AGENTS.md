@@ -17,8 +17,9 @@
   nix develop -c cargo test --no-default-features --target-dir target/no-default-features --test ui_build
   nix develop -c cargo test --features test-hooks --test ui_build_support
   nix develop -c npm --prefix web/ui ci
+  nix develop -c npm --prefix web/ui run check
   nix develop -c npm --prefix web/ui run test
   nix develop -c npm --prefix web/ui run test:e2e
   ```
 
-  Playwright starts its own server from `target/e2e` with a temporary home, fake embedder and ephemeral port; it is not run in CI. All specs, including `map.spec.ts`, run in the default headless Chromium. Screenshots go to the gitignored `web/ui/artifacts/`.
+  Playwright starts its own server from `target/e2e` with a temporary home, fake embedder and ephemeral port; it is not run in CI. Its reports go to the gitignored `web/ui/artifacts/`.

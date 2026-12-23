@@ -2,17 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 
 export default function setup() {
-  const root = resolve(import.meta.dirname, '../../..');
-  const run = (args: string[]) => execFileSync('timeout', args, {
-    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 8 * 1024 * 1024,
-  });
-  // Cargo's build script builds the UI, so no separate `npm run build`.
-  // A private target directory: a build here must not replace `target/debug/memi` (CARGO_BIN_EXE_memi)
-  // under a concurrent `cargo test` with other features, and vice versa.
-  const output = run([
-    '600s', 'cargo', 'test', '--target-dir', 'target/e2e', '--test', 'ui_browser_fixture', '--no-run',
-    '--message-format=json',
-  ]);
+  // Cargo's build script builds the UI. The private target directory keeps this build away from `target/debug/memi`,
+  // which a concurrent `cargo test` runs.
+  const output = execFileSync('cargo', [
+    'test', '--target-dir', 'target/e2e', '--test', 'ui_browser_fixture', '--no-run', '--message-format=json',
+  ], { cwd: resolve(import.meta.dirname, '../../..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 32 * 1024 * 1024 });
   const target = output.trim().split('\n').map((line) => JSON.parse(line)).find(
     (event) => event.reason === 'compiler-artifact' && event.target.name === 'ui_browser_fixture' && event.executable,
   );
