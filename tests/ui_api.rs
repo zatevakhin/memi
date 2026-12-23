@@ -151,6 +151,7 @@ async fn ui_refuses_mutations() {
     for (method, path) in [
         (reqwest::Method::GET, "write"),
         (reqwest::Method::DELETE, "stats"),
+        (reqwest::Method::GET, "events"),
         (reqwest::Method::POST, "events"),
         (reqwest::Method::PUT, "map"),
         (reqwest::Method::POST, "activity"),

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- breaking: the web UI is new, and addresses of its old pages no longer open what they did
+- breaking: the web UI is new, and `GET /ui/api/events` is replaced by `GET /ui/api/activity`
 - web UI: Home with what changed since the last visit, Ctrl+K search, a table for every type, forms for views, entity pages, package definitions
 - web UI: all names, colours and letters come from the store and its packages; new ones appear without a reload
 - web UI: Home and the header show the status of the server and of the embeddings, with all details in a panel
