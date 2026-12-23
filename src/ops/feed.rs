@@ -4,7 +4,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{broadcast::error::RecvError, watch};
+use tokio::sync::broadcast::error::RecvError;
 
 use super::{Metadata, Operation, Toolset, read::read_meta};
 use crate::{
@@ -230,30 +230,13 @@ fn check_cursor(since: i64, oldest: i64) -> Result<()> {
     Ok(())
 }
 
-pub(crate) enum FollowItem<'a> {
-    Ready(i64),
-    Change(&'a Event),
-}
-
 pub(crate) async fn follow(
     server: &Server,
-    request: FollowRequest,
+    mut request: FollowRequest,
     context: RequestContext,
 ) -> Result<FollowResult> {
-    let stopping = context.stopping.clone();
-    follow_with(server, request, stopping, |item| match item {
-        FollowItem::Ready(_cursor) => Ok(true),
-        FollowItem::Change(event) => Ok(context.try_stream(super::encode(event)?)),
-    })
-    .await
-}
-
-pub(crate) async fn follow_with(
-    server: &Server,
-    mut request: FollowRequest,
-    mut stopping: watch::Receiver<bool>,
-    mut send: impl FnMut(FollowItem<'_>) -> Result<bool>,
-) -> Result<FollowResult> {
+    let mut stopping = context.stopping.clone();
+    let send = |event: &Event| Ok::<_, Error>(context.try_stream(super::encode(event)?));
     let limit = request.events.check(&server.policy)?;
     if request.until_count == Some(0) {
         return Err(Error::usage("until_count must be positive"));
@@ -274,14 +257,10 @@ pub(crate) async fn follow_with(
     let (oldest, high) = server.store.read(bounds).await?;
     let mut cursor = request.events.since.unwrap_or(high);
     check_cursor(cursor, oldest)?;
-    let connected = send(FollowItem::Ready(cursor))?;
     let mut count = 0;
     let reason = 'stream: loop {
         if *stopping.borrow() {
             break "server_stopping";
-        }
-        if !connected {
-            break "lagged";
         }
         if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
             break "timeout";
@@ -304,7 +283,7 @@ pub(crate) async fn follow_with(
                 if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
                     break 'stream "timeout";
                 }
-                if !send(FollowItem::Change(&event))? {
+                if !send(&event)? {
                     break 'stream "lagged";
                 }
                 cursor = event.seq;
@@ -346,7 +325,7 @@ pub(crate) async fn follow_with(
                     continue;
                 }
             }
-            if !send(FollowItem::Change(&event))? {
+            if !send(&event)? {
                 break "lagged";
             }
             count += 1;

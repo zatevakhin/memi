@@ -43,7 +43,7 @@ http_host = "127.0.0.1"
 http_port = 3040
 ```
 
-The UI needs the HTTP listener: `ui = true` with `http = false` is a configuration error. It works with or without MCP and the CLI API (`mcp = false`, `api = false`). The page and its assets are at `/` and `/assets/`; its JSON reads are at `/ui/api/<operation>` and its event streams at `/ui/api/activity` and `/ui/api/events`.
+The UI needs the HTTP listener: `ui = true` with `http = false` is a configuration error. It works with or without MCP and the CLI API (`mcp = false`, `api = false`). The page and its assets are at `/` and `/assets/`; its JSON reads are at `/ui/api/<operation>` and its event stream at `/ui/api/activity`.
 
 ## Network exposure
 
@@ -51,7 +51,7 @@ The UI needs the HTTP listener: `ui = true` with `http = false` is a configurati
 
 ## Reads only
 
-The UI answers a fixed set of read operations (`stats`, `catalog`, `query`, `get`, `history`, `recall`, `context`, `graph`, `entity.list`, `entity.show`, `embeddings.status`, `server.status`, plus the `events` feed and the UI's own reads below) and refuses everything else with HTTP 404. They never record access, use or recall appearances, so looking at a memory does not strengthen it. The browser never connects to an embedding service and never fetches a reference: every read goes through the server. `memi get` and the MCP `memory_get` tool record access unless you pass `--no-touch` or `no_touch`.
+The UI answers a fixed set of read operations (`stats`, `catalog`, `query`, `get`, `history`, `recall`, `context`, `graph`, `entity.list`, `entity.show`, `embeddings.status`, `server.status`, plus the UI's own reads below) and refuses everything else with HTTP 404. They never record access, use or recall appearances, so looking at a memory does not strengthen it. The browser never connects to an embedding service and never fetches a reference: every read goes through the server. `memi get` and the MCP `memory_get` tool record access unless you pass `--no-touch` or `no_touch`.
 
 ### The UI's own reads
 

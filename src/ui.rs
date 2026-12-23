@@ -25,7 +25,6 @@ use crate::{
 mod activity;
 mod entities;
 mod entity;
-mod events;
 mod map;
 mod map_terms;
 mod matching;
@@ -51,7 +50,6 @@ pub(crate) fn router(server: Weak<Server>, deadline: Duration) -> Router {
         .route("/ui/api/activity", get(activity::follow))
         .route("/ui/api/changes", post(entity::changes))
         .route("/ui/api/entities", post(entities::list))
-        .route("/ui/api/events", get(events::follow))
         .route("/ui/api/failed", post(matching::failed))
         .route("/ui/api/map", post(map::project))
         .route("/ui/api/overview", post(overview::read))
