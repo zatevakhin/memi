@@ -1,7 +1,8 @@
-//! Label terms of the map read (design D3): the words of each row's summary, topics and entity
-//! keys, shown unstemmed, kept when at least two returned rows have them.
+//! Label terms of the map read (design D3): the words people wrote or read of each row, that is its
+//! title and text values, its topics and the names of its entities, shown unstemmed, kept when at
+//! least two returned rows have them. Field names, accepted values and keys are no such words.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
@@ -10,15 +11,16 @@ use crate::text::{extract_keywords, stem_keywords};
 const MIN_CHARS: usize = 3;
 const MAX_CHARS: usize = 32;
 const MAX_TERMS_PER_ROW: usize = 16;
-const SUMMARY_WEIGHT: u32 = 1;
+const TEXT_WEIGHT: u32 = 1;
 const TOPIC_WEIGHT: u32 = 2;
 const ENTITY_WEIGHT: u32 = 2;
 
 /// The text a row's terms come from, copied by the store read.
 #[derive(Default)]
 pub(super) struct RowText {
-    pub summary: String,
+    pub text: String,
     pub topics: Vec<String>,
+    /// Names, as written.
     pub entities: Vec<String>,
 }
 
@@ -35,14 +37,25 @@ struct Found {
     weight: u32,
 }
 
-fn words(text: &str) -> Vec<(String, String)> {
-    let (keywords, language) = extract_keywords(text);
+/// Identifiers, dates, versions and options say nothing about a region.
+fn telling(word: &str) -> bool {
+    (MIN_CHARS..=MAX_CHARS).contains(&word.chars().count())
+        && word
+            .split('-')
+            .all(|part| !part.is_empty() && part.chars().all(char::is_alphabetic))
+}
+
+fn words(text: &str, keys: &HashSet<String>) -> Vec<(String, String)> {
+    // An address is not read as words, nor is the piece of one before a cut.
+    let text: Vec<_> = text
+        .split_whitespace()
+        .filter(|word| !word.contains("://") && !word.ends_with('…'))
+        .collect();
+    let (keywords, language) = extract_keywords(&text.join(" "));
     let keywords: Vec<_> = keywords
         .into_iter()
-        .filter(|word| {
-            let length = word.chars().count();
-            (MIN_CHARS..=MAX_CHARS).contains(&length) && !word.chars().all(char::is_numeric)
-        })
+        // A plain word stays, though somebody made it the key of an entity.
+        .filter(|word| telling(word) && !(word.contains('-') && keys.contains(word)))
         .collect();
     stem_keywords(&keywords, &language)
         .into_iter()
@@ -50,15 +63,20 @@ fn words(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn entity_key(entity: &str) -> Option<String> {
-    let key = entity.split_once(':').map_or(entity, |(_, key)| key);
-    let key = key.to_lowercase();
-    (!key.is_empty() && key.chars().count() <= MAX_CHARS).then_some(key)
+/// The whole name, never stemmed.
+fn entity_name(name: &str, keys: &HashSet<String>) -> Option<(String, String)> {
+    let name = name.trim();
+    let folded = name.to_lowercase();
+    let words = name.contains(char::is_whitespace) && name.chars().any(char::is_alphabetic);
+    let length = name.chars().count();
+    ((MIN_CHARS..=MAX_CHARS).contains(&length)
+        && (words || telling(&folded) && !(folded.contains('-') && keys.contains(&folded))))
+    .then(|| (folded, name.to_owned()))
 }
 
-/// Up to 16 distinct terms in the order topics, entities, summary words. A term's weight adds 2
-/// for a topic, 2 for an entity and 1 for the summary that has it (one source counts once).
-fn row_terms(row: &RowText) -> Vec<Found> {
+/// Up to 16 distinct terms in the order topics, entities, words of the text. A term's weight adds 2
+/// for a topic, 2 for an entity and 1 for the text that has it (one source counts once).
+fn row_terms(row: &RowText, keys: &HashSet<String>) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
     let mut add = |source: Vec<(String, String)>, weight: u32| {
         let mut seen: Vec<String> = Vec::new();
@@ -79,18 +97,20 @@ fn row_terms(row: &RowText) -> Vec<Found> {
         }
     };
     add(
-        row.topics.iter().flat_map(|topic| words(topic)).collect(),
+        row.topics
+            .iter()
+            .flat_map(|topic| words(topic, keys))
+            .collect(),
         TOPIC_WEIGHT,
     );
     add(
         row.entities
             .iter()
-            .filter_map(|entity| entity_key(entity))
-            .map(|key| (key.clone(), key))
+            .filter_map(|name| entity_name(name, keys))
             .collect(),
         ENTITY_WEIGHT,
     );
-    add(words(&row.summary), SUMMARY_WEIGHT);
+    add(words(&row.text, keys), TEXT_WEIGHT);
     found
 }
 
@@ -103,8 +123,8 @@ fn encode(values: &[u32]) -> String {
     )
 }
 
-pub(super) fn build(rows: &[RowText]) -> Terms {
-    let per_row: Vec<Vec<Found>> = rows.iter().map(row_terms).collect();
+pub(super) fn build(rows: &[RowText], keys: &HashSet<String>) -> Terms {
+    let per_row: Vec<Vec<Found>> = rows.iter().map(|row| row_terms(row, keys)).collect();
     let mut rows_with: HashMap<&str, usize> = HashMap::new();
     let mut forms: HashMap<&str, HashMap<&str, usize>> = HashMap::new();
     for term in per_row.iter().flatten() {
@@ -131,7 +151,11 @@ pub(super) fn build(rows: &[RowText]) -> Terms {
         .map(|stem| {
             let mut forms: Vec<_> = forms[stem].iter().collect();
             forms.sort_unstable_by(|(a, x), (b, y)| {
-                y.cmp(x)
+                // A name keeps its capitals: words of a text have lost theirs.
+                let written = |form: &str| form.chars().any(char::is_uppercase);
+                written(b)
+                    .cmp(&written(a))
+                    .then(y.cmp(x))
                     .then(a.chars().count().cmp(&b.chars().count()))
                     .then(a.cmp(b))
             });
@@ -162,9 +186,16 @@ pub(super) fn build(rows: &[RowText]) -> Terms {
 mod tests {
     use super::*;
 
-    fn text(summary: &str, topics: &[&str], entities: &[&str]) -> RowText {
+    fn build(rows: &[RowText]) -> Terms {
+        super::build(
+            rows,
+            &HashSet::from(["node-1".into(), "quiet-coach".into()]),
+        )
+    }
+
+    fn text(text: &str, topics: &[&str], entities: &[&str]) -> RowText {
         RowText {
-            summary: summary.into(),
+            text: text.into(),
             topics: topics.iter().map(|s| s.to_string()).collect(),
             entities: entities.iter().map(|s| s.to_string()).collect(),
         }
@@ -213,8 +244,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ");
         let rows = [
-            text(&summary, &["scheduling"], &["host:node1"]),
-            text(&summary, &["scheduling"], &["host:node1"]),
+            text(&summary, &["scheduling"], &["Node One"]),
+            text(&summary, &["scheduling"], &["Node One"]),
         ];
         let terms = build(&rows);
         let row = terms_of(&terms, 0);
@@ -222,13 +253,13 @@ mod tests {
         distinct.sort_unstable();
         distinct.dedup();
         assert_eq!(distinct.len(), 16);
-        assert!(row.contains(&"scheduling") && row.contains(&"node1"));
+        assert!(row.contains(&"scheduling") && row.contains(&"Node One"));
     }
 
     #[test]
     fn weights_repeat_the_id() {
         let rows = [
-            text("scheduler notes", &["scheduler"], &["repo:webapp"]),
+            text("scheduler notes", &["scheduler"], &["Web App"]),
             text("scheduler notes", &[], &[]),
         ];
         let terms = build(&rows);
@@ -239,15 +270,22 @@ mod tests {
     }
 
     #[test]
-    fn entity_keys_are_lowercased_and_never_stemmed() {
-        assert_eq!(entity_key("host:Node1").as_deref(), Some("node1"));
-        assert_eq!(entity_key("legacy Name").as_deref(), Some("legacy name"));
-        assert_eq!(entity_key(&format!("repo:{}", "k".repeat(33))), None);
+    fn names_stay_as_written_and_what_nobody_reads_is_left_out() {
         let rows = [
-            text("", &[], &["repo:Webapps"]),
-            text("", &[], &["repo:webapps"]),
+            text(
+                "quiet-coach noted_by done 3b9f1 --draft rowing https://rowing.example/b clu…",
+                &[],
+                &["Webapps", "node-1"],
+            ),
+            text(
+                "quiet-coach noted_by v2 3b9f1 --draft rowing https://rowing.example/a clu…",
+                &[],
+                &["Webapps", "node-1"],
+            ),
+            text("", &[], &["Quiet Coach"]),
+            text("", &[], &["quiet coach"]),
         ];
-        assert_eq!(build(&rows).terms, ["webapps"]);
+        assert_eq!(build(&rows).terms, ["Quiet Coach", "rowing", "Webapps"]);
     }
 
     #[test]
@@ -290,18 +328,18 @@ mod perf {
         for count in counts {
             let rows: Vec<_> = (0..count)
                 .map(|i| RowText {
-                    summary: format!(
+                    text: format!(
                         "the {} of the {} needs a review of {} deployments before concept{i}",
                         words[i % 8],
                         words[(i / 8) % 8],
                         words[(i / 64) % 8]
                     ),
                     topics: vec![words[i % 8].into(), words[(i / 3) % 8].into()],
-                    entities: vec![format!("repo:webapp{}", i % 50), "host:node1".into()],
+                    entities: vec![format!("Web App {}", i % 50), "Node One".into()],
                 })
                 .collect();
             let started = Instant::now();
-            let terms = build(&rows);
+            let terms = build(&rows, &HashSet::new());
             eprintln!(
                 "terms step for {count} rows: {:?}, {} terms, {} bytes",
                 started.elapsed(),

@@ -86,6 +86,9 @@ pub struct QueryRequest {
     /// Values of the view's parameters by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<Map<String, Value>>,
+    /// Newest change first instead of `order`. Only the UI's `records` sets it; no request can.
+    #[serde(skip)]
+    pub(crate) by_change: bool,
 }
 
 /// The view a result came from.
@@ -223,6 +226,59 @@ fn condition(
         }
     }
     Ok(())
+}
+
+/// What the UI's search limits recall to beyond recall's own filters.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Narrow {
+    pub type_name: Option<String>,
+    /// Typed conditions as in `query`; they need a type.
+    pub conditions: Vec<Condition>,
+    /// Only records without a type.
+    pub untyped: bool,
+    /// Only records in this state, not also live ones as `include` of recall gives.
+    pub state: Option<String>,
+}
+
+impl Narrow {
+    /// Adds what `query` would add for the same type and conditions.
+    pub fn apply(
+        &self,
+        conn: &Connection,
+        policy: &crate::server::ScopePolicy,
+        scopes: &[String],
+        conditions: &mut Conditions,
+    ) -> Result<()> {
+        if self.untyped {
+            conditions.add("m.type IS NULL", []);
+        }
+        match self.state.as_deref() {
+            None | Some("live") => {}
+            // Recall has compared the time already: it leaves live and expired ones.
+            Some("expired") => conditions.add(
+                "m.status='live' AND m.expires_at<=?",
+                [model::timestamp(model::now()).into()],
+            ),
+            Some(state) => conditions.add("m.status=?", [state.to_owned().into()]),
+        }
+        let Some(name) = &self.type_name else {
+            if self.conditions.is_empty() {
+                return Ok(());
+            }
+            return Err(Error::usage(
+                "`where` compares declared fields: name a `type`",
+            ));
+        };
+        conditions.add("m.type=?", [name.clone().into()]);
+        if !self.conditions.is_empty() {
+            let catalog = Catalog::load(conn)?.discoverable(policy);
+            let (ty, _) = active_type(&catalog, scopes, name)?;
+            for (index, wanted) in self.conditions.iter().enumerate() {
+                condition(conn, conditions, ty, index, wanted)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 struct Located {
@@ -473,7 +529,7 @@ pub(crate) async fn query(server: &Server, mut request: QueryRequest) -> Result<
             if request.type_name.is_some() && request.validation.as_deref() == Some("untyped") {
                 return Err(Error::usage("a typed query cannot ask for `untyped` records"));
             }
-            let binding = json!({
+            let mut binding = json!({
                 "request": summary,
                 "scopes": searched_scopes,
                 "policy": policy.fingerprint(),
@@ -481,6 +537,9 @@ pub(crate) async fn query(server: &Server, mut request: QueryRequest) -> Result<
                 "bound": bound,
                 "type_revision": type_revision,
             });
+            if request.by_change {
+                binding["by_change"] = true.into();
+            }
             let digest = Sha256::digest(binding.to_string().as_bytes());
             let hash = digest[..8]
                 .iter()
@@ -592,6 +651,7 @@ pub(crate) async fn query(server: &Server, mut request: QueryRequest) -> Result<
             };
             let order = request.order.unwrap_or_default();
             let (direction, operator, order_expr) = match order {
+                _ if request.by_change => ("DESC", "<", "m.updated_at"),
                 Order::Newest => ("DESC", "<", "m.created_at"),
                 Order::Oldest => ("ASC", ">", "m.created_at"),
                 Order::LastUsed => ("DESC", "<", last_use.as_str()),
@@ -686,7 +746,9 @@ pub(crate) async fn query(server: &Server, mut request: QueryRequest) -> Result<
                     },
                     None => {
                         let mut time = last.created_at.as_str();
-                        if matches!(order, Order::LastUsed) {
+                        if request.by_change {
+                            time = &last.updated_at;
+                        } else if matches!(order, Order::LastUsed) {
                             time = [
                                 Some(time),
                                 Some(last.updated_at.as_str()),

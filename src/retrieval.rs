@@ -13,6 +13,7 @@ use crate::{
     model::{self, Kind, Memory},
     ops::{
         Metadata, Operation, Toolset,
+        query::Narrow,
         read::{
             Conditions, Filters, Qualification, Warning, placeholders, read_meta, scope_warnings,
         },
@@ -345,7 +346,7 @@ impl ScopeSelection {
     }
 
     /// Only recall and context discover across allowed scopes when no default was supplied.
-    fn for_retrieval(
+    pub(crate) fn for_retrieval(
         server: &Server,
         requested: &[String],
         default_scope: Option<&str>,
@@ -492,13 +493,24 @@ pub(crate) async fn recall_in_scopes(
     no_touch: bool,
     selection: ScopeSelection,
 ) -> Result<RecallResult> {
+    recall_narrowed(server, request, no_touch, selection, Narrow::default()).await
+}
+
+/// Recall among the records `narrow` leaves. Without a narrowing it is recall itself.
+pub(crate) async fn recall_narrowed(
+    server: &Server,
+    request: RecallRequest,
+    no_touch: bool,
+    selection: ScopeSelection,
+    narrow: Narrow,
+) -> Result<RecallResult> {
     let limit = request.limit.unwrap_or(10) as usize;
     if !(1..=100).contains(&limit) {
         return Err(Error::usage("limit must be from 1 to 100"));
     }
     let touch = !no_touch && !request.explain;
     let (page, degraded, searched_scopes, warnings) =
-        search_in_scopes(server, request, selection, SearchFor::Recall(limit)).await?;
+        search_in_scopes(server, request, selection, SearchFor::Recall(limit), narrow).await?;
     let SearchPage::Recall(results) = page else {
         unreachable!("recall search returns a recall page");
     };
@@ -532,6 +544,7 @@ async fn search_in_scopes(
     request: RecallRequest,
     selection: ScopeSelection,
     purpose: SearchFor,
+    narrow: Narrow,
 ) -> Result<(SearchPage, Vec<Degraded>, Vec<String>, Vec<Warning>)> {
     let instant = model::now();
     let now = model::timestamp(instant);
@@ -616,6 +629,7 @@ async fn search_in_scopes(
         let mut support = SupportReader::new(&tx, &policy, &now);
         let mut conditions = conditions;
         add_scopes(&mut conditions, &scope_names);
+        narrow.apply(&tx, &policy, &scope_names, &mut conditions)?;
         let (limit, lexical_ceiling) = match purpose {
             SearchFor::Recall(limit) => (limit, (limit * 4).max(40) as i64),
             SearchFor::Briefing(_) => (0, -1),
@@ -1429,6 +1443,7 @@ pub(crate) async fn context_in_scopes(
             },
             selection,
             SearchFor::Briefing(budget),
+            Narrow::default(),
         )
         .await?;
         let SearchPage::Briefing(mut result) = page else {

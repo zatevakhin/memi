@@ -3090,3 +3090,58 @@ async fn local_names_do_not_join_unrelated_scopes() {
     assert!(!refused.status.success());
     cancel(admin).await;
 }
+
+/// `Narrow` and `by_change` exist for the reads of the UI. No request names them, and one that
+/// tries is answered as if it had not.
+#[tokio::test]
+async fn additions_for_the_ui_stay_out_of_the_tools() {
+    let server = with_config("[mcp.profiles.every]\ntoolset = 'all'\n");
+    let first = server.ok(&["write", "--scope", "lab", "gimble one"]);
+    server.ok(&["write", "--scope", "lab", "gimble two"]);
+    let first = first["memory"]["id"].as_str().unwrap();
+    server.ok(&["write", "--id", first, "--summary", "gimble one, changed"]);
+    let client = unix(&server.home, "/mcp/every").await;
+
+    for tool in tools(&client).await {
+        let schema = serde_json::to_string(&*tool.input_schema).unwrap();
+        for name in ["by_change", "narrow", "Narrow", "untyped\":{"] {
+            assert!(!schema.contains(name), "{} has {name}", tool.name);
+        }
+    }
+    let recall = tools(&client).await;
+    let recall = recall.iter().find(|t| t.name == "memory_recall").unwrap();
+    for name in ["type", "where", "state", "untyped"] {
+        assert!(recall.input_schema["properties"][name].is_null(), "{name}");
+    }
+
+    for (tool, plain, more) in [
+        (
+            "memory_query",
+            json!({"scopes":["lab"]}),
+            json!({"by_change":true}),
+        ),
+        (
+            "memory_recall",
+            json!({"scopes":["lab"],"query":"gimble","mode":"keyword","no_touch":true}),
+            json!({"type":"nope","untyped":true,"state":"forgotten"}),
+        ),
+    ] {
+        let mut with = plain.clone();
+        let more = more.as_object().unwrap().clone();
+        with.as_object_mut().unwrap().extend(more);
+        let order = |result: CallToolResult| {
+            let value = serde_json::to_value(result).unwrap();
+            assert_ne!(value["isError"], json!(true), "{value}");
+            let content = &value["structuredContent"];
+            let rows = content["items"]
+                .as_array()
+                .or(content["results"].as_array());
+            let rows = rows.unwrap_or_else(|| panic!("{value}")).iter();
+            rows.map(|row| row["id"].clone()).collect::<Vec<_>>()
+        };
+        let expected = order(call(&client, tool, plain).await);
+        assert_eq!(expected.len(), 2);
+        assert_eq!(order(call(&client, tool, with).await), expected, "{tool}");
+    }
+    cancel(client).await;
+}

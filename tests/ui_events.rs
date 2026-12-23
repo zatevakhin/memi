@@ -19,6 +19,10 @@ fn fixture(extra: &str) -> (TestHome, FakeEmbedder) {
     (home, endpoint)
 }
 
+async fn follow(url: &str, since: Option<i64>) -> TestSse {
+    TestSse::open(&format!("{url}/ui/api/events"), since).await
+}
+
 #[tokio::test]
 async fn sse_sends_only_change_events() {
     let (home, _endpoint) = fixture("");
@@ -27,7 +31,7 @@ async fn sse_sends_only_change_events() {
     seed.wait_embedding(history["memory"]["id"].as_str().unwrap(), "embedded");
     drop(seed);
     let server = TestServer::start(home, &["--ui", "--allow-scope", "work:*", "-vv"], &[]);
-    let mut stream = TestSse::connect(&server.ui_url(), None).await;
+    let mut stream = follow(&server.ui_url(), None).await;
     let ready = stream.recv().await.unwrap();
     assert_eq!(ready.name, "ready");
     let head = ready.id.unwrap();
@@ -67,14 +71,14 @@ async fn sse_resumes_after_the_last_sequence() {
     let (home, _endpoint) = fixture("");
     let server = TestServer::start(home, &["--ui"], &[]);
     let url = server.ui_url();
-    let mut stream = TestSse::connect(&url, None).await;
+    let mut stream = follow(&url, None).await;
     let ready = stream.recv().await.unwrap();
     assert_eq!(ready.name, "ready");
     assert_eq!(ready.id, Some(0));
     // Reconnect once before the first message; the ready frame carries the cursor.
     drop(stream);
     server.ok(&["write", "first change"]);
-    let mut stream = TestSse::connect(&url, ready.id).await;
+    let mut stream = follow(&url, ready.id).await;
     assert_eq!(stream.recv().await.unwrap().id, Some(0));
     let first = stream.recv().await.unwrap();
     assert_eq!(first.name, "message");
@@ -85,7 +89,7 @@ async fn sse_resumes_after_the_last_sequence() {
         server.wait_embedding(record["memory"]["id"].as_str().unwrap(), "embedded");
     }
     let backlog = server.ok(&["events", "--since", "1"]);
-    let mut stream = TestSse::connect(&url, first.id).await;
+    let mut stream = follow(&url, first.id).await;
     assert_eq!(stream.recv().await.unwrap().name, "ready");
     for event in backlog["events"].as_array().unwrap() {
         let frame = stream.recv().await.unwrap();
@@ -116,7 +120,7 @@ async fn sse_reports_a_retention_gap() {
     })
     .await
     .unwrap();
-    let mut stream = TestSse::connect(&server.ui_url(), Some(1)).await;
+    let mut stream = follow(&server.ui_url(), Some(1)).await;
     let frame = stream.recv().await.unwrap();
     assert_eq!(frame.name, "feed-error");
     assert_eq!(frame.data["error"]["code"], "cursor_expired");

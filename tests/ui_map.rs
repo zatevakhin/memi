@@ -158,7 +158,7 @@ async fn projection_is_deterministic_and_policy_filtered() {
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ["id", "kind", "scope", "state", "summary"]
+            ["id", "kind", "scope", "state", "summary", "type"]
         );
     }
     let third = 1.0 / 3.0;
@@ -340,14 +340,19 @@ async fn label_terms_are_deterministic_and_policy_filtered() {
     );
     remember_with(&seed, &endpoint, "zeppelin hangar", "global", &[], 3);
     remember_with(&seed, &endpoint, "zeppelin runway", "global", &[], 4);
+    // The name of an entity is a term, its key is not.
+    seed.ok(&["entity", "set", "host:node1", "--name", "Big Node"]);
     drop(seed);
     let server = TestServer::start(home, &["--ui", "--allow-scope", "work:*"], &[]);
     let response = project(&server, None).await;
     assert_eq!(project(&server, None).await, response);
     assert_eq!(response["rows"].as_array().unwrap().len(), 2);
-    assert_eq!(word_list(&response), ["deployments", "node1", "scheduling"]);
+    assert_eq!(
+        word_list(&response),
+        ["Big Node", "deployments", "scheduling"]
+    );
     for words in row_words(&response) {
-        assert_eq!(words, ["deployments", "node1", "scheduling"]);
+        assert_eq!(words, ["Big Node", "deployments", "scheduling"]);
     }
 }
 
