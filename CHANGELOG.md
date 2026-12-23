@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- graph: live neighbours come before records in any other state, so the limit of 100 nodes cuts those first
+
 ## 0.2.0
 
 - breaking: the three ports are replaced by http_host/http_port; control_token is now api_token
