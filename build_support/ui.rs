@@ -129,14 +129,7 @@ pub fn publish(staging: &Path, target: &Path) -> io::Result<()> {
 /// installed packages.
 pub fn watched_inputs(ui: &Path) -> Vec<PathBuf> {
     let mut inputs = Vec::new();
-    for name in [
-        "src",
-        "index.html",
-        "index.css",
-        "package.json",
-        "package-lock.json",
-        "public",
-    ] {
+    for name in ["src", "static", "package.json", "package-lock.json"] {
         inputs.push(ui.join(name));
     }
     if let Ok(entries) = fs::read_dir(ui) {
@@ -174,10 +167,12 @@ pub fn npm_ci_needed(ui: &Path) -> bool {
     }
 }
 
-fn npm(ui: &Path, args: &[&str]) -> Result<(), String> {
+/// `out_dir` is where `npm run build` writes; web/ui/vite.config.ts reads the variable.
+fn npm(ui: &Path, args: &[&str], out_dir: Option<&Path>) -> Result<(), String> {
     let command = format!("npm {}", args.join(" "));
     let status = Command::new("npm")
         .args(args)
+        .envs(out_dir.map(|dir| ("MEMI_UI_OUT_DIR", dir)))
         .current_dir(ui)
         .stdin(Stdio::null())
         // npm's output must not reach the build script's stdout, where Cargo reads directives.
@@ -209,18 +204,11 @@ pub fn build_with_npm(ui: &Path, staging: &Path) -> Result<(), String> {
         .map_err(|error| format!("cannot take the UI build lock: {error}"))?;
     let result = (|| {
         if npm_ci_needed(ui) {
-            npm(ui, &["ci", "--no-audit", "--no-fund"])?;
+            npm(ui, &["ci", "--no-audit", "--no-fund"], None)?;
             fs::copy(ui.join("package-lock.json"), install_stamp(ui))
                 .map_err(|error| format!("cannot record the installed lock file: {error}"))?;
         }
-        let out_dir = staging
-            .to_str()
-            .ok_or("OUT_DIR is not valid UTF-8")?
-            .to_owned();
-        npm(
-            ui,
-            &["run", "build", "--", "--outDir", &out_dir, "--emptyOutDir"],
-        )?;
+        npm(ui, &["run", "build"], Some(staging))?;
         if !staging.join("index.html").is_file() {
             return Err("npm run build did not produce index.html".into());
         }
@@ -372,8 +360,8 @@ mod tests {
     fn watched_inputs_are_sources_only() {
         let ui = tempfile::tempdir().unwrap();
         for file in [
-            "src/main.tsx",
-            "index.html",
+            "src/app.html",
+            "static/assets/memi.svg",
             "package.json",
             "package-lock.json",
             "vite.config.ts",
@@ -399,10 +387,10 @@ mod tests {
         assert_eq!(
             names,
             [
-                "index.html",
                 "package-lock.json",
                 "package.json",
                 "src",
+                "static",
                 "tsconfig.json",
                 "tsconfig.node.json",
                 "vite.config.ts"
@@ -418,15 +406,22 @@ mod tests {
         let watched = watched_inputs(&ui);
         for input in [
             "src",
-            "index.html",
-            "index.css",
+            "static",
             "package.json",
             "package-lock.json",
             "tsconfig.json",
+            "vite.config.ts",
         ] {
             assert!(watched.contains(&ui.join(input)), "{input} is not watched");
         }
-        for output in ["node_modules", "dist", "e2e", "artifacts", ".build.lock"] {
+        for output in [
+            "node_modules",
+            ".svelte-kit",
+            "dist",
+            "e2e",
+            "artifacts",
+            ".build.lock",
+        ] {
             let output = ui.join(output);
             assert!(
                 watched.iter().all(|path| !path.starts_with(&output)),

@@ -5,6 +5,15 @@ mod support;
 use fake_embedder::FakeEmbedder;
 use support::server::{TestHome, TestServer};
 
+/// The stylesheet of every page, below `/assets/`. SvelteKit names it after the layout's number.
+#[cfg(feature = "ui")]
+fn stylesheet(html: &str) -> &str {
+    html.split("href=\"/assets/")
+        .filter_map(|rest| Some(rest.split_once('"')?.0))
+        .find(|asset| asset.contains("/0.") && asset.ends_with(".css"))
+        .unwrap()
+}
+
 #[cfg(feature = "ui")]
 #[tokio::test]
 async fn embedded_assets_need_no_runtime_frontend() {
@@ -36,13 +45,7 @@ async fn embedded_assets_need_no_runtime_frontend() {
     );
     let html = page.text().await.unwrap();
     assert!(html.contains("<title>memi</title>"));
-    let asset = html
-        .split_once("href=\"/assets/")
-        .unwrap()
-        .1
-        .split_once('"')
-        .unwrap()
-        .0;
+    let asset = stylesheet(&html);
     let css = http
         .get(format!("{url}/assets/{asset}"))
         .send()
@@ -100,13 +103,7 @@ async fn assets_are_served_compressed() {
         .build()
         .unwrap();
     let html = http.get(&url).send().await.unwrap().text().await.unwrap();
-    let asset = html
-        .split_once("href=\"/assets/")
-        .unwrap()
-        .1
-        .split_once('"')
-        .unwrap()
-        .0;
+    let asset = stylesheet(&html);
     let asset_url = format!("{url}/assets/{asset}");
     let fetch = |encoding: Option<&'static str>, etag: Option<String>| {
         let mut request = http.get(&asset_url);

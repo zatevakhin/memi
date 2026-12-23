@@ -1,13 +1,9 @@
 {
+  "extends": "$app/tsconfig",
   "compilerOptions": {
-    "target": "ES2022",
-    "module": "ESNext",
-    "moduleResolution": "bundler",
-    "jsx": "react-jsx",
     "strict": true,
-    "types": ["vite/client"],
     "skipLibCheck": true,
-    "paths": { "embedding-atlas-umap": ["./node_modules/embedding-atlas/dist/umap.d.ts"] }
+    "types": ["$app/types", "node"]
   },
-  "include": ["src"]
+  "include": ["src", "e2e", "*.ts"]
 }

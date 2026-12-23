@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>memi</title>
+    <link rel="icon" href="/assets/memi.svg" />
+    <script>
+      // Before the first paint, so that a saved choice never flashes the other theme.
+      (function () {
+        var choice = null;
+        try { choice = localStorage.getItem('memi.theme'); } catch (e) {}
+        if (choice === 'light' || choice === 'dark') document.documentElement.dataset.theme = choice;
+      })();
+    </script>
+    %sveltekit.head%
+  </head>
+  <body>
+    <div style="display: contents">%sveltekit.body%</div>
+  </body>
+</html>

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+<title>memi — Save as meme</title>
+<rect width="64" height="64" rx="15" fill="#ffb344"/>
+<path fill="#231e24" d="M10 10H45L54 19V54H10Z"/>
+<path fill="#fff3cd" d="M20 10H42V23H20Z"/>
+<path fill="#231e24" d="M33 12H38V20H33Z"/>
+<rect x="16" y="28" width="32" height="26" rx="2" fill="#fff3cd"/>
+<path fill="#231e24" d="M16 32H48V35H46V39H43V41H37V39H35V35H29V39H27V41H21V39H19V35H16Z"/>
+<path fill="#231e24" d="M28 46H36V44H40V48H36V50H28Z"/>
+</svg>

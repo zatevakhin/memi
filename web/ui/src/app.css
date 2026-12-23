@@ -1,0 +1,135 @@
+/* Flat and calm: space, size and weight carry the structure, lines only where rows need them. Shadows mark
+   what floats or is hovered. System fonts only. One accent; status colours only for states, mark colours
+   only for the types a store defines. */
+
+:root {
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --bg: #f6f6f7;
+  --panel: #ffffff;
+  --subtle: #f9f9fa;
+  --hover: #ededf0;
+  --border: #e2e2e6;
+  --border-strong: #cdcdd3;
+  --field-border: #8b8b94;
+  --text: #1c1c1f;
+  --muted: #5f5f67;
+  --accent: #3159c4;
+  --accent-soft: #e6ecfb;
+  --ok: #1d7a45;
+  --warn: #8f5a0c;
+  --bad: #c02f2f;
+  --line: #8a8a94;
+  --line-faint: #c2c2c9;
+  --overlay: rgba(20, 20, 24, 0.28);
+  --pop: 0 4px 12px rgba(20, 20, 30, 0.08), 0 1px 3px rgba(20, 20, 30, 0.06);
+  --float: 0 12px 28px rgba(20, 20, 30, 0.12), 0 2px 6px rgba(20, 20, 30, 0.06);
+  /* Told apart with common colour blindness; `--mark-ink` on each has a contrast of at least 4.5. */
+  --mark-ink: #ffffff;
+  --mark-0: #84394d;
+  --mark-1: #814211;
+  --mark-2: #706e1c;
+  --mark-3: #097c5e;
+  --mark-4: #006e95;
+  --mark-5: #5575b4;
+  --mark-6: #524a8c;
+  --mark-7: #7a5277;
+  --mark-8: #c04a3c;
+  --mark-9: #4b3a33;
+  --r: 4px;
+  --r-s: 3px;
+  --top: 48px;
+  /* What a scrollbar takes away. The page keeps clear of it, so that it neither shifts nor shows an empty one. */
+  --bar: 15px;
+  color-scheme: light;
+}
+
+/* The dark values stand twice, for the system's choice and for the user's: CSS cannot share them. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #141416; --panel: #1b1b1e; --subtle: #1f1f23; --hover: #28282d; --border: #2d2d32; --border-strong: #3c3c43;
+    --field-border: #70707a; --text: #e6e6e9; --muted: #a2a2aa; --accent: #7f9ff0; --accent-soft: #232d48;
+    --ok: #4cbf7c; --warn: #d9a23f; --bad: #ee7575; --line: #6a6a73; --line-faint: #46464d; --overlay: rgba(0, 0, 0, 0.5);
+    --pop: 0 4px 12px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.3);
+    --float: 0 12px 28px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
+    --mark-ink: #141416; --mark-0: #b46f7f; --mark-1: #c8876c; --mark-2: #c1be84; --mark-3: #6cb59b;
+    --mark-4: #7dc5eb; --mark-5: #8ea2dd; --mark-6: #8e7bb2; --mark-7: #cca5c2; --mark-8: #e8604c; --mark-9: #e8cdb8;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #141416; --panel: #1b1b1e; --subtle: #1f1f23; --hover: #28282d; --border: #2d2d32; --border-strong: #3c3c43;
+  --field-border: #70707a; --text: #e6e6e9; --muted: #a2a2aa; --accent: #7f9ff0; --accent-soft: #232d48;
+  --ok: #4cbf7c; --warn: #d9a23f; --bad: #ee7575; --line: #6a6a73; --line-faint: #46464d; --overlay: rgba(0, 0, 0, 0.5);
+  --pop: 0 4px 12px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.3);
+  --float: 0 12px 28px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --mark-ink: #141416; --mark-0: #b46f7f; --mark-1: #c8876c; --mark-2: #c1be84; --mark-3: #6cb59b;
+  --mark-4: #7dc5eb; --mark-5: #8ea2dd; --mark-6: #8e7bb2; --mark-7: #cca5c2; --mark-8: #e8604c; --mark-9: #e8cdb8;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+/* What scrolls inside the page is told from the page itself. */
+body * { scrollbar-width: thin; scrollbar-color: var(--field-border) transparent; }
+html, body { margin: 0; }
+body { font: 14px/1.45 var(--font); color: var(--text); background: var(--bg); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, p, ul, dl, dd { margin: 0; }
+ul { list-style: none; padding: 0; }
+h1 { font-size: 20px; font-weight: 600; letter-spacing: -0.01em; }
+h2 { font-size: 16px; font-weight: 600; }
+h3 { font-size: 13px; font-weight: 600; }
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, .mono { font-family: var(--mono); font-size: 12.5px; }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+[hidden] { display: none !important; }
+
+.quiet { color: var(--muted); }
+.small { font-size: 12.5px; }
+.count { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.trunc { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.wrap { overflow-wrap: anywhere; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 12px;
+  border: 1px solid var(--border-strong); border-radius: var(--r-s); background: var(--panel); color: var(--text);
+  font-size: 13px; font-weight: 500; white-space: nowrap;
+}
+.btn:hover { background: var(--hover); text-decoration: none; }
+.btn.plain { border-color: transparent; background: none; color: var(--muted); }
+.btn.plain:hover { background: var(--hover); color: var(--text); }
+.btn.icon { width: 30px; padding: 0; }
+/* What opens a list to choose from: a quiet label, if it has one, the value and a chevron. Its text says what
+   it is, so the border may be faint. Small fields stand beside it and share its height and border. */
+.choose { justify-content: flex-start; min-width: 0; text-align: left; }
+.choose > svg { margin-left: auto; }
+.choose[data-state="open"] { background: var(--hover); }
+.link { height: auto; padding: 0; border: 0; background: none; color: var(--accent); }
+.link:hover { text-decoration: underline; }
+
+.field {
+  height: 30px; padding: 0 9px; min-width: 0; border: 1px solid var(--border-strong); border-radius: var(--r-s);
+  background: var(--panel); color: var(--text); font-size: 13px;
+}
+.field:focus-visible, .choose:focus-visible { outline-offset: -1px; }
+input::placeholder { color: var(--muted); opacity: 1; }
+input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); flex: none; }
+
+/* Floating parts; Bits UI places them. */
+.overlay { position: fixed; inset: 0; background: var(--overlay); z-index: 40; }
+.popover { z-index: 30; background: var(--panel); border: 1px solid var(--border-strong); border-radius: var(--r); box-shadow: var(--pop); }
+.tip {
+  z-index: 50; max-width: 320px; padding: 4px 8px; font-size: 12px; background: var(--text); color: var(--panel);
+  border-radius: var(--r-s); overflow-wrap: anywhere; box-shadow: var(--pop);
+}
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation: none !important; } }
+
+.menu { min-width: 170px; padding: 4px; z-index: 50; }
+.menu-item { display: flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 10px; border-radius: 2px; font-size: 13px; color: var(--text); cursor: pointer; outline: none; }
+.menu-item:hover { text-decoration: none; }
+.menu-item[data-highlighted] { background: var(--hover); }
+.menu-item .end { margin-left: auto; }

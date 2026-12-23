@@ -1,6 +1,6 @@
 # Web UI
 
-A read-only browser UI served by `memi serve`. It lists and shows memories and typed records, runs the saved questions of knowledge packages, previews the briefing an agent request would receive, runs recall, follows the change feed, plots the embeddings and draws a memory or thing as a graph. It changes nothing in the store.
+A read-only browser UI served by `memi serve`. It shows what changed in a store, what it holds and how that is connected. It changes nothing in the store. Kinds, types, fields, relations and views, with their names and descriptions, come from the open store, so an installed package shows up without a UI change or a reload.
 
 ## Start it
 
@@ -74,31 +74,106 @@ Where `overview` and `activity` name a typed record whose summary nobody wrote, 
 
 The Theme control has Auto, Light and Dark. Auto follows the operating system. The choice is saved in the browser (`localStorage`, key `memi.theme`) and applied before the page paints. Nothing is stored on the server.
 
-## Views
+## Titles, colours and letters
 
-Each view starts with one toolbar row: controls on the left, a one-line summary on the right.
+A record is called by its summary. Without a written one, a typed record is called by its first required text field, else the fields that identify it, else its authored text, else its first field that says something. The rest of the line follows in grey.
 
-- **Overview**: the store at a glance (below).
-- **Memories**: a table for the scope picker's selection, with Text contains, Order and a `Filters` section for kind, type, validation, state, pinned, stale for, has near-duplicates and insights needing review. Kinds and types come from the catalog, so a package applied after the UI was built shows up by name. Untyped records stay browsable with no package installed; `Validation` separates ordinary notes (`untyped`) from typed records that are `complete` or `incomplete`. Controls apply on change; Text contains and Stale for apply on Enter or when they lose focus. Every change starts again at the first page. A Scope column appears when the selection is a pattern. Summaries are cut to two lines; a row opens the detail view.
-- **Views**: the packages, kinds, types and saved questions the server lets you discover, and a form that runs one of them (below). With no package and no saved view it says so; every other view keeps working.
-- **Recall**: Query, the scope picker, Mode and `Run` on one row; the other filters in `Filters` below it, whose closed label names the active ones, for example `Filters: kind fact, limit 20`. Enter in Query runs recall. Results show the server's ranks and score contributions. Absent signals, zero contributions and degraded semantic search are shown as different things. `Preview related leads` under `Filters` asks for each result's related records. They are listed under the result as supporting leads with their connection (a relation or a shared thing), have no rank or score, and leave the ranked list unchanged. Warnings, including insights whose evidence needs review, are listed below the results.
-- **Context**: previews the briefing for a task, from the same operation as `memi context` and the MCP `memory_context` tool, so the Markdown, items, reasons, searched scopes and truncation are the server's. Enter a query (or leave it empty for standing memories), choose scopes and a character budget (default 4000) and press `Preview`. The briefing is shown as selectable text, verbatim; beside it the items in briefing order, each opening the shared detail view. Diagnostics are kept outside the text: characters used of the budget, the scopes searched, `Truncated` when a matching item did not fit and was skipped, degraded signals (for example semantic search falling back to keywords) and warnings, such as an insight left out because its sources changed. No matches, matches that do not fit the budget and a failed request are three different messages. A late answer to an earlier request never replaces a newer one. The query, scopes and result stay while you open and close a detail. `Compare signals in Recall` and, in Recall, `Preview this query as a briefing` carry the query and scopes across in the page's memory, not in the URL. The preview is passive and always runs with the UI server's policy and defaults. It is a preview of a request, not a replay of any agent's past session, and it does not reproduce an MCP profile that has different defaults.
-- **Activity**: a live log of the change feed, newest first, the last 200 events since you opened the page. Affected memories link to their detail. It reconnects after a dropped connection and says when events were lost.
-- **Map**: the embeddings in two dimensions (below).
-- **Graph**: one memory or thing and its neighbours, two hops deep (below).
+Each type, each kind of untyped records and each entity type has a colour and a letter. They follow from the names in the store's catalog and are the same on every page. A store with more types than colours uses colours twice; the letters then differ. Where a kind has the name of a type, `untyped` stands beside the kind.
+
+Dates with a time are shown, typed and filtered in your time zone. A value at exactly midnight UTC is a date without a time and is shown as that date.
+
+## Search from any page
+
+Ctrl+K, or Cmd+K on macOS, finds records, entities, types, views and pages. It uses keywords only: what you type is not sent to the embedding endpoint, and it is not kept in the address or the browser. A heading such as `first 6 of 130` says that more match. `All records for “…”` takes the words to the Search page. Enter opens the first result of what is typed, also when it is pressed before the answer is there. When the server was away, an open search asks again as soon as it is back.
+
+## Home
+
+- **Since your last visit**: one line per record, with what happened to it. A visit ends when the UI was closed or hidden for half an hour; its time is kept in the browser (`localStorage`, key `memi.visit`). On a first visit Home shows the recent changes. Long lists are grouped by scope or, in a store with one scope, by type. The list is made from the events the page has, 200 when it opens; when that is not enough, it says from when on it is complete.
+- **Needs attention**: records not embedded, records with changed evidence, incomplete records and records with near-duplicates. `100+` means at least that many. An incomplete record lacks a required field or has a value that was not accepted; it is live and not thereby false.
+- What the store holds: its types and kinds with the number of their live records, and in one line how many records are in each other state, such as `12 expired, 3 superseded`. Each entry opens what it counts: records in Search, entities in the Graph.
+- **Server**: whether it runs and for how long, how the embeddings are, version and size of the store. The whole block opens the details, as `Details` beside its heading says. On a phone it stands below the search field, with a chevron at its end.
+- **Pinned views**: the first rows of the views you pinned, kept in the browser. Nothing is pinned in advance.
+
+## Record panel
+
+A record opens in the same panel on every page. The address names it (`?record=ID`), so links, reload and Back work. Escape and Back close it. The panel shows what the record says and its fields first, then entities, relations by name, near-duplicates, evidence and references, then scope, type, state, dates and source, and the earlier versions. A reference is shown as text; the browser never opens or fetches it.
+
+## Server status
+
+The section on Home, a sign in the header and `Server` in Ctrl+K open the details beside any page (`?server` in the address): the server and the health of its parts, the store, what can be reached and whether with a token, the embeddings, and the settings with where each comes from, those that are not the default first.
+
+| Home says | It means |
+|---|---|
+| `Embeddings up to date` | Every record is embedded. |
+| `Nothing to embed yet` | The store has no records to embed. |
+| `Embeddings: 5 waiting` | Five records are about to be embedded. |
+| `Embeddings being redone` | The model or its settings changed, or somebody asked for it; until it is done, search by meaning is incomplete. |
+| `Embeddings: 3 failed` | Three records could not be embedded. `Needs attention` lists them. |
+| `Embeddings: no answer` | The endpoint does not answer; records wait and search goes by words only. |
+| `Embeddings: errors` | The endpoint answers with an error, which stands below. |
+| `Embeddings switched off` | No endpoint is configured. |
+| `memi does not answer` | The values are the last ones, from the time below. |
+
+The header says `Embeddings down` while the last request to the endpoint failed, and nothing while all is well. The server does not record when failures began, so the page says when an embedding last succeeded. The status is read every 15 seconds, at once after a reconnect, and not while the tab is hidden.
+
+## Search
+
+Without a query, Search lists the records of the chosen scopes, the newest change first. With one, it ranks them as `recall` does, by words and by meaning, which sends the query to the embedding endpoint.
+
+- **Filters**: a type or kind, the fields of a chosen type, an entity, a topic, a state. Each field has a control that fits it: accepted values to tick, entities to pick by name, a range for days and numbers, the exact value for a text; `not set` finds records without one. A chosen type or kind, or without one a state, is part of the address, so Back takes it away and a reload keeps it. The filters in effect stand above the list, each with its own `Remove`.
+- **Why here**: what the words, the meaning, the names, the importance, the use and a pin add to a result's score. `Numbers` shows the server's ranks, scores and weights. `none` means that a signal did not take part, which is not the same as 0. When the embedding endpoint is unavailable, Search says that it went by words only, and why.
+- **Connected with these results**: records that did not match but are related to one that did. They have no rank.
+- **Scopes**: finds a scope by part of its name and groups those that share the part before a colon. A chosen group is sent as a pattern, so scopes added to it later are included.
+
+The links under `Needs attention` on Home open Search with a check: `Incomplete` names the missing fields and the values that were not accepted, `Changed evidence` the source that changed, `Not embedded` the error, and `Near-duplicates` puts records side by side with how alike they are.
+
+## Views and tables
+
+- **A view** is called by the first sentence of its description. Its parameters are a form; while one is missing, the page offers what can be chosen. The rows have the view's columns and its order. `Pin` puts it on Home.
+- **Every type has a table**, with or without a view: a column for each field that has a value somewhere or is required. A heading sorts. Fields that do not fit are named below the table and shown on request. `Missing` is a required field without a value, `not accepted` a value the type refused, `–` a field that is not set. `Search in these` takes the filters to Search. On a phone each record is a line.
+- **Definitions** lists every package with its version, bindings, kinds, types, entity types, relations and views, one line each: name, description, and how many records or entities the store has, which leads to their list. What is not used is grey. `12 typed` beside a kind are records with a type; they are in the tables of their types, which the opened kind names. Relations stand below what they connect. A line with a chevron opens in place and shows the rest, such as the fields of a type or the query of a view. The filter opens what it finds only there. The page is found from any table or view, whose link opens the entry.
+
+## Entity
+
+The page of an entity shows what is known about it, its current records by type, its relations with role and time, what happened, what needs checking, and the views that take it, each with the entity filled in. A relation that comes from a record links to it. Back finds the page as it was left.
+
+## Graph
+
+- **Opening**: the types, kinds and entity types of the store as badges with their counts, joined by lines that name the field or relation. A type that is one entity by definition shares a badge with its entity type. What does not fit is counted beside the picture and can be opened there. Without entities, topics that share records are shown, without topics the scopes; `Types`, `Topics` and `Scopes` switch. A store without types has `Kinds` instead. In a narrow picture a line that has no room for its name shows none.
+- **A type**: its connections in the picture, its most connected members beside it, and a link to all its records in Search. Of entities the panel lists all: the first eight, then `124 more` opens the rest in place, 100 at a time. The number in a row is what the entity is connected with. Entities that only records mention that are not current come last, in grey. A type that shares its badge with an entity type says what each number counts, such as `65 records, 73 entities`, and leads to both. The address of the entity type opens the same badge.
+- **A record or entity**: what it is connected with, by field, relation and mention, with direction and name. Near-duplicates have dotted lines. The most connected neighbours come first, the rest is counted and can be opened. A missing target says `Unavailable`. These groups have current records only. What is expired, superseded, invalidated or inactive has a dashed node for each state, such as `5 expired`; it opens a list beside the picture with how each record is connected and what replaced it, when it ran out or why it was invalidated. The list loads what the graph's limit of 100 cut. Forgotten records do not appear.
+
+The path above the picture leads back, as does Back. Drag to pan or to move a badge, scroll or use the buttons to zoom, `Fit` to see everything. Every badge and row can be reached with Tab and opened with Enter. `Scopes` limits the picture to some scopes.
+
+## Map
+
+Every record with an embedding is a point; records that say something alike are close together. `PCA` keeps the large distances, `UMAP` keeps neighbours together and is worked out in the browser. Points are coloured by kind or type, scope or state; a click in the legend singles a group out. Names on the map are words that are frequent there among the current records and rare elsewhere, taken from what people wrote: titles and texts, topics and the names of entities. A place that no such word sets apart has no name. More names appear as you zoom in, and `Labels` hides them. Records that are not current are hidden: a switch such as `292 not current` shows them as hollow points, and nothing else moves. With `States`, or when a hidden record matches the last search, the legend says so and offers to show them. Forgotten records are never on the Map. The last search is ringed, and with `PCA` its own place is shown.
+
+Drag to pan, scroll or use the buttons to zoom, `Fit all` to see everything. With the keyboard, Shift and an arrow key go to the next record and Enter opens it. `Live` off keeps the map as it is while the store changes, and says how many changes wait, also those made while another page was open. New records take a place beside the old ones; `Lay out anew` works all places out again. Projection, colours and the three switches are kept in the browser (`localStorage`, keys `memi.map.*`).
+
+## Context
+
+What an agent would receive from `context` for a task, some scopes and a number of characters (4000 unless you say otherwise); without a task, what it receives at the start of a session. The task is sent to the embedding endpoint like a search.
+
+- **What the agent reads**: the exact text, and beside each line its record and why it is there. `Copy` copies the text.
+- **What does not fit**: pinned records first, then the others, with the number of characters that would hold them. `Use` takes that number.
+- Above them: how full the size is, insights left out because their evidence has changed, and whether the search went by words only.
+
+## Activity
+
+The last 200 changes, then new ones as they happen, one line per event: when, what happened, to which record or entity, in which scope. An import is one line for each scope and each thousand records. `Scopes`, `Types` (`Kinds` in a store without types) and `Changes` limit the list. `Background work` adds embedding and near-duplicate events.
+
+New lines wait while the pointer is on the list or you have scrolled down, and always on a touch screen; `12 new` shows them. `Connected` becomes `Disconnected, trying again` when the connection is lost. Afterwards the list goes on where it stopped; when too much has happened in between, it starts anew and says from when on changes may be missing.
+
+## Live updates
+
+Queries, filters and the parameters of a view stay in the tab's memory: Back and Forward find them, a reload does not. They are neither in the address nor in the browser's storage.
+
+Every page follows the store over one connection; Activity opens a second one while its list is limited. Changes are collected, so a burst causes few reads. A list does not move while the pointer or the keyboard focus is on it or on a list above or below it; it says how many changes wait. A touch screen has no pointer that rests on a list, so there changes always wait until you ask for them. A tab hidden for a minute gives its connection back, as does one opened in the background, and catches up when it is shown.
 
 ## Views and structured records
 
-Packages add kinds, typed records and saved questions without a UI rebuild. **Views** (`#views`) reads the passive `catalog` and lists:
-
-- each package with its description, bindings, kinds and types, and `Active in this scope` for the server's default scope; a type links to Memories filtered by that type, so a type without a saved view is still browsable;
-- each package view and each local view (`local.NAME`, owned by one scope) with its description, revision and parameters. `Fields and behavior` and `Parameters` reveal accepted values, defaults and required flags.
-
-The search box filters what the catalog returned by name and description. Descriptions, definitions and locators are shown as text; nothing in a package is interpreted as markup or run. The catalog is discoverable only for scopes the server policy allows, so hidden scopes and their local views are absent.
-
-`Open view` asks for the scope (a local view runs in its own scope) and one typed field per parameter: dates, timestamps, numbers and enum values are checked before anything is sent, and an entity may be a canonical key or an alias, resolved by the server. `Run` calls `POST /ui/api/query` with the selected scope, view and parameters, and shows the server's pages as they come: rows in the server's order, the searched scopes, the definition revision, warnings, `Previous` and `Next` following the opaque cursor. Declared `columns` come first, else the type's fields; a value of `false` or `0` is a value, a field with no value says `Missing`, and a rejected input says `Rejected` with the reason. ID and version stay in the row, and a row opens the shared detail view. An empty result, an unavailable view, a rejected parameter, an expired cursor and a scope you may not read each have their own message, and a failed page is never replaced by a list without the view. Changing the question starts again on page one and a slower earlier response is ignored.
-
-Under `Equivalent memory_query request` the page shows the arguments an agent would send, without the cursor. The parameters are kept in the page only: not in the URL, the browser's storage or any other request, so a reload asks for them again. Run the same request as an agent to compare; every page has the same IDs, versions and order (the page's reads record no access, so usage stays unchanged):
+Packages add kinds, typed records and views. A view is a saved question; the UI and an agent ask it with the same `query` and get the same rows in the same order. `POST /ui/api/query` answers the request below as `memi query` does, without recording usage:
 
 ```sh
 memi package apply --in docs/packages/commitments.toml
@@ -113,69 +188,9 @@ memi query --in request.json
 
 The UI never edits. Applying or binding a package, writing or completing a record and saving a view are done with the CLI or MCP tools (`memi package`, `memi write`, `memi view`).
 
-## Scope picker
-
-Recall and Memories choose scopes with one picker. It lists only the scopes the server allows.
-
-- A scope `p:rest` belongs to the group `p:`; a scope without a colon is ungrouped. A bare `fleet` is not in `fleet:`.
-- Each scope shows its live count; a group shows the sum. Scopes without live memories are folded into one row, `N scopes without live memories`.
-- The search box filters scope names (case-insensitive substring) and also finds folded scopes.
-- What is sent: a checked group is the pattern `p:*`, `All scopes` is `*`, anything else the exact names. Unchecking one member of a checked group sends the remaining names. With nothing checked the server default applies (`Default scopes`).
-- Recall checks several. Memories chooses one scope, one group or `All scopes`, and closes on the choice.
-- Escape or a click outside closes the picker and returns focus to its button.
-
-## Overview
-
-- **Totals line**: live memories, scopes with live memories, pinned, insights, and embedding coverage as embedded of embedded, pending and failed.
-- **Needs attention**: insights that need review (unsupported, or with changed sources), incomplete records (typed records with a missing or rejected field, with the fields named), memories with near-duplicates and failed embeddings with the last error. Each count is a bounded read of 50 (`50+` above that); the first three have `Show in Memories`, which opens Memories with that filter and `All scopes`. A zero reads `None`. Incomplete is not false: an incomplete record is live and kept, and it is counted apart from insights whose evidence is stale; neither is shown as invalidated. Unconsolidated memories are not a problem on their own and are counted in the scope table.
-- **Recent replacements**: the newest live memories, within a sample of the newest 50, that replace an earlier record, with the replaced record and the reason the recorder reported (`correction`, `changed`, `refinement`, or none). The section says how many it searched. A reason reports what the recorder believed; it does not show that the new statement is true. Older replacements are not listed.
-- **Newest memories**: the 8 newest live memories; a row opens the detail view. `Live changes` opens Activity.
-- **Scopes**: one row per group and ungrouped scope with Live, Unconsolidated, Pinned, Insights, Never used and Latest memory. A group row expands to its scopes; scopes without live memories are folded as in the picker. Below the table, one row with the count of each state and one with the count of each kind.
-- **Embeddings and server**: status, coverage, pending, failed, circuit, worker, last error, UI URL and MCP state. Paths, PID, protocol, schema, sizes, model and dimensions are under `More server details`.
-
-## Detail view
-
-Memories, Recall, Context, Map, Graph, Activity and Overview open the same detail view. From 1200 px wide it is a column on the right that stays in view; narrower, it is a drawer over the right side. `Close`, Escape and the browser's Back close it; the URL is `#<view>/<id>`. `Show graph`, next to `Close`, opens the Graph centred on the record with its detail still open.
-
-From the top: scope, kind, type, state, `Pinned`, importance and version; created and updated dates; the ID. Then the summary (only when it is not the start of the text or, for a typed record, of its rendering), the authored text once, topics, and the status reason and lifecycle dates that are set. **Typed record** (typed records only) gives the type, the definition revision, the current valid field values, the validation issues (what is missing or was rejected, with the rejected input kept as text; it can be completed only by writing, which this UI does not do), the authority (`External` is recorded, never verified, and its locator is plain text) and, under `Derived rendering`, the fields rendered by the server without repeating the authored text. **Evidence** lists who recorded the assertion, its origin, when it was observed and when it was recorded, the reported change reason of a replacement, the support of an insight and its references. A value that was not recorded says `Not recorded`; nothing is guessed. A reference is an opaque locator shown as plain text with a `Copy` button. It is never a link, and the browser does not open or fetch it. **Source and metadata** lists `source`, the managed source and every metadata key as stored. **Projected relations** lists relations the server derived from typed fields, each with the records that support it; they are kept apart from **Links** and **Things**, which are what someone wrote. **Things** lists the entities the memory mentions (`mentions`) and its relations to things, grouped by relation and direction, each with its role and validity; every thing links to the Graph centred on it. For an insight, **Insight sources** lists each source with its state and, when it no longer backs the insight, why (no longer live, changed since the insight was derived, purged and unavailable); a source opens its own detail, whose Links show what replaced it and the reason reported. Back retraces the chain. **Links** groups links by relation (Supersedes, Superseded by, Derived from, Derived into, then other relations by name) with up to 5 items each and `Show N more`. **Near-duplicates** lists similar memories with their similarity. `History` (for a typed record each older version shows its field values and the fields that changed), `Usage` and `Embedding` are closed sections. Following a link replaces the record; Back returns to the previous one.
-
-## Map
-
-PCA is computed by the server on each request, over every memory in the allowed scopes that has a usable embedding, whatever its state. A memory's point is the normalized mean of its chunk vectors. Memories without a usable vector (pending, disabled, failed) have no point. UMAP is computed in the browser from the leading PCA components; it can be slow on large stores and is unavailable for too few or degenerate points.
-
-- **Projection** PCA or UMAP, and **Color by** Scope group (the default), Scope, Kind or State. Both, and the **Labels** checkbox, are saved in the browser (`localStorage`, keys `memi.map.projection`, `memi.map.color` and `memi.map.labels`) and restored on the next visit. A missing or unknown value means PCA, Scope group and Labels on.
-- **Scope group** uses the picker's groups: `fleet:` holds every `fleet:*` scope, and a scope without a colon, such as `fleet`, is a group of its own.
-- **Colours**: by Kind, each kind has one fixed colour, whatever its count: `note` blue, `fact` orange, `preference` green, `procedure` teal, `event` ochre, `insight` rose. No kind is grey. The Graph fills its nodes with the same colours. By Scope group, Scope and State, groups are ranked by point count. Up to 8 groups each get their own colour. With more, the 7 largest get colours and the rest are drawn in grey as `Other`.
-- **Legend**: each coloured group with its count, then `Other (N groups)` with its count. `Other` expands to list its groups and counts.
-- **Fit**: the view fits the 2nd to 98th percentile of the points on each axis, with the same scale on both axes, so a few far points do not shrink the rest. Points outside stay drawn; pan or zoom to reach them. `Fit all` fits every point; press it again to return. It is not saved.
-- **Overlays**: the results of your latest Recall submission are marked and listed in the legend. In PCA, a semantic or hybrid query also shows a query marker. UMAP has no query marker.
-- **Labels**: the checkbox after Color by names the regions of the picture. A label is the most distinctive one to three words of a cluster of the points shown, found by word statistics (no language model) in the language of the memories. The words come from the summary, topics and entity keys of the memories, not from their full text. A word names a cluster when it is frequent in it and rare in the other clusters, so a word common to the whole store does not. Clusters come from the layout on screen: the label positions are the median of their points, and they follow the layout, so the labels can differ between PCA and UMAP, and UMAP labels appear only once UMAP is done.
-- **Label zoom levels**: at the fit zoom the Map shows only broad labels. At 2 times and 4 times the fit zoom, finer labels replace a broad label when at least two of its sub-clusters are large enough. A label shows only when its cluster is at least 48 px wide, 24 px high and 60 % as wide as the name on screen. Labels never overlap or leave the plot, and at most 12 show, largest clusters first. Zoom further in, or pan a region to the middle, to see more. A cluster with no distinctive word is named by its scope when that scope holds at least 60 % of its points; otherwise it has no label. With Labels on and no cluster named, the legend says `No cluster is large enough to label.`
-- Limits of labels: names are statistics, not meaning. Languages written without spaces (Chinese, Japanese, Thai) give no words from the summary, so their clusters are named from topics, entity keys or scope. Labels are plain text over the plot and never take clicks, so click the point under a label.
-- Click a point to open the detail view.
-
-The Map is a flat Canvas 2D scatter that works in any current browser, with no GPU feature or browser flag. It fills the window height. Drag to pan, scroll to zoom, hover a point for its summary. Tab to the plot to use the arrow keys to pan, `+` and `-` to zoom and `0` to refit.
-
-A 2-D layout distorts distances. In PCA the axes are only the first two components. In UMAP, neighbourhoods are meaningful but distances between clusters and cluster sizes are not. Use Recall for ranking, not the picture.
-
-## Graph
-
-The Graph shows one memory, the centre, with the memories it links to, is linked from or is a near-duplicate of (hop 1), and the same neighbours of those (hop 2). Open it with `Show graph` in any detail view; the URL is `#graph/<id>`, and `#graph/<id>/<id>` with the detail open. The `Graph` tab alone only says how to open one.
-
-- **Size**: at most 40 nodes, the centre included: hop 1 first, then hop 2, each in a fixed order (supersedes, derived_from, other relations by name, then near-duplicates by similarity). After the hop-1 memories come the centre's things: the entities it mentions and the other ends of its relations to things. Things are not expanded to hop 2. The rest are listed under `N more` below the legend, as links. The toolbar names the centre and counts the nodes and edges, for example `40 of 49 nodes, 39 edges`.
-- **Layout**: the centre in the middle, hop 1 on a ring around it, clockwise from the top, and hop 2 on an outer ring, each hop-2 node beside the hop-1 node it was reached from. Labels move a little up or down, and edge labels along their edge, so they do not cover each other. The same graph and window size always give the same picture. There is no pan or zoom.
-- **Navigation**: click a node, or Tab to it and press Enter, to centre the graph on it; an open detail follows the new centre, a closed one stays closed. Activating the centre opens its detail. Back returns to the previous centre.
-- **Nodes**: squares filled with the kind's colour, the same fixed colours as the Map's Kind colouring. The centre is larger, with an accent outline. Forgotten and superseded memories are hollow squares with a muted label. Each label gives the summary and the scope, kind and state; hop-2 labels, and the labels of their edges, appear on hover and keyboard focus. A link end that no longer exists is a dashed square labelled with its bare ID and `unavailable`; it is not a link.
-- **Things**: circles labelled with the thing's name, or its key without one. Click a thing to centre the graph on it: the URL is `#graph/<type:key>`, read with one `graph` request of depth 2 that records no usage. A thing centre shows the memories that mention it and its relations, with the same rings, cap, `N more`, edge styles and legend, and its key, name, aliases, description and memory and relation counts beside the graph. Clicking a memory there centres the graph on that memory. An unknown thing says that it was not found. Below the graph, `Memories mentioning this thing` reads the live memories that mention the canonical entity, 20 a page and newest first, beyond the 40-node cap of the picture. An event is labelled `Event`: it is a historical occurrence, not necessarily a current fact. Each row gives its scope and how it is tied to the thing (`mentions`, and any explicit relation such as `about`). The scopes on the page are listed with their descriptions when they have one. A page never includes a scope the server policy does not allow. A row opens the shared detail view (`#graph/<type:key>/<id>`); Escape returns focus to the row and keeps the page.
-- **Projected relations**: in a thing's graph, relations derived from typed records are listed beside the legend with the records that support them (each opens the shared detail), apart from explicit links.
-- **Edges**: `supersedes` solid, `derived_from` dashed, any other relation, `mentions` included, dash-dot and labelled with its name, each with an arrowhead at the link's target. A near-duplicate is dotted, without arrowhead, and labelled with its similarity. The legend lists the edge styles, kinds and node styles shown.
-- **Detail**: from 1200 px wide the detail is a column on the right, the legend a row above the graph and `N more` below it; narrower, it is a drawer over the right side of the graph. `Close`, Escape and Back close it and return to the centre node.
-
-The Graph reads with at most three requests per memory centre, one `graph` request per thing centre plus a `catalog` scopes read and one `query` and `get` per page of the reading view, and never records access, use or recall appearances.
-
 ## Build
 
-The default build includes the UI and embeds it in the binary; nothing else is needed at run time. `cargo build` builds the UI from `web/ui` (it runs `npm ci` when `node_modules` is missing or `package-lock.json` changed, then `npm run build`), so the default build needs Node and npm. Editing `web/ui/src` or the other UI inputs is picked up by the next `cargo build`; no separate `npm run build` is needed. The build gzip-compresses the compressible assets (JavaScript, CSS, HTML, JSON, SVG, source maps, text, WebAssembly) before embedding them. The server sends them with `Content-Encoding: gzip` to clients that accept gzip and uncompressed to the others, and revalidates with `ETag`.
+The default build includes the UI and embeds it in the binary; nothing else is needed at run time. `cargo build` builds the UI from `web/ui` (it runs `npm ci` when `node_modules` is missing or `package-lock.json` changed, then `npm run build`), so the default build needs Node and npm. Editing `web/ui/src`, `web/ui/static` or the other UI inputs is picked up by the next `cargo build`; no separate `npm run build` is needed. The build gzip-compresses the compressible assets (JavaScript, CSS, HTML, JSON, SVG, source maps, text, WebAssembly) before embedding them. The server sends them with `Content-Encoding: gzip` to clients that accept gzip and uncompressed to the others, and revalidates with `ETag`.
 
 To embed a prebuilt UI instead, set `MEMI_UI_DIST` to a directory that contains `index.html` (for example the output of `npm --prefix web/ui run build`); the build then runs no npm. The Nix package does this with its separately built frontend.
 
@@ -183,12 +198,19 @@ To embed a prebuilt UI instead, set `MEMI_UI_DIST` to a directory that contains 
 
 ## Develop and review
 
+The UI is a static SvelteKit build with Bits UI. The dev server shows the store of a running memi, by default the one on port 3040:
+
 ```sh
 npm --prefix web/ui ci
+MEMI_UI_SERVER=http://127.0.0.1:3040 npm --prefix web/ui run dev
+```
+
+It prints its address and reloads what you edit. To open it from another machine, add `-- --host 0.0.0.0`; it has no login either.
+
+```sh
+npm --prefix web/ui run check
 npm --prefix web/ui run test
 npm --prefix web/ui run test:e2e
 ```
 
-`test` runs vitest. `test:e2e` runs Playwright in Chromium (`chromium` on `PATH`, or set `MEMI_UI_CHROMIUM`) against a throwaway server with a temporary home, a fake embedding endpoint and an ephemeral port; it never touches your own server. It builds the frontend and a test fixture in `target/e2e`. Playwright is not part of CI.
-
-All specs, including `map.spec.ts`, run headless. The specs save screenshots of each view in light and dark at 1440 and 1024 px wide to `web/ui/artifacts/`, which is gitignored.
+`check` runs the type checker and `test` runs vitest. `test:e2e` runs Playwright in Chromium (`chromium` on `PATH`, or set `MEMI_UI_CHROMIUM`). Each test gets a server of its own with a temporary home, a fake embedding endpoint and a free port; it never touches your own server. The frontend and a test fixture are built in `target/e2e`. Playwright is not part of CI.
