@@ -1,5 +1,6 @@
 //! The starter packages and the embedded `core` are TOML files. Each must parse to exactly the
-//! JSON object the former `.json` file held; those objects are kept here as literals.
+//! JSON object the former `.json` file held; those objects are kept here as literals. Only the view
+//! `open-promises` of `commitments` came later.
 
 use memi::package_file::{Format, parse};
 use serde_json::Value;
@@ -84,6 +85,15 @@ const COMMITMENTS_JSON: &str = r####"{
           {"field": "beneficiary", "op": "eq", "value": {"param": "person"}},
           {"field": "status", "op": "in", "value": ["open", "waiting"]}
         ],
+        "order_by": {"field": "due", "direction": "asc"}
+      },
+      "columns": ["responsible", "beneficiary", "status", "due"]
+    },
+    "open-promises": {
+      "description": "Open promises, the earliest first",
+      "query": {
+        "type": "commitment",
+        "where": [{"field": "status", "op": "in", "value": ["open", "waiting"]}],
         "order_by": {"field": "due", "direction": "asc"}
       },
       "columns": ["responsible", "beneficiary", "status", "due"]

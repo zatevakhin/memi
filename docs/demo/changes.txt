@@ -1,0 +1,42 @@
+# Two days in the life of Robin and the agents, after memories.jsonl.
+# docs/guides/get-started.md loads both without touching your own memory.
+
+# 17 December 09:05. The planner prepares the day.
+--scope project:teashop write --kind event --topic shipping --topic orders --entity org:parcelhare --recorded-by planner --origin observed 'The last parcels that arrive before Christmas leave on Monday, 21 December.'
+write --id 01a250cd-e300-7000-8000-000000000100 --fields '{"status":"done"}'
+
+# 17 December 10:40. The builder works on gift wrapping.
+--scope project:teashop write --kind fact --topic gifts --topic prices --entity service:shop-api --recorded-by builder --origin observed 'Gift wrapping is a line of its own in the order, so a refund can leave it out.'
+link add agent:builder 01a25fae-7b00-7000-8000-000000000107 --relation worked_on --role worker --since 2026-12-15
+
+# 17 December 11:15. Robin asked Noor about the two prices.
+maintenance invalidate 01a25fa0-bf60-7000-8000-000000000106 --reason 'Noor: the printed list is from last year.'
+write --id 01a25f52-ed80-7000-8000-000000000105 --pin
+
+# 17 December 14:30. The reviewer reads the pull request.
+--scope project:teashop write --kind event --topic review --topic gifts --entity pr:teashop#61 --entity agent:reviewer --recorded-by reviewer --origin observed 'The gift wrapping works. One question is open: what does the basket say when a tea is too large to wrap?'
+link add agent:reviewer pr:teashop#61 --relation worked_on --role reviewer --since 2026-12-17 --scope project:teashop
+--scope project:potluck write --kind fact --topic product --entity service:potluck-app --recorded-by builder --origin observed 'Things that are not food have their own list, so "plates" never shows up between the desserts.'
+
+# 17 December 19:20. Robin at home.
+--scope personal write --kind note --topic gifts --topic family --entity person:mina --origin user 'Mina wished for a reading lamp that fits on a suitcase.'
+write --supersede 01a26a7f-f360-7000-8000-000000000115 --change-reason changed 'The metro is closed on 20 December. Take the bus at 13:10 to meet Mina.'
+
+# 18 December 07:02. The keeper reports on the night.
+--scope homelab write --kind event --topic backup --entity host:attic --entity host:shelf --recorded-by keeper --origin observed 'The copy of last night is complete. Shelf is now 71 percent full.'
+write --id 01a22691-8240-7000-8000-000000000080 --importance high
+--scope homelab write --type machine --fields '{"host":"host:shelf","os":"Debian 13.3"}'
+
+# 18 December 08:15. The planner sums up.
+--scope project:teashop write --type commitment --topic gifts --topic writing --fields '{"responsible":"person:robin","beneficiary":"agent:builder","due":"2026-12-18"}' --recorded-by planner 'Decide what the basket says when a tea is too large to wrap.'
+--scope personal write --kind preference --topic planning --entity agent:planner --origin user 'Birthdays belong in the morning summary three days ahead.'
+
+# 18 December 09:10. Robin answers, the builder goes on.
+--scope project:teashop write --kind preference --topic gifts --topic writing --entity person:noor --origin user 'When a tea is too large to wrap, the basket says: "This one comes with a ribbon instead."'
+write --id 01a25fae-7b00-7000-8000-000000000107 --expected-version 1 --fields '{"due":"2026-12-19"}'
+maintenance used 01a1d02a-5e40-7000-8000-000000000020 01a1c542-0280-7000-8000-000000000016 01a1bf95-fbc0-7000-8000-000000000002
+
+# 18 December 09:40. The builder finishes.
+--scope project:teashop write --kind event --topic gifts --topic releases --entity release:teashop@1.6.0 --entity env:staging --recorded-by builder --origin observed 'Release 1.6.0 with gift wrapping is on staging. It goes into the shop on Monday morning, because today is Friday.'
+write --id 01a25fae-7b00-7000-8000-000000000107 --fields '{"status":"done"}'
+link add 01a1e39a-4260-7000-8000-000000000041 release:teashop@1.6.0 --relation about

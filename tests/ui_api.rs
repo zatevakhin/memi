@@ -646,10 +646,14 @@ async fn ui_discovery_lists_packages_kinds_types_and_local_views() {
     assert_eq!(names("types"), ["commitment"], "{catalog}");
     assert_eq!(
         names("views"),
-        ["commitments.by-person", "local.waiting"],
+        [
+            "commitments.by-person",
+            "commitments.open-promises",
+            "local.waiting"
+        ],
         "{catalog}"
     );
-    assert_eq!(catalog["views"][1]["scope"], "promises:demo");
+    assert_eq!(catalog["views"][2]["scope"], "promises:demo");
     assert_eq!(
         catalog["views"][0]["parameters"]["person"]["type"],
         "entity"

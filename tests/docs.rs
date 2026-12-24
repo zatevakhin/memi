@@ -989,3 +989,60 @@ fn ui_views_documented_example_matches_an_agent() {
     assert_eq!(dues, [&json!("2027-01-02"), &json!("2027-01-08")]);
     assert_eq!(page["warnings"], json!([]));
 }
+
+// ─── The demo data ───────────────────────────────────────────────────────────
+
+/// Loads `docs/demo` as a reader does.
+#[test]
+fn demo_data_loads_completely() {
+    let server = TestServer::new();
+    let file = |name| format!("{}/docs/demo/{name}", env!("CARGO_MANIFEST_DIR"));
+    let imported = server.ok(&["import", "--in", &file("memories.jsonl")]);
+    assert_eq!(imported["rejected"], serde_json::json!([]));
+    assert_eq!(imported["packages_differ"], serde_json::json!([]));
+    let changes = server.run(&["exec", "--in", &file("changes.txt")]);
+    let changes = String::from_utf8(changes.stdout).unwrap();
+    let done: serde_json::Value = serde_json::from_str(changes.lines().last().unwrap()).unwrap();
+    assert_eq!(done["type"], "done", "{changes}");
+    assert_eq!(done["failed"], 0, "{changes}");
+    let states = &server.ok(&["stats", "--scope", "*"])["states"];
+    for state in ["live", "expired", "superseded", "invalidated"] {
+        assert!(states[state].as_i64().unwrap() > 0, "{state}: {states}");
+    }
+}
+
+/// The packages, bindings and saved views of the demo are those that `docs/packages/demo.txt` makes.
+#[test]
+fn demo_has_the_structure_of_the_packages() {
+    let structure = |commands: &str| {
+        let server = TestServer::new();
+        let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/docs");
+        std::os::unix::fs::symlink(docs, server.home.path().join("docs")).unwrap();
+        let output = server.home.run_script(&format!(
+            "set -e\nmemi() {{ \"$MEMI_BIN\" --deadline 5s \"$@\"; }}\n{commands}\nmemi export --out all.jsonl"
+        ));
+        assert!(output.status.success(), "{output:?}");
+        let export = std::fs::read_to_string(server.home.path().join("all.jsonl")).unwrap();
+        let mut found: Vec<String> = export
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|line| {
+                ["package", "binding", "saved_view"].contains(&line["type"].as_str().unwrap())
+            })
+            .map(|mut line| {
+                let fields = line.as_object_mut().unwrap();
+                fields.retain(|name, _| name != "created_at" && name != "updated_at");
+                line.to_string()
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let files = structure("memi exec --in docs/packages/demo.txt");
+    assert_eq!(files.len(), 4 + 5);
+    let demo = "memi import --in docs/demo/memories.jsonl\nmemi exec --in docs/demo/changes.txt";
+    let demo = structure(demo);
+    let only_there = demo.iter().find(|line| !files.contains(line));
+    assert_eq!(only_there, None, "only in the demo");
+    assert_eq!(demo.len(), files.len());
+}
