@@ -17,6 +17,7 @@
 - web UI: Home shows the status of the server and of the embeddings, and every page says when something is wrong
 - web UI: pages follow the store without a reload, and types of a new package appear with their own names, colours and letters
 - web UI: a view no longer shows its `memory_query` request
+- `memi maintenance purge --vacuum` also removes the words of a purged memory from the search index in memi's database
 - `cargo install memi --locked` installs memi with its web UI and needs no Node.js
 - every build names the commit with seven characters, also the Docker image
 

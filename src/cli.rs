@@ -469,6 +469,7 @@ enum MaintenanceAction {
         forgotten_before: Option<String>,
         #[arg(long)]
         yes: bool,
+        /// Clean the deleted text out of memi's own database at once; touches nothing else on the computer.
         #[arg(long)]
         vacuum: bool,
     },
