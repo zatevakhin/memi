@@ -1,4 +1,4 @@
-# The starter commitments package: promises and obligations, with a view of the open ones.
+# The starter commitments package: promises and obligations, with two views of the open ones.
 name = "commitments"
 description = "Promises and obligations"
 
@@ -29,4 +29,13 @@ where = [
   { field = "beneficiary", op = "eq", value = { param = "person" } },
   { field = "status", op = "in", value = ["open", "waiting"] },
 ]
+order_by = { field = "due", direction = "asc" }
+
+[views.open-promises]
+description = "Open promises, the earliest first"
+columns = ["responsible", "beneficiary", "status", "due"]
+
+[views.open-promises.query]
+type = "commitment"
+where = [{ field = "status", op = "in", value = ["open", "waiting"] }]
 order_by = { field = "due", direction = "asc" }

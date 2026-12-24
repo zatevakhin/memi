@@ -13,7 +13,7 @@ fn retrieval_documented_examples() {
     let server = TestServer::start(home, &[], &[]);
     let mut script =
         String::from("set -o pipefail\nmemi() { \"$MEMI_BIN\" --deadline 2s \"$@\"; }\n");
-    let (examples, _) = include_str!("../docs/retrieval.md")
+    let (examples, _) = include_str!("../docs/reference/retrieval.md")
         .split_once("## Relationship follow-ups")
         .unwrap();
     for block in examples.split("```sh\n").skip(1) {
@@ -84,11 +84,11 @@ fn documented_relationship_follow_ups_do_not_replace_direct_results() {
             .0
     };
     let probes = block(
-        include_str!("../docs/retrieval.md"),
+        include_str!("../docs/reference/retrieval.md"),
         "## Relationship follow-ups",
     );
     let qualification = block(
-        include_str!("../docs/packages.md"),
+        include_str!("../docs/reference/packages.md"),
         "The exception does not revoke the rule:",
     );
     let output = server.home.run_script(&format!(
@@ -130,7 +130,7 @@ fn compare_two_builds_documented_probes() {
         "--pin",
         "Staging deploys require approval",
     ]);
-    let (_, guide) = include_str!("../docs/retrieval.md")
+    let (_, guide) = include_str!("../docs/reference/retrieval.md")
         .split_once("## Compare two builds")
         .unwrap();
     let probes = guide
@@ -177,7 +177,7 @@ fn compare_two_builds_documented_probes() {
 fn records_documented_examples() {
     let server = TestServer::new();
     // The batch example runs on its own in `batch_remember_documented_example`.
-    let (doc, _) = include_str!("../docs/records.md")
+    let (doc, _) = include_str!("../docs/reference/records.md")
         .split_once("<!-- tested: batch -->")
         .expect("batch example");
     let mut script =
@@ -209,7 +209,7 @@ fn records_documented_examples() {
 #[test]
 fn batch_remember_documented_example() {
     let server = TestServer::new();
-    let (_, block) = include_str!("../docs/records.md")
+    let (_, block) = include_str!("../docs/reference/records.md")
         .split_once("<!-- tested: batch -->\n```sh\n")
         .expect("batch example");
     let (commands, _) = block.split_once("\n```").expect("unterminated example");
@@ -264,7 +264,7 @@ fn event_watcher_documented_example() {
     )
     .unwrap();
     fs::set_permissions(&agentctl, fs::Permissions::from_mode(0o700)).unwrap();
-    let doc = include_str!("../docs/events.md");
+    let doc = include_str!("../docs/reference/events.md");
     let (_, block) = doc.split_once("```sh\n").unwrap();
     let (watcher, _) = block.split_once("```").unwrap();
     // A background writer keeps adding memories until the fake agentctl has run, so the
@@ -291,7 +291,7 @@ fn event_watcher_documented_example() {
 #[test]
 fn handwritten_export_format_example() {
     let server = TestServer::new();
-    let doc = include_str!("../docs/export-format.md");
+    let doc = include_str!("../docs/reference/export-format.md");
     let (_, block) = doc.split_once("```jsonl\n").unwrap();
     let (jsonl, tail) = block.split_once("```").unwrap();
     let (_, block) = tail.split_once("```sh\n").unwrap();
@@ -312,28 +312,517 @@ fn handwritten_export_format_example() {
     assert_eq!(support::server::ok(&output)["skipped"], 1);
 }
 
+// ─── The README and the guides, run as written ───────────────────────────────
+
+fn page(path: &str) -> String {
+    std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap()
+}
+
+/// The code blocks of a page that follow `<!-- tested: NAME -->`, or `<!-- tested -->` without a name.
+fn tested(path: &str, name: &str) -> String {
+    let marker = match name {
+        "" => "<!-- tested -->\n```".to_owned(),
+        name => format!("<!-- tested: {name} -->\n```"),
+    };
+    let blocks: String = page(path)
+        .split(&marker)
+        .skip(1)
+        .map(|rest| {
+            let (_, block) = rest.split_once('\n').unwrap();
+            block.split_once("```").expect("unterminated example").0
+        })
+        .collect();
+    assert!(!blocks.is_empty(), "no tested block {name:?} in {path}");
+    blocks
+}
+
+/// Runs shell examples in `home`, on a free port. `ID` in them is the record written last.
+fn run_page(home: &TestHome, before: &str, commands: &str, after: &str) -> String {
+    let docs = home.path().join("docs");
+    if !docs.exists() {
+        std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/docs"), docs).unwrap();
+    }
+    let commands = commands
+        .replace(" ID ", " \"$ID\" ")
+        .replace(" ID\n", " \"$ID\"\n")
+        .replace("--http-port 3041", "--http-port 0");
+    let script = format!(
+        r#"set -eo pipefail
+memi() {{
+  local out code=0
+  out=$("$MEMI_BIN" --deadline 5s "$@") || code=$?
+  printf '%s\n' "$out"
+  if [ "$1" = write ]; then ID=$(printf '%s' "$out" | jq -r '.memory.id // empty' 2>/dev/null || :); fi
+  return "$code"
+}}
+trap 'memi server stop --timeout 2s >/dev/null 2>&1 || :' EXIT
+{before}
+{commands}
+{after}
+"#
+    );
+    let output = home.run_script(&script);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{commands}\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    stdout
+}
+
+const START: &str = "memi server start >/dev/null";
+
+#[cfg(feature = "ui")]
 #[test]
 fn readme_quickstart() {
-    let home = TestHome::new();
-    let doc = include_str!("../README.md");
-    let (_, block) = doc
-        .split_once("<!-- tested: quickstart -->\n```sh\n")
-        .unwrap();
-    let (commands, _) = block.split_once("```").unwrap();
-    let script = format!(
-        "memi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\ntrap 'memi server stop --timeout 2s >/dev/null 2>&1 || :' EXIT\n{commands}"
+    let readme = page("README.md");
+    assert!(readme.contains("cargo install memi --locked\nmemi server start --ui\n"));
+    assert!(readme.lines().count() <= 92);
+    let out = run_page(
+        &TestHome::new(),
+        "",
+        "memi server start --ui\n",
+        "memi server status | jq -er .ui.url\nmemi write 'I like small commits.'",
     );
-    let out = home.run_script(&script);
-    assert!(out.status.success(), "{out:?}");
-    let results = String::from_utf8(out.stdout)
-        .unwrap()
+    assert!(out.contains("http://127.0.0.1:"), "{out}");
+    assert!(readme.contains("`memi write 'I like small commits.'`"));
+}
+
+#[cfg(feature = "ui")]
+#[test]
+fn guide_get_started() {
+    let out = run_page(
+        &TestHome::new(),
+        "",
+        &tested("docs/guides/get-started.md", ""),
+        "",
+    );
+    assert!(
+        out.starts_with("{\"ok\":true,\"outcome\":\"started\""),
+        "{out}"
+    );
+    assert!(out.contains(
+        "\tpreference\tSmall commits: one change per commit.\ndegraded: semantic: not_configured"
+    ));
+}
+
+/// Runs the demo block of the guide in a shell of `home` that has the variables `vars`. Before the
+/// block stops its server, it looks into the store instead of waiting for Enter.
+#[cfg(feature = "ui")]
+fn demo(home: &TestHome, vars: &str, port: u16) -> std::process::Output {
+    std::os::unix::fs::symlink(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/docs"),
+        home.path().join("docs"),
+    )
+    .unwrap();
+    let block = tested("docs/guides/get-started.md", "demo");
+    let commands = block
+        .replace("--http-port 3041", &format!("--http-port {port}"))
+        .replace(
+            "read -r enter\n",
+            "memi stats --scope \"*\"\n  memi recall --text payment\n",
+        );
+    assert_eq!(commands.matches("memi recall").count(), 1);
+    home.run_script(&format!(
+        "export TMPDIR=\"$PWD\" PATH=\"$(dirname \"$MEMI_BIN\"):$PATH\"\n{vars}\n{commands}"
+    ))
+}
+
+/// Whatever variables point to another memory, the demo does not reach it.
+#[cfg(feature = "ui")]
+#[test]
+fn guide_demo_data_stays_apart() {
+    let other = TestServer::start(TestHome::new(), &[], &[]);
+    let status = other.ok(&["server", "status"]);
+    let config = other.home.path().join("other.toml");
+    let url = status["http"]["url"].as_str().unwrap();
+    std::fs::write(&config, format!("[client]\nurl = \"{url}\"\n")).unwrap();
+    let unused = other.home.path().join("unused.db");
+    for (name, value) in [
+        ("MEMI_URL", url),
+        ("MEMI_DB", unused.to_str().unwrap()),
+        ("MEMI_CONFIG", config.to_str().unwrap()),
+        ("MEMI_SOCKET", status["socket"].as_str().unwrap()),
+    ] {
+        let home = TestHome::new();
+        let output = demo(&home, &format!("export {name}='{value}'"), 0);
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{name}: {out}");
+        assert!(out.contains("\"imported\":125"), "{name}: {out}");
+        assert_eq!(other.ok(&["stats", "--scope", "*"])["total"], 0, "{name}");
+        assert!(!unused.exists(), "{name}");
+        // Nor the memory of the shell it runs in.
+        assert!(!home.path().join("memi.db").exists(), "{name}");
+    }
+}
+
+/// When a line of the demo fails, the next one does not run.
+#[cfg(feature = "ui")]
+#[test]
+fn guide_demo_data_stops_at_a_failure() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let output = demo(&TestHome::new(), "", taken.local_addr().unwrap().port());
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(!output.status.success(), "{out}");
+    assert!(out.contains("cannot bind the HTTP listener"), "{out}");
+    // A line that ran after it would say that there is no server.
+    assert!(!out.contains("no memi server;"), "{out}");
+}
+
+/// The demo world, loaded as the guide says.
+#[cfg(feature = "ui")]
+#[test]
+fn guide_demo_data() {
+    let output = demo(&TestHome::new(), "", 0);
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{out}");
+    let lines: Vec<serde_json::Value> = out
         .lines()
-        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(results.len(), 6);
-    assert_eq!(results[2]["memory"]["scope"], "myapp");
-    assert_eq!(results[3]["results"][0]["id"], results[2]["memory"]["id"]);
-    assert_eq!(results[4]["total"], 1);
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    assert_eq!(lines[1]["rejected"], serde_json::json!([]));
+    assert_eq!(lines[1]["packages_differ"], serde_json::json!([]));
+    let done = lines.iter().find(|line| line["type"] == "done").unwrap();
+    assert_eq!(done["failed"], 0, "{out}");
+    let stats = lines
+        .iter()
+        .find(|line| line["states"].is_object())
+        .unwrap();
+    for state in ["live", "expired", "superseded", "invalidated"] {
+        assert!(
+            stats["states"][state].as_i64().unwrap() > 0,
+            "{state}: {stats}"
+        );
+    }
+    assert!(out.contains("No payment went through"), "{out}");
+}
+
+/// The packages, bindings and saved views of the demo are those that `docs/packages/demo.txt` makes.
+#[test]
+fn demo_has_the_structure_of_the_packages() {
+    let structure = |commands: &str| {
+        let server = TestServer::new();
+        let docs = concat!(env!("CARGO_MANIFEST_DIR"), "/docs");
+        std::os::unix::fs::symlink(docs, server.home.path().join("docs")).unwrap();
+        let output = server.home.run_script(&format!(
+            "set -e\nmemi() {{ \"$MEMI_BIN\" --deadline 5s \"$@\"; }}\n{commands}\nmemi export --out all.jsonl"
+        ));
+        assert!(output.status.success(), "{output:?}");
+        let export = std::fs::read_to_string(server.home.path().join("all.jsonl")).unwrap();
+        let mut found: Vec<String> = export
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|line| {
+                ["package", "binding", "saved_view"].contains(&line["type"].as_str().unwrap())
+            })
+            .map(|mut line| {
+                let fields = line.as_object_mut().unwrap();
+                fields.retain(|name, _| name != "created_at" && name != "updated_at");
+                line.to_string()
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let files = structure("memi exec --in docs/packages/demo.txt");
+    assert_eq!(files.len(), 4 + 5);
+    let demo = "memi import --in docs/demo/memories.jsonl\nmemi exec --in docs/demo/changes.txt";
+    let demo = structure(demo);
+    let only_there = demo.iter().find(|line| !files.contains(line));
+    assert_eq!(only_there, None, "only in the demo");
+    assert_eq!(demo.len(), files.len());
+}
+
+/// The command that gives the structure of the demo to the reader's own memory.
+#[test]
+fn guide_demo_structure() {
+    let command = tested("docs/guides/get-started.md", "structure");
+    assert!(page("docs/reference/packages.md").contains(&format!("`{}`", command.trim())));
+    let out = run_page(
+        &TestHome::new(),
+        "memi server start >/dev/null\nmemi write 'Mine' >/dev/null",
+        &command.repeat(2),
+        "memi query --scope personal --view commitments.open-promises\nmemi stats",
+    );
+    let lines: Vec<serde_json::Value> = out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let done: Vec<_> = lines.iter().filter(|line| line["type"] == "done").collect();
+    assert_eq!(done.len(), 2, "{out}");
+    for run in done {
+        assert_eq!((&run["succeeded"], &run["failed"]), (&9.into(), &0.into()));
+    }
+    assert_eq!(out.matches("\"changed\":true").count(), 9, "{out}");
+    assert_eq!(out.matches("\"changed\":false").count(), 9, "{out}");
+    assert_eq!(lines.last().unwrap()["total"], 1, "{out}");
+}
+
+/// The documented client configuration, used as a client does: start the command and call a tool.
+#[test]
+fn guide_connect_your_agent() {
+    use std::io::{BufRead, BufReader, Write};
+    let guide = "docs/guides/connect-your-agent.md";
+    let config: serde_json::Value = serde_json::from_str(&tested(guide, "client")).unwrap();
+    let entry = &config["mcpServers"]["memi"];
+    assert_eq!(entry["command"], "memi");
+    let args: Vec<&str> = entry["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap())
+        .collect();
+    let command = format!("-- memi {}\n", args.join(" "));
+    assert_eq!(page(guide).matches(&command).count(), 2);
+    assert!(page("README.md").contains(&command));
+
+    let home = TestHome::new();
+    let mut child = home
+        .command(&args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut ask = |request: serde_json::Value| -> serde_json::Value {
+        writeln!(input, "{request}").unwrap();
+        if request["id"].is_null() {
+            return serde_json::Value::Null;
+        }
+        serde_json::from_str(&output.next().unwrap().unwrap()).unwrap()
+    };
+    ask(
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":
+        {"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"docs","version":"1"}}}),
+    );
+    ask(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let tools = ask(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).to_string();
+    // The instructions name tools and kinds that exist.
+    for tool in ["memory_context", "memory_recall", "memory_write"] {
+        assert!(
+            page(guide).contains(&format!("`{tool}`")) && tools.contains(tool),
+            "{tool}"
+        );
+    }
+    for (id, kind) in [
+        (3, "preference"),
+        (4, "fact"),
+        (5, "procedure"),
+        (6, "event"),
+    ] {
+        assert!(page(guide).contains(&format!("`{kind}`")));
+        let saved = ask(
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":
+            {"name":"memory_write","arguments":{"scope":"project:demo","kind":kind,"text":format!("A {kind} about commits")}}}),
+        );
+        assert!(saved["result"]["isError"] != true, "{saved}");
+    }
+    let found = ask(
+        serde_json::json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":
+        {"name":"memory_context","arguments":{"query":"prepare the commits"}}}),
+    );
+    assert!(
+        found.to_string().contains("A preference about commits"),
+        "{found}"
+    );
+    drop(ask);
+    drop(input);
+    child.wait().unwrap();
+    home.run(&["server", "stop"]);
+}
+
+#[test]
+fn guide_see_what_it_remembers() {
+    let out = run_page(
+        &TestHome::new(),
+        "memi server start >/dev/null\nmemi write --scope project:demo 'Small commits, please' >/dev/null",
+        &tested("docs/guides/see-what-it-remembers.md", ""),
+        "",
+    );
+    // The list, the search and the briefing show it; the last command names its scope.
+    assert_eq!(out.matches("Small commits, please").count(), 3, "{out}");
+    assert!(
+        out.trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .contains("project:demo")
+    );
+}
+
+#[test]
+fn guide_correct_and_remove() {
+    let guide = "docs/guides/correct-and-remove.md";
+    let out = run_page(
+        &TestHome::new(),
+        START,
+        &tested(guide, ""),
+        "memi get \"$ID\" || :",
+    );
+    assert!(out.contains("\"state\":\"invalidated\"") && out.contains("\"state\":\"forgotten\""));
+    let last = out.trim_end().lines().last().unwrap();
+    assert!(
+        last.contains("\"missing\":[\"") || last.contains("not_found"),
+        "{out}"
+    );
+    // A password: it is gone from the files at once, and the replaced memory is listed.
+    let out = run_page(
+        &TestHome::new(),
+        "memi server start >/dev/null
+memi write 'The old password is tea' >/dev/null
+memi write --supersede \"$ID\" 'The new password is coffee' >/dev/null
+memi server stop >/dev/null
+memi server start >/dev/null
+grep -q 'password is coffee' \"$MEMI_HOME\"/memi.db",
+        &tested(guide, "secret"),
+        // The search index keeps the word as "coffe".
+        "! grep -qi 'coffe' \"$MEMI_HOME\"/memi.db* || echo 'still in the files'",
+    );
+    assert!(!out.contains("still in the files"), "{out}");
+    assert!(out.contains("\tThe old password is tea\n"), "{out}");
+}
+
+#[test]
+fn guide_back_up_and_import() {
+    let guide = "docs/guides/back-up-and-import.md";
+    let out = run_page(
+        &TestHome::new(),
+        "memi server start >/dev/null\nmemi write 'One' >/dev/null",
+        &tested(guide, ""),
+        "",
+    );
+    let lines: Vec<serde_json::Value> = out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        (&lines[0]["memories"], &lines[1]["skipped"]),
+        (&1.into(), &1.into())
+    );
+    let out = run_page(
+        &TestHome::new(),
+        "memi server start >/dev/null\nmkdir notes\necho 'Deploys run on Monday.' > notes/deploy.md\necho 'Two people review.' > notes/review.md",
+        &tested(guide, "notes"),
+        "memi query --scope project:teashop --text",
+    );
+    assert_eq!(out.matches("\"created\":2").count(), 2, "{out}");
+    assert!(out.contains("Deploys run on Monday."));
+}
+
+#[test]
+fn guide_add_structure() {
+    let guide = "docs/guides/add-structure.md";
+    let out = run_page(&TestHome::new(), START, &tested(guide, ""), "");
+    let newspaper = out.rfind("service=Newspaper").unwrap();
+    assert!(
+        newspaper < out.rfind("service=Photo storage").unwrap(),
+        "{out}"
+    );
+    assert!(out.contains("issue: euros: a value is required"), "{out}");
+}
+
+#[test]
+fn guide_other_machines_and_keep_it_running() {
+    let tokens = tested("docs/guides/other-machines.md", "tokens");
+    let out = run_page(
+        &TestHome::new(),
+        "",
+        // The test stays on this machine.
+        &tokens.replace("0.0.0.0", "127.0.0.1"),
+        "export MEMI_URL=$(memi server status | jq -r '\"http://\" + .http.address')\nmemi stats || echo refused\nMEMI_TOKEN=another-long-secret memi stats\nunset MEMI_URL",
+    );
+    assert!(
+        out.contains("unauthorized") && out.contains("refused"),
+        "{out}"
+    );
+    assert!(
+        out.trim_end().ends_with('}') && out.contains("\"total\":0"),
+        "{out}"
+    );
+    #[cfg(feature = "ui")]
+    {
+        // A server without the page, then the file, then the commands of the guide.
+        let guide = page("docs/guides/keep-it-running.md");
+        let (_, file) = guide.split_once("```toml\n").unwrap();
+        let (file, _) = file.split_once("```").unwrap();
+        let out = run_page(
+            &TestHome::new(),
+            &format!("{START}\nprintf '%s' '{file}' > \"$MEMI_HOME/config.toml\""),
+            &tested("docs/guides/keep-it-running.md", "page"),
+            "memi server status | jq -c .ui.enabled",
+        );
+        assert_eq!(out.trim_end().lines().last(), Some("true"), "{out}");
+    }
+    let home = TestHome::new();
+    run_page(
+        &home,
+        "",
+        &tested("docs/guides/keep-it-running.md", "unit"),
+        "",
+    );
+    let unit = home.path().join(".config/systemd/user/memi.service");
+    let unit = std::fs::read_to_string(unit).unwrap();
+    // The same service as the one in the repository, for a memi that Cargo installed.
+    for line in page("contrib/systemd/memi.service").lines() {
+        if !line.starts_with('#') && !line.starts_with("ExecStart=") {
+            assert!(unit.lines().any(|other| other == line), "{line}");
+        }
+    }
+    assert!(unit.contains("ExecStart=%h/.cargo/bin/memi serve\n"));
+}
+
+#[test]
+fn guide_troubleshooting() {
+    let guide = "docs/guides/troubleshooting.md";
+    let out = run_page(&TestHome::new(), START, &tested(guide, ""), "");
+    let doctor: serde_json::Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    for (name, check) in doctor["checks"].as_object().unwrap() {
+        let expected = match name.as_str() {
+            "endpoint" | "dimension" | "embeddings" => "warn",
+            _ => "ok",
+        };
+        assert_eq!(check["status"], expected, "{name}");
+    }
+}
+
+/// `settings.md` shows a file with all defaults: with it, a server has the same settings as without.
+#[test]
+fn documented_settings_are_the_defaults() {
+    let show = |config: Option<String>| {
+        let home = TestHome::new();
+        if let Some(config) = config {
+            std::fs::write(home.path().join("config.toml"), config).unwrap();
+        }
+        let server = TestServer::start(home, &[], &[]);
+        server.ok(&["config", "show"])
+    };
+    let page = tested("docs/reference/settings.md", "defaults");
+    let (plain, documented) = (show(None), show(Some(page)));
+    let own = [
+        "db",
+        "socket",
+        "embedding",
+        "http_port",
+        "http_host",
+        "mcp_token",
+        "api_token",
+        "allowed_scopes",
+    ];
+    for (name, setting) in plain["server"].as_object().unwrap() {
+        if own.contains(&name.as_str()) {
+            continue;
+        }
+        let other = &documented["server"][name];
+        assert_eq!(setting["value"], other["value"], "{name}");
+        if setting["source"] == "default" {
+            assert_eq!(other["source"], "file", "{name} is missing in settings.md");
+        }
+    }
+    for name in ["deadline_secs", "start_server", "default_scope"] {
+        assert_eq!(plain[name]["value"], documented[name]["value"], "{name}");
+    }
 }
 
 #[cfg(feature = "ui")]
@@ -360,7 +849,7 @@ fn probe_ui(url: &str) {
 #[cfg(feature = "ui")]
 #[test]
 fn documented_ui_examples_work() {
-    let doc = include_str!("../docs/ui.md");
+    let doc = include_str!("../docs/reference/ui.md");
     let section = doc
         .split_once("## Start it")
         .and_then(|(_, rest)| rest.split_once("\n## "))
@@ -461,26 +950,66 @@ fn documented_ui_examples_work() {
     );
 }
 
+/// The anchor GitHub gives a heading.
+fn anchor(heading: &str) -> String {
+    heading
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect()
+}
+
+/// Every link and picture in the README, in AGENTS.md and in docs leads somewhere.
 #[test]
-fn readme_links_resolve() {
-    let readme = include_str!("../README.md");
-    let mut links = 0;
-    for part in readme.split("](").skip(1) {
-        let target = part.split(')').next().unwrap();
-        if target.contains("://") || target.starts_with('#') {
-            continue;
+fn links_resolve() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut pages = vec![root.join("README.md"), root.join("AGENTS.md")];
+    let mut folders = vec![root.join("docs")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "md") {
+                pages.push(path);
+            }
         }
-        let path = target.split('#').next().unwrap();
-        assert!(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join(path)
-                .exists(),
-            "README link {target} does not resolve"
-        );
-        links += 1;
     }
-    assert!(links > 0);
-    assert!(readme.contains("(docs/ui.md)"));
+    let mut pictures = std::collections::BTreeSet::new();
+    for file in &pages {
+        let text = std::fs::read_to_string(file).unwrap();
+        for part in text.split("](").skip(1).chain(text.split("src=\"").skip(1)) {
+            let target = part.split([')', '"']).next().unwrap();
+            if target.contains("://") {
+                continue;
+            }
+            let (path, fragment) = target.split_once('#').unwrap_or((target, ""));
+            let path = match path {
+                "" => file.clone(),
+                path => file.parent().unwrap().join(path),
+            };
+            assert!(path.exists(), "{}: {target}", file.display());
+            if !fragment.is_empty() {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let found = text
+                    .lines()
+                    .filter(|line| line.starts_with('#'))
+                    .any(|line| anchor(line.trim_start_matches('#')) == fragment);
+                assert!(found, "{}: {target}", file.display());
+            }
+            if path.extension().is_some_and(|ext| ext == "png") {
+                assert!(
+                    std::fs::metadata(&path).unwrap().len() < 300_000,
+                    "{target}"
+                );
+                pictures.insert(path.canonicalize().unwrap());
+            }
+        }
+    }
+    let stored = std::fs::read_dir(root.join("docs/images")).unwrap().count();
+    assert_eq!(pictures.len(), stored, "a picture is not used");
 }
 
 #[test]
@@ -498,8 +1027,8 @@ fn software_vocabulary_documented_example() {
         include_str!("../docs/packages/software.toml"),
     )
     .unwrap();
-    // The "Defining and binding" block of docs/packages.md, run as written.
-    let doc = include_str!("../docs/packages.md");
+    // The "Defining and binding" block of docs/reference/packages.md, run as written.
+    let doc = include_str!("../docs/reference/packages.md");
     let (_, block) = doc.split_once("```sh\n").unwrap();
     let (commands, _) = block.split_once("```").unwrap();
     let script =
@@ -578,8 +1107,8 @@ fn work_history_documented_example() {
         .as_str()
         .unwrap()
         .to_owned();
-    // The work history block of docs/packages.md, run as written.
-    let doc = include_str!("../docs/packages.md");
+    // The work history block of docs/reference/packages.md, run as written.
+    let doc = include_str!("../docs/reference/packages.md");
     let (_, section) = doc.split_once("Work history, with the").unwrap();
     let (_, block) = section.split_once("```sh\n").unwrap();
     let (commands, _) = block.split_once("```").unwrap();
@@ -601,8 +1130,8 @@ fn work_history_documented_example() {
 #[test]
 fn entity_alias_documented_example() {
     let server = TestServer::new();
-    // The "Entities" block of docs/packages.md, run as written.
-    let doc = include_str!("../docs/packages.md");
+    // The "Entities" block of docs/reference/packages.md, run as written.
+    let doc = include_str!("../docs/reference/packages.md");
     let (_, section) = doc.split_once("## Entities\n").unwrap();
     let (_, block) = section.split_once("```sh\n").unwrap();
     let (commands, _) = block.split_once("```").unwrap();
@@ -651,7 +1180,7 @@ fn starter(server: &TestServer, name: &str, pattern: &str) {
     server.ok(&["package", "bind", name, pattern]);
 }
 
-/// Steps 2 to 5 of `docs/formalization.md`, through the commands this build has: inventory
+/// Steps 2 to 5 of `docs/reference/formalization.md`, through the commands this build has: inventory
 /// every page, record IDs and versions, apply the approved mapping with version guards and
 /// retry keys, replay, verify and report. Returns the report line.
 fn formalize(server: &TestServer, scope: &str, texts: &[&str], plan: Vec<Plan<'_>>) -> String {
@@ -865,7 +1394,7 @@ fn the_formalization_guide_works_on_two_unrelated_stores() {
 #[test]
 fn query_and_views_documented_examples() {
     let server = TestServer::new();
-    let doc = include_str!("../docs/query.md");
+    let doc = include_str!("../docs/reference/query.md");
     let mut script =
         String::from("set -o pipefail\nmemi() { \"$MEMI_BIN\" --deadline 2s \"$@\"; }\n");
     let mut blocks = 0;
@@ -921,7 +1450,7 @@ fn query_and_views_documented_examples() {
 #[test]
 fn ui_views_documented_example_matches_an_agent() {
     use serde_json::{Value, json};
-    let doc = include_str!("../docs/ui.md");
+    let doc = include_str!("../docs/reference/ui.md");
     let section = doc
         .split_once("## Views and structured records")
         .and_then(|(_, rest)| rest.split_once("\n## "))

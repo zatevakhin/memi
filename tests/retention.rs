@@ -198,6 +198,79 @@ fn vacuumed_purge() {
     }
 }
 
+/// The search index stores words, not sentences, so this looks for words that it keeps as they are.
+/// It may shorten the start of a word that it shares with a neighbour; the ends here are unique.
+#[test]
+fn vacuumed_purge_leaves_no_word() {
+    let mut server = TestServer::new();
+    let secret = |n: usize| {
+        let id = remember(&server, &format!("Once it was otterxyzzy{n}0"), &[]);
+        server.ok(&[
+            "write",
+            "--id",
+            &id,
+            &format!("The password is hunterxyzzy{n}1"),
+            "--summary",
+            &format!("About quokkaxyzzy{n}2"),
+            "--topic",
+            &format!("walrusxyzzy{n}3"),
+            "--entity",
+            &format!("person:ibexxyzzy{n}4"),
+            "--source",
+            &format!("gnuxyzzy{n}5"),
+        ]);
+        id
+    };
+    let other = |n: usize| remember(&server, &format!("Shelf{n} holds paint"), &[]);
+    let mut others: Vec<String> = (0..10).map(other).collect();
+    let secrets = [secret(1), secret(2)];
+    others.extend((10..20).map(other));
+    let notes = server.home.path().join("notes.txt");
+    std::fs::write(&notes, "hunterxyzzy11").unwrap();
+
+    let left = |home: &std::path::Path, n: usize| -> Vec<String> {
+        let mut left = Vec::new();
+        for name in ["memi.db", "memi.db-wal"] {
+            let data = match std::fs::read(home.join(name)) {
+                Ok(data) => data,
+                Err(e) if name.ends_with("-wal") && e.kind() == std::io::ErrorKind::NotFound => {
+                    continue;
+                }
+                Err(e) => panic!("read {name}: {e}"),
+            };
+            for field in 0..6 {
+                let end = format!("xyzzy{n}{field}");
+                if data.windows(end.len()).any(|s| s == end.as_bytes()) {
+                    left.push(format!("{end} in {name}"));
+                }
+            }
+        }
+        left
+    };
+    assert!(!left(server.home.path(), 1).is_empty());
+    // The first purge leaves an index of one piece; the second has to clean that one as well.
+    for (n, id) in [(1, &secrets[0]), (2, &secrets[1])] {
+        server.ok(&["maintenance", "forget", id]);
+        server.ok(&["maintenance", "purge", id, "--yes", "--vacuum"]);
+        assert_eq!(left(server.home.path(), n), [""; 0], "memi is running");
+    }
+    for (n, id) in others.iter().enumerate() {
+        let found = server.ok(&["recall", &format!("shelf{n}")]);
+        assert_eq!(found["results"][0]["id"], id.as_str(), "{found}");
+    }
+    assert!(server.stop().success());
+    for n in [1, 2] {
+        assert_eq!(left(server.home.path(), n), [""; 0], "memi has stopped");
+    }
+    let conn = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    let check: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(check, "ok");
+    // Only the database is cleaned.
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "hunterxyzzy11");
+}
+
 #[test]
 fn purged_memory_is_gone_everywhere() {
     let server = TestServer::new();

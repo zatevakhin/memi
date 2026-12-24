@@ -506,7 +506,7 @@ fn third_party_client() {
 fn protocol_documented_examples() {
     let server = TestServer::new();
     let mut stream = connect(&server);
-    let doc = include_str!("../docs/protocol.md");
+    let doc = include_str!("../docs/reference/protocol.md");
     let blocks: Vec<_> = doc
         .split("```json\n")
         .skip(1)

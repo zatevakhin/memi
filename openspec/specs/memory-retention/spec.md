@@ -41,11 +41,15 @@ purged.
 
 ### Requirement: Purged content leaves no trace
 
-After a purge, no memi operation SHALL return the purged text, summary, topics, entities or metadata, or an uncurated entity mentioned only by purged memories, and full-text search SHALL not match them. With `--vacuum`, once the purge has returned, neither the database file nor its write-ahead log SHALL contain the purged text. The purge event SHALL carry only IDs and the scope.
+After a purge, no memi operation SHALL return the purged text, summary, topics, entities or metadata, or an uncurated entity mentioned only by purged memories, and full-text search SHALL not match them. With `--vacuum`, once the purge has returned, neither the database file nor its write-ahead log SHALL contain the purged text, nor a word that only purged memories held, also not in the search index. The purge event SHALL carry only IDs and the scope.
 
 #### Scenario: Vacuumed purge
 - **WHEN** a memory with the text "zebra-canary-42" is forgotten, then purged with `--yes --vacuum`
 - **THEN** after the command exits 0, a byte search for "zebra-canary-42" in the database file and its `-wal` file finds nothing
+
+#### Scenario: Vacuumed purge leaves no word in the search index
+- **WHEN** a memory with words of its own in the text, the summary, a topic, an entity and the source is forgotten, then purged with `--yes --vacuum`
+- **THEN** a byte search for each of these words, as the search index stores them, finds nothing in the database file and its `-wal` file, before and after memi stops, and searches still find the other memories
 
 #### Scenario: Purged memory is gone everywhere
 - **WHEN** a purged memory's ID is passed to `memi get`

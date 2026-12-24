@@ -112,7 +112,7 @@ Map SHALL save the projection, colour grouping and its switches for labels, live
 
 ### Requirement: The UI has a local usage guide
 
-`docs/ui.md` and the README SHALL describe how to start and locate the UI. The guide SHALL cover setup by flag and configuration, loopback and non-loopback behavior, read-only usage, the views and Map limitations, and the Node-free build.
+`docs/reference/ui.md` and the README SHALL describe how to start and locate the UI. The guide SHALL cover setup by flag and configuration, loopback and non-loopback behavior, read-only usage, the views and Map limitations, and the Node-free build.
 
 #### Scenario: Documented UI examples work
 - **WHEN** a reader runs the documented foreground and detached examples with an isolated home

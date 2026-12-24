@@ -78,7 +78,7 @@ pub struct PurgeRequest {
     /// Must be true to permit permanent deletion.
     #[serde(default)]
     pub confirm: bool,
-    /// Reclaim disk space after deletion by vacuuming the database.
+    /// Clean the deleted text out of memi's own database at once; touches nothing else on the computer.
     #[serde(default)]
     pub vacuum: bool,
 }
@@ -248,7 +248,11 @@ pub(crate) async fn purge(server: &Server, request: PurgeRequest) -> Result<Purg
                     Ok(())
                 };
                 truncate(conn)?;
-                conn.execute_batch("VACUUM")?;
+                // A deleted row only marks its words in the search index as gone. Writing the index
+                // anew drops them; VACUUM alone would copy them.
+                conn.execute_batch(
+                    "INSERT INTO memories_fts(memories_fts) VALUES('optimize'); VACUUM",
+                )?;
                 truncate(conn)
             })
             .await;

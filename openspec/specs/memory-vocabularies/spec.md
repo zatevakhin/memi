@@ -181,7 +181,7 @@ Only `current` SHALL declare `identity`, a nonempty ordered set of required scal
 
 #### Scenario: Starter packages are TOML
 - **WHEN** the documented starter packages in `docs/packages/` are applied
-- **THEN** they are `.toml` files and define exactly the definitions the former JSON files did
+- **THEN** they are `.toml` files and define exactly the definitions the former JSON files did, and `commitments` also the view `open-promises`
 
 ### Requirement: Package file errors are explicit
 

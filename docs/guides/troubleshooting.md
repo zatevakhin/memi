@@ -1,0 +1,57 @@
+# Troubleshooting
+
+Start with these two. They say whether the server runs and what is wrong:
+
+<!-- tested -->
+```sh
+memi doctor
+memi server status --pretty
+```
+
+`warn` for `endpoint`, `dimension` and `embeddings` only means that [search by meaning](search-by-meaning.md) is not set up.
+
+## My agent does not use memi
+
+| What you see | What to do |
+| --- | --- |
+| The tools are not there | Start a new session. Check the list: `claude mcp list`, `codex mcp list`, or the settings of your client. Try the full path of `memi`. |
+| `claude mcp list` says `Not checked` | Claude Code does not trust this folder yet. Start `claude` in it once and accept, or run the check in a folder it trusts. |
+| The tools are there, but it does not use them | [Tell it to](connect-your-agent.md#2-tell-it-to-use-them), in the file it reads in every session. |
+| It says "I will remember", and memi has nothing | It used its own memory. Say "with memi", and keep the last line of the instructions. |
+| It saves, but does not look | Ask: "Search memi first." Check that the instructions are in the file for all projects. |
+| It cannot remove a memory | By default, only you can: [remove it in the terminal](correct-and-remove.md). |
+
+## I cannot find a memory
+
+| What you see | What to do |
+| --- | --- |
+| `memi query` shows nothing | Without a scope it lists only `global`. Add `--scope '*'`. |
+| `memi context` is empty | Without a task it has only pinned, important and derived memories. Add `--query 'your task'`, or pin a memory: `memi write --id ID --pin`. |
+| `degraded: semantic: not_configured` | Only words are searched. Use a word of the memory, or set up [search by meaning](search-by-meaning.md). |
+| Other `degraded` lines | The embedding service does not answer. `memi doctor` says why. |
+| The list shows the old sentence after a change | You changed the text, but the summary is still the old one. Use `--supersede`, or give `--summary` too. |
+
+## The server
+
+| What you see | What to do |
+| --- | --- |
+| `no memi server` | `memi server start` |
+| The page in the browser does not open, or is empty | The page is off. `memi server restart --ui`, and [keep it on](keep-it-running.md#1-always-show-the-page). |
+| `cannot bind the HTTP listener` | Another program has the port. Use another one: `memi server start --ui --http-port 3041`. |
+| `already_running` | Fine. To change options, use `memi server restart` with all options you want. |
+| `protocol_mismatch` | The command and the server have different versions. Restart the server after an update. |
+| `unauthorized` | The server wants a token: [set `MEMI_TOKEN`](other-machines.md#without-a-tunnel). |
+| `schema_unsupported` | Another version of memi made this database. Your memories are still in it, unchanged. Use the version that made it, or [update memi](keep-it-running.md#update). |
+
+The log is `~/.local/state/memi/server.log` on Linux. With systemd, use `journalctl --user -u memi.service`.
+
+## A write is refused
+
+| What you see | What to do |
+| --- | --- |
+| `kind ... is not active` | Use one of the kinds in the message, or [add your own](add-structure.md). |
+| `entity_type_unknown` | No package defines this type of thing for the scope. Leave it out, or bind a [package](../reference/packages.md). |
+| `managed_by_source` | The memory comes from a file. Change the file and [sync again](back-up-and-import.md#bring-in-your-notes). |
+| `conflict` | Somebody changed it in between. Read it again, then write. |
+
+Still stuck? [Open an issue](https://github.com/zatevakhin/memi/issues) with the message and the output of `memi doctor`. Everybody can read an issue, and the output has names of folders on your computer. Take out what others should not see.

@@ -1,0 +1,19 @@
+# The structure of the demo: the four starter packages, and the scopes they apply to.
+# In the main folder of the repository, this gives it to your own memory:
+#
+#   memi exec --in docs/packages/demo.txt
+#
+# The scopes at the end of the `package bind` lines come from the demo. Put in your own.
+# `project:*` means every scope that starts with `project:`, and `*` means every scope.
+# Running it again changes nothing.
+
+package apply --in docs/packages/software.toml
+package apply --in docs/packages/commitments.toml
+package apply --in docs/packages/personal.toml
+package apply --in docs/packages/infrastructure.toml
+
+package bind software '*'
+package bind commitments 'project:*'
+package bind commitments personal
+package bind personal personal
+package bind infrastructure homelab
