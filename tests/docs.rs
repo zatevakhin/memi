@@ -259,7 +259,8 @@ fn event_watcher_documented_example() {
     let agentctl = server.home.path().join("agentctl");
     fs::write(
         &agentctl,
-        "printf '%s\\n' \"$@\" > \"$MEMI_HOME/agentctl-args\"\nexit 1\n",
+        // Without the first line, bash 5.3 sometimes crashes on macOS when it starts the file.
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MEMI_HOME/agentctl-args\"\nexit 1\n",
     )
     .unwrap();
     fs::set_permissions(&agentctl, fs::Permissions::from_mode(0o700)).unwrap();

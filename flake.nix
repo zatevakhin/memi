@@ -54,7 +54,8 @@
           dontUseCmakeConfigure = true;
           buildInputs = [pkgs.openssl];
           # sqlite3: the store-copy rehearsal test runs the documented `sqlite3 .backup`.
-          nativeCheckInputs = [pkgs.jq pkgs.sqlite];
+          # ps: the lifecycle tests read a server's command line, on Linux from /proc.
+          nativeCheckInputs = [pkgs.jq pkgs.sqlite] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [pkgs.unixtools.ps];
           meta.mainProgram = "memi";
         };
 
