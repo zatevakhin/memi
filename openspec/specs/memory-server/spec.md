@@ -359,11 +359,15 @@ The default binary SHALL contain UI assets and SHALL NOT need Node at runtime. B
 
 ### Requirement: Builds embed the current UI
 
-The default build SHALL build the UI from `web/ui` and embed it, rebuilding when UI sources change. `MEMI_UI_DIST` SHALL name a prebuilt UI directory to embed instead. Compressible assets SHALL be embedded gzip-compressed and served with `Content-Encoding: gzip` to clients that accept gzip and uncompressed otherwise, with ETag revalidation.
+Default checkout builds SHALL build and embed the UI from `web/ui` when inputs change, ignoring leftover `web/ui/dist`. Default crate builds SHALL embed the shipped UI without running npm or writing outside `OUT_DIR`. In either build, `MEMI_UI_DIST` SHALL override the UI with a prebuilt directory. Compressible assets SHALL be embedded as gzip, served as gzip to clients that accept it and uncompressed otherwise, with ETag revalidation.
 
 #### Scenario: Changed UI sources are rebuilt
-- **WHEN** a file under `web/ui/src` changes and the default build runs again
-- **THEN** the new binary serves the changed UI
+- **WHEN** a file under `web/ui/src` changes and the default build runs again in a checkout
+- **THEN** the new binary serves the changed UI, even if a stale `web/ui/dist` exists
+
+#### Scenario: Packaged assets are embedded
+- **WHEN** the default build runs from an unpacked Cargo package without Node or npm
+- **THEN** the resulting server serves the bundled page and assets
 
 #### Scenario: Prebuilt UI directory is embedded
 - **WHEN** `MEMI_UI_DIST` names a directory with `index.html`
