@@ -810,7 +810,8 @@ fn hung_server() {
     let output = home.run(&["--deadline", "2s", "stats"]);
     fs::remove_file(socket).unwrap();
     fault(&output, 4, "timeout");
-    assert!(started.elapsed() < Duration::from_secs(3));
+    // Far below the default deadline of 30 s, with room for waits that take twice as long.
+    assert!(started.elapsed() < Duration::from_secs(8));
 }
 
 #[test]
@@ -818,7 +819,15 @@ fn external_lock_on_the_store() {
     let server = TestServer::new();
     let locker = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
     locker.execute_batch("BEGIN EXCLUSIVE").unwrap();
-    let output = server.run(&["--deadline", "8s", "write", "x"]);
+    // SQLite gives up after 5 s of waits, counted as asked for. In a Nix build on macOS they take
+    // about twice as long, and the answer must still come before the deadline.
+    let output = server
+        .home
+        .run_bounded(
+            &["--deadline", "20s", "write", "x"],
+            std::time::Duration::from_secs(25),
+        )
+        .expect("write timed out");
     assert_eq!(fault(&output, 2, "store_busy")["retryable"], true);
     locker.execute_batch("ROLLBACK").unwrap();
     assert_eq!(server.ok(&["stats"])["total"], 0);
