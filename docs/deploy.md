@@ -74,7 +74,7 @@ docker run -d --name memi \
   -e MEMI_MCP_TOKEN -e MEMI_API_TOKEN \
   -e MEMI_EMBEDDING_PRESET=embeddinggemma-2 \
   -e MEMI_EMBEDDING_URL=http://embedder:8080/v1 \
-  ghcr.io/zatevakhin/memi:0.2
+  ghcr.io/zatevakhin/memi:0.3
 ```
 
 The same with Compose:
@@ -82,7 +82,7 @@ The same with Compose:
 ```yaml
 services:
   memi:
-    image: ghcr.io/zatevakhin/memi:0.2
+    image: ghcr.io/zatevakhin/memi:0.3
     restart: unless-stopped
     ports:
       - "127.0.0.1:3040:3040"

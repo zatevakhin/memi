@@ -23,7 +23,7 @@ memi itself runs no model.
 From this checkout, run `nix build` and use `./result/bin/memi`, or run `nix profile add .`
 to install it in your profile. With the Rust toolchain from `rust-toolchain.toml`, `cargo install --path . --locked` also works. memi targets Linux and macOS.
 
-With Docker, `docker run -d -v memi-data:/data -p 127.0.0.1:3040:3040 ghcr.io/zatevakhin/memi:0.2` serves MCP and the CLI API on port 3040. The web UI is off by default and has no login. See [Docker](docs/deploy.md#docker) for tokens, embeddings and Compose.
+With Docker, `docker run -d -v memi-data:/data -p 127.0.0.1:3040:3040 ghcr.io/zatevakhin/memi:0.3` serves MCP and the CLI API on port 3040. The web UI is off by default and has no login. See [Docker](docs/deploy.md#docker) for tokens, embeddings and Compose.
 
 ## Server
 
