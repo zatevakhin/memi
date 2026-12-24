@@ -47,7 +47,7 @@
           # The build script embeds this prebuilt directory instead of running npm.
           MEMI_UI_DIST = "${ui}/dist";
           cargoLock.lockFile = ./Cargo.lock;
-          MEMI_BUILD_SHA = builtins.substring 0 7 (inputs.self.rev or inputs.self.dirtyRev or "unknown");
+          MEMI_BUILD_SHA = inputs.self.shortRev or inputs.self.dirtyShortRev or "unknown";
           # Keep SQLite and reqwest's AWS-LC provider bundled as in Cargo builds.
           dontCargoUseSystemLibs = true;
           nativeBuildInputs = [pkgs.pkg-config pkgs.cmake];

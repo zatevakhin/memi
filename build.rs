@@ -1,4 +1,7 @@
-use std::{env, path::Path, process::Command};
+use std::{env, path::PathBuf, process::Command};
+
+#[path = "build_support/version.rs"]
+mod version;
 
 #[cfg(feature = "ui")]
 #[path = "build_support/ui.rs"]
@@ -12,36 +15,52 @@ fn git(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-fn main() {
-    println!("cargo:rerun-if-env-changed=MEMI_BUILD_SHA");
-    // Watch HEAD and its ref, including when .git points out of a worktree.
-    if let Some(head) = git(&["rev-parse", "--git-path", "HEAD"]) {
-        println!("cargo:rerun-if-changed={head}");
-    }
-    if let Some(reference) = git(&["symbolic-ref", "-q", "HEAD"])
-        && let Some(path) = git(&["rev-parse", "--git-path", &reference])
-        && Path::new(&path).exists()
+fn git_head() -> Option<String> {
+    // The per-worktree HEAD reflog changes when HEAD moves, even with packed refs.
+    if let Some(path) = git(&["rev-parse", "--git-path", "logs/HEAD"])
+        && std::path::Path::new(&path).is_file()
     {
         println!("cargo:rerun-if-changed={path}");
     }
-    let sha = env::var("MEMI_BUILD_SHA")
-        .ok()
-        .or_else(|| git(&["rev-parse", "--short=7", "HEAD"]))
-        .unwrap_or_else(|| "unknown".into());
+    git(&["rev-parse", "HEAD"])
+}
+
+fn main() {
+    println!("cargo:rerun-if-env-changed=MEMI_BUILD_SHA");
+    let manifest_dir =
+        PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let vcs_info = manifest_dir.join(version::VCS_INFO);
+    let packaged = vcs_info.exists();
+    if packaged {
+        println!("cargo:rerun-if-changed={}", vcs_info.display());
+    }
+    let sha = version::build_sha(
+        &manifest_dir,
+        env::var("MEMI_BUILD_SHA").ok().as_deref(),
+        git_head,
+    );
     println!("cargo:rustc-env=MEMI_BUILD_SHA={sha}");
     #[cfg(feature = "ui")]
-    build_ui();
+    build_ui(packaged);
 }
 
 #[cfg(feature = "ui")]
-fn build_ui() {
+fn build_ui(packaged: bool) {
+    use std::path::Path;
+
     println!("cargo:rerun-if-changed=build_support");
     println!("cargo:rerun-if-env-changed=MEMI_UI_DIST");
-    let out_dir = std::path::PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
     let ui_dir = Path::new("web/ui");
-    let prebuilt = env::var_os("MEMI_UI_DIST")
+    let override_dist = env::var_os("MEMI_UI_DIST")
         .filter(|value| !value.is_empty())
-        .map(std::path::PathBuf::from);
+        .map(PathBuf::from);
+    let source = if override_dist.is_some() {
+        "MEMI_UI_DIST"
+    } else {
+        "crate assets"
+    };
+    let prebuilt = override_dist.or_else(|| packaged.then(|| ui_dir.join("dist")));
     match &prebuilt {
         Some(dist) => println!("cargo:rerun-if-changed={}", dist.display()),
         None => {
@@ -50,7 +69,11 @@ fn build_ui() {
             }
         }
     }
-    match ui::stage(&out_dir, ui_dir, prebuilt.as_deref()) {
+    match ui::stage(
+        &out_dir,
+        ui_dir,
+        prebuilt.as_deref().map(|dist| (dist, source)),
+    ) {
         Ok((target, built)) => {
             println!(
                 "cargo:warning=memi UI from {}: gzipped {} files, {} -> {} bytes ({} bytes embedded)",
