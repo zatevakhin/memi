@@ -1515,7 +1515,7 @@ async fn skill_explains_vocabularies() {
 
 #[tokio::test]
 async fn documented_connections() {
-    let docs = include_str!("../docs/mcp.md");
+    let docs = include_str!("../docs/reference/mcp.md");
     let profile = docs
         .split_once("```toml\n")
         .unwrap()

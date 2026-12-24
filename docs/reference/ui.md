@@ -1,0 +1,212 @@
+# Web UI
+
+![The Home page of the web UI: what changed since the last visit, the state of the server, what needs attention and how many records there are](../images/home.png)
+
+The web UI shows what a store holds, what changed and how things are connected. It only reads: it changes nothing. It is part of the program: you need no Node.js, not even to install the crate. ([Development](../development.md#how-the-ui-gets-into-the-binary) explains the build.) **It has no login.** Kinds, types, fields, relations and views come from the store, so a new package shows up without a reload.
+
+## Start it
+
+The UI is off by default. This runs the server in the foreground with the UI, at `http://127.0.0.1:3040`:
+
+```sh
+memi serve --ui
+```
+
+Or in the background:
+
+```sh
+memi server start --ui
+memi server status
+memi config show
+memi server restart
+memi server restart --ui --http-host 127.0.0.1 --http-port 0
+memi server stop
+```
+
+- `memi server status` has the address in `ui.url`. Open that one.
+- `memi config show` says for `server.ui`, `http_host` and `http_port` where each value comes from. It shows the port you asked for; `0` asks for a free one.
+- `memi server restart` keeps the options of the running server. If you give a new one, it replaces all of them, so repeat `--ui`. `--timeout` does not count: it is about the restart itself. `memi server restart --ui=false` turns the UI off.
+- If the port is taken, the start fails with `invalid_config` and names the address and the settings.
+
+To have the UI always, put this into [`config.toml`](settings.md):
+
+```toml
+[server]
+ui = true
+```
+
+Then run `memi server stop` and `memi server start`. `memi server restart` keeps the UI [as it was](settings.md).
+
+The UI needs the HTTP listener, so `ui = true` with `http = false` is an error. It works without MCP and without the API.
+
+## Who can see it
+
+By default only your own machine can reach the UI. With another address, such as `--http-host 0.0.0.0`, **everybody who reaches the port can read every memory** the server gives access to:
+
+- text, metadata, history, use and the change feed,
+- the server's status: paths, process ID, options and settings, without secrets.
+
+The tokens for MCP and the API do not protect the UI, and it does not check `Origin` or `Host`. A visitor can also search, which sends the question to your embedding service. The server logs a warning when it starts like this. `0.0.0.0` is an address to listen on, not to open: use a name or address of the machine.
+
+From another machine, better use an [SSH tunnel](server.md#ssh-tunnels).
+
+## On every page
+
+- **Find anything**: Ctrl+K, or Cmd+K on macOS, finds records, things, types, views and pages. It searches by words only, so what you type is not sent to the embedding service. `All records for “…”` takes the words to Search. `first 6 of 130` means that more match. Enter opens the first result.
+- **A record** opens in a panel: first what it says and its fields, then things, relations, near-duplicates and evidence, then scope, type, state, dates, source and earlier versions. Its address (`?record=ID`) can be shared. Escape and Back close it. References are shown as text and never opened.
+- **Names**: a record is called by its summary. Without one, by its first required text field, the fields that identify it, its text, or the first field that says something.
+- **Colours and letters** stand for types, kinds and entity types. They are the same on every page. With more types than colours, a colour is used twice, with another letter. `untyped` stands beside a kind that has the name of a type.
+- **Times** are in your time zone. Exactly midnight UTC is a date without a time.
+- **Theme**: Auto, Light or Dark. Auto follows your system.
+
+## Home
+
+| Part | Shows |
+| --- | --- |
+| Since your last visit | What happened to which record, in groups by scope, or by type if there is one scope. A visit ends when the UI was closed or hidden for half an hour. |
+| Needs attention | Records that are not embedded, have changed evidence, are incomplete, or are nearly the same as others. An incomplete record lacks a required field or has a value that was refused. It is live, and not wrong because of that. `100+` means at least so many. |
+| Records | How many live records each type and kind has, and how many are in other states |
+| Server | Whether it runs, how the embeddings are, version and size. It opens the details. |
+| Pinned views | The first rows of the views you pinned |
+
+The list of changes starts with the last 200 events. If that is not enough, it says from when on it is complete.
+
+### What the server section says
+
+| Home says | It means |
+| --- | --- |
+| `Embeddings up to date` | Every record is embedded |
+| `Nothing to embed yet` | The store has no records to embed |
+| `Embeddings: 5 waiting` | Five records are about to be embedded |
+| `Embeddings being redone` | The model or its settings changed, or somebody asked for it. Until it is done, search by meaning is incomplete. |
+| `Embeddings: 3 failed` | Three records could not be embedded. `Needs attention` lists them. |
+| `Embeddings: no answer` | The service does not answer. Records wait, and search goes by words only. |
+| `Embeddings: errors` | The service answers with the error shown below |
+| `Embeddings switched off` | No service is set |
+| `memi does not answer` | The values are the last ones, from the time shown |
+
+The header says `Embeddings down` while the last request failed. The status is read every 15 seconds while the page is visible. `Server` in Ctrl+K, or `?server` in the address, opens the details on any page: the parts of the server, the store, what can be reached and whether with a token, and the settings with their sources.
+
+## Search
+
+Without a question, Search lists records, the last changed first. With one, it ranks them like [`recall`](retrieval.md), by words and by meaning, and sends the question to the embedding service.
+
+- **Filters**: type or kind, the fields of a type, a thing, a topic, a state. Each field has a fitting control, and `not set` finds records without a value. The type or kind is part of the address.
+- **Why here** shows what the words, the meaning, the names, importance, use and a pin add to the score. `Numbers` has the values. `none` means that a signal took no part, which is not the same as 0.
+- **Connected with these results** lists records that did not match but are related to one that did.
+- **Scopes** groups scopes that have the same part before a colon. A chosen group also takes in scopes that come later.
+
+The links under `Needs attention` on Home open Search with the reason beside each record: the missing fields, the source that changed, the error, or the records that are alike.
+
+## Views and tables
+
+- **A view** is a saved question, called by the first sentence of its description. Its parameters are a form. `Pin` puts it on Home.
+- **A table** exists for every type, with a column for each field that has a value or is required. A heading sorts. Fields that do not fit are named below. `Missing` is a required field without a value, `not accepted` a refused value, and `–` a field that is not set. `Search in these` takes the filters to Search.
+- **Definitions** lists all packages with their kinds, types, entity types, relations and views, and how often each is used. Unused ones are grey. `12 typed` beside a kind are records that have a type; you find them in the table of that type. A line with an arrow opens in place.
+
+## Entity
+
+A page about one thing: what is known about it, its records by type, its relations with role and time, what happened, what needs a look, and the views that fit it, already filled in.
+
+## Graph
+
+- **At first** it shows the types, kinds and entity types of the store with their counts. The lines have the name of the field or relation. A type that always stands for one thing shares a badge with the type of that thing. In a store without things you see topics, and without topics the scopes. `Types`, `Topics` and `Scopes` switch between them.
+- **A type** shows what it is connected with, and beside it its most connected members. The number in a row is how many connections there are. Things that only old records mention come last, in grey.
+- **A record or a thing** shows its neighbours by field, relation and mention, with direction. Near-duplicates have dotted lines. Records that are not current stand apart, one dashed node for each state, such as `5 expired`; it opens a list with the reasons.
+
+What does not fit is counted and can be opened, 100 at a time. A target that is gone says `Unavailable`. Forgotten records do not appear. Drag to move, scroll to zoom, `Fit` to see everything. Tab and Enter reach every badge. The path above the picture and Back lead back.
+
+## Map
+
+![The Map: records as points, with names such as payment, planning and prices on the regions](../images/map.png)
+
+Every embedded record is a point, and records that say similar things are close together. The Map needs an [embedding service](embeddings.md).
+
+| Control | Does |
+| --- | --- |
+| `PCA`, `UMAP` | `PCA` keeps the large distances. `UMAP` keeps neighbours together and is computed in your browser. |
+| `Types`, `Scopes`, `States` | What the colours mean. A click on an entry shows only that one. |
+| `Labels` | Names on the map: words that are frequent there and rare elsewhere. Zoom in for more. A place without such a word has no name. |
+| `Live` | Off keeps the map still while the store changes, and counts what waits |
+| `2 not current` | Shows records that are not live as hollow points |
+| `Lay out anew` | Works out all places again. New records otherwise get a place beside the old ones. |
+
+- The last search is marked with rings. With `PCA` it has a place of its own. If a hidden record matches, the legend says so.
+- Drag to move, scroll to zoom, `Fit all` to see everything. Shift and an arrow key go to the next record, Enter opens it.
+- Forgotten records are never on the Map.
+
+## Context
+
+![The Context page: the text an agent gets for the task "add gift wrapping to the basket", line by line, with the record behind each line](../images/context.png)
+
+What an agent gets from `context` for a task, some scopes and a number of characters (4000 at first). Without a task, it is what an agent gets at the start of a session. The task is sent to the embedding service, like a search.
+
+- **What the agent reads** is the exact text, with the record and the reason beside each line. `Copy` copies it.
+- **What does not fit** is listed below, pinned records first. `Use` takes the size that would hold everything.
+- Above them you see how full it is, which insights are left out because their evidence changed, and whether the search went by words only.
+
+## Activity
+
+The last 200 changes, and new ones as they happen: when, what, which record, which scope. An import is one line for each scope and each thousand records. `Scopes`, `Types` and `Changes` narrow the list. `Background work` adds embeddings and near-duplicates.
+
+New lines wait while the pointer is on the list, while you have scrolled down, and always on a touch screen; `12 new` shows them. If the connection breaks, the list says so and goes on where it stopped. If it cannot, it says from when on changes may be missing.
+
+## Views and structured records
+
+The UI and an agent ask a view with the same `query` and get the same rows in the same order. `POST /ui/api/query` answers this request as `memi query` does:
+
+```sh
+memi package apply --in docs/packages/commitments.toml
+memi package bind commitments personal
+memi write --scope personal --type commitment --fields '{"responsible":"person:me","beneficiary":"person:alex","due":"2027-01-08"}' "Review the proposal"
+memi write --scope personal --type commitment --fields '{"responsible":"person:me","beneficiary":"person:alex","due":"2027-01-02","status":"waiting"}' "Send the notes"
+cat > request.json <<'JSON'
+{"scopes":["personal"],"view":"commitments.by-person","parameters":{"person":"person:alex"}}
+JSON
+memi query --in request.json
+```
+
+To apply a package, change a record or save a view, use the command line or MCP. The UI never edits.
+
+## Live updates
+
+- Every page follows the store over one connection; Activity uses a second one while its list is limited.
+- A list does not move while the pointer or the focus is on it. It says how many changes wait. On a touch screen, changes always wait until you ask for them.
+- A tab that is hidden for a minute gives its connection back, and catches up later.
+
+### What the browser keeps
+
+What you type into searches, filters and views stays in the tab: Back finds it, a reload does not. It is not in the address or in storage. The browser stores (`localStorage`) only the theme (`memi.theme`), your last visit (`memi.visit`), pinned views (`memi.pins`) and the switches of the Map (`memi.map.*`).
+
+## Requests
+
+The page is at `/`, its files at `/assets/`, its data at `/ui/api/<operation>`. The UI can use only these reads; everything else is 404. None of them records use, so looking at a record does not make it stronger. The browser never talks to the embedding service itself.
+
+- The same as the commands: `stats`, `catalog`, `query`, `get`, `history`, `recall`, `context`, `graph`, `entity.list`, `entity.show`, `embeddings.status`, `server.status`.
+- The UI's own, below. They may change with the page, so scripts should use the command line. All respect the allowed scopes. `scopes` takes names and patterns; without it, it means every allowed scope.
+
+| `POST /ui/api/…` | Takes | Returns |
+| --- | --- | --- |
+| `map` | | Places for the Map: a row for each record that has a vector and is not forgotten, with scope, kind, type and state, and the words for the names |
+| `overview` | `scopes`, `topic` | Live records by scope, kind and type, things by type, topics, connections between these groups, and the most connected members |
+| `entities` | `type`, `match`, `keys`, `scopes`, `order`, `limit`, `cursor` | Things as in `memi entity list`, by number of live records, or by `connections` |
+| `records` | As `query` | The same as `query`, but the last changed first, unless the request has an order or a view |
+| `search` | As `recall`, and `type`, `where`, `untyped`, one `state` | The ranking of `recall` among these records, with explanations |
+| `tally` | `scopes`, the filters of `query`, `type`, `where`, `untyped` | How many live records match, by type and kind. With a `type`, how many have a value in each field. |
+| `failed` | `offset` | Up to 100 IDs of records that could not be embedded, the last first, and the `total` |
+| `changes` | `entity`, `limit`, `before` | What happened to a thing and its records, the newest first. `before` is the number of the last event you have. |
+| `relations` | `entity`, `limit`, `offset` | All relations of a thing with the other ends, and the `total` |
+
+`limit` is 1 to 100 and 50 by default.
+
+**`overview`** has lists as `{items, total}`, the largest first. Only pairs of topics are cut, to the 100 strongest; `topic` adds all pairs of one, and `total` counts the cut ones too. `via` says what a connection is: `field`, `relation`, `derived` or `mention`. `identity_field` marks a type whose records each stand for one thing of one entity type. `past` marks a member that only old records mention.
+
+**`entities`** counts current records in `live` and those in other states in `not_live`, without forgotten ones. `keys` asks for exactly these. With `order` `connections`, the rows look like the members in `overview`, and those marked `past` come last.
+
+**`GET /ui/api/activity`** is a stream of server-sent events. It takes `last` (0 to 200, default 200), `kind`, `scope`, `type`, `untyped` and `technical` in the address; `kind`, `scope`, `type` and `untyped` can be repeated.
+
+- The first event, `recent`, has the last changes. Each later change is an event of its own, with the current summary of its records.
+- `type` keeps events of records of that type, `untyped` those of records of that kind without a type. Embedding and near-duplicate events come only with `technical=true` or when their kind is named.
+- With `Last-Event-ID`, a reconnect goes on where it stopped. If the history does not reach back so far, a new `recent` with `expired` true replaces the list.
+
+`overview` and `activity` add `fields` and a short `text` to a typed record whose summary nobody wrote. The page makes a title from them.

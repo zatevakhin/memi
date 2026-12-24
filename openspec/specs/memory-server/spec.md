@@ -141,7 +141,7 @@ When a client URL `http://host:port` is configured (`--url`, `MEMI_URL` or `[cli
 
 ### Requirement: The control protocol is JSON-RPC over newline-delimited JSON
 
-On either control transport, clients and the server SHALL exchange JSON-RPC 2.0 messages, one JSON object per line. Each method SHALL be a memi operation name. A result SHALL be the object the CLI prints, without `ok`. `docs/protocol.md` SHALL document the protocol, with examples for a client using a raw socket.
+On either control transport, clients and the server SHALL exchange JSON-RPC 2.0 messages, one JSON object per line. Each method SHALL be a memi operation name. A result SHALL be the object the CLI prints, without `ok`. `docs/reference/protocol.md` SHALL document the protocol, with examples for a client using a raw socket.
 
 #### Scenario: Third-party client
 - **WHEN** a script connects to the control socket, sends `hello`, then `{"jsonrpc":"2.0","id":2,"method":"stats","params":{}}`
