@@ -166,7 +166,7 @@ Search SHALL list the matching records of the chosen scopes, without a query as 
 
 ### Requirement: Every type has a table and every view a form
 
-Views SHALL list the views of the store with their descriptions as headings, and every record type, whether it has a view or not. A type SHALL open as a table of its fields. A view's form SHALL be built from its parameters: entities are picked by name from the accepted types, enums from their values, dates from a date control, so that nobody has to type an ID.
+Views SHALL list the views of the store with their descriptions as headings, and every record type, whether it has a view or not. A type SHALL open as a table of its fields. A view SHALL show the columns it declares, or else the fields that have a value. Its form SHALL be built from its parameters: entities are picked by name from the accepted types, enums from their values, dates from a date control, so that nobody has to type an ID.
 
 #### Scenario: Run a view without knowing a key
 - **WHEN** a user opens a view with an entity and a date parameter, types part of the entity's name, picks it and picks a day
@@ -426,7 +426,7 @@ Under a scope policy, `overview`, `entities`, `records`, `search`, `tally`, `fai
 
 ### Requirement: Map shows the projection with the store's marks
 
-Map SHALL show PCA and UMAP modes and colour points by type, scope or state, with the colours and letters of the other pages. Clicking a point SHALL open its record. The results of the latest search SHALL be highlighted where present in either projection. A compatible query point SHALL be shown in PCA only. Empty and unavailable projections SHALL be explained in plain text. A switch SHALL turn live updates on and off; off, the picture SHALL stay as it is.
+Map SHALL show PCA and UMAP modes and colour points by type, scope or state, with the colours and letters of the other pages. Clicking a point SHALL open its record. The results of the latest search SHALL be highlighted where present in either projection. A compatible query point SHALL be shown in PCA only. Empty and unavailable projections SHALL be explained in plain text.
 
 #### Scenario: Map changes projection and color grouping
 - **WHEN** a user views a fixture with usable embeddings, switches between PCA and UMAP, changes colour grouping and clicks a point
@@ -440,13 +440,33 @@ Map SHALL show PCA and UMAP modes and colour points by type, scope or state, wit
 - **WHEN** no embeddings are usable, or UMAP cannot produce a view
 - **THEN** the map names the empty or unavailable state without inventing points, and PCA remains selectable if only UMAP is unavailable
 
+### Requirement: Map can be paused
+
+A switch SHALL turn the live updates of the Map on and off. Off, the picture SHALL stay as it is, and the Map SHALL say that changes wait, those made while another page was open included.
+
 #### Scenario: Map live updates can be turned off
 - **WHEN** records are embedded with the switch on, then with it off, and the switch is turned on again
 - **THEN** the first appear without losing the zoom, the second do not appear and the Map says that it is paused, and they appear when it is on again
 
+### Requirement: Map names the regions where records stand close together
+
+With `Labels` on, the Map SHALL name the dense regions of the displayed layout, found from the positions of its records alone. A name SHALL be one to three words that are more frequent in its region than in the whole Map. A word SHALL name one region of a scale only and SHALL NOT be repeated in a finer region inside it. Finer names SHALL appear as the reader zooms in. Names SHALL NOT cover each other or take a click from a point.
+
+#### Scenario: Regions are named by the words that set them apart
+- **WHEN** three groups of records stand apart, all records share one word and each group has another word of its own
+- **THEN** each group is named by its own word, and no name has the shared one
+
+#### Scenario: A region without such a word has no name
+- **WHEN** groups of records differ in nothing but their scope
+- **THEN** none of them has a name
+
+#### Scenario: Zooming in shows finer names
+- **WHEN** a user zooms in on a broad region that has finer ones inside
+- **THEN** the finer names join the broad one, and one that would cover another name is not drawn
+
 ### Requirement: Map names regions in words people wrote
 
-The names of regions SHALL come from titles, text values, topics and the names of entities, never from field names, accepted values or keys. A region that no such word sets apart SHALL have no name. The names SHALL be those of current records. While the Map is paused, it SHALL say that changes wait, those made while another page was open included.
+The names of regions SHALL come from titles, text values, topics and the names of entities, never from field names, accepted values or keys. A region that no such word sets apart SHALL have no name. The names SHALL be those of current records.
 
 #### Scenario: Typed records without a written summary
 - **WHEN** a region holds typed records whose summary nobody wrote, about an entity with a name
@@ -476,7 +496,7 @@ Map SHALL give every group of the chosen grouping a colour and a letter and SHAL
 
 ### Requirement: The UI serves a read-only HTTP API
 
-With the UI enabled, the HTTP listener SHALL serve the application at `/` and its bundled assets. `POST /ui/api/<operation>` SHALL serve only `stats`, `catalog`, `query`, `get`, `history`, `recall`, `context`, `graph`, `entity.list`, `entity.show`, `embeddings.status` and `server.status`. `POST /ui/api/overview`, `/ui/api/entities`, `/ui/api/records`, `/ui/api/search`, `/ui/api/tally`, `/ui/api/failed`, `/ui/api/changes`, `/ui/api/relations` and `/ui/api/map` and `GET /ui/api/activity` SHALL serve the UI's own reads. The UI SHALL require no credentials and SHALL NOT check Origin or Host. All reads SHALL honor server scope policy.
+With the UI enabled, the HTTP listener SHALL serve the application at `/` and its bundled assets. `POST /ui/api/<operation>` SHALL serve only `stats`, `catalog`, `query`, `get`, `history`, `recall`, `context`, `graph`, `entity.list`, `entity.show`, `embeddings.status` and `server.status`, and the reads of its own that have a requirement here. The UI SHALL require no credentials and SHALL NOT check Origin or Host. All reads SHALL honor server scope policy.
 
 #### Scenario: Embedded page and catalog reads
 - **WHEN** a client with no credentials requests `/`, a referenced asset and `POST /ui/api/stats`, with Origin and Host headers different from the listen address
@@ -538,6 +558,34 @@ The shell SHALL offer Auto, Light and Dark. Auto SHALL be the default and follow
 - **WHEN** there are no eligible memories or just one eligible memory
 - **THEN** the response has no rows or one finite XY point at the origin, respectively
 
+### Requirement: The map API returns label terms for each row
+
+`POST /ui/api/map` SHALL also return label terms: a list of readable words and, for each row, the indexes of the words found in its title and text values, its topics and the names of its entities, as aligned little-endian UInt32 matrices, base64-encoded. Terms SHALL follow the server's stopword and stemming rules for each row's language, SHALL be shown unstemmed, SHALL occur in at least two returned rows, and SHALL be computed only from rows the scope policy allows.
+
+#### Scenario: Label terms are deterministic and policy filtered
+- **WHEN** a fixture has two embedded memories in an allowed scope whose summaries share the word `deployments` and that both carry topic `scheduling` and entity `host:node1` with the name `Big Node`, and two embedded memories in a disallowed scope sharing the word `zeppelin`, and the map is read twice
+- **THEN** both responses are identical, the word list holds `deployments` (not its stem), `scheduling` and `Big Node` and neither `node1` nor `zeppelin`, and each row's indexes name the words of its own summary, topics and entities
+
+#### Scenario: Label terms follow each row's language
+- **WHEN** a fixture has embedded memories with English, German and French summaries, each language with stopwords, and two rows sharing one content word per language
+- **THEN** no stopword of any of the three languages is in the word list, and each shared content word is shown in a form written in a row's summary
+
+#### Scenario: Label terms skip rare words and numbers
+- **WHEN** a fixture has summaries with a word that occurs in one row only, and a bare number, a two-letter token and a token longer than 32 characters that each occur in two rows
+- **THEN** none of them is in the word list and no row refers to them
+
+#### Scenario: Empty map has no label terms
+- **WHEN** there are no eligible memories, or exactly one
+- **THEN** the word list is empty and the row matrices are empty or hold no indexes
+
+### Requirement: Labelling stays within its budget
+
+Finding and naming the regions SHALL take at most 240 ms for 10 000 points and 1.5 s for 50 000 points, and a map read of 10 000 memories with label terms SHALL return within 5 s, the bound of the other 10 000-memory reads.
+
+#### Scenario: Large maps label within budget
+- **WHEN** the regions of 10 000 and 50 000 synthetic points with terms are found and named, and 10 000 memories are read through `POST /ui/api/map`
+- **THEN** finding and naming take at most 240 ms and 1.5 s, and the 10 000-memory read returns the terms within 5 s
+
 ### Requirement: The scope picker scales with many scopes
 
 Pages that read chosen scopes SHALL use one picker that searches names, shows groups with summed live counts, and folds scopes without live memories into one expandable row, read with the `scopes` option `all`. Selecting a group SHALL send `<prefix>:*`, selecting all SHALL send `*`, and other selections SHALL send exact names.
@@ -585,6 +633,22 @@ Detail SHALL show available recorder, origin, observation time, source, copyable
 #### Scenario: A related lead is not another hit
 - **WHEN** a user requests related leads in Search and opens one via its shared entity
 - **THEN** the lead shows the connection, the ranked list retains its original scores and length, and Back restores the original result
+
+### Requirement: A view runs the same question as an agent
+
+A view SHALL ask `POST /ui/api/query` for its name, the chosen scopes and the values of its form, and show the server's rows in the server's order, page by page. While a required value is missing, the page SHALL offer what can be chosen instead of asking. A late answer to an earlier question SHALL NOT replace the one to the current question. An error SHALL be shown as one, never as an empty or unfiltered list.
+
+#### Scenario: Compare a view with an agent
+- **WHEN** the UI runs `commitments.by-person` and an agent sends the same request with the same permissions, state and clock
+- **THEN** every page of the answer has the same IDs, versions, due-date order and warnings, with no usage changes after the flush interval
+
+#### Scenario: The question changes in flight
+- **WHEN** the user changes a participant while a page is loading, then the old response arrives last
+- **THEN** the rows are those of the new participant from the first one on
+
+#### Scenario: A view changes between pages
+- **WHEN** a definition revision invalidates a cursor or a local definition disappears
+- **THEN** the request with that cursor or view fails with an error that says so, a fresh request for the revised view succeeds, and the page of the missing view says that it is no longer available
 
 ### Requirement: Missing information has its own review path
 
@@ -649,3 +713,24 @@ Home SHALL link to visible incomplete records separately from changed evidence. 
 
 ### Requirement: Map colours and fit scale with many groups
 **Reason**: Replaced by "Map gives every group a mark and fits the plot"; it folded groups into a grey rest.
+
+### Requirement: Tables and details retain context
+**Reason**: Replaced by "Every type has a table and every view a form", "One detail panel shows a record everywhere" and "An entity has its own page". The revision of the definition and the engine's rendering of the fields are no longer shown.
+
+### Requirement: Map clusters the visible layout in nested levels
+**Reason**: Replaced by "Map names the regions where records stand close together" and "Map names regions in words people wrote"; regions are found at four scales and need not nest.
+
+### Requirement: Map names a cluster by its distinctive words
+**Reason**: Replaced by "Map names the regions where records stand close together" and "Map names regions in words people wrote"; a region is never named after a scope.
+
+### Requirement: Map labels depend on the zoom
+**Reason**: Part of "Map names the regions where records stand close together".
+
+### Requirement: Map labels never overlap and stay large enough
+**Reason**: Part of "Map names the regions where records stand close together".
+
+### Requirement: Map labels are flat text in the theme
+**Reason**: It fixed fonts and colours of the old Map. The Map follows the theme like every page, see "The shell resolves its theme before first paint".
+
+### Requirement: Labels can be turned off
+**Reason**: The switch is part of "Map remembers its settings".
