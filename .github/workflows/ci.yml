@@ -18,3 +18,52 @@ jobs:
       # The cargo build above ran `npm ci`.
       - run: npm --prefix web/ui run check
       - run: npm --prefix web/ui run test
+
+  crate:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_JOBS: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Package and install at the minimum Rust version
+        run: |
+          crate=$(scripts/package-crate.sh)
+          versions=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -r '.packages[0] | [.rust_version, .version] | @tsv')
+          read -r rust_version version <<< "$versions"
+          docker run --rm -i -v "$crate:/memi.crate:ro" \
+            -e CARGO_BUILD_JOBS -e "SHA=$(git rev-parse HEAD | cut -c1-7)" -e "VERSION=$version" \
+            "rust:${rust_version}-slim-bookworm" bash -euo pipefail <<'SH'
+          test -z "$(command -v node npm git cmake pkg-config || true)"
+          export MEMI_HOME=$(mktemp -d)
+          tar -xf /memi.crate -C /tmp
+          cargo install --path "/tmp/memi-$VERSION" --root /tmp/install --locked
+          export PATH="/tmp/install/bin:$PATH"
+          version_line=$(memi --version)
+          echo "$version_line"
+          test "$version_line" = "memi $VERSION ($SHA)"
+
+          # Only the smoke test needs these tools, not the crate build.
+          apt-get -qq update
+          apt-get -qq install --no-install-recommends curl jq
+          memi server start --ui --http-port 0
+          trap 'memi server stop' EXIT
+          status=$(memi server status)
+          check_version() { jq -e --arg version "$VERSION" --arg sha "$SHA" '.version == $version and .build == $sha'; }
+          check_version <<< "$status"
+          url=$(jq -er '.ui.url' <<< "$status")
+          page=$(curl -fsS "$url/")
+          grep -q '<title>memi</title>' <<< "$page"
+          script=$(sed -n 's|.*import("\(/assets/immutable/entry/start\.[^"]*\.js\)").*|\1|p' <<< "$page")
+          test -n "$script"
+          curl -fsS "$url$script" > /tmp/entry.js
+          test -s /tmp/entry.js
+          licenses=$(curl -fsS "$url/assets/licenses.md")
+          grep -q '^## svelte - ' <<< "$licenses"
+          grep -q '^## umap-js - ' <<< "$licenses"
+          curl -fsS -H 'Content-Type: application/json' -d '{}' "$url/ui/api/server.status" | check_version
+          SH

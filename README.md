@@ -20,8 +20,15 @@ memi itself runs no model.
 
 ## Install
 
-From this checkout, run `nix build` and use `./result/bin/memi`, or run `nix profile add .`
-to install it in your profile. With the Rust toolchain from `rust-toolchain.toml`, `cargo install --path . --locked` also works. memi targets Linux and macOS.
+On Linux or macOS, with Rust 1.89.0 or later and a C compiler:
+
+```sh
+cargo install memi --locked
+```
+
+The crate includes the web UI; Node.js is not needed. From a Git checkout, run `nix build`
+and use `./result/bin/memi`, or run `nix profile add .`. You can also run
+`cargo install --path . --locked` with the checkout's Rust toolchain and Node.js 24 with npm.
 
 With Docker, `docker run -d -v memi-data:/data -p 127.0.0.1:3040:3040 ghcr.io/zatevakhin/memi:0.3` serves MCP and the CLI API on port 3040. The web UI is off by default and has no login. See [Docker](docs/deploy.md#docker) for tokens, embeddings and Compose.
 
@@ -59,7 +66,7 @@ The bridge uses the running server's default agent profile. For administration, 
 
 ## Web UI
 
-The UI is off by default. Start it with `memi serve --ui` or `memi server start --ui`, then open the `ui.url` that `memi server status` reports (default `http://127.0.0.1:3040`). It has no login. It shows what changed since your last visit, what needs attention, what the store holds and how its types, entities and records are connected, searches and filters records and says why one ranks where it does, answers saved views, has a table for every type, maps records by what they say, shows what an agent would read for a task and lists every change as it happens. Ctrl+K finds anything from any page. All names come from the store and its packages. It is read-only and records no access or use. The default build needs Node and npm unless `MEMI_UI_DIST` names a prebuilt UI directory; `--no-default-features` builds without the UI. Settings, network exposure, the pages and the development commands are in the [Web UI guide](docs/ui.md).
+The UI is off by default. Start it with `memi serve --ui` or `memi server start --ui`, then open the `ui.url` that `memi server status` reports (default `http://127.0.0.1:3040`). It has no login. It shows what changed since your last visit, what needs attention, what the store holds and how its types, entities and records are connected, searches and filters records and says why one ranks where it does, answers saved views, has a table for every type, maps records by what they say, shows what an agent would read for a task and lists every change as it happens. Ctrl+K finds anything from any page. All names come from the store and its packages. It is read-only and records no access or use. The crate ships the UI; a build from a Git checkout needs Node and npm unless `MEMI_UI_DIST` names a prebuilt UI directory. `--no-default-features` builds without the UI. Settings, network exposure, the pages and the development commands are in the [Web UI guide](docs/ui.md).
 
 ## Specification
 

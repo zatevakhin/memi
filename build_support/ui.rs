@@ -107,10 +107,10 @@ pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Copy a prebuilt UI directory into `staging`; it must contain `index.html`.
-pub fn stage_prebuilt(dist: &Path, staging: &Path) -> Result<(), String> {
+pub fn stage_prebuilt(dist: &Path, staging: &Path, source: &str) -> Result<(), String> {
     if !dist.join("index.html").is_file() {
         return Err(format!(
-            "MEMI_UI_DIST={} must be a directory containing index.html",
+            "{source} ({}) must be a directory containing index.html",
             dist.display()
         ));
     }
@@ -229,16 +229,16 @@ pub struct Built {
 pub fn stage(
     out_dir: &Path,
     ui: &Path,
-    prebuilt: Option<&Path>,
+    prebuilt: Option<(&Path, &str)>,
 ) -> Result<(PathBuf, Built), String> {
     let staging = out_dir.join(".memi-ui-staging");
     let target = out_dir.join("memi-ui");
     let _ = fs::remove_dir_all(&staging);
     let result = (|| {
         let source = match prebuilt {
-            Some(dist) => {
-                stage_prebuilt(dist, &staging)?;
-                "MEMI_UI_DIST".to_owned()
+            Some((dist, source)) => {
+                stage_prebuilt(dist, &staging, source)?;
+                source.to_owned()
             }
             None => {
                 build_with_npm(ui, &staging)?;
@@ -329,7 +329,12 @@ mod tests {
         write(&dist.join("assets/a.css"), b"a{}");
         let out = root.path().join("out");
         fs::create_dir_all(&out).unwrap();
-        let (target, built) = stage(&out, &root.path().join("no-ui"), Some(&dist)).unwrap();
+        let (target, built) = stage(
+            &out,
+            &root.path().join("no-ui"),
+            Some((&dist, "MEMI_UI_DIST")),
+        )
+        .unwrap();
         assert_eq!(target, out.join("memi-ui"));
         assert_eq!(built.source, "MEMI_UI_DIST");
         assert_eq!(built.summary.files, 1);
@@ -338,7 +343,12 @@ mod tests {
         assert!(!out.join(".memi-ui-staging").exists());
         // A second run replaces the published directory.
         write(&dist.join("extra.txt"), b"x");
-        stage(&out, &root.path().join("no-ui"), Some(&dist)).unwrap();
+        stage(
+            &out,
+            &root.path().join("no-ui"),
+            Some((&dist, "MEMI_UI_DIST")),
+        )
+        .unwrap();
         assert!(out.join("memi-ui/extra.txt").is_file());
     }
 
@@ -349,7 +359,9 @@ mod tests {
         write(&dist.join("assets/a.css"), b"a{}");
         let out = root.path().join("out");
         fs::create_dir_all(&out).unwrap();
-        let error = stage(&out, root.path(), Some(&dist)).err().unwrap();
+        let error = stage(&out, root.path(), Some((&dist, "MEMI_UI_DIST")))
+            .err()
+            .unwrap();
         assert!(error.contains("index.html"), "{error}");
         assert!(error.contains("MEMI_UI_DIST"), "{error}");
         assert!(!out.join(".memi-ui-staging").exists());

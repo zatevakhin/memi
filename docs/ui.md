@@ -190,9 +190,15 @@ The UI never edits. Applying or binding a package, writing or completing a recor
 
 ## Build
 
-The default build includes the UI and embeds it in the binary; nothing else is needed at run time. `cargo build` builds the UI from `web/ui` (it runs `npm ci` when `node_modules` is missing or `package-lock.json` changed, then `npm run build`), so the default build needs Node and npm. Editing `web/ui/src`, `web/ui/static` or the other UI inputs is picked up by the next `cargo build`; no separate `npm run build` is needed. The build gzip-compresses the compressible assets (JavaScript, CSS, HTML, JSON, SVG, source maps, text, WebAssembly) before embedding them. The server sends them with `Content-Encoding: gzip` to clients that accept gzip and uncompressed to the others, and revalidates with `ETag`.
+The default build embeds the UI in the binary; nothing else is needed at run time. `cargo install memi --locked` uses the finished UI shipped in the crate, without Node or npm.
 
-To embed a prebuilt UI instead, set `MEMI_UI_DIST` to a directory that contains `index.html` (for example the output of `npm --prefix web/ui run build`); the build then runs no npm. The Nix package does this with its separately built frontend.
+In a checkout, `cargo build` builds the UI from `web/ui`; it never picks up a leftover `web/ui/dist`. It runs `npm ci` when `node_modules` is missing or `package-lock.json` changes, then `npm run build`. Changes to `web/ui/src`, `web/ui/static` or other UI inputs are picked up by the next `cargo build`. To override the UI in either kind of build, set `MEMI_UI_DIST` to a directory containing `index.html`. The Nix and Docker builds do this with a separately built UI.
+
+From a clean checkout, `scripts/package-crate.sh` uses Node.js 24 and npm to build a fresh UI, runs Cargo's package verification and prints the path to the `.crate` file. It also needs Git and jq and does not publish anything.
+
+The finished UI serves its third-party license notices at `/assets/licenses.md`.
+
+The build gzip-compresses compressible assets before embedding them. The server sends them with `Content-Encoding: gzip` to clients that accept gzip and uncompressed to the others, and revalidates with `ETag`.
 
 `cargo build --no-default-features` omits the UI and needs no Node. The `--ui` flags still parse, but enabling the UI then fails with `invalid_config`.
 

@@ -1,3 +1,5 @@
+//! This library supports the memi program and its tests and has no stable API.
+
 pub mod cli;
 pub mod client;
 pub mod config;
