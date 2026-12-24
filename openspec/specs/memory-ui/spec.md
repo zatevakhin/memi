@@ -4,7 +4,7 @@
 memi's optional web UI lets the store owner read a store in a browser: what changed, what it holds,
 how its records and entities are connected, and what an agent would receive. Its pages are Home,
 Search, Views with a table for every type, Graph, Map, Context and Activity, a page for each entity
-and one for the definitions of the packages. Every name, colour and letter comes from the open
+and one for the packages and their definitions. Every name, colour and letter comes from the open
 store. The UI is served on the server's HTTP listener and reads in-process, without writing to the
 store or recording usage.
 
@@ -204,7 +204,7 @@ The UI SHALL know only the engine's own concepts. Kinds, types, fields, accepted
 
 #### Scenario: A store of plain notes
 - **WHEN** a store holds only untyped records of `core` kinds in scopes without colons
-- **THEN** every page is usable, no page asks for a package, and no heading, legend or filter is left empty
+- **THEN** every page is usable, no page asks for a package, Views only links to Packages, and no heading, legend or filter is left empty
 
 ### Requirement: Marks come from what the store contains
 
@@ -372,10 +372,10 @@ Views SHALL list the views of the store with their descriptions as headings, and
 
 ### Requirement: Package definitions have a reference page
 
-A reference page SHALL show each package's version, bindings, kinds, types, entity types, relations and views, as `catalog` returns them for the allowed scopes. Each definition SHALL be one entry with name, description and, where it has any, the number of its records or entities with a link to them. Technical details SHALL show only in an opened entry. Relations SHALL be grouped by what they connect. The other pages SHALL link to it instead of repeating definitions.
+The page Packages SHALL show each package's version, bindings, kinds, types, entity types, relations and views, as `catalog` returns them for the allowed scopes. Each definition SHALL be one entry with name, description and, where it has any, the number of its records or entities with a link to them. Technical details SHALL show only in an opened entry. Relations SHALL be grouped by what they connect. The other pages SHALL link to it instead of repeating definitions.
 
 #### Scenario: Read a definition
-- **WHEN** a user follows a type's name from its table to the reference page and searches there for an accepted value
+- **WHEN** a user follows a type's name from its table to Packages and searches there for an accepted value
 - **THEN** the type's fields, their types, accepted values, defaults and descriptions are shown, and a package hidden by the scope policy is absent
 
 #### Scenario: Open entries
@@ -385,6 +385,18 @@ A reference page SHALL show each package's version, bindings, kinds, types, enti
 #### Scenario: Follow a number
 - **WHEN** a user follows the number at the end of a type's or an entity type's line
 - **THEN** the list of these records or entities opens, and a definition without any shows 0 and is quiet
+
+### Requirement: Packages leads to the ready-made packages of the build
+
+Views SHALL link to Packages in every store. After its list, Packages SHALL link to the folder of ready-made packages in memi's repository at the commit of the running build, or at `main` when the build names no commit. A build with local changes SHALL use the commit it started from. The page SHALL name none of these packages, SHALL install nothing, and nothing SHALL be requested from the repository before the user follows the link.
+
+#### Scenario: Find the ready-made packages from any store
+- **WHEN** a user follows `Packages` on Views in a store with packages, in one of plain memories, and in an empty one
+- **THEN** the page lists `core` and what else is installed, the link below the list has the commit that `server.status` reports as `build`, and no request has left for another host
+
+#### Scenario: A build without a usable commit
+- **WHEN** the build is `abcd123`, `abcd123-dirty` or `unknown`
+- **THEN** the link leads to the folder at `abcd123`, `abcd123` and `main`
 
 ### Requirement: Graph opens with the shape of the store
 

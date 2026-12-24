@@ -31,12 +31,12 @@
 </script>
 
 {#if !catalog.value || !overview.value}<h1 class="unseen">Views</h1><Trouble read={catalog.error ? catalog : overview} />
-{:else if !views.length && !tables.length}<Nothing title="Views" line="Saved questions, and a table for each type of record." />
+{:else if !views.length && !tables.length}<Nothing title="Views" line="Saved questions, and a table for each type of record."><a class="packages" href={to.packages}>Packages</a></Nothing>
 {:else}
   {#if views.length + tables.length > MANY}
     <label class="find"><Icon name="search" /><input type="search" placeholder="Find a view or a table" aria-label="Find a view or a table" bind:value={text} autocomplete="off" spellcheck="false" /></label>
   {/if}
-  <div class={['columns', { single: !views.length }]}>
+  <div class={['columns', { single: !views.length || !tables.length }]}>
     {#if views.length}
       <section class="views">
         <div class="heading"><h1>Views</h1><Waiting {list} /></div>
@@ -49,16 +49,16 @@
         {#if !list.rows.length}<p class="quiet">No view has these words</p>{/if}
       </section>
     {:else}<h1 class="unseen">Views</h1>{/if}
-    {#if tables.length}
-      <section class="tables">
+    <section class="tables">
+      {#if tables.length}
         <div class="heading"><h2>{names.types.size ? 'Tables' : 'Records'}</h2><Waiting list={rows} /></div>
         <ul {@attach rows.guard}>{#each rows.rows as table (table.href)}<li><a href={table.href} title={table.about}><Mark name={table.name} /><span class="trunc">{table.name}</span>{#if !views.length && table.about}<span class="trunc quiet small about">{table.about}</span>{/if}<span class="count">{table.count}</span></a></li>{/each}</ul>
         {#if !rows.rows.length}<p class="quiet">No table has these words</p>{/if}
-        {#if names.types.size}<p class="end"><a class="small" href="#/reference">All definitions</a></p>{/if}
-      </section>
-    {/if}
+      {/if}
+      {#if !views.length}<p class="quiet none">This store has no saved views.</p>{/if}
+      <p class="end"><a class="small packages" href={to.packages}>Packages</a></p>
+    </section>
   </div>
-  {#if !views.length}<p class="quiet none">This store has no saved views.</p>{/if}
 {/if}
 
 <style>
@@ -79,7 +79,7 @@
   .tables li a { min-height: 32px; padding-block: 0; gap: 10px; }
   .count { margin-left: auto; }
   .about { flex: 0 1 auto; }
-  .end a { color: var(--accent); }
+  .packages { color: var(--accent); }
   .end { margin-top: 6px; }
   .none { margin-top: 24px; }
   @media (max-width: 1100px) { .columns { grid-template-columns: minmax(0, 1fr) 250px; column-gap: 40px; } .single { grid-template-columns: minmax(0, 1fr); } }

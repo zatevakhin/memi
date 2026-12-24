@@ -70,7 +70,7 @@ async function follow(page: Page, memi: Memi, href: string, count: number) {
   }
 }
 
-test('Every number on Home and in Definitions leads to everything it counts', async ({ page, memi }) => {
+test('Every number on Home and in Packages leads to everything it counts', async ({ page, memi }) => {
   test.setTimeout(120_000);
   await fill(memi);
   await open(page, memi);

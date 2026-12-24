@@ -723,6 +723,29 @@ fn guide_add_structure() {
     assert!(out.contains("issue: euros: a value is required"), "{out}");
 }
 
+/// The way from the page of the ready-made packages to one of them, with the downloaded file alone.
+#[test]
+fn ready_made_packages() {
+    let readme = "docs/packages/README.md";
+    let packages = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/packages");
+    for entry in std::fs::read_dir(&packages).unwrap() {
+        let file = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(name) = file.strip_suffix(".toml") {
+            let row = format!("| [`{name}`]({file}) | ");
+            assert_eq!(page(readme).matches(&row).count(), 1, "{file}");
+        }
+    }
+    let home = TestHome::new();
+    std::fs::copy(
+        packages.join("commitments.toml"),
+        home.path().join("commitments.toml"),
+    )
+    .unwrap();
+    let out = run_page(&home, START, &tested(readme, ""), "");
+    let listed = out.lines().skip(3).collect::<Vec<_>>().join("\n");
+    assert!(listed.contains("Send Alex the photos"), "{out}");
+}
+
 #[test]
 fn guide_other_machines_and_keep_it_running() {
     let tokens = tested("docs/guides/other-machines.md", "tokens");

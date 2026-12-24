@@ -11,15 +11,9 @@ memi catalog
 
 You do not need a package. `memi write` with plain text works without one. For a first example that starts from a need, read [Add structure](../guides/add-structure.md).
 
-| Starter package | For |
-| --- | --- |
-| [`software`](../packages/software.toml) | Repositories, pull requests, sessions, services and who worked on what |
-| [`commitments`](../packages/commitments.toml) | Promises: who owes what to whom, and until when |
-| [`personal`](../packages/personal.toml) | Birthdays and intentions |
-| [`infrastructure`](../packages/infrastructure.toml) | Machines |
-| [All four](../packages/demo.txt) | Everything the [demo](../guides/get-started.md#what-the-demo-is-made-of) has, with one command: `memi exec --in docs/packages/demo.txt` |
+The [ready-made packages](../packages/README.md) cover software work, promises, birthdays and machines. They are examples, not built in. Apply the ones you want, or write your own.
 
-They are examples, not built in. Apply the ones you want, or write your own. `demo.txt` is a list of commands: it applies the four packages and binds them to the scopes of the demo. Put your own scopes into it first.
+In a checkout, `memi exec --in docs/packages/demo.txt` gives you everything the [demo](../guides/get-started.md#what-the-demo-is-made-of) has. [`demo.txt`](../packages/demo.txt) is a list of commands: it applies the four packages and binds them to the scopes of the demo. Put your own scopes into it first.
 
 ## What a file holds
 

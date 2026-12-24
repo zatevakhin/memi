@@ -1,4 +1,4 @@
-import { expect, noSideways, open, panel, pick, test } from './fixture';
+import { expect, noSideways, open, panel, pick, test, type Memi } from './fixture';
 
 test('Run a view without knowing a key', async ({ page, memi }) => {
   await memi.install('home');
@@ -65,6 +65,34 @@ test('A type counts its own records, not those of a kind with its name', async (
   await open(page, memi, 'views');
   await expect(page.locator('.tables').getByRole('link', { name: /^wug/ })).toHaveText(/^\s*W?\s*wug\s*3$/);
 });
+
+for (const [store, fill] of [
+  ['with packages', async (memi) => { await memi.install('home'); await memi.write({ type: 'tove', fields: { gyre: 'vorpal:one' } }); }],
+  ['of plain memories', (memi) => memi.write({ text: 'A plain note' })],
+  ['with a view and no records', async (memi) => { await memi.run('maintenance', 'forget', await memi.write({ text: 'Gone' })); await memi.view('local.notes', 'Every note', { kind: 'note' }); }],
+  ['that is empty', async () => {}],
+] as [string, (memi: Memi) => Promise<unknown>][]) {
+  test(`Views leads to Packages in a store ${store}`, async ({ page, memi }) => {
+    await fill(memi);
+    const { build } = await memi.run<{ build: string }>('server', 'status');
+    expect(build).toMatch(/^[0-9a-f]{7}$/);
+    for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(size);
+      await open(page, memi, 'views');
+      await page.getByRole('link', { name: 'Packages', exact: true }).click();
+      await expect(page).toHaveURL(/#\/reference$/);
+      await expect(page).toHaveTitle('Packages - memi');
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Packages');
+      await expect(page.getByRole('region', { name: 'core' })).toBeVisible();
+      const ready = page.getByRole('link', { name: 'Ready-made packages' });
+      await expect(ready).toHaveAttribute('href', `https://github.com/zatevakhin/memi/tree/${build}/docs/packages`);
+      await expect(ready).toBeInViewport({ ratio: 1 });
+      await noSideways(page);
+    }
+    // The page only links: its buttons open and close what is there.
+    await expect(page.locator('main button:not([aria-expanded])')).toHaveCount(0);
+  });
+}
 
 test('Read a definition', async ({ page, memi }) => {
   await memi.install('home');

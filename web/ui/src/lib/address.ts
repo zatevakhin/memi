@@ -39,6 +39,7 @@ export const to = {
   view: (view: { name: string; scope?: string | null }) => `#/views/${part(view.name)}${view.scope ? `/${part(view.scope)}` : ''}`,
   table: (type: string) => `#/views/type/${part(type)}`,
   entity: (key: string) => `#/entity/${part(key)}`,
+  packages: '#/reference',
   /** A package, or one of its definitions. */
   reference: (pkg: string, sort?: DefinitionSort, name?: string) => `#/reference/${part(pkg)}${sort && name ? `/${sort}/${part(name)}` : ''}`,
   graph: '#/graph',
