@@ -40,7 +40,8 @@ For every other client, add an MCP server with the command `memi` and the argume
 
 ```markdown
 You have a long-term memory: the tools of the MCP server `memi`.
-Search it at the start of a task and before you ask me something.
+At the start of a session, call `memory_context` without a `query`.
+Search the memory at the start of a task and before you ask me something.
 Save lasting preferences, facts and decisions there, one per memory,
 without being asked. When I say "remember", use memi.
 Never save passwords or keys.

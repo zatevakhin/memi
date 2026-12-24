@@ -627,6 +627,34 @@ fn guide_connect_your_agent() {
         found.to_string().contains("A preference about commits"),
         "{found}"
     );
+    // A briefing for a task leaves out what is only pinned, so the agent also asks without one.
+    let pinned = ask(
+        serde_json::json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":
+        {"name":"memory_write","arguments":{"scope":"global","pinned":true,"text":"Answer in short sentences"}}}),
+    );
+    assert!(pinned["result"]["isError"] != true, "{pinned}");
+    for (id, arguments, there) in [
+        (9, serde_json::json!({}), true),
+        (
+            10,
+            serde_json::json!({"query": "prepare the commits"}),
+            false,
+        ),
+    ] {
+        let briefing = ask(
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":
+            {"name":"memory_context","arguments":arguments}}),
+        );
+        assert!(briefing["result"]["isError"] != true, "{briefing}");
+        assert_eq!(
+            briefing.to_string().contains("Answer in short sentences"),
+            there,
+            "{briefing}"
+        );
+    }
+    for text in [guide, "README.md"] {
+        assert!(page(text).contains("without a `query`"), "{text}");
+    }
     drop(ask);
     drop(input);
     child.wait().unwrap();

@@ -56,7 +56,9 @@ Copy this into the file your agent reads at the start of every session:
 
 You have a long-term memory: the tools of the MCP server `memi`. Use it without being asked.
 
-- At the start of a task, call `memory_context` with the task as `query`.
+- At the start of a session, call `memory_context` once without a `query`. It brings the pinned
+  memories: the rules that always apply.
+- Then, at the start of every task, call `memory_context` with the task as `query`.
 - Before you ask me about something I may have told you before, search with `memory_recall`.
 - When you learn something that will matter in a later session, save it with `memory_write`:
   what I prefer (kind `preference`), facts and decisions with their reason (`fact`), how
