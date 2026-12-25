@@ -1,0 +1,75 @@
+# What agents learn while they work, so that the next one does not start from nothing.
+name = "knowhow"
+description = "What your agents have learned: pitfalls, decisions and how things are done"
+
+entities = [
+  { name = "procedure", pattern = '^[a-z0-9][a-z0-9._-]*$', case = "lower", description = "Something that is done the same way every time", examples = ["release"] },
+  # Here and not in the package work, so that a decision or a gotcha anywhere can name the task it came from.
+  { name = "task", pattern = '^[a-z0-9][a-z0-9._-]*$', case = "lower", description = "One piece of work", examples = ["checkout-page"] }
+]
+
+[kinds.gotcha]
+description = "A known pitfall: what goes wrong, when, and what to do instead"
+
+[kinds.step]
+description = "One step of a procedure"
+
+[types.decision]
+kind = "preference"
+behavior = "record"
+description = "Something that was decided. The text says what and why"
+
+[types.decision.fields]
+decided = { type = "date", required = true }
+decided_by = { type = "entity", accepts = ["person", "agent"], description = "So that an idea of an agent is not taken for your decision" }
+
+[types.procedure]
+kind = "procedure"
+behavior = "current"
+identity = ["procedure"]
+on_match = "patch"
+description = "How something is done here. Its steps are records of their own"
+
+[types.procedure.fields]
+procedure = { type = "entity", accepts = ["procedure"], required = true }
+use_when = { type = "string" }
+
+[types.procedure_step]
+kind = "step"
+behavior = "current"
+identity = ["procedure", "position"]
+on_match = "patch"
+description = "One step of a procedure. Number them 10, 20, 30, so that one more fits in between"
+
+[types.procedure_step.fields]
+procedure = { type = "entity", accepts = ["procedure"], required = true }
+position = { type = "integer", required = true }
+action = { type = "string", required = true }
+done_when = { type = "string" }
+ask_me_first = { type = "boolean", description = "The agent waits for your yes before this step" }
+
+[views.gotchas]
+description = "Known pitfalls. Read them before you work there"
+query = { kind = "gotcha" }
+
+[views.decisions]
+description = "Decisions. Those in force, the newest first"
+columns = ["decided", "decided_by"]
+query = { type = "decision", order_by = { field = "decided", direction = "desc" } }
+
+[views.procedures]
+description = "Procedures. How things are done here"
+columns = ["procedure", "use_when"]
+query = { type = "procedure", order_by = { field = "procedure", direction = "asc" } }
+
+[views.steps]
+description = "Steps of a procedure. In order, with the ones that need your yes"
+columns = ["position", "action", "done_when", "ask_me_first"]
+
+[views.steps.parameters]
+procedure = { type = "entity", accepts = ["procedure"] }
+
+[views.steps.query]
+type = "procedure_step"
+where = [{ field = "procedure", op = "eq", value = { param = "procedure" } }]
+order_by = { field = "position", direction = "asc" }

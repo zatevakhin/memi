@@ -11,6 +11,7 @@ New here? Read the first two guides. They take you from nothing to an agent that
 
 When you want more:
 
+- [Share one memory between several agents](guides/several-agents.md)
 - [Search by meaning](guides/search-by-meaning.md)
 - [Keep it running](guides/keep-it-running.md)
 - [Use it from other machines](guides/other-machines.md)

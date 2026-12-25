@@ -128,7 +128,7 @@ const PERSONAL_JSON: &str = r####"{
 
 const INFRASTRUCTURE_JSON: &str = r####"{
   "name": "infrastructure",
-  "description": "Current machine inventory",
+  "description": "Your machines: what each is for, how to reach it and what not to touch",
   "types": {
     "machine": {
       "description": "One inventory per host in this scope",
@@ -138,9 +138,19 @@ const INFRASTRUCTURE_JSON: &str = r####"{
       "on_match": "patch",
       "fields": {
         "host": {"type": "entity", "accepts": ["host"], "required": true},
+        "used_for": {"type": "string"},
+        "reach": {"type": "string", "description": "How to get there, such as `ssh attic`. Never a password"},
+        "ask_first": {"type": "string", "description": "What no agent does here without your yes"},
         "ram_gb": {"type": "integer"},
         "os": {"type": "string"}
       }
+    }
+  },
+  "views": {
+    "machines": {
+      "description": "Machines. What each is for, how to reach it and what needs your yes",
+      "columns": ["host", "used_for", "reach", "ask_first", "os", "ram_gb"],
+      "query": {"type": "machine", "order_by": {"field": "host", "direction": "asc"}}
     }
   }
 }
@@ -208,7 +218,7 @@ fn personal_toml_is_the_former_json() {
 }
 
 #[test]
-fn infrastructure_toml_is_the_former_json() {
+fn infrastructure_toml_has_the_former_json_and_more() {
     assert_eq!(
         toml(include_str!("../docs/packages/infrastructure.toml")),
         json(INFRASTRUCTURE_JSON)

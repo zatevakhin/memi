@@ -66,13 +66,14 @@ Plain sentences need no preparation. For promises, birthdays and machines, the d
 | [`software`](../packages/software.toml) | Names for repositories, pull requests, services and agents, and how they belong together | all |
 | [`commitments`](../packages/commitments.toml) | Promises: who owes what to whom, and until when. Its view `open-promises` lists the open ones, the earliest first. | `project:*` (every project), `personal` |
 | [`personal`](../packages/personal.toml) | Birthdays, and things you mean to do | `personal` |
-| [`infrastructure`](../packages/infrastructure.toml) | Machines, with their system and their RAM | `homelab` |
+| [`infrastructure`](../packages/infrastructure.toml) | Machines: what each is for, how to reach it and what needs your yes | `homelab` |
 
 You can have the same structure in your own memory, without the made-up memories. The names of the scopes come from the demo: open [`docs/packages/demo.txt`](../packages/demo.txt) and put your own into the lines with `package bind`. Then run this in the checkout:
 
 <!-- tested: structure -->
 ```sh
-memi exec --in docs/packages/demo.txt
+cd docs/packages
+memi exec --in demo.txt
 ```
 
 Your memories stay as they are. Running it again changes nothing. [Add structure](add-structure.md) shows how to write a package of your own.

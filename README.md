@@ -67,7 +67,7 @@ No agent yet? Run `memi write 'I like small commits.'`, or [look around with mad
 
 ## I want to ...
 
-- [connect my agent and tell it what to do](docs/guides/connect-your-agent.md)
+- [connect my agent and tell it what to do](docs/guides/connect-your-agent.md), or [share one memory between several](docs/guides/several-agents.md)
 - [see what it remembers](docs/guides/see-what-it-remembers.md), or [correct and remove something](docs/guides/correct-and-remove.md)
 - [keep memi running](docs/guides/keep-it-running.md), or [use it from other machines](docs/guides/other-machines.md)
 - [back it up or bring in my notes](docs/guides/back-up-and-import.md)

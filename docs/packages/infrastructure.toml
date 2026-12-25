@@ -1,6 +1,6 @@
-# The starter infrastructure package: current machine inventory.
+# Machines, with what an agent needs to know before it touches one.
 name = "infrastructure"
-description = "Current machine inventory"
+description = "Your machines: what each is for, how to reach it and what not to touch"
 
 [types.machine]
 description = "One inventory per host in this scope"
@@ -11,5 +11,13 @@ on_match = "patch"
 
 [types.machine.fields]
 host = { type = "entity", accepts = ["host"], required = true }
-ram_gb = { type = "integer" }
+used_for = { type = "string" }
+reach = { type = "string", description = "How to get there, such as `ssh attic`. Never a password" }
+ask_first = { type = "string", description = "What no agent does here without your yes" }
 os = { type = "string" }
+ram_gb = { type = "integer" }
+
+[views.machines]
+description = "Machines. What each is for, how to reach it and what needs your yes"
+columns = ["host", "used_for", "reach", "ask_first", "os", "ram_gb"]
+query = { type = "machine", order_by = { field = "host", direction = "asc" } }

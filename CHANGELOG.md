@@ -20,7 +20,9 @@
 - web UI: a view no longer shows its `memory_query` request
 - `memi maintenance purge --vacuum` also removes the words of a purged memory from the search index in memi's database
 - the README and the documentation are new: guides for people in `docs/guides`, exact details in `docs/reference`
-- the starter package `commitments` has the view `open-promises`, and `docs/packages/demo.txt` applies all starter packages with one command
+- the starter package `commitments` has the view `open-promises`
+- new starter packages: `knowhow` for known pitfalls, decisions and procedures, and `work` for tasks and questions; `infrastructure` also says what a machine is for, how to reach it and what needs your yes, and has the view `machines`
+- one command sets up several starter packages: `docs/packages/agents.txt` for [several agents that share one memory](docs/guides/several-agents.md), `docs/packages/demo.txt` for what the demo uses
 - `cargo install memi --locked` installs memi with its web UI and needs no Node.js
 - every build names the commit with seven characters, also the Docker image
 

@@ -11,9 +11,14 @@ memi catalog
 
 You do not need a package. `memi write` with plain text works without one. For a first example that starts from a need, read [Add structure](../guides/add-structure.md).
 
-The [ready-made packages](../packages/README.md) cover software work, promises, birthdays and machines. They are examples, not built in. Apply the ones you want, or write your own.
+The [ready-made packages](../packages/README.md) cover software work, promises, birthdays, machines, open tasks and what agents have learned. They are examples, not built in. Apply the ones you want, or write your own.
 
-In a checkout, `memi exec --in docs/packages/demo.txt` gives you everything the [demo](../guides/get-started.md#what-the-demo-is-made-of) has. [`demo.txt`](../packages/demo.txt) is a list of commands: it applies the four packages and binds them to the scopes of the demo. Put your own scopes into it first.
+Two lists of commands apply and bind several of them at once. Run them in the folder `docs/packages`, because the names of the files in them have no folder:
+
+| Command | Sets up |
+| --- | --- |
+| `memi exec --in agents.txt` | [One memory for several agents](../guides/several-agents.md): `software`, `knowhow`, `work` and `infrastructure` |
+| `memi exec --in demo.txt` | The packages and scopes of the [demo](../guides/get-started.md#what-the-demo-is-made-of): `software`, `commitments`, `personal` and `infrastructure`. Put your own scopes into it first. |
 
 ## What a file holds
 

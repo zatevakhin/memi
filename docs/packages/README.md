@@ -5,9 +5,11 @@ A package is a small file that tells memi which types, fields and views there ar
 | Package | What it adds |
 | --- | --- |
 | [`commitments`](commitments.toml) | Promises: who owes what to whom, and until when. |
-| [`infrastructure`](infrastructure.toml) | Machines, with their system and their RAM. |
+| [`infrastructure`](infrastructure.toml) | Machines: what each is for, how to reach it and what needs your yes. |
+| [`knowhow`](knowhow.toml) | What your agents have learned: known pitfalls, decisions, and procedures with their steps. |
 | [`personal`](personal.toml) | Birthdays, and things you mean to do. |
 | [`software`](software.toml) | Names for repositories, pull requests, services and agents, and how they belong together. |
+| [`work`](work.toml) | Open tasks, and questions only you can answer. It needs `knowhow` and `software`. |
 
 You do not need any of them, and you can take more than one.
 
@@ -35,8 +37,29 @@ memi query --scope personal --view commitments.open-promises --text
 
 The Packages page in your browser now lists `commitments`, and your agent can use it too. Your other memories stay as they are.
 
+## Get several at once
+
+Two files in this folder are not packages. Each is a list of memi commands that gives memi several packages and says where to use them.
+
+| List | What it sets up |
+| --- | --- |
+| [`agents.txt`](agents.txt) | One memory for several agents: what they have learned, what is open, and your machines. It uses `software`, `knowhow`, `work` and `infrastructure`. [The guide](../guides/several-agents.md) has the text that tells your agents how to use it. |
+| [`demo.txt`](demo.txt) | What the [demo](../guides/get-started.md#what-the-demo-is-made-of) uses, without its made-up memories: promises, birthdays, machines and software work. It uses `software`, `commitments`, `personal` and `infrastructure`. |
+
+Open the list first. The text at its top says what you have afterwards and what you may change. memi cannot remove a package again. Then, with memi running:
+
+<!-- tested: agents -->
+```sh
+git clone --depth 1 https://github.com/zatevakhin/memi
+cd memi/docs/packages
+memi exec --in agents.txt
+```
+
+For the other list, write `demo.txt` in the last line. Your memories stay as they are, and running a list again changes nothing.
+
+This gets the newest files. For those of your version, or without git, download the list and its four packages into one folder, as above, and run the last line there.
+
 ## More
 
 - [Add structure](../guides/add-structure.md) shows how to write a package of your own.
 - [Packages](../reference/packages.md) explains everything a file can hold.
-- `demo.txt` is not a package. It is a list of commands for a checkout of this repository and belongs to the [demo](../guides/get-started.md#what-the-demo-is-made-of).

@@ -85,4 +85,4 @@ It should call `memory_write`. Your client may ask you to allow that. Then start
 
 It should call `memory_recall` or `memory_context` and answer with your sentence.
 
-Next: [see what it remembers](see-what-it-remembers.md). If it does not work, see [Troubleshooting](troubleshooting.md#my-agent-does-not-use-memi).
+Next: [see what it remembers](see-what-it-remembers.md), or [share one memory between several agents](several-agents.md). If it does not work, see [Troubleshooting](troubleshooting.md#my-agent-does-not-use-memi).

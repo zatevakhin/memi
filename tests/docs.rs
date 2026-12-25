@@ -525,7 +525,7 @@ fn demo_has_the_structure_of_the_packages() {
         found.sort();
         found
     };
-    let files = structure("memi exec --in docs/packages/demo.txt");
+    let files = structure("(cd docs/packages && memi exec --in demo.txt)");
     assert_eq!(files.len(), 4 + 5);
     let demo = "memi import --in docs/demo/memories.jsonl\nmemi exec --in docs/demo/changes.txt";
     let demo = structure(demo);
@@ -538,10 +538,12 @@ fn demo_has_the_structure_of_the_packages() {
 #[test]
 fn guide_demo_structure() {
     let command = tested("docs/guides/get-started.md", "structure");
+    let command = command.strip_prefix("cd docs/packages\n").unwrap();
     assert!(page("docs/reference/packages.md").contains(&format!("`{}`", command.trim())));
+    list_explains_itself("demo.txt", command);
     let out = run_page(
         &TestHome::new(),
-        "memi server start >/dev/null\nmemi write 'Mine' >/dev/null",
+        "memi server start >/dev/null\nmemi write 'Mine' >/dev/null\ncd docs/packages",
         &command.repeat(2),
         "memi query --scope personal --view commitments.open-promises\nmemi stats",
     );
@@ -559,10 +561,364 @@ fn guide_demo_structure() {
     assert_eq!(lines.last().unwrap()["total"], 1, "{out}");
 }
 
+/// What the comment at the top of a list of commands says about the commands below it.
+fn list_explains_itself(file: &str, command: &str) {
+    let list = page(&format!("docs/packages/{file}"));
+    let (comment, commands) = list.split_once("\n\n").unwrap();
+    assert!(comment.lines().all(|line| line.starts_with('#')), "{file}");
+    assert!(!commands.contains('#'), "{file}");
+    assert!(comment.contains(&format!("\n#   {command}")), "{file}");
+    let applied = commands.matches("package apply --in ").count();
+    assert!(applied == 4 && comment.contains("four packages"), "{file}");
+    // The files stand beside the list, and the README names them in its row.
+    let readme = page("docs/packages/README.md");
+    let row = format!("| [`{file}`]({file}) | ");
+    let row = readme.lines().find(|line| line.starts_with(&row)).unwrap();
+    for line in commands.lines().filter(|line| !line.is_empty()) {
+        let words: Vec<_> = line.split(' ').collect();
+        match words[..] {
+            ["package", "apply", "--in", name] => {
+                page(&format!("docs/packages/{name}"));
+                let name = name.strip_suffix(".toml").unwrap();
+                assert!(row.contains(&format!("`{name}`")), "{name}: {row}");
+                assert!(commands.contains(&format!("package bind {name} ")));
+            }
+            ["package", "bind", _, scope] => {
+                // A pattern is explained where it stands.
+                assert!(
+                    !scope.contains('*') || comment.contains(&format!("{scope} means every")),
+                    "{file}: {scope}"
+                );
+            }
+            _ => panic!("{file}: {line}"),
+        }
+    }
+    // "memi cannot remove a package again."
+    assert!(comment.contains("memi cannot remove a package again"));
+    let help = TestHome::new().run(&["package", "--help"]);
+    let help = String::from_utf8(help.stdout).unwrap();
+    let known: Vec<_> = help
+        .lines()
+        .skip_while(|line| *line != "Commands:")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.split_whitespace().next().unwrap())
+        .collect();
+    assert_eq!(known, ["check", "apply", "bind", "unbind", "help"]);
+}
+
+/// The commands that set up one memory for several agents, as the guide and the README show them.
+/// The checkout stands in for the clone.
+fn agents_commands() -> String {
+    let commands = tested("docs/guides/several-agents.md", "agents");
+    assert_eq!(commands, tested("docs/packages/README.md", "agents"));
+    commands
+        .strip_prefix(concat!(
+            "git clone --depth 1 ",
+            env!("CARGO_PKG_REPOSITORY"),
+            "\ncd memi/"
+        ))
+        .map(|rest| format!("cd {rest}"))
+        .unwrap()
+}
+
+/// `agents.txt` in a store with a memory of the reader, twice, and what its comment promises.
+#[test]
+fn agents_list_sets_up_the_layout() {
+    let commands = agents_commands();
+    let command = commands.strip_prefix("cd docs/packages\n").unwrap();
+    list_explains_itself("agents.txt", command);
+    let out = run_page(
+        &TestHome::new(),
+        "memi server start >/dev/null\nmemi write 'Mine' >/dev/null",
+        &format!("{commands}{command}"),
+        "memi query --text\nmemi catalog",
+    );
+    let done: Vec<_> = out
+        .lines()
+        .filter(|l| l.contains("\"type\":\"done\""))
+        .collect();
+    assert_eq!(done.len(), 2, "{out}");
+    for line in done {
+        assert!(line.starts_with("{\"failed\":0,"), "{line}");
+        assert!(line.contains("\"succeeded\":8"), "{line}");
+    }
+    assert_eq!(out.matches("\"changed\":true").count(), 8, "{out}");
+    assert_eq!(out.matches("\"changed\":false").count(), 8, "{out}");
+    assert!(out.contains("\tMine\n"), "{out}");
+    // The lists the comment names are the titles of the views.
+    let list = page("docs/packages/agents.txt");
+    let (_, named) = list.split_once("under Views:\n#\n").unwrap();
+    let (named, _) = named.split_once("\n#\n").unwrap();
+    let catalog: serde_json::Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    let views = catalog["views"].as_array().unwrap();
+    for line in named.lines() {
+        let title = line[1..].trim_start().split("  ").next().unwrap();
+        assert!(
+            views.iter().any(|view| {
+                let said = view["description"].as_str().unwrap();
+                said.starts_with(&format!("{title}. "))
+            }),
+            "{title}"
+        );
+    }
+    assert_eq!(named.lines().count(), 6);
+    assert!(page("docs/guides/several-agents.md").contains("in **Known pitfalls**"));
+}
+
+/// "A task needs all three": without one of the other two, the same task is incomplete.
+#[test]
+fn a_task_needs_three_packages() {
+    let list = page("docs/packages/agents.txt");
+    assert!(
+        list.contains("Keep `software`, `knowhow` and `work` together. A task needs all three.")
+    );
+    for (packages, status) in [
+        (vec!["software", "knowhow", "work"], "complete"),
+        (vec!["knowhow", "work"], "incomplete"),
+        (vec!["software", "work"], "incomplete"),
+    ] {
+        let server = TestServer::new();
+        for package in &packages {
+            starter(&server, package, "work");
+        }
+        let fields = r#"{"task":"task:basket","owner":"agent:codex"}"#;
+        let write = [
+            "write", "--scope", "work", "--type", "task", "--fields", fields,
+        ];
+        let task = server.ok(&write);
+        assert_eq!(
+            task["memory"]["validation"]["status"], status,
+            "{packages:?}: {task}"
+        );
+    }
+}
+
+/// The lists need their folder: from another one, the files are not found and nothing is hidden.
+#[test]
+fn agents_list_needs_its_folder() {
+    let server = TestServer::new();
+    let list = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/agents.txt");
+    let output = server.run(&["exec", "--in", list]);
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert!(!output.status.success());
+    assert!(out.contains("cannot read package file software.toml"));
+    assert!(!out.lines().last().unwrap().starts_with("{\"failed\":0,"));
+}
+
+/// The text for the agents, followed over MCP with the tools an agent has by default.
+#[test]
+fn guide_several_agents() {
+    use serde_json::{Value, json};
+    let guide = page("docs/guides/several-agents.md");
+    let (_, text) = guide.split_once("```markdown\n").unwrap();
+    let (text, _) = text.split_once("```").unwrap();
+    assert!(guide.contains("in place of `alex`") && text.contains("I am `person:alex` there"));
+    let home = TestHome::new();
+    run_page(&home, START, &agents_commands(), "");
+    let mut agent = Agent::start(&home, &["mcp", "--start-server"]);
+    let tools = agent.ask(2, "tools/list", json!({}))["result"]["tools"].clone();
+    let catalog = agent.call("memory_catalog", json!({"scope": "work"}));
+
+    // Every name in the text exists: a tool, one of its parameters, or something in the catalog.
+    let has = |list: &str, name: &str| {
+        let items = catalog[list].as_array().unwrap();
+        items.iter().any(|item| item["name"] == name)
+    };
+    let owner = &agent.call("memory_catalog", json!({"view": "work.tasks-of"}))["views"][0];
+    let step = agent.call("memory_catalog", json!({"scope": "global"}));
+    let step = step["types"].as_array().unwrap();
+    let step = step.iter().find(|t| t["name"] == "procedure_step").unwrap();
+    let mut names = 0;
+    for name in text.split('`').skip(1).step_by(2) {
+        let exists = match name {
+            "memi" | "global" | "work" => true,
+            "owner" => !owner["parameters"]["owner"].is_null(),
+            "ask_me_first" => !step["fields"]["ask_me_first"].is_null(),
+            // A thing, or a scope that is named after one.
+            _ if name.contains(':') => {
+                let kind = name.split(':').next().unwrap();
+                has("entities", kind) || kind == "machine"
+            }
+            _ => {
+                tools.as_array().unwrap().iter().any(|tool| {
+                    tool["name"] == name || !tool["inputSchema"]["properties"][name].is_null()
+                }) || ["views", "types", "kinds"]
+                    .iter()
+                    .any(|list| has(list, name))
+            }
+        };
+        assert!(exists, "`{name}`: {catalog}");
+        names += 1;
+    }
+    assert!(names > 20, "{names}");
+
+    // One memory of each sort, where the text puts it. All are complete.
+    let mut save = |arguments: Value| {
+        let saved = agent.call("memory_write", arguments);
+        let memory = &saved["memory"];
+        if !memory["type"].is_null() {
+            assert_eq!(memory["validation"]["status"], "complete", "{saved}");
+        }
+        memory.clone()
+    };
+    let shop = "project:teashop";
+    save(
+        json!({"scope": "global", "kind": "preference", "pinned": true, "text": "Never push to main."}),
+    );
+    save(
+        json!({"scope": shop, "kind": "gotcha", "text": "The payment tests fail when two of them run at the same time.",
+        "entities": [shop, "task:gift-wrapping"]}),
+    );
+    save(
+        json!({"scope": shop, "type": "decision", "text": "Shipping is free from 45 euros, because parcels cost more now.",
+        "fields": {"decided": "2026-12-18", "decided_by": "person:alex"}, "entities": [shop]}),
+    );
+    save(
+        json!({"scope": shop, "type": "procedure", "text": "How a release is made.",
+        "fields": {"procedure": "procedure:release", "use_when": "A version is ready"}}),
+    );
+    save(json!({"scope": shop, "type": "procedure_step",
+        "fields": {"procedure": "procedure:release", "position": 10, "action": "Publish it", "ask_me_first": true}}));
+    save(
+        json!({"scope": "machine:attic", "type": "machine", "text": "The small server under the roof.",
+        "fields": {"host": "host:attic", "used_for": "Backups", "reach": "ssh attic", "ask_first": "A restart"}}),
+    );
+    let task = json!({"task": "task:gift-wrapping", "project": shop, "owner": "agent:codex"});
+    let first = save(
+        json!({"scope": "work", "type": "task", "text": "Add gift wrapping.", "fields": task}),
+    );
+    save(
+        json!({"scope": "work", "type": "question", "text": "Do we wrap large teas?",
+        "fields": {"asked_by": "agent:codex", "about": "task:gift-wrapping", "recommendation": "No, add a ribbon"}}),
+    );
+    // What comes next goes into the same task.
+    let next = json!({"task": "task:gift-wrapping", "owner": "agent:codex", "next": "Show it in the basket"});
+    let again = save(json!({"scope": "work", "type": "task", "fields": next}));
+    assert_eq!(again["id"], first["id"]);
+    // Every type of these packages was written.
+    let mut types = std::collections::BTreeSet::new();
+    for name in ["knowhow", "work", "infrastructure"] {
+        let shown = agent.call("memory_catalog", json!({"package": name}));
+        types.extend(
+            shown["types"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].to_string()),
+        );
+    }
+    assert_eq!(types.len(), 6, "{types:?}");
+    let written = agent.call(
+        "memory_query",
+        json!({"scopes": ["*"], "validation": "complete", "limit": 100}),
+    );
+    let written: std::collections::BTreeSet<_> = written["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["type"].to_string())
+        .collect();
+    assert_eq!(written, types);
+
+    // When an agent starts: the rules, its open tasks, and what fits the task.
+    let rules = agent.call("memory_context", json!({"scopes": ["global", shop]}));
+    assert!(rules.to_string().contains("Never push to main."), "{rules}");
+    for (owner, count) in [("agent:codex", 1), ("agent:claude", 0)] {
+        let tasks = agent.call(
+            "memory_query",
+            json!({"view": "work.tasks-of", "scopes": ["work"], "parameters": {"owner": owner}}),
+        );
+        assert_eq!(tasks["items"].as_array().unwrap().len(), count, "{tasks}");
+    }
+    let brief = agent.call("memory_context", json!({"query": "run the payment tests"}));
+    assert!(
+        brief
+            .to_string()
+            .contains("two of them run at the same time"),
+        "{brief}"
+    );
+    // The other lists of the page Views.
+    for (view, parameters) in [
+        ("knowhow.gotchas", json!({})),
+        ("knowhow.decisions", json!({})),
+        ("knowhow.procedures", json!({})),
+        ("knowhow.steps", json!({"procedure": "procedure:release"})),
+        ("work.open-tasks", json!({})),
+        ("work.waiting-for-you", json!({})),
+        ("infrastructure.machines", json!({})),
+    ] {
+        let found = agent.call(
+            "memory_query",
+            json!({"view": view, "scopes": ["*"], "parameters": parameters}),
+        );
+        assert_eq!(
+            found["items"].as_array().unwrap().len(),
+            1,
+            "{view}: {found}"
+        );
+    }
+    agent.stop();
+    home.run(&["server", "stop"]);
+}
+
+/// An MCP client on standard input and output.
+struct Agent {
+    child: std::process::Child,
+    input: std::process::ChildStdin,
+    output: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+}
+
+impl Agent {
+    fn start(home: &TestHome, args: &[&str]) -> Self {
+        use std::io::{BufRead, Write};
+        let mut child = home
+            .command(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let mut agent = Self {
+            child,
+            input,
+            output,
+        };
+        agent.ask(
+            1,
+            "initialize",
+            serde_json::json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"docs","version":"1"}}),
+        );
+        let ready = serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        writeln!(agent.input, "{ready}").unwrap();
+        agent
+    }
+
+    fn ask(&mut self, id: i64, method: &str, params: serde_json::Value) -> serde_json::Value {
+        use std::io::Write;
+        let request = serde_json::json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        writeln!(self.input, "{request}").unwrap();
+        serde_json::from_str(&self.output.next().unwrap().unwrap()).unwrap()
+    }
+
+    /// The structured result of a tool that succeeds.
+    fn call(&mut self, tool: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let params = serde_json::json!({"name": tool, "arguments": arguments});
+        let answer = self.ask(3, "tools/call", params);
+        assert!(answer["result"]["isError"] != true, "{tool}: {answer}");
+        answer["result"]["structuredContent"].clone()
+    }
+
+    fn stop(mut self) {
+        drop(self.input);
+        self.child.wait().unwrap();
+    }
+}
+
 /// The documented client configuration, used as a client does: start the command and call a tool.
 #[test]
 fn guide_connect_your_agent() {
-    use std::io::{BufRead, BufReader, Write};
     let guide = "docs/guides/connect-your-agent.md";
     let config: serde_json::Value = serde_json::from_str(&tested(guide, "client")).unwrap();
     let entry = &config["mcpServers"]["memi"];
@@ -578,27 +934,10 @@ fn guide_connect_your_agent() {
     assert!(page("README.md").contains(&command));
 
     let home = TestHome::new();
-    let mut child = home
-        .command(&args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut ask = |request: serde_json::Value| -> serde_json::Value {
-        writeln!(input, "{request}").unwrap();
-        if request["id"].is_null() {
-            return serde_json::Value::Null;
-        }
-        serde_json::from_str(&output.next().unwrap().unwrap()).unwrap()
-    };
-    ask(
-        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":
-        {"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"docs","version":"1"}}}),
-    );
-    ask(serde_json::json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
-    let tools = ask(serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).to_string();
+    let mut agent = Agent::start(&home, &args);
+    let tools = agent
+        .ask(2, "tools/list", serde_json::json!({}))
+        .to_string();
     // The instructions name tools and kinds that exist.
     for tool in ["memory_context", "memory_recall", "memory_write"] {
         assert!(
@@ -606,58 +945,30 @@ fn guide_connect_your_agent() {
             "{tool}"
         );
     }
-    for (id, kind) in [
-        (3, "preference"),
-        (4, "fact"),
-        (5, "procedure"),
-        (6, "event"),
-    ] {
+    for kind in ["preference", "fact", "procedure", "event"] {
         assert!(page(guide).contains(&format!("`{kind}`")));
-        let saved = ask(
-            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":
-            {"name":"memory_write","arguments":{"scope":"project:demo","kind":kind,"text":format!("A {kind} about commits")}}}),
+        agent.call(
+            "memory_write",
+            serde_json::json!({"scope": "project:demo", "kind": kind, "text": format!("A {kind} about commits")}),
         );
-        assert!(saved["result"]["isError"] != true, "{saved}");
     }
-    let found = ask(
-        serde_json::json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":
-        {"name":"memory_context","arguments":{"query":"prepare the commits"}}}),
-    );
-    assert!(
-        found.to_string().contains("A preference about commits"),
-        "{found}"
-    );
+    let task = serde_json::json!({"query": "prepare the commits"});
+    let found = agent.call("memory_context", task.clone()).to_string();
+    assert!(found.contains("A preference about commits"), "{found}");
     // A briefing for a task leaves out what is only pinned, so the agent also asks without one.
-    let pinned = ask(
-        serde_json::json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":
-        {"name":"memory_write","arguments":{"scope":"global","pinned":true,"text":"Answer in short sentences"}}}),
+    let rule = "Answer in short sentences";
+    agent.call(
+        "memory_write",
+        serde_json::json!({"scope": "global", "pinned": true, "text": rule}),
     );
-    assert!(pinned["result"]["isError"] != true, "{pinned}");
-    for (id, arguments, there) in [
-        (9, serde_json::json!({}), true),
-        (
-            10,
-            serde_json::json!({"query": "prepare the commits"}),
-            false,
-        ),
-    ] {
-        let briefing = ask(
-            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":
-            {"name":"memory_context","arguments":arguments}}),
-        );
-        assert!(briefing["result"]["isError"] != true, "{briefing}");
-        assert_eq!(
-            briefing.to_string().contains("Answer in short sentences"),
-            there,
-            "{briefing}"
-        );
+    for (arguments, there) in [(serde_json::json!({}), true), (task, false)] {
+        let briefing = agent.call("memory_context", arguments).to_string();
+        assert_eq!(briefing.contains(rule), there, "{briefing}");
     }
     for text in [guide, "README.md"] {
         assert!(page(text).contains("without a `query`"), "{text}");
     }
-    drop(ask);
-    drop(input);
-    child.wait().unwrap();
+    agent.stop();
     home.run(&["server", "stop"]);
 }
 
@@ -761,6 +1072,14 @@ fn ready_made_packages() {
         if let Some(name) = file.strip_suffix(".toml") {
             let row = format!("| [`{name}`]({file}) | ");
             assert_eq!(page(readme).matches(&row).count(), 1, "{file}");
+        }
+    }
+    // All of them fit into one store.
+    let server = TestServer::new();
+    for entry in std::fs::read_dir(&packages).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "toml") {
+            starter(&server, path.file_stem().unwrap().to_str().unwrap(), "*");
         }
     }
     let home = TestHome::new();
