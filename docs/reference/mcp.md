@@ -18,6 +18,8 @@ All of them reach the same store. `memi server status` reports the socket (`mcp.
 
 ### A command (stdio)
 
+For [QueryMT](https://github.com/querymt/querymt), use its desktop app or put the JSON above into `~/.agents/mcp.json`; [the guide](../guides/connect-your-agent.md#1-connect-memi) shows both. For Claude Code:
+
 ```sh
 claude mcp add --scope user memi -- memi mcp --start-server
 ```
@@ -28,11 +30,19 @@ claude mcp add --scope user memi -- memi mcp --start-server
 
 ### HTTP
 
+For QueryMT, in `~/.agents/mcp.json`:
+
+```json
+{"mcpServers": {"memi": {"url": "http://127.0.0.1:3040/mcp"}}}
+```
+
+For Claude Code:
+
 ```sh
 claude mcp add --scope user --transport http memi http://127.0.0.1:3040/mcp
 ```
 
-To require a token, set `MEMI_MCP_TOKEN` in the server's environment before it starts, and let the client send it with every request:
+To require a token, set `MEMI_MCP_TOKEN` in the server's environment before it starts, and let the client send it with every request. For QueryMT, put `"headers": {"Authorization": "Bearer ${MEMI_MCP_TOKEN}"}` beside `url`; it takes the token from its own environment. For Claude Code:
 
 ```sh
 claude mcp add --scope user --transport http memi http://127.0.0.1:3040/mcp \
@@ -88,7 +98,7 @@ A call that succeeds returns `structuredContent` and a text for clients that sho
 | --- | --- |
 | `memory_recall`, `memory_query`, `memory_similar` | One line per record: `<id>\t<scope>\t<kind>\t<summary>` |
 | `memory_write` | `<id>\t<version>\t<result>\t<summary>`, then `issue:` lines for values that were not accepted |
-| `memory_get` | Every record in full, as lines with labels |
+| `memory_get` | Summary, text and details of every record, as lines with labels. Type, fields, version and validation are only in the structured result. |
 | `memory_context` | The briefing |
 
 **After the rows.** `memory_recall`, `memory_query` and `memory_context` end with `searched: <scopes>`, the scopes joined by `, `. Then comes one line `warning: <code>: <message>` for each warning. An example is `default_scopes_empty`: no scope was named, and the default scopes hold no live record.

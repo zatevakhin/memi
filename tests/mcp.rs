@@ -413,21 +413,17 @@ async fn reader_guidance_matches_the_available_tools() {
         "Profile: reader",
         "Write default scope: global",
         "Read-only: true",
-        "discover across allowed scopes",
-        "memory_context for a task briefing",
-        "memory_recall for lookup",
-        "Cite the memory IDs",
     ] {
         assert!(instructions.contains(text), "{instructions}");
     }
-    for text in [
-        "store durable facts",
-        "memory_write",
-        "memory_used",
-        "consolidat",
-    ] {
-        assert!(!instructions.contains(text), "{instructions}");
+    for tool in ["memory_write", "memory_used"] {
+        assert!(!instructions.contains(tool), "{instructions}");
     }
+    cancel(client).await;
+    let client = unix(&server.home, "/mcp").await;
+    let info = client.peer_info().unwrap();
+    let instructions = info.instructions.as_deref().unwrap();
+    assert!(instructions.contains("memory_write"), "{instructions}");
     cancel(client).await;
 }
 
@@ -1479,37 +1475,6 @@ async fn skill_listing() {
     let (text, mime) = read_resource(&client, &skill.uri).await;
     assert_eq!(mime, "text/markdown");
     assert_eq!(text, include_str!("../skills/memi/SKILL.md"));
-    cancel(client).await;
-}
-
-#[tokio::test]
-async fn skill_explains_vocabularies() {
-    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    let client = unix(&server.home, "/mcp").await;
-    let skills = timeout(BOUND, client.list_all_skills())
-        .await
-        .unwrap()
-        .unwrap();
-    let (text, _) = read_resource(&client, &skills[0].uri).await;
-    for name in [
-        "`memory_catalog`",
-        "`memory_query`",
-        "`memory_graph`",
-        "`memory_link`",
-    ] {
-        assert!(text.contains(name), "{name} in {text}");
-    }
-    assert!(text.contains("`type:key`"), "{text}");
-    assert!(text.contains("`person:alex`"), "{text}");
-    // Package discovery, a view reuse and a typed write are shown.
-    for piece in [
-        "\"search\":\"commitment\"",
-        "commitments.by-person",
-        "`memory_write` with `type` and `fields`",
-        "`memory_write` without a target",
-    ] {
-        assert!(text.contains(piece), "{piece} in {text}");
-    }
     cancel(client).await;
 }
 

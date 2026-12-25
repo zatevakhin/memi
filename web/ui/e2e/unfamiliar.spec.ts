@@ -114,7 +114,6 @@ test('A store of plain notes', async ({ page, memi }) => {
     await noSideways(page);
     await open(page, memi, 'views');
     await expect(page.getByText('This store has no saved views.')).toBeVisible();
-    await expect(page.getByText('All definitions')).toHaveCount(0);
     await noSideways(page);
     await page.getByRole('link', { name: /^note/ }).click();
     await expect(page.locator('main .rows .line')).toHaveCount(2);
@@ -123,7 +122,8 @@ test('A store of plain notes', async ({ page, memi }) => {
       await open(page, memi, path);
       await expect(page.locator('main h1').first(), path).toBeAttached();
       await page.waitForTimeout(500);
-      await expect(page.getByText(/package|untyped/i), path).toHaveCount(0);
+      // Views lists the packages, and nothing else names them.
+      await expect(page.getByText(/package|untyped/i), path).toHaveText(path === 'views' ? ['Packages', 'Get ready-made packages'] : []);
       expect(await page.locator('main :is(h1, h2, h3, legend, label)').evaluateAll((all) => all.filter((one) => !one.textContent?.trim() && !one.querySelector('input')).length), path).toBe(0);
       expect(await page.locator('main :is(ul, ol)').evaluateAll((all) => all.filter((one) => !one.children.length).length), path).toBe(0);
       await noSideways(page);

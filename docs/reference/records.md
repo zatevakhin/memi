@@ -169,7 +169,7 @@ A pin, a tag or use does not count as a change. Insights in doubt are still foun
 
 An entity is a thing with a name, written `type:key`, such as `person:alex`. Every write checks its entities against the packages of its scope and stores the normal form.
 
-- `memi write --scope global --entity mr:demo!1 "x"` fails with `invalid_argument` and the rule `entity_type_unknown`, as long as no package bound to `global` defines `mr`. `recovery.suggestions` has the closest valid form of each refused value.
+- `memi write --scope global --entity mr:demo!1 "x"` fails with `invalid_argument` and the rule `entity_type_unknown`, as long as no package bound to `global` defines `mr`. For a key with a mistake, such as `project:Tea Shop`, `recovery.suggestions` has the closest valid form, `project:teashop`.
 - A write checks only what it sets. An old entity never stops a pin, a new summary or a supersede.
 - `--entity` finds a record by the key or an alias, without word stems. `--entity-type T` finds records that mention any entity of type T.
 - `memi catalog --scope <scope>` shows the rules of a scope. `memi package check` lists what breaks them, with the closest valid form.
@@ -182,7 +182,6 @@ An entity is a thing with a name, written `type:key`, such as `person:alex`. Eve
 
 `memi exec --in FILE`, or standard input without `--in`, runs many commands over one connection. This batch writes two records:
 
-<!-- tested: batch -->
 ```sh
 cat > batch.txt <<'EOF'
 # Write two facts in one connection.

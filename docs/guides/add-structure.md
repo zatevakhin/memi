@@ -67,7 +67,7 @@ The newspaper comes first, with the line `issue: euros: a value is required`, th
 ## More
 
 - **Things and connections.** Memories can also name people, projects or machines, such as `person:noor`. The Graph then shows what belongs together.
-- **Ready-made packages** for promises, birthdays, machines and software work are in [`docs/packages`](../packages/). One command gives you [all that the demo uses](get-started.md#what-the-demo-is-made-of). [Packages](../reference/packages.md) explains everything a file can hold.
-- **Old notes.** An agent can add fields to memories you already have. Give it [this page](../reference/formalization.md).
+- **Ready-made packages** for promises, birthdays, machines, tasks and software work are in [`docs/packages`](../packages/README.md), with how to get one or several at once. [Packages](../reference/packages.md) explains everything a file can hold.
+- **Old notes.** An agent can add fields to memories you already have. Give it the page [Formalize existing records](../reference/formalization.md).
 
 ![The Graph around the project Tea shop: its services, its owner and the people and agents who work on it](../images/graph.png)

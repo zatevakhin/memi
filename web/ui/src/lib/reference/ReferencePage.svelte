@@ -9,6 +9,7 @@
   import { catalog, overview } from '../store.svelte';
   import { byEnds, definitionsOf, inDetails, matches, sorts, useOf, type Definition } from './definitions';
   import Entry from './Entry.svelte';
+  import ReadyMade from './ReadyMade.svelte';
 
   overview.use();
   const [pkg, sort, name] = $derived(place.path.split('/').slice(2).map(unpart));
@@ -53,7 +54,7 @@
   function toggle(name: string) {
     const shut = !open.includes(name);
     open = shut ? [...open, name] : open.filter((other) => other !== name);
-    follow(shut ? to.reference(name) : '#/reference');
+    follow(shut ? to.reference(name) : to.packages);
   }
   function turn(pkg: string, definition: Definition) {
     const id = idOf(pkg, definition);
@@ -79,10 +80,10 @@
   </ul>
 {/snippet}
 
-{#if !catalog.value}<h1 class="unseen">Definitions</h1><Trouble read={catalog} />
+{#if !catalog.value}<h1 class="unseen">Packages</h1><Trouble read={catalog} />
 {:else}
   <nav class="small"><a href={to.views}>Views</a></nav>
-  <h1>Definitions</h1>
+  <h1>Packages</h1>
   <!-- Another text opens and closes anew what it finds in the details. -->
   <label class="find"><Icon name="search" /><input type="search" placeholder="Find a name, description or value" aria-label="Find a definition" bind:value={text} oninput={() => { turned = Object.fromEntries(Object.entries(turned).filter(([, open]) => open)); }} autocomplete="off" spellcheck="false" /></label>
   <div class="packages">
@@ -115,6 +116,7 @@
       </section>
     {:else}<p class="quiet">Nothing is defined with these words</p>{/each}
   </div>
+  <p class="ready"><ReadyMade /></p>
 {/if}
 
 <style>
@@ -123,6 +125,7 @@
   .find:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
   input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: none; color: var(--text); }
   .packages { max-width: 1000px; margin: 0 -12px; }
+  .ready { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-top: 24px; }
   .head { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 1px 10px; align-items: baseline; width: 100%; padding: 10px 12px; border: 0; border-radius: var(--r); background: none; color: var(--text); text-align: left; }
   .head:hover:not(:disabled) { background: var(--hover); }
   .head:disabled { cursor: default; }

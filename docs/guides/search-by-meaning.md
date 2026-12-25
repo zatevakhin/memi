@@ -9,9 +9,11 @@ At first, memi finds memories by their words. To find them by meaning, it needs 
 With [llama.cpp](https://github.com/ggml-org/llama.cpp) installed, this downloads a small model the first time and then keeps running:
 
 ```sh
-llama-server --embedding -hf ggml-org/embeddinggemma-2-GGUF:Q8_0 \
+llama-server --embedding -hf ggml-org/embeddinggemma-2-GGUF:Q8_0 --no-mmproj \
   --alias embeddinggemma-2 --port 8091 -c 8192 -b 8192 -ub 8192
 ```
+
+`--no-mmproj` leaves out a part for pictures, 554 MB that memi does not need.
 
 [Ollama](../reference/embeddings.md#ollama) and [hosted services](../reference/embeddings.md#hosted-and-other-services) work too. A hosted service gets to read all your memories and questions.
 

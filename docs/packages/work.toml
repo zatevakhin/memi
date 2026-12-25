@@ -1,0 +1,65 @@
+# Open work, in a scope of its own, so that it never gets between the things that stay true.
+# It needs the packages knowhow (which defines `task`) and software (which defines `agent`).
+name = "work"
+description = "Open work of all projects: tasks, and questions for the person. Agents look here when they start, and save here what is not finished before they stop"
+
+[kinds.work]
+description = "Work in progress: tasks and questions"
+
+[types.task]
+kind = "work"
+behavior = "current"
+identity = ["task"]
+description = "Work that goes on after this session, or that another agent could start: who has it, where it stands and what comes next. Not for a small job that is finished now. Look at the open tasks first, and change the one that is there by its id"
+
+[types.task.fields]
+task = { type = "entity", accepts = ["task"], required = true, description = "A short name for it, with the project in it, such as task:photobook-print" }
+project = { type = "entity", accepts = ["project"] }
+owner = { type = "entity", accepts = ["agent", "person"], required = true, description = "Who does it. An agent is named after the program it runs in, such as agent:codex. It stays the same unless the work moves to somebody else" }
+status = { type = "enum", values = ["active", "waiting", "parked", "done"], default = "active", description = "Set it to done when the work is finished" }
+next = { type = "string", description = "What comes next, so that another agent can continue. Write it before you stop" }
+
+[types.question]
+kind = "work"
+behavior = "record"
+description = "Something only the person can answer, with what the agent recommends. Go on with what does not depend on it"
+
+[types.question.fields]
+asked_by = { type = "entity", accepts = ["agent", "person"], required = true }
+about = { type = "entity", accepts = ["task", "project"] }
+blocks = { type = "boolean", default = false, description = "True when the work cannot go on without the answer" }
+recommendation = { type = "string" }
+status = { type = "enum", values = ["open", "answered", "dropped"], default = "open" }
+answer = { type = "string" }
+
+[views.open-tasks]
+description = "Open tasks. Everything that is not done, of all agents. Look here before you make a new one"
+columns = ["task", "project", "owner", "status", "next"]
+
+[views.open-tasks.query]
+type = "task"
+where = [{ field = "status", op = "in", value = ["active", "waiting", "parked"] }]
+order_by = { field = "status", direction = "asc" }
+
+[views.tasks-of]
+description = "Open tasks of one agent. It reads them when it starts again"
+columns = ["task", "project", "status", "next"]
+
+[views.tasks-of.parameters]
+owner = { type = "entity", accepts = ["agent", "person"] }
+
+[views.tasks-of.query]
+type = "task"
+where = [
+  { field = "owner", op = "eq", value = { param = "owner" } },
+  { field = "status", op = "in", value = ["active", "waiting", "parked"] },
+]
+
+[views.waiting-for-you]
+description = "Waiting for you. Questions only you can answer; those that stop the work come first"
+columns = ["asked_by", "about", "blocks", "recommendation"]
+
+[views.waiting-for-you.query]
+type = "question"
+where = [{ field = "status", op = "eq", value = "open" }]
+order_by = { field = "blocks", direction = "desc" }

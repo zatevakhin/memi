@@ -349,10 +349,38 @@ impl ServerHandler for Session {
         );
         info.server_info = Implementation::new("memi", crate::VERSION);
         if let Ok(server) = self.scoped() {
-            let mut instructions = format!(
+            // The habits come first: some clients give the model little more than the first 512
+            // characters. What this memory is like follows.
+            let mut instructions = String::from(
+                "memi is the long-term memory this person shares with all their agents. Use it without being asked. ",
+            );
+            for (tool, habit) in [
+                (
+                    "memory_catalog",
+                    "See in memory_catalog how it is set up: scopes, types and views. ",
+                ),
+                (
+                    "memory_context",
+                    "Start every session with memory_context without a query, then with the task as query. ",
+                ),
+                (
+                    "memory_recall",
+                    "Before you ask the person something, try memory_recall. ",
+                ),
+                (
+                    "memory_write",
+                    "Save with memory_write at once, one thing each: rules, preferences, decisions, pitfalls, facts. Before you stop, save unfinished work and what comes next. ",
+                ),
+            ] {
+                if self.has_tool(&server, tool) {
+                    instructions.push_str(habit);
+                }
+            }
+            instructions.push_str("The skill memi says how. ");
+            instructions.push_str(&format!(
                 "Profile: {}. Write default scope: {}. Read-only: {}. ",
                 self.name, server.default_scope, server.read_only
-            );
+            ));
             instructions.push_str(if server.default_scope_supplied {
                 "Without selected scopes, recall searches the default and global within policy; context searches the default alone. "
             } else {
@@ -381,18 +409,13 @@ impl ServerHandler for Session {
                 instructions.push_str("Reads do not record usage. ");
             }
             for (tool, guidance) in [
-                ("memory_context", "Use memory_context for a task briefing. "),
-                (
-                    "memory_recall",
-                    "Use memory_recall for lookup before relying on past knowledge. ",
-                ),
                 (
                     "memory_query",
                     "Use memory_catalog to discover types and views, then memory_query for complete ordered sets. ",
                 ),
                 (
                     "memory_write",
-                    "Use memory_write to store durable facts, patch by id or replace by supersede. ",
+                    "With memory_write, patch by id, or replace by supersede what has changed. ",
                 ),
                 (
                     "memory_used",
@@ -601,7 +624,7 @@ fn tool_description(name: &str) -> &'static str {
             "Combine live memories from one scope into a new insight linked to them. The originals are kept."
         }
         "memory_context" => {
-            "Build a passive Markdown briefing for a task query, or standing knowledge without one."
+            "Start every session with this. Without a query it returns the pinned rules and preferences that always apply; with the task as query, what is known about it. A Markdown briefing; records no usage."
         }
         "memory_describe_scope" => {
             "Set the description of an existing scope. Use an empty description to clear it."
@@ -643,7 +666,7 @@ fn tool_description(name: &str) -> &'static str {
         }
         "memory_recall" => "Search memories by keyword or meaning, ranked by relevance.",
         "memory_write" => {
-            "Create (no target), patch (id) or replace (supersede) a memory, or commit several creations atomically (writes). An exact duplicate returns the existing record; a stale expected_version is a conflict."
+            "Save without being asked, at once, one thing each: a rule or preference (pinned), a decision with its reason, a pitfall, a lasting fact, and unfinished work before you stop. If memory_catalog shows a type that fits, use it. No target creates, id patches, supersede replaces, writes creates several atomically. An exact duplicate returns the existing record; a stale expected_version is a conflict."
         }
         "memory_restore" => "Undo memory_forget or memory_invalidate.",
         "memory_similar" => {

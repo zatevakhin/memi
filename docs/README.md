@@ -5,12 +5,13 @@ New here? Read the first two guides. They take you from nothing to an agent that
 ## Guides
 
 1. [Get memi running](guides/get-started.md), also with made-up data to look around
-2. [Connect your agent](guides/connect-your-agent.md), and what to tell it
+2. [Connect your agent](guides/connect-your-agent.md), and add the skill
 3. [See what it remembers](guides/see-what-it-remembers.md)
 4. [Correct or remove a memory](guides/correct-and-remove.md)
 
 When you want more:
 
+- [Share one memory between several agents](guides/several-agents.md)
 - [Search by meaning](guides/search-by-meaning.md)
 - [Keep it running](guides/keep-it-running.md)
 - [Use it from other machines](guides/other-machines.md)

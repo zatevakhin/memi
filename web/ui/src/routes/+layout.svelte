@@ -39,7 +39,7 @@
 
   const current = $derived(pages.find((item) => item.path !== '/' && (place.path === item.path || place.path.startsWith(`${item.path}/`))) ?? (place.path === '/' ? pages[0] : undefined));
   /** What the page is called where the navigation has no entry for it. */
-  const called = $derived(current?.name ?? (place.path.startsWith('/entity/') ? 'Entity' : place.path.startsWith('/reference') ? 'Definitions' : 'Pages'));
+  const called = $derived(current?.name ?? (place.path.startsWith('/entity/') ? 'Entity' : place.path.startsWith('/reference') ? 'Packages' : 'Pages'));
   const apple = /Mac|iPhone|iPad/.test(navigator.platform);
 
   function key(event: KeyboardEvent) {

@@ -8,8 +8,8 @@ memi is a memory for your AI agents: they save what you tell them once, and find
 
 ## What you get
 
-- **You say it once.** Your agents save preferences, decisions and facts by themselves, and find them again in the next session. Step 3 below tells them to.
-- **One memory for all your agents.** Claude Code, Codex, Cursor and others can use it: every agent that supports MCP, the common way to give tools to an agent.
+- **You say it once.** Your agents save preferences, decisions and facts by themselves, and find them again in the next session. The skill in step 3 tells them how.
+- **One memory for all your agents.** [QueryMT](https://github.com/querymt/querymt), Claude Code, Codex, Cursor and others can use it: every agent that supports MCP, the common way to give tools to an agent.
 - **You see what they remember**, what changed and why a search found it. One command in the terminal corrects a memory, another removes it.
 - **It stays with you.** One program and one file on your machine. No account, and no AI model inside.
 
@@ -28,23 +28,23 @@ memi server start --ui
 
 Open <http://127.0.0.1:3040>. This page shows your memory. It is still empty.
 
-**2. Connect your agent.** For Claude Code:
+**2. Connect your agent.** In the desktop app of QueryMT, click **+** at the message field, then **MCP servers…** and **New server…**. The name is `memi`, the command is the full path that `command -v memi` shows, and the arguments are `mcp` and `--start-server`. Click **Add and attach**.
+
+For Claude Code:
 
 ```sh
 claude mcp add --scope user memi -- memi mcp --start-server
 ```
 
-For every other client, add an MCP server with the command `memi` and the arguments `mcp --start-server`.
+For [Codex, Cursor and others](docs/guides/connect-your-agent.md#1-connect-memi), add an MCP server with the command `memi` and the arguments `mcp --start-server`. An agent with a terminal can also use the command `memi` without MCP.
 
-**3. Tell it to use the memory.** Put this into the file it always reads, such as `~/.claude/CLAUDE.md` or `AGENTS.md`:
+**3. Add the skill.** It tells your agent when to look something up, and what to save:
 
-```markdown
-You have a long-term memory: the tools of the MCP server `memi`.
-Search it at the start of a task and before you ask me something.
-Save lasting preferences, facts and decisions there, one per memory,
-without being asked. When I say "remember", use memi.
-Never save passwords or keys.
+```sh
+npx skills add zatevakhin/memi -g
 ```
+
+With Bun, use `bunx skills add zatevakhin/memi -g` instead. It asks which agents you use. With MCP, QueryMT and Claude Code (2.1.331 or later) can skip this step: they get the skill from memi, and ask you before they use it for the first time.
 
 **4. Try it.** Start a new session and say: "Remember: I like small commits." The page now shows it. In the next session, ask: "How do I like my commits?"
 
@@ -66,7 +66,7 @@ No agent yet? Run `memi write 'I like small commits.'`, or [look around with mad
 
 ## I want to ...
 
-- [connect my agent and tell it what to do](docs/guides/connect-your-agent.md)
+- [connect my agent](docs/guides/connect-your-agent.md), or [share one memory between several](docs/guides/several-agents.md)
 - [see what it remembers](docs/guides/see-what-it-remembers.md), or [correct and remove something](docs/guides/correct-and-remove.md)
 - [keep memi running](docs/guides/keep-it-running.md), or [use it from other machines](docs/guides/other-machines.md)
 - [back it up or bring in my notes](docs/guides/back-up-and-import.md)
@@ -89,3 +89,5 @@ If one of these is in your way, [open an issue](https://github.com/zatevakhin/me
 ## License
 
 [MIT](LICENSE)
+
+Built with [QueryMT](https://github.com/querymt/querymt).

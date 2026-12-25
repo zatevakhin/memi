@@ -164,8 +164,8 @@ Only `current` SHALL declare `identity`, a nonempty ordered set of required scal
 - **THEN** installation fails before that type is writable
 
 #### Scenario: Portable starter definitions
-- **WHEN** the documented software, personal, infrastructure and commitments examples are applied and bound together in a fresh store
-- **THEN** software keys still validate, personal birthdays accept month and day without a year, commitments accept agents or people, and machine records are addressable by host without redefining core types
+- **WHEN** the documented software, personal, infrastructure, commitments, knowhow and work examples are applied and bound together in a fresh store
+- **THEN** software keys still validate, personal birthdays accept month and day without a year, commitments and tasks accept agents or people, and machine records are addressable by host without redefining core types
 
 ### Requirement: Package files may be JSON, YAML or TOML
 
@@ -181,7 +181,7 @@ Only `current` SHALL declare `identity`, a nonempty ordered set of required scal
 
 #### Scenario: Starter packages are TOML
 - **WHEN** the documented starter packages in `docs/packages/` are applied
-- **THEN** they are `.toml` files and define exactly the definitions the former JSON files did, and `commitments` also the view `open-promises`
+- **THEN** they are `.toml` files, and those that were JSON files before still define all that these did
 
 ### Requirement: Package file errors are explicit
 

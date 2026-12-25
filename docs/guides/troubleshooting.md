@@ -14,11 +14,11 @@ memi server status --pretty
 
 | What you see | What to do |
 | --- | --- |
-| The tools are not there | Start a new session. Check the list: `claude mcp list`, `codex mcp list`, or the settings of your client. Try the full path of `memi`. |
+| The tools are not there | Start a new session. Check the list: **+** and **MCP servers…** in the [QueryMT](https://github.com/querymt/querymt) app, `claude mcp list`, `codex mcp list`, or the settings of your client. Try the full path of `memi`. |
 | `claude mcp list` says `Not checked` | Claude Code does not trust this folder yet. Start `claude` in it once and accept, or run the check in a folder it trusts. |
-| The tools are there, but it does not use them | [Tell it to](connect-your-agent.md#2-tell-it-to-use-them), in the file it reads in every session. |
-| It says "I will remember", and memi has nothing | It used its own memory. Say "with memi", and keep the last line of the instructions. |
-| It saves, but does not look | Ask: "Search memi first." Check that the instructions are in the file for all projects. |
+| The tools are there, but it does not use them | [Add the skill](connect-your-agent.md#2-add-the-skill) and start a new session. If your client asks whether it may use the skill, say yes. |
+| It says "I will remember", and memi has nothing | It used its own memory. Say "with memi", or turn its own memory off. |
+| It saves, but does not look | Say: "Search memi first." Check that it has [the skill](connect-your-agent.md#2-add-the-skill). |
 | It cannot remove a memory | By default, only you can: [remove it in the terminal](correct-and-remove.md). |
 
 ## I cannot find a memory
@@ -28,6 +28,8 @@ memi server status --pretty
 | `memi query` shows nothing | Without a scope it lists only `global`. Add `--scope '*'`. |
 | `memi context` is empty | Without a task it has only pinned, important and derived memories. Add `--query 'your task'`, or pin a memory: `memi write --id ID --pin`. |
 | `degraded: semantic: not_configured` | Only words are searched. Use a word of the memory, or set up [search by meaning](search-by-meaning.md). |
+| `degraded: semantic: reembedding` | memi is reading your memories again for the search by meaning. `memi embeddings status` shows how far it is. |
+| `degraded: semantic: circuit_open` | The embedding service failed several times, and memi pauses for a moment. If it stays, `memi doctor` says why. |
 | Other `degraded` lines | The embedding service does not answer. `memi doctor` says why. |
 | The list shows the old sentence after a change | You changed the text, but the summary is still the old one. Use `--supersede`, or give `--summary` too. |
 
@@ -36,7 +38,7 @@ memi server status --pretty
 | What you see | What to do |
 | --- | --- |
 | `no memi server` | `memi server start` |
-| The page in the browser does not open, or is empty | The page is off. `memi server restart --ui`, and [keep it on](keep-it-running.md#1-always-show-the-page). |
+| The page in the browser does not open, or is empty | The page is off. [Turn it on for good](keep-it-running.md#1-always-show-the-page). `memi server restart --ui` does it once, and forgets options you gave before. |
 | `cannot bind the HTTP listener` | Another program has the port. Use another one: `memi server start --ui --http-port 3041`. |
 | `already_running` | Fine. To change options, use `memi server restart` with all options you want. |
 | `protocol_mismatch` | The command and the server have different versions. Restart the server after an update. |

@@ -58,7 +58,7 @@ Results are JSON on standard output, one line per result. Messages go to standar
 | Command with `--text` | Prints |
 | --- | --- |
 | `recall`, `query`, `similar` | One row per record: ID, scope, kind and summary, separated by tabs |
-| `get` | Every record in full, as lines with labels |
+| `get` | Summary, text and details of every record, as lines with labels. Type, fields, version and validation are only in the JSON. |
 | `write` | One row: ID, version, what happened and summary |
 | `graph` | One `node` line per node, one `edge` line per edge |
 | `context` | The briefing |

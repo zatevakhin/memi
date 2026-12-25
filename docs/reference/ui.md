@@ -102,7 +102,7 @@ The links under `Needs attention` on Home open Search with the reason beside eac
 
 - **A view** is a saved question, called by the first sentence of its description. Its parameters are a form. `Pin` puts it on Home.
 - **A table** exists for every type, with a column for each field that has a value or is required. A heading sorts. Fields that do not fit are named below. `Missing` is a required field without a value, `not accepted` a refused value, and `–` a field that is not set. `Search in these` takes the filters to Search.
-- **Definitions** lists all packages with their kinds, types, entity types, relations and views, and how often each is used. Unused ones are grey. `12 typed` beside a kind are records that have a type; you find them in the table of that type. A line with an arrow opens in place.
+- **Packages** stand above the tables, and each leads to the page Packages. That page lists them all with their version, their scopes and their kinds, types, entity types, relations and views, and how often each is used. Unused ones are grey. `12 typed` beside a kind are records that have a type; you find them in the table of that type. A line with an arrow opens in place. `Get ready-made packages` leads to [files you can download](../packages/README.md) on GitHub. Nothing is asked of GitHub before you click, and the pages install nothing.
 
 ## Entity
 
@@ -197,7 +197,7 @@ The page is at `/`, its files at `/assets/`, its data at `/ui/api/<operation>`. 
 | `changes` | `entity`, `limit`, `before` | What happened to a thing and its records, the newest first. `before` is the number of the last event you have. |
 | `relations` | `entity`, `limit`, `offset` | All relations of a thing with the other ends, and the `total` |
 
-`limit` is 1 to 100 and 50 by default.
+`limit` is 1 to 100. The default is 10 for `search`, 20 for `records` and 50 for the others.
 
 **`overview`** has lists as `{items, total}`, the largest first. Only pairs of topics are cut, to the 100 strongest; `topic` adds all pairs of one, and `total` counts the cut ones too. `via` says what a connection is: `field`, `relation`, `derived` or `mention`. `identity_field` marks a type whose records each stand for one thing of one entity type. `past` marks a member that only old records mention.
 

@@ -8,7 +8,8 @@
 - web UI: Home shows what changed since your last visit, what the store holds, what needs attention and the views you pin
 - web UI: Ctrl+K finds records, entities, types, views and pages from every page
 - web UI: Search replaces Memories and Recall, and filters by the fields of a type
-- web UI: every type has a table, every view a form, every entity a page, and one page explains the definitions of all packages
+- web UI: every type has a table, every view a form, every entity a page, and the page Packages explains the definitions of all packages
+- web UI: Views lists the packages of the store, and links to ready-made ones on GitHub
 - web UI: Graph opens with the types in the store and how they are connected, and leads from there to every record and entity
 - web UI: records that are not current stand apart in the Graph, are hidden on the Map until you ask for them, and are counted by state on Home
 - web UI: the Map no longer shows forgotten records, and names its regions after words people wrote, not after keys or scopes
@@ -19,7 +20,13 @@
 - web UI: a view no longer shows its `memory_query` request
 - `memi maintenance purge --vacuum` also removes the words of a purged memory from the search index in memi's database
 - the README and the documentation are new: guides for people in `docs/guides`, exact details in `docs/reference`
-- the starter package `commitments` has the view `open-promises`, and `docs/packages/demo.txt` applies all starter packages with one command
+- the starter package `commitments` has the view `open-promises`
+- new starter packages: `knowhow` for known pitfalls, decisions and procedures, and `work` for tasks and questions; `infrastructure` also says what a machine is for, how to reach it and what needs your yes, and has the view `machines`
+- one command sets up several starter packages: `docs/packages/agents.txt` for [several agents that share one memory](docs/guides/several-agents.md), `docs/packages/demo.txt` for what the demo uses
+- the skill `memi` has all instructions for agents, over MCP and in the terminal: `npx skills add zatevakhin/memi -g` installs it, and nothing needs to be copied into `AGENTS.md` or `CLAUDE.md`
+- the MCP `instructions` begin with when to look something up and what to save, and the descriptions of `memory_context` and `memory_write` say it too
+- the starter package `work` no longer merges two tasks with the same name: the second write answers `conflict` with the task that is there
+- the Docker Compose example also starts an embedding service, so search by meaning works at once
 - `cargo install memi --locked` installs memi with its web UI and needs no Node.js
 - every build names the commit with seven characters, also the Docker image
 

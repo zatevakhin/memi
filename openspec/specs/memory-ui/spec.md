@@ -4,7 +4,7 @@
 memi's optional web UI lets the store owner read a store in a browser: what changed, what it holds,
 how its records and entities are connected, and what an agent would receive. Its pages are Home,
 Search, Views with a table for every type, Graph, Map, Context and Activity, a page for each entity
-and one for the definitions of the packages. Every name, colour and letter comes from the open
+and one for the packages and their definitions. Every name, colour and letter comes from the open
 store. The UI is served on the server's HTTP listener and reads in-process, without writing to the
 store or recording usage.
 
@@ -204,7 +204,7 @@ The UI SHALL know only the engine's own concepts. Kinds, types, fields, accepted
 
 #### Scenario: A store of plain notes
 - **WHEN** a store holds only untyped records of `core` kinds in scopes without colons
-- **THEN** every page is usable, no page asks for a package, and no heading, legend or filter is left empty
+- **THEN** every page is usable, no page asks for a package, Views only lists `core` and links to more, and no heading, legend or filter is left empty
 
 ### Requirement: Marks come from what the store contains
 
@@ -372,10 +372,10 @@ Views SHALL list the views of the store with their descriptions as headings, and
 
 ### Requirement: Package definitions have a reference page
 
-A reference page SHALL show each package's version, bindings, kinds, types, entity types, relations and views, as `catalog` returns them for the allowed scopes. Each definition SHALL be one entry with name, description and, where it has any, the number of its records or entities with a link to them. Technical details SHALL show only in an opened entry. Relations SHALL be grouped by what they connect. The other pages SHALL link to it instead of repeating definitions.
+The page Packages SHALL show each package's version, bindings, kinds, types, entity types, relations and views, as `catalog` returns them for the allowed scopes. Each definition SHALL be one entry with name, description and, where it has any, the number of its records or entities with a link to them. Technical details SHALL show only in an opened entry. Relations SHALL be grouped by what they connect. The other pages SHALL link to it instead of repeating definitions.
 
 #### Scenario: Read a definition
-- **WHEN** a user follows a type's name from its table to the reference page and searches there for an accepted value
+- **WHEN** a user follows a type's name from its table to Packages and searches there for an accepted value
 - **THEN** the type's fields, their types, accepted values, defaults and descriptions are shown, and a package hidden by the scope policy is absent
 
 #### Scenario: Open entries
@@ -385,6 +385,26 @@ A reference page SHALL show each package's version, bindings, kinds, types, enti
 #### Scenario: Follow a number
 - **WHEN** a user follows the number at the end of a type's or an entity type's line
 - **THEN** the list of these records or entities opens, and a definition without any shows 0 and is quiet
+
+### Requirement: Views lists the packages of the store
+
+Views SHALL list every package of the store above its tables, `core` last, each leading to its entry on Packages. While somebody filters Views, the list SHALL make room for what they look for. In an empty store, Views SHALL link to Packages instead.
+
+#### Scenario: Find the packages from any store
+- **WHEN** a user opens Views in a store with packages, in one of plain memories, and in an empty one
+- **THEN** the first lists its packages and `core`, the second lists `core`, and the third links to Packages
+
+#### Scenario: Look for a table
+- **WHEN** a user types into the search field of Views
+- **THEN** the list of packages is gone until the field is empty again
+
+### Requirement: Views and Packages lead to ready-made packages
+
+Views and Packages SHALL link to the folder of ready-made packages on the branch `main` of memi's repository, in every store. They SHALL name none of these packages and SHALL install nothing, and nothing SHALL be requested from the repository before the user follows the link.
+
+#### Scenario: Get a ready-made package
+- **WHEN** a user opens Views or Packages in any store, also an empty one
+- **THEN** the link `Get ready-made packages` is there, and no request has left for another host
 
 ### Requirement: Graph opens with the shape of the store
 

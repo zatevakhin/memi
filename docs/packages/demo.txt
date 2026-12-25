@@ -1,16 +1,51 @@
-# The structure of the demo: the four starter packages, and the scopes they apply to.
-# In the main folder of the repository, this gives it to your own memory:
+# The packages of the demo, for your own memory.
 #
-#   memi exec --in docs/packages/demo.txt
+# The demo is a made-up memory to look around in: Robin, who builds a tea shop with four agents.
+# docs/guides/get-started.md shows how to open it. You do not need this file for that.
 #
-# The scopes at the end of the `package bind` lines come from the demo. Put in your own.
-# `project:*` means every scope that starts with `project:`, and `*` means every scope.
-# Running it again changes nothing.
+# This file is a list of memi commands, one on each line. It is not a package itself: it gives
+# memi the four packages that the demo uses. A package is a small file that tells memi what it
+# can keep besides plain sentences, for example a birthday with a day and a month.
+#
+# WHAT YOU HAVE AFTERWARDS
+#
+# You and your agents can save these things, and you find them in the browser under Views:
+#
+#   Promises     who owes what to whom, and until when
+#   Birthdays    the day and the month, and the year if you know it
+#   Machines     what each is for, how to reach it and when an agent must ask you
+#
+# Memories can also name repositories, pull requests, services and agents, and the page Graph
+# shows how they belong together. The made-up memories of the demo are not in here.
+#
+# HOW TO RUN IT
+#
+# memi must be running. Open a terminal in the folder with this file and the .toml files, then:
+#
+#   memi exec --in demo.txt
+#
+# It went well if the last line of the answer begins with {"failed":0. The memories you already
+# have stay as they are. Running it again changes nothing.
+#
+# WHAT THE COMMANDS DO
+#
+# `package apply` gives memi the package from a file.
+# `package bind` says where memi uses it. Every memory is in a group with a name, called a scope,
+# such as `personal` or `project:teashop`. '*' means every scope, and 'project:*' means every
+# scope that begins with `project:`.
+#
+# WHAT YOU MAY CHANGE
+#
+# Decide before you run it, because memi cannot remove a package again. One that you do not use
+# does no harm.
+#
+# - The scopes come from the demo. Put your own at the end of the `package bind` lines.
+# - You do not need all four: delete the lines of a package you do not want.
 
-package apply --in docs/packages/software.toml
-package apply --in docs/packages/commitments.toml
-package apply --in docs/packages/personal.toml
-package apply --in docs/packages/infrastructure.toml
+package apply --in software.toml
+package apply --in commitments.toml
+package apply --in personal.toml
+package apply --in infrastructure.toml
 
 package bind software '*'
 package bind commitments 'project:*'

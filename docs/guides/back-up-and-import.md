@@ -6,16 +6,16 @@ At the end, you have a copy of your memory in a safe place, and your old notes a
 
 <!-- tested -->
 ```sh
-memi export --out memi-backup.jsonl
+memi export --out memi-backup-2026-12-24.jsonl
 ```
 
-The answer says how many memories are in the file. It is a text file with everything except forgotten memories. Whoever opens it can read them, so keep it where only you can.
+Put the date of today into the name, because a file with the same name is overwritten. The answer says how many memories are in the file. It is a text file with everything except forgotten memories. Whoever opens it can read them, so keep it where only you can.
 
 To bring it back, or to move to another machine:
 
 <!-- tested -->
 ```sh
-memi import --in memi-backup.jsonl
+memi import --in memi-backup-2026-12-24.jsonl
 ```
 
 This adds them to the memory your terminal uses now. `memi server status --pretty` shows which one that is, as `path` under `store`. If you have set `MEMI_URL`, it is the one on the other machine. Memories that are already there stay as they are and count as `skipped`.
@@ -32,7 +32,7 @@ memi sources sync ./notes --source notes --scope project:teashop --dry-run
 memi sources sync ./notes --source notes --scope project:teashop
 ```
 
-The first command only says what would happen, for example `"created":2`. The second one does it. Each file becomes one memory.
+The first command only says what would happen, for example `"created":2`. Look at that before you run the second one, which does it. Each file becomes one memory. Give each folder its own name after `--source`: with the same name, the notes of the first folder count as deleted.
 
 Your files remain the source of truth. Change a note there, not in memi, and run the second command again: memi then updates the memory. If you delete a file, its memory is no longer found.
 

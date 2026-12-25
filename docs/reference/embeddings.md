@@ -17,9 +17,11 @@ We recommend EmbeddingGemma 2. A local service such as llama.cpp or Ollama is en
 Start [llama-server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md):
 
 ```sh
-llama-server --embedding -hf ggml-org/embeddinggemma-2-GGUF:Q8_0 \
+llama-server --embedding -hf ggml-org/embeddinggemma-2-GGUF:Q8_0 --no-mmproj \
   --alias embeddinggemma-2 --port 8091 -c 8192 -b 8192 -ub 8192
 ```
+
+`--no-mmproj` leaves out the part for pictures, a download of 554 MB that memi does not need.
 
 Then write the section above into `config.toml`, or let memi do it:
 

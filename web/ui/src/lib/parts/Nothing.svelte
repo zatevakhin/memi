@@ -1,13 +1,15 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { to } from '../address';
   // A page of an empty store: what would be here. Home says how to begin.
-  let { title, line }: { title: string; line: string } = $props();
+  let { title, line, children }: { title: string; line: string; children?: Snippet } = $props();
 </script>
 
 <div class="nothing">
   <h1>{title}</h1>
   <p class="quiet">{line}</p>
   <a href={to.home}>How to write the first record</a>
+  {@render children?.()}
 </div>
 
 <style>

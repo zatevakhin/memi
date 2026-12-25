@@ -2,20 +2,20 @@
 
 Every change in the store is an event. `memi events` reads them in order; `memi events --follow` waits for new ones. Use it to let something happen when an agent has written.
 
-## Threshold watcher
+## Do something with every new memory
 
-This script wakes an agent after every ten new records in `myapp`. It needs `memi`, `jq` and `agentctl` on `PATH`. `agentctl` stands for a client that sends a prompt to a session of your agent; set `SESSION_ID` for it.
+This prints every new memory as it comes, until you stop it. It needs `memi` and `jq`. A replacement is `memory.superseded` and an import `import.completed`, so it does not show those:
 
 ```sh
-while out=$(memi --quiet events --follow ${cursor:+--since "$cursor"} --scope myapp \
-             --kind memory.created --until-count 10 --timeout 0); do
-  cursor=$(printf '%s\n' "$out" | tail -n1 | jq -er '.next_since')
-  agentctl --quiet prompt "$SESSION_ID" \
-    'Run a memory consolidation cycle with the memi consolidate prompt for scope myapp.' || break
+memi --quiet events --follow --kind memory.created --timeout 0 | while read -r event; do
+  id=$(printf '%s\n' "$event" | jq -r '.ids[0] // empty')
+  [ -z "$id" ] || memi --no-touch get "$id" | jq -r '.memories[0] | "\(.scope): \(.summary)"'
 done
 ```
 
-Without `cursor` it starts with what happens from now on. To go on after a restart, save `cursor` after each prompt that worked and set it again.
+Any command can stand in place of the last `jq`, for example one that wakes an agent. `--scope myapp` after `--follow` watches one scope only.
+
+The script starts with what happens from now on. To go on after a restart, save the `seq` of the last event you handled, and give it as `--since`.
 
 ## Reading
 
