@@ -18,7 +18,7 @@ All of them reach the same store. `memi server status` reports the socket (`mcp.
 
 ### A command (stdio)
 
-For QueryMT, use its desktop app or put the JSON above into `~/.agents/mcp.json`; [the guide](../guides/connect-your-agent.md#1-connect-memi) shows both. For Claude Code:
+For [QueryMT](https://github.com/querymt/querymt), use its desktop app or put the JSON above into `~/.agents/mcp.json`; [the guide](../guides/connect-your-agent.md#1-connect-memi) shows both. For Claude Code:
 
 ```sh
 claude mcp add --scope user memi -- memi mcp --start-server

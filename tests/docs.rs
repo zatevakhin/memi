@@ -1505,6 +1505,12 @@ fn links_resolve() {
     let mut pictures = std::collections::BTreeSet::new();
     for file in &pages {
         let text = std::fs::read_to_string(file).unwrap();
+        // QueryMT is new, so the first mention on a page says where to find it.
+        if let Some((before, after)) = text.split_once("QueryMT") {
+            let linked =
+                before.ends_with('[') && after.starts_with("](https://github.com/querymt/querymt)");
+            assert!(linked, "{}", file.display());
+        }
         for part in text.split("](").skip(1).chain(text.split("src=\"").skip(1)) {
             let target = part.split([')', '"']).next().unwrap();
             if target.contains("://") {

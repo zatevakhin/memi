@@ -1,4 +1,5 @@
-# One memory for several agents, such as QueryMT, Claude Code and Codex.
+# One memory for several agents, such as QueryMT (https://github.com/querymt/querymt), Claude Code
+# and Codex.
 #
 # This file is a list of memi commands, one on each line. It is not a package itself: it gives
 # memi four packages. A package is a small file that tells memi what it can keep besides plain

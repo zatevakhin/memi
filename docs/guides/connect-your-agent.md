@@ -19,7 +19,7 @@ Agents use memi through MCP, a common way to give tools to an agent. It works wi
 
 `--start-server` starts memi if it is not running. If the client does not find `memi`, write the full path, which `command -v memi` shows.
 
-**QueryMT**
+**[QueryMT](https://github.com/querymt/querymt)**
 
 In the desktop app, click **+** at the message field, then **MCP servers…** and **New server…**. The name is `memi`, the command is the full path that `command -v memi` shows, and the arguments are `mcp` and `--start-server`. Click **Add and attach**. The app keeps the server in its list; for each new session, choose it there again.
 
