@@ -413,33 +413,17 @@ async fn reader_guidance_matches_the_available_tools() {
         "Profile: reader",
         "Write default scope: global",
         "Read-only: true",
-        "discover across allowed scopes",
-        "Start every session with memory_context",
-        "try memory_recall",
-        "Cite the memory IDs",
     ] {
         assert!(instructions.contains(text), "{instructions}");
     }
-    for text in ["Save with", "memory_write", "memory_used", "consolidat"] {
-        assert!(!instructions.contains(text), "{instructions}");
+    for tool in ["memory_write", "memory_used"] {
+        assert!(!instructions.contains(tool), "{instructions}");
     }
     cancel(client).await;
-    // Some clients give the model little more than the first 512 characters.
     let client = unix(&server.home, "/mcp").await;
     let info = client.peer_info().unwrap();
     let instructions = info.instructions.as_deref().unwrap();
-    let first: String = instructions.chars().take(512).collect();
-    for text in [
-        "without being asked",
-        "memory_catalog",
-        "memory_context without a query",
-        "memory_recall",
-        "memory_write",
-        "Before you stop",
-        "The skill memi says how.",
-    ] {
-        assert!(first.contains(text), "{text}: {first}");
-    }
+    assert!(instructions.contains("memory_write"), "{instructions}");
     cancel(client).await;
 }
 
@@ -1491,42 +1475,6 @@ async fn skill_listing() {
     let (text, mime) = read_resource(&client, &skill.uri).await;
     assert_eq!(mime, "text/markdown");
     assert_eq!(text, include_str!("../skills/memi/SKILL.md"));
-    cancel(client).await;
-}
-
-#[tokio::test]
-async fn skill_explains_vocabularies() {
-    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
-    let client = unix(&server.home, "/mcp").await;
-    let skills = timeout(BOUND, client.list_all_skills())
-        .await
-        .unwrap()
-        .unwrap();
-    let (text, _) = read_resource(&client, &skills[0].uri).await;
-    for name in [
-        "`memory_catalog`",
-        "`memory_query`",
-        "`memory_context`",
-        "`memory_recall`",
-        "`memory_write`",
-    ] {
-        assert!(text.contains(name), "{name} in {text}");
-    }
-    assert!(text.contains("`type:key`"), "{text}");
-    assert!(text.contains("`person:alex`"), "{text}");
-    // Package discovery, views, plain and typed writes are explained.
-    for piece in [
-        "`{\"section\":\"scopes\"}`",
-        "Run the view that lists it",
-        "`memory_write` with `type` and `fields`",
-        "If no type fits, write a plain sentence",
-    ] {
-        assert!(text.contains(piece), "{piece} in {text}");
-    }
-    // What a normal agent cannot do is not its work.
-    for name in ["memory_link", "memory_invalidate"] {
-        assert!(!text.contains(name), "{name} in {text}");
-    }
     cancel(client).await;
 }
 

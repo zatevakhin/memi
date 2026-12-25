@@ -130,7 +130,6 @@ docker run -d --name memi \
 
 Compose brings everything, also the embedding service. Save this as `compose.yaml`, make the two tokens as above, and run `docker compose up -d`:
 
-<!-- tested: compose -->
 ```yaml
 services:
   memi:

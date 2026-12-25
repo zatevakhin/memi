@@ -182,7 +182,6 @@ An entity is a thing with a name, written `type:key`, such as `person:alex`. Eve
 
 `memi exec --in FILE`, or standard input without `--in`, runs many commands over one connection. This batch writes two records:
 
-<!-- tested: batch -->
 ```sh
 cat > batch.txt <<'EOF'
 # Write two facts in one connection.

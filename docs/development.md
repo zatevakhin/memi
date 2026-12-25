@@ -69,7 +69,7 @@ openspec validate --specs --strict
 
 ## Documentation
 
-[`tests/docs.rs`](../tests/docs.rs) runs many examples of the README, the guides and the reference, and checks that links between files lead somewhere. It does not open web addresses or start real agents. If you change an example, run `cargo test --features test-hooks --test docs`.
+[`tests/docs.rs`](../tests/docs.rs) runs the quick start of the README, most commands of the guides, the ready-made packages and a few examples of the reference, and checks that links between files lead somewhere. It does not open web addresses or start real agents. If you change an example, run `cargo test --features test-hooks --test docs`.
 
 ## Package
 

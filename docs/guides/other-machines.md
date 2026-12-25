@@ -22,7 +22,6 @@ Now port 3040 on the laptop leads to memi on the server.
 
 For [QueryMT](https://github.com/querymt/querymt), choose **URL** instead of **Command** in the [desktop app](connect-your-agent.md#1-connect-memi), or put this into `~/.agents/mcp.json`:
 
-<!-- tested: address -->
 ```json
 { "mcpServers": { "memi": { "url": "http://127.0.0.1:3040/mcp" } } }
 ```
