@@ -378,7 +378,7 @@ const START: &str = "memi server start >/dev/null";
 fn readme_quickstart() {
     let readme = page("README.md");
     assert!(readme.contains("cargo install memi --locked\nmemi server start --ui\n"));
-    assert!(readme.lines().count() <= 92);
+    assert!(readme.lines().count() <= 94);
     let out = run_page(
         &TestHome::new(),
         "",
@@ -694,6 +694,54 @@ fn a_task_needs_three_packages() {
     }
 }
 
+/// "If memi refuses a package": a newer file in a list, and the same list after an update.
+#[test]
+fn an_unknown_part_of_a_package_is_refused_alone() {
+    let readme = page("docs/packages/README.md");
+    assert!(readme.contains("begins with `{\"failed\":2`"));
+    let server = TestServer::new();
+    let folder = server.home.path().join("newer");
+    std::fs::create_dir(&folder).unwrap();
+    for file in [
+        "agents.txt",
+        "software.toml",
+        "knowhow.toml",
+        "work.toml",
+        "infrastructure.toml",
+    ] {
+        std::fs::write(folder.join(file), page(&format!("docs/packages/{file}"))).unwrap();
+    }
+    let run = || {
+        let mut command = server.home.command(&["exec", "--in", "agents.txt"]);
+        let output = command.current_dir(&folder).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let work = page("docs/packages/work.toml");
+    let field = "\n[types.task.fields.effort]\ntype = \"duration\"\n";
+    for (newer, unknown) in [
+        (format!("{work}{field}"), "unknown field type `duration`"),
+        (format!("someday = true\n{work}"), "unknown field `someday`"),
+    ] {
+        std::fs::write(folder.join("work.toml"), newer).unwrap();
+        let out = run();
+        assert!(out.contains(unknown), "{out}");
+        assert!(
+            out.lines().last().unwrap().starts_with("{\"failed\":2,"),
+            "{out}"
+        );
+        let packages = server.ok(&["catalog"])["packages"].clone();
+        let names = packages.as_array().unwrap().iter();
+        let names: Vec<_> = names.map(|one| one["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["core", "infrastructure", "knowhow", "software"]);
+    }
+    std::fs::write(folder.join("work.toml"), work).unwrap();
+    let out = run();
+    assert!(
+        out.lines().last().unwrap().starts_with("{\"failed\":0,"),
+        "{out}"
+    );
+}
+
 /// The lists need their folder: from another one, the files are not found and nothing is hidden.
 #[test]
 fn agents_list_needs_its_folder() {
@@ -932,6 +980,20 @@ fn guide_connect_your_agent() {
     let command = format!("-- memi {}\n", args.join(" "));
     assert_eq!(page(guide).matches(&command).count(), 2);
     assert!(page("README.md").contains(&command));
+    // The block for QueryMT starts the same command, and lets the agent use the tools of this server.
+    let profile: toml::Table = tested(guide, "querymt").parse().unwrap();
+    let server = &profile["mcp"][0];
+    assert_eq!(server["transport"].as_str(), Some("stdio"));
+    assert_eq!(server["command"].as_str(), entry["command"].as_str());
+    let same = server["args"].as_array().unwrap().iter();
+    assert!(
+        same.map(|arg| arg.as_str().unwrap())
+            .eq(args.iter().copied())
+    );
+    let tools = format!("`\"{}.*\"`", server["name"].as_str().unwrap());
+    assert!(page(guide).contains(&tools), "{tools}");
+    let system: toml::Table = tested(guide, "querymt-system").parse().unwrap();
+    assert_eq!(system["system"][1]["file"].as_str(), Some("memory.md"));
 
     let home = TestHome::new();
     let mut agent = Agent::start(&home, &args);

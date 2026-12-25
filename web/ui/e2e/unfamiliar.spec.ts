@@ -122,8 +122,8 @@ test('A store of plain notes', async ({ page, memi }) => {
       await open(page, memi, path);
       await expect(page.locator('main h1').first(), path).toBeAttached();
       await page.waitForTimeout(500);
-      // Views has the quiet way to Packages, and nothing else names them.
-      await expect(page.getByText(/package|untyped/i), path).toHaveText(path === 'views' ? ['Packages'] : []);
+      // Views lists the packages, and nothing else names them.
+      await expect(page.getByText(/package|untyped/i), path).toHaveText(path === 'views' ? ['Packages', 'Get ready-made packages'] : []);
       expect(await page.locator('main :is(h1, h2, h3, legend, label)').evaluateAll((all) => all.filter((one) => !one.textContent?.trim() && !one.querySelector('input')).length), path).toBe(0);
       expect(await page.locator('main :is(ul, ol)').evaluateAll((all) => all.filter((one) => !one.children.length).length), path).toBe(0);
       await noSideways(page);

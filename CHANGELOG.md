@@ -9,7 +9,7 @@
 - web UI: Ctrl+K finds records, entities, types, views and pages from every page
 - web UI: Search replaces Memories and Recall, and filters by the fields of a type
 - web UI: every type has a table, every view a form, every entity a page, and the page Packages explains the definitions of all packages
-- web UI: Views leads to Packages in every store, also an empty one, and Packages links to the ready-made packages that fit the memi you run
+- web UI: Views lists the packages of the store, and links to ready-made ones on GitHub
 - web UI: Graph opens with the types in the store and how they are connected, and leads from there to every record and entity
 - web UI: records that are not current stand apart in the Graph, are hidden on the Map until you ask for them, and are counted by state on Home
 - web UI: the Map no longer shows forgotten records, and names its regions after words people wrote, not after keys or scopes

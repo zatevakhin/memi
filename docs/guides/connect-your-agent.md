@@ -19,6 +19,21 @@ Agents use memi through MCP, a common way to give tools to an agent. It works wi
 
 `--start-server` starts memi if it is not running. If the client does not find `memi`, write the full path, which `command -v memi` shows.
 
+**QueryMT**
+
+Put this at the end of your [profile](https://docs.query.mt/latest/agent/profiles/), such as `~/.qmt/profiles/coder.toml`:
+
+<!-- tested: querymt -->
+```toml
+[[mcp]]
+name = "memi"
+transport = "stdio"
+command = "memi"
+args = ["mcp", "--start-server"]
+```
+
+If the profile has a list `tools`, add `"memi.*"` to it. Without that, your agent gets none of memi's tools.
+
 **Claude Code**
 
 ```sh
@@ -47,6 +62,7 @@ Copy this into the file your agent reads at the start of every session:
 
 | Agent | For all projects | For one project |
 | --- | --- | --- |
+| QueryMT | `system` in your profile | `system` in a profile for it |
 | Claude Code | `~/.claude/CLAUDE.md` | `CLAUDE.md` |
 | Codex | `~/.codex/AGENTS.md` | `AGENTS.md` |
 | Others | Their rules or instructions | Often `AGENTS.md` |
@@ -72,6 +88,13 @@ You have a long-term memory: the tools of the MCP server `memi`. Use it without 
 ```
 
 The last line matters for agents with a memory of their own. Claude Code has one, and `/memory` turns it off.
+
+For QueryMT, you can save the text as `memory.md` beside the profile and name the file in `system`, under `[agent]`:
+
+<!-- tested: querymt-system -->
+```toml
+system = ["You are a coding agent.", { file = "memory.md" }]
+```
 
 ## 3. Try it
 

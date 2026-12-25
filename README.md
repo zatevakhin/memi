@@ -9,7 +9,7 @@ memi is a memory for your AI agents: they save what you tell them once, and find
 ## What you get
 
 - **You say it once.** Your agents save preferences, decisions and facts by themselves, and find them again in the next session. Step 3 below tells them to.
-- **One memory for all your agents.** Claude Code, Codex, Cursor and others can use it: every agent that supports MCP, the common way to give tools to an agent.
+- **One memory for all your agents.** [QueryMT](https://github.com/querymt/querymt), Claude Code, Codex, Cursor and others can use it: every agent that supports MCP, the common way to give tools to an agent.
 - **You see what they remember**, what changed and why a search found it. One command in the terminal corrects a memory, another removes it.
 - **It stays with you.** One program and one file on your machine. No account, and no AI model inside.
 
@@ -90,3 +90,5 @@ If one of these is in your way, [open an issue](https://github.com/zatevakhin/me
 ## License
 
 [MIT](LICENSE)
+
+Built with [QueryMT](https://github.com/querymt/querymt).

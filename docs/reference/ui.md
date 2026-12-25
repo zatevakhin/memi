@@ -102,7 +102,7 @@ The links under `Needs attention` on Home open Search with the reason beside eac
 
 - **A view** is a saved question, called by the first sentence of its description. Its parameters are a form. `Pin` puts it on Home.
 - **A table** exists for every type, with a column for each field that has a value or is required. A heading sorts. Fields that do not fit are named below. `Missing` is a required field without a value, `not accepted` a refused value, and `–` a field that is not set. `Search in these` takes the filters to Search.
-- **Packages**, a link on Views, lists all packages with their version, their scopes and their kinds, types, entity types, relations and views, and how often each is used. Unused ones are grey. `12 typed` beside a kind are records that have a type; you find them in the table of that type. A line with an arrow opens in place. `Ready-made packages` below the list leads to [files you can download](../packages/README.md) on GitHub, as they were when your memi was built. A build that does not know its commit leads to the newest ones. Nothing is asked of GitHub before you click, and the page installs nothing.
+- **Packages** stand above the tables, and each leads to the page Packages. That page lists them all with their version, their scopes and their kinds, types, entity types, relations and views, and how often each is used. Unused ones are grey. `12 typed` beside a kind are records that have a type; you find them in the table of that type. A line with an arrow opens in place. `Get ready-made packages` leads to [files you can download](../packages/README.md) on GitHub. Nothing is asked of GitHub before you click, and the pages install nothing.
 
 ## Entity
 

@@ -15,7 +15,7 @@ You do not need any of them, and you can take more than one.
 
 ## Get one
 
-**1. Download the file.** Click the name of a package in the table. On the page that opens, click **Download raw file**, the arrow pointing down above the text. The link on the Packages page of your memi opens the files of the version you run, so they fit.
+**1. Download the file.** Click the name of a package in the table. On the page that opens, click **Download raw file**, the arrow pointing down above the text.
 
 **2. Give it to memi.** Open a terminal in the folder with the file. For `commitments`:
 
@@ -57,7 +57,11 @@ memi exec --in agents.txt
 
 For the other list, write `demo.txt` in the last line. Your memories stay as they are, and running a list again changes nothing.
 
-This gets the newest files. For those of your version, or without git, download the list and its four packages into one folder, as above, and run the last line there.
+Without git, download the list and its four packages into one folder, as above, and run the last line there.
+
+## If memi refuses a package
+
+These files are for the newest memi. An older one refuses a package that has something it does not know yet, and says what that is. Nothing of that package is left behind. A list goes on with its other packages, and its last line then begins with `{"failed":2`, for example. [Update memi](../guides/keep-it-running.md#update) and run it again.
 
 ## More
 

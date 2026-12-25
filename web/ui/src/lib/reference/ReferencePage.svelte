@@ -6,11 +6,10 @@
   import Icon from '../parts/Icon.svelte';
   import Trouble from '../parts/Trouble.svelte';
   import { place } from '../place.svelte';
-  import { status } from '../status/status.svelte';
   import { catalog, overview } from '../store.svelte';
   import { byEnds, definitionsOf, inDetails, matches, sorts, useOf, type Definition } from './definitions';
   import Entry from './Entry.svelte';
-  import { readyMade } from './ready';
+  import ReadyMade from './ReadyMade.svelte';
 
   overview.use();
   const [pkg, sort, name] = $derived(place.path.split('/').slice(2).map(unpart));
@@ -117,8 +116,7 @@
       </section>
     {:else}<p class="quiet">Nothing is defined with these words</p>{/each}
   </div>
-  <!-- In a tab of its own: this one keeps what was typed into it. -->
-  {#if status.ready}<p class="ready"><a href={readyMade(status.value?.build)} target="_blank" rel="noreferrer">Ready-made packages</a> <span class="quiet small">Small files on GitHub that add types, fields and views for common uses.</span></p>{/if}
+  <p class="ready"><ReadyMade /></p>
 {/if}
 
 <style>
@@ -127,8 +125,7 @@
   .find:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
   input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: none; color: var(--text); }
   .packages { max-width: 1000px; margin: 0 -12px; }
-  .ready { margin-top: 24px; }
-  .ready span { margin-left: 6px; }
+  .ready { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; margin-top: 24px; }
   .head { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 1px 10px; align-items: baseline; width: 100%; padding: 10px 12px; border: 0; border-radius: var(--r); background: none; color: var(--text); text-align: left; }
   .head:hover:not(:disabled) { background: var(--hover); }
   .head:disabled { cursor: default; }

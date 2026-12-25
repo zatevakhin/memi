@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { expect, noSideways, open, panel, pick, test, type Memi } from './fixture';
 
 test('Run a view without knowing a key', async ({ page, memi }) => {
@@ -66,33 +67,71 @@ test('A type counts its own records, not those of a kind with its name', async (
   await expect(page.locator('.tables').getByRole('link', { name: /^wug/ })).toHaveText(/^\s*W?\s*wug\s*3$/);
 });
 
-for (const [store, fill] of [
-  ['with packages', async (memi) => { await memi.install('home'); await memi.write({ type: 'tove', fields: { gyre: 'vorpal:one' } }); }],
-  ['of plain memories', (memi) => memi.write({ text: 'A plain note' })],
-  ['with a view and no records', async (memi) => { await memi.run('maintenance', 'forget', await memi.write({ text: 'Gone' })); await memi.view('local.notes', 'Every note', { kind: 'note' }); }],
-  ['that is empty', async () => {}],
-] as [string, (memi: Memi) => Promise<unknown>][]) {
-  test(`Views leads to Packages in a store ${store}`, async ({ page, memi }) => {
+const ready = 'https://github.com/zatevakhin/memi/tree/main/docs/packages';
+for (const [store, rows, below, fill] of [
+  ['with packages', ['jabber', 'core'], 'Tables', async (memi) => { await memi.install('home'); await memi.write({ type: 'tove', fields: { gyre: 'vorpal:one' } }); }],
+  ['of plain memories', ['core'], 'Records', (memi) => memi.write({ text: 'A plain note' })],
+  ['with a view and no records', ['core'], undefined, async (memi) => { await memi.run('maintenance', 'forget', await memi.write({ text: 'Gone' })); await memi.view('local.notes', 'Every note', { kind: 'note' }); }],
+  ['with a package and nothing else', ['software', 'core'], undefined, (memi) => memi.run('package', 'apply', '--in', resolve(import.meta.dirname, '../../../docs/packages/software.toml'))],
+] as [string, string[], string | undefined, (memi: Memi) => Promise<unknown>][]) {
+  test(`Views lists the packages of a store ${store}`, async ({ page, memi }) => {
     await fill(memi);
-    const { build } = await memi.run<{ build: string }>('server', 'status');
-    expect(build).toMatch(/^[0-9a-f]{7}$/);
     for (const size of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
       await page.setViewportSize(size);
       await open(page, memi, 'views');
-      await page.getByRole('link', { name: 'Packages', exact: true }).click();
-      await expect(page).toHaveURL(/#\/reference$/);
+      const section = page.locator('section', { has: page.getByRole('heading', { name: 'Packages', exact: true }) });
+      await expect(section.locator('li .name')).toHaveText(rows);
+      await expect(section.getByRole('link', { name: 'Get ready-made packages' })).toHaveAttribute('href', ready);
+      await expect(section).toContainText('Small files on GitHub that add types, fields and views for common uses.');
+      // What the page says from top to bottom, also on a phone.
+      const headings = await page.locator('main :is(h1, h2)').allTextContents();
+      expect(headings).toEqual(['Views', 'Packages', ...(below ? [below] : [])]);
+      const top = async (name: string) => (await page.getByRole('heading', { name, exact: true }).boundingBox())!.y;
+      if (below) expect(await top(below)).toBeGreaterThan(await top('Packages'));
+      // Without views, their heading is only there for screen readers.
+      if (size.width === 390 && await page.locator('.views').count()) expect(await top('Packages')).toBeGreaterThan(await top('Views'));
+      await noSideways(page);
+
+      // A row opens its package on the page Packages, which has the same link.
+      await section.getByRole('link', { name: new RegExp(`^${rows[0]}`) }).click();
+      await expect(page).toHaveURL(new RegExp(`#/reference/${rows[0]}$`));
       await expect(page).toHaveTitle('Packages - memi');
-      await expect(page.getByRole('heading', { level: 1 })).toHaveText('Packages');
-      await expect(page.getByRole('region', { name: 'core' })).toBeVisible();
-      const ready = page.getByRole('link', { name: 'Ready-made packages' });
-      await expect(ready).toHaveAttribute('href', `https://github.com/zatevakhin/memi/tree/${build}/docs/packages`);
-      await expect(ready).toBeInViewport({ ratio: 1 });
+      await expect(page.getByRole('region', { name: rows[0] }).getByRole('button', { expanded: true }).first()).toBeVisible();
+      await open(page, memi, 'reference');
+      await expect(page.getByRole('region')).toHaveCount(rows.length);
+      const link = page.getByRole('link', { name: 'Get ready-made packages' });
+      await expect(link).toHaveAttribute('href', ready);
+      await expect(link).toBeInViewport({ ratio: 1 });
       await noSideways(page);
     }
     // The page only links: its buttons open and close what is there.
     await expect(page.locator('main button:not([aria-expanded])')).toHaveCount(0);
   });
 }
+
+test('Views leads to the packages from an empty store', async ({ page, memi }) => {
+  await open(page, memi, 'views');
+  await expect(page.locator('main a')).toHaveText(['How to write the first record', 'Packages', 'Get ready-made packages']);
+  await expect(page.getByRole('link', { name: 'Get ready-made packages' })).toHaveAttribute('href', ready);
+  await page.getByRole('link', { name: 'Packages', exact: true }).click();
+  await expect(page).toHaveURL(/#\/reference$/);
+  await expect(page.getByRole('region', { name: 'core' })).toBeVisible();
+});
+
+test('Packages make room for what somebody looks for on Views', async ({ page, memi }) => {
+  await memi.install('home');
+  await memi.write({ text: 'A plain note' });
+  for (let n = 0; n < 8; n++) await memi.view(`local.list${n}`, `List ${n}`, { kind: 'note' });
+  await open(page, memi, 'views');
+  const packages = page.getByRole('heading', { name: 'Packages', exact: true });
+  await expect(packages).toBeVisible();
+  const find = page.getByRole('searchbox', { name: 'Find a view or a table' });
+  await find.fill('tove');
+  await expect(packages).toHaveCount(0);
+  await expect(page.locator('.tables li')).toHaveCount(1);
+  await find.fill('');
+  await expect(packages).toBeVisible();
+});
 
 test('Read a definition', async ({ page, memi }) => {
   await memi.install('home');

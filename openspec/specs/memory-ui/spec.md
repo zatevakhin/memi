@@ -204,7 +204,7 @@ The UI SHALL know only the engine's own concepts. Kinds, types, fields, accepted
 
 #### Scenario: A store of plain notes
 - **WHEN** a store holds only untyped records of `core` kinds in scopes without colons
-- **THEN** every page is usable, no page asks for a package, Views only links to Packages, and no heading, legend or filter is left empty
+- **THEN** every page is usable, no page asks for a package, Views only lists `core` and links to more, and no heading, legend or filter is left empty
 
 ### Requirement: Marks come from what the store contains
 
@@ -386,17 +386,25 @@ The page Packages SHALL show each package's version, bindings, kinds, types, ent
 - **WHEN** a user follows the number at the end of a type's or an entity type's line
 - **THEN** the list of these records or entities opens, and a definition without any shows 0 and is quiet
 
-### Requirement: Packages leads to the ready-made packages of the build
+### Requirement: Views lists the packages of the store
 
-Views SHALL link to Packages in every store. After its list, Packages SHALL link to the folder of ready-made packages in memi's repository at the commit of the running build, or at `main` when the build names no commit. A build with local changes SHALL use the commit it started from. The page SHALL name none of these packages, SHALL install nothing, and nothing SHALL be requested from the repository before the user follows the link.
+Views SHALL list every package of the store above its tables, `core` last, each leading to its entry on Packages. While somebody filters Views, the list SHALL make room for what they look for. In an empty store, Views SHALL link to Packages instead.
 
-#### Scenario: Find the ready-made packages from any store
-- **WHEN** a user follows `Packages` on Views in a store with packages, in one of plain memories, and in an empty one
-- **THEN** the page lists `core` and what else is installed, the link below the list has the commit that `server.status` reports as `build`, and no request has left for another host
+#### Scenario: Find the packages from any store
+- **WHEN** a user opens Views in a store with packages, in one of plain memories, and in an empty one
+- **THEN** the first lists its packages and `core`, the second lists `core`, and the third links to Packages
 
-#### Scenario: A build without a usable commit
-- **WHEN** the build is `abcd123`, `abcd123-dirty` or `unknown`
-- **THEN** the link leads to the folder at `abcd123`, `abcd123` and `main`
+#### Scenario: Look for a table
+- **WHEN** a user types into the search field of Views
+- **THEN** the list of packages is gone until the field is empty again
+
+### Requirement: Views and Packages lead to ready-made packages
+
+Views and Packages SHALL link to the folder of ready-made packages on the branch `main` of memi's repository, in every store. They SHALL name none of these packages and SHALL install nothing, and nothing SHALL be requested from the repository before the user follows the link.
+
+#### Scenario: Get a ready-made package
+- **WHEN** a user opens Views or Packages in any store, also an empty one
+- **THEN** the link `Get ready-made packages` is there, and no request has left for another host
 
 ### Requirement: Graph opens with the shape of the store
 
