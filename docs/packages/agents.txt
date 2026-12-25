@@ -13,10 +13,10 @@
 #   Procedures         how something is done, step by step
 #   Open tasks         who works on what, and what comes next
 #   Waiting for you    questions only you can answer
-#   Machines           what each is for, how to reach it and what needs your yes
+#   Machines           what each is for, how to reach it and when an agent must ask you
 #
-# The lists are empty at first. Your agents fill them when you tell them to. The text for that
-# is in docs/guides/several-agents.md.
+# The lists are empty at first. Your agents fill them while they work, if they have the skill
+# memi: see docs/guides/several-agents.md.
 #
 # HOW TO RUN IT
 #
@@ -40,8 +40,8 @@
 # does no harm.
 #
 # - You have no machines to look after: delete the two lines with `infrastructure`.
-# - You want another name for the scope `work`: change the last word of its `package bind` line,
-#   and the name in the text for your agents.
+# - You want another name for the scope `work`: change the last word of its `package bind` line.
+#   Your agents see the new name in memi.
 # - Keep `software`, `knowhow` and `work` together. A task needs all three.
 
 package apply --in software.toml

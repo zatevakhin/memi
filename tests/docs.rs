@@ -41,18 +41,13 @@ fn retrieval_documented_examples() {
 #[test]
 fn duplicate_check_selectors_are_documented() {
     let skill = include_str!("../skills/memi/SKILL.md");
-    for selector in [
-        ".items[].id",
-        ".items[].version",
-        ".memory.id",
-        ".results[].summary",
-        ".results[].id",
-        ".used_chars",
-        ".degraded[].retry_after_ms",
-        ".degraded[].message",
-    ] {
+    for selector in [".memory.id", ".results[].id", ".items[].id"] {
         assert!(skill.contains(selector), "missing selector {selector}");
     }
+    let server = TestServer::new();
+    let id = server.ok(&["write", "Garage"])["memory"]["id"].clone();
+    assert_eq!(server.ok(&["recall", "Garage"])["results"][0]["id"], id);
+    assert_eq!(server.ok(&["query"])["items"][0]["id"], id);
 }
 
 #[test]
@@ -754,54 +749,58 @@ fn agents_list_needs_its_folder() {
     assert!(!out.lines().last().unwrap().starts_with("{\"failed\":0,"));
 }
 
-/// The text for the agents, followed over MCP with the tools an agent has by default.
+/// The skill, followed over MCP in the layout of the guide, with the tools an agent has by default.
 #[test]
 fn guide_several_agents() {
     use serde_json::{Value, json};
-    let guide = page("docs/guides/several-agents.md");
-    let (_, text) = guide.split_once("```markdown\n").unwrap();
-    let (text, _) = text.split_once("```").unwrap();
-    assert!(guide.contains("in place of `alex`") && text.contains("I am `person:alex` there"));
+    let skill = page("skills/memi/SKILL.md");
     let home = TestHome::new();
     run_page(&home, START, &agents_commands(), "");
     let mut agent = Agent::start(&home, &["mcp", "--start-server"]);
     let tools = agent.ask(2, "tools/list", json!({}))["result"]["tools"].clone();
-    let catalog = agent.call("memory_catalog", json!({"scope": "work"}));
 
-    // Every name in the text exists: a tool, one of its parameters, or something in the catalog.
-    let has = |list: &str, name: &str| {
-        let items = catalog[list].as_array().unwrap();
-        items.iter().any(|item| item["name"] == name)
-    };
-    let owner = &agent.call("memory_catalog", json!({"view": "work.tasks-of"}))["views"][0];
-    let step = agent.call("memory_catalog", json!({"scope": "global"}));
-    let step = step["types"].as_array().unwrap();
-    let step = step.iter().find(|t| t["name"] == "procedure_step").unwrap();
-    let mut names = 0;
-    for name in text.split('`').skip(1).step_by(2) {
-        let exists = match name {
-            "memi" | "global" | "work" => true,
-            "owner" => !owner["parameters"]["owner"].is_null(),
-            "ask_me_first" => !step["fields"]["ask_me_first"].is_null(),
-            // A thing, or a scope that is named after one.
-            _ if name.contains(':') => {
-                let kind = name.split(':').next().unwrap();
-                has("entities", kind) || kind == "machine"
-            }
-            _ => {
-                tools.as_array().unwrap().iter().any(|tool| {
-                    tool["name"] == name || !tool["inputSchema"]["properties"][name].is_null()
-                }) || ["views", "types", "kinds"]
-                    .iter()
-                    .any(|list| has(list, name))
-            }
-        };
-        assert!(exists, "`{name}`: {catalog}");
-        names += 1;
+    // The skill is for every memory: its tools exist, and it knows nothing about these packages.
+    let mut named = std::collections::BTreeSet::new();
+    for word in skill.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+        if word.starts_with("memory_") {
+            let tools = tools.as_array().unwrap();
+            assert!(tools.iter().any(|tool| tool["name"] == word), "{word}");
+            named.insert(word);
+        }
     }
-    assert!(names > 20, "{names}");
+    assert_eq!(named.len(), 7, "{named:?}");
+    let all = agent.call("memory_catalog", json!({}));
+    let ours = |list: &str| -> Vec<String> {
+        let items = all[list].as_array().unwrap().iter();
+        items
+            .map(|item| item["name"].as_str().unwrap().to_owned())
+            .filter(|name| name != "core" && name != "procedure")
+            .collect()
+    };
+    for name in [ours("packages"), ours("types"), ours("views")].concat() {
+        assert!(!skill.contains(&format!("`{name}`")), "{name}");
+        assert!(!skill.contains(&format!("\"{name}\"")), "{name}");
+    }
+    for text in ["machine", "ask_first", "ask_me_first", "`work`", "gotcha"] {
+        assert!(!skill.contains(text), "{text}");
+    }
+    // The packages say the rest: where a task goes, and what waits for a yes.
+    let packages = all["packages"].as_array().unwrap();
+    let work = packages.iter().find(|p| p["name"] == "work").unwrap();
+    assert_eq!(work["bindings"], json!(["work"]));
+    for (name, field, said) in [
+        ("task", "owner", "such as agent:codex"),
+        ("task", "next", "before you stop"),
+        ("procedure_step", "ask_me_first", "waits for a yes"),
+        ("machine", "ask_first", "before the person has said yes"),
+    ] {
+        let types = all["types"].as_array().unwrap();
+        let found = types.iter().find(|t| t["name"] == name).unwrap();
+        let description = found["fields"][field]["description"].as_str().unwrap();
+        assert!(description.contains(said), "{name}.{field}: {description}");
+    }
 
-    // One memory of each sort, where the text puts it. All are complete.
+    // One memory of each sort, where the packages put it. All are complete.
     let mut save = |arguments: Value| {
         let saved = agent.call("memory_write", arguments);
         let memory = &saved["memory"];
@@ -840,10 +839,19 @@ fn guide_several_agents() {
         json!({"scope": "work", "type": "question", "text": "Do we wrap large teas?",
         "fields": {"asked_by": "agent:codex", "about": "task:gift-wrapping", "recommendation": "No, add a ribbon"}}),
     );
-    // What comes next goes into the same task.
-    let next = json!({"task": "task:gift-wrapping", "owner": "agent:codex", "next": "Show it in the basket"});
-    let again = save(json!({"scope": "work", "type": "task", "fields": next}));
+    // What comes next goes into the same task, by its ID.
+    let again = save(
+        json!({"id": first["id"], "expected_version": first["version"],
+        "fields": {"next": "Show it in the basket"}}),
+    );
     assert_eq!(again["id"], first["id"]);
+    assert_eq!(again["fields"]["owner"], "agent:codex", "{again}");
+    // Another agent with the same name for a task does not overwrite it.
+    let same = json!({"name": "memory_write", "arguments": {"scope": "work", "type": "task",
+        "text": "Mine.", "fields": {"task": "task:gift-wrapping", "owner": "agent:claude"}}});
+    let refused = agent.ask(4, "tools/call", same);
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("conflict"), "{refused}");
     // Every type of these packages was written.
     let mut types = std::collections::BTreeSet::new();
     for name in ["knowhow", "work", "infrastructure"] {
@@ -886,6 +894,19 @@ fn guide_several_agents() {
             .contains("two of them run at the same time"),
         "{brief}"
     );
+    // Without a scope, a view looks only in the default scope, as the skill says.
+    assert!(skill.contains("looks only in the default scope"));
+    for (scopes, count) in [(json!([shop]), 1), (Value::Null, 0)] {
+        let mut steps =
+            json!({"view": "knowhow.steps", "parameters": {"procedure": "procedure:release"}});
+        if !scopes.is_null() {
+            steps["scopes"] = scopes;
+        }
+        let found = agent.call("memory_query", steps);
+        assert_eq!(found["items"].as_array().unwrap().len(), count, "{found}");
+    }
+    let scopes = agent.call("memory_catalog", json!({"section": "scopes"}));
+    assert!(scopes["scopes"].to_string().contains(shop), "{scopes}");
     // The other lists of the page Views.
     for (view, parameters) in [
         ("knowhow.gotchas", json!({})),
@@ -980,35 +1001,31 @@ fn guide_connect_your_agent() {
     let command = format!("-- memi {}\n", args.join(" "));
     assert_eq!(page(guide).matches(&command).count(), 2);
     assert!(page("README.md").contains(&command));
-    // The block for QueryMT starts the same command, and lets the agent use the tools of this server.
-    let profile: toml::Table = tested(guide, "querymt").parse().unwrap();
-    let server = &profile["mcp"][0];
-    assert_eq!(server["transport"].as_str(), Some("stdio"));
-    assert_eq!(server["command"].as_str(), entry["command"].as_str());
-    let same = server["args"].as_array().unwrap().iter();
-    assert!(
-        same.map(|arg| arg.as_str().unwrap())
-            .eq(args.iter().copied())
-    );
-    let tools = format!("`\"{}.*\"`", server["name"].as_str().unwrap());
-    assert!(page(guide).contains(&tools), "{tools}");
-    let system: toml::Table = tested(guide, "querymt-system").parse().unwrap();
-    assert_eq!(system["system"][1]["file"].as_str(), Some("memory.md"));
+    // Both pages install the skill in the same way, and no page asks to copy a text. Whoever
+    // copies the block runs one command.
+    let skill = "```sh\nnpx skills add zatevakhin/memi -g\n```\n\nWith Bun, use `bunx skills add zatevakhin/memi -g` instead.";
+    for path in [guide, "README.md", "docs/guides/several-agents.md"] {
+        let text = page(path);
+        assert!(!text.contains("```markdown"), "{path}");
+        assert!(!text.contains("AGENTS.md") && !text.contains("CLAUDE.md"));
+        assert_eq!(text.contains(skill), !path.contains("several"), "{path}");
+    }
 
     let home = TestHome::new();
     let mut agent = Agent::start(&home, &args);
     let tools = agent
         .ask(2, "tools/list", serde_json::json!({}))
         .to_string();
-    // The instructions name tools and kinds that exist.
+    // The skill names tools and kinds that exist, also without any package.
+    let skill = page("skills/memi/SKILL.md");
     for tool in ["memory_context", "memory_recall", "memory_write"] {
         assert!(
-            page(guide).contains(&format!("`{tool}`")) && tools.contains(tool),
+            skill.contains(&format!("`{tool}`")) && tools.contains(tool),
             "{tool}"
         );
     }
-    for kind in ["preference", "fact", "procedure", "event"] {
-        assert!(page(guide).contains(&format!("`{kind}`")));
+    for kind in ["preference", "fact", "procedure", "note"] {
+        assert!(skill.contains(&format!("`{kind}`")));
         agent.call(
             "memory_write",
             serde_json::json!({"scope": "project:demo", "kind": kind, "text": format!("A {kind} about commits")}),
@@ -1027,9 +1044,18 @@ fn guide_connect_your_agent() {
         let briefing = agent.call("memory_context", arguments).to_string();
         assert_eq!(briefing.contains(rule), there, "{briefing}");
     }
-    for text in [guide, "README.md"] {
-        assert!(page(text).contains("without a `query`"), "{text}");
-    }
+    assert!(skill.contains("without a `query`"));
+    // Without the package `work`, the briefing leaves out unfinished work. The skill asks for it.
+    let open = "Open: choose the paper.";
+    agent.call(
+        "memory_write",
+        serde_json::json!({"scope": "project:demo", "kind": "note", "text": open}),
+    );
+    let found = agent.call(
+        "memory_query",
+        serde_json::json!({"scopes": ["project:demo"], "kind": "note", "text_contains": "Open:"}),
+    );
+    assert_eq!(found["items"][0]["text"], open, "{found}");
     agent.stop();
     home.run(&["server", "stop"]);
 }

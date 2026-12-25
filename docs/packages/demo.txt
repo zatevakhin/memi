@@ -13,7 +13,7 @@
 #
 #   Promises     who owes what to whom, and until when
 #   Birthdays    the day and the month, and the year if you know it
-#   Machines     what each is for, how to reach it and what needs your yes
+#   Machines     what each is for, how to reach it and when an agent must ask you
 #
 # Memories can also name repositories, pull requests, services and agents, and the page Graph
 # shows how they belong together. The made-up memories of the demo are not in here.

@@ -9,7 +9,7 @@ entities = [
 ]
 
 [kinds.gotcha]
-description = "A known pitfall: what goes wrong, when, and what to do instead"
+description = "A known pitfall: what goes wrong, when, and what to do instead. Save it in the scope of its project"
 
 [kinds.step]
 description = "One step of a procedure"
@@ -17,18 +17,18 @@ description = "One step of a procedure"
 [types.decision]
 kind = "preference"
 behavior = "record"
-description = "Something that was decided. The text says what and why"
+description = "Something that was decided, by the person or by an agent. The text says what and why. Save it in the scope of its project"
 
 [types.decision.fields]
-decided = { type = "date", required = true }
-decided_by = { type = "entity", accepts = ["person", "agent"], description = "So that an idea of an agent is not taken for your decision" }
+decided = { type = "date", required = true, description = "The day of the decision" }
+decided_by = { type = "entity", accepts = ["person", "agent"], description = "Who decided, so that an idea of an agent is not taken for a decision of the person" }
 
 [types.procedure]
 kind = "procedure"
 behavior = "current"
 identity = ["procedure"]
 on_match = "patch"
-description = "How something is done here. Its steps are records of their own"
+description = "How something is done here every time. Its steps are records of their own, in the same scope: read them all with the view steps before you follow it"
 
 [types.procedure.fields]
 procedure = { type = "entity", accepts = ["procedure"], required = true }
@@ -46,7 +46,7 @@ procedure = { type = "entity", accepts = ["procedure"], required = true }
 position = { type = "integer", required = true }
 action = { type = "string", required = true }
 done_when = { type = "string" }
-ask_me_first = { type = "boolean", description = "The agent waits for your yes before this step" }
+ask_me_first = { type = "boolean", description = "The agent asks the person before this step, and waits for a yes" }
 
 [views.gotchas]
 description = "Known pitfalls. Read them before you work there"

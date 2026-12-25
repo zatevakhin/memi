@@ -2,7 +2,7 @@
 
 At the end, your agents write down what they learn and what is open, and each of them can go on where another one stopped.
 
-You need memi [running](get-started.md), and each of your agents [connected](connect-your-agent.md#1-give-it-the-tools) to it.
+You need memi [running](get-started.md), and each of your agents [connected](connect-your-agent.md), with the skill.
 
 ## What you get
 
@@ -25,50 +25,13 @@ memi exec --in agents.txt
 
 It went well if the last line begins with `{"failed":0`. Your memories stay as they are, and you can delete the folder `memi` again.
 
-## 2. Tell your agents
+## 2. Say who you are
 
-Copy this into the file that each of your agents reads at the start of every session. [Which file that is](connect-your-agent.md#2-tell-it-to-use-them) depends on the agent. If the shorter text from there is in it, replace it.
+Tell one of your agents your name, once:
 
-**Put your own name in place of `alex`**, with small letters from a to z and without spaces. Otherwise each agent makes up a name for you.
+> I am Alex. Remember that for all my agents.
 
-```markdown
-## Memory
-
-You share a long-term memory with me and the other agents: the tools of the MCP server `memi`. Use it without being asked.
-
-I am `person:alex` there. You are the program you run in, such as `agent:claude` or `agent:codex`, unless I give you another name.
-
-**When you start**
-
-- Call `memory_context` without a `query`, for the scopes `global` and `project:NAME`. It brings the rules that always apply.
-- Look up your open tasks: `memory_query` with the view `work.tasks-of`, the scope `work` and yourself as `owner`.
-- Call `memory_context` again, now with the task as `query`. It brings the procedures, gotchas and decisions that fit.
-
-**Where things go**
-
-- `global`: what holds everywhere
-- `project:NAME`: one project, with the name of its folder
-- `machine:NAME`: one machine
-- `work`: tasks and questions, nothing else
-
-**What to save, one thing per memory**
-
-- I give you a rule for all work: kind `preference` and `pinned`, so that every agent gets it at the start
-- Something went wrong, and you know how to avoid it: kind `gotcha`
-- Something was decided: type `decision`, with the reason, the date and who decided it
-- Something is done the same way every time: type `procedure`, and a `procedure_step` for each step
-- Name what it is about, such as `project:NAME`, `host:NAME` or `task:NAME`
-
-**While you work**
-
-- Work that goes on after this session, or that another agent could start too, gets one `task`. A quick question or a small job that you finish now gets none.
-- Before you stop, write what comes next into the task.
-- Is it my decision, or does a step say `ask_me_first`? Write a `question` with your recommendation, and go on with what does not depend on it.
-- When something has changed, replace the old memory with `supersede`. Do not add a second one.
-- Never save passwords or keys.
-```
-
-`NAME` stays as it is: your agents fill in the project, machine or task. If an agent has a memory of its own, as Claude Code does, add this line: `When I say "remember", use memi and not another memory.`
+The others find it in memi. The skill tells them when to look something up and what to save, and the packages tell them where it goes.
 
 ## 3. Try it
 

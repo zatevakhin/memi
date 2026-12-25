@@ -43,7 +43,7 @@ Two files in this folder are not packages. Each is a list of memi commands that 
 
 | List | What it sets up |
 | --- | --- |
-| [`agents.txt`](agents.txt) | One memory for several agents: what they have learned, what is open, and your machines. It uses `software`, `knowhow`, `work` and `infrastructure`. [The guide](../guides/several-agents.md) has the text that tells your agents how to use it. |
+| [`agents.txt`](agents.txt) | One memory for several agents: what they have learned, what is open, and your machines. It uses `software`, `knowhow`, `work` and `infrastructure`. [The guide](../guides/several-agents.md) shows the whole setup. |
 | [`demo.txt`](demo.txt) | What the [demo](../guides/get-started.md#what-the-demo-is-made-of) uses, without its made-up memories: promises, birthdays, machines and software work. It uses `software`, `commitments`, `personal` and `infrastructure`. |
 
 Open the list first. The text at its top says what you have afterwards and what you may change. memi cannot remove a package again. Then, with memi running:

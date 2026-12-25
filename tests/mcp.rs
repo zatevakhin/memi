@@ -414,19 +414,31 @@ async fn reader_guidance_matches_the_available_tools() {
         "Write default scope: global",
         "Read-only: true",
         "discover across allowed scopes",
-        "memory_context for a task briefing",
-        "memory_recall for lookup",
+        "Start every session with memory_context",
+        "try memory_recall",
         "Cite the memory IDs",
     ] {
         assert!(instructions.contains(text), "{instructions}");
     }
-    for text in [
-        "store durable facts",
-        "memory_write",
-        "memory_used",
-        "consolidat",
-    ] {
+    for text in ["Save with", "memory_write", "memory_used", "consolidat"] {
         assert!(!instructions.contains(text), "{instructions}");
+    }
+    cancel(client).await;
+    // Some clients give the model little more than the first 512 characters.
+    let client = unix(&server.home, "/mcp").await;
+    let info = client.peer_info().unwrap();
+    let instructions = info.instructions.as_deref().unwrap();
+    let first: String = instructions.chars().take(512).collect();
+    for text in [
+        "without being asked",
+        "memory_catalog",
+        "memory_context without a query",
+        "memory_recall",
+        "memory_write",
+        "Before you stop",
+        "The skill memi says how.",
+    ] {
+        assert!(first.contains(text), "{text}: {first}");
     }
     cancel(client).await;
 }
@@ -1494,21 +1506,26 @@ async fn skill_explains_vocabularies() {
     for name in [
         "`memory_catalog`",
         "`memory_query`",
-        "`memory_graph`",
-        "`memory_link`",
+        "`memory_context`",
+        "`memory_recall`",
+        "`memory_write`",
     ] {
         assert!(text.contains(name), "{name} in {text}");
     }
     assert!(text.contains("`type:key`"), "{text}");
     assert!(text.contains("`person:alex`"), "{text}");
-    // Package discovery, a view reuse and a typed write are shown.
+    // Package discovery, views, plain and typed writes are explained.
     for piece in [
-        "\"search\":\"commitment\"",
-        "commitments.by-person",
+        "`{\"section\":\"scopes\"}`",
+        "Run the view that lists it",
         "`memory_write` with `type` and `fields`",
-        "`memory_write` without a target",
+        "If no type fits, write a plain sentence",
     ] {
         assert!(text.contains(piece), "{piece} in {text}");
+    }
+    // What a normal agent cannot do is not its work.
+    for name in ["memory_link", "memory_invalidate"] {
+        assert!(!text.contains(name), "{name} in {text}");
     }
     cancel(client).await;
 }

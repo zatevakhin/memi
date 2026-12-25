@@ -287,7 +287,7 @@ When the client cancels an in-flight tool call, the server SHALL stop working on
 
 ### Requirement: The memi skill is served
 
-Clients negotiating the MCP Skills extension SHALL see the repository `memi` skill. It SHALL explain when to use context, recall, query, catalog, get, history and write; how to reuse views, handle incomplete captures and conflict recovery, and where to find the optional agent formalization guide. Distinguish admin tasks from normal agent work.
+Clients negotiating the MCP Skills extension SHALL see the repository `memi` skill, the one place with the instructions for agents. It SHALL say when to use memi, what to look up at the start, what to save without being asked, and how to find in the catalog where it goes. It SHALL name the tool and the command for each action, and leave admin tasks to the person. It SHALL NOT name packages that are not built in, or their types, views and scopes: their own descriptions say how to use them.
 
 #### Scenario: Skill listing
 - **WHEN** a skills client reads `memi` and its `SKILL.md`
@@ -295,11 +295,15 @@ Clients negotiating the MCP Skills extension SHALL see the repository `memi` ski
 
 #### Scenario: Skill explains vocabularies
 - **WHEN** a client reads the skill
-- **THEN** it demonstrates `type:key`, package discovery, plain and typed writes and use of an existing view
+- **THEN** it explains `type:key`, package discovery, plain and typed writes and the use of a view, for a memory with any packages
 
 ### Requirement: Server instructions describe this memory
 
-Initialization `instructions` SHALL describe the effective profile, read-only status, allowed scopes when restricted, search and write defaults, semantic availability and any degradation reason. They SHALL recommend only tools the session can call. Guidance SHALL distinguish task briefing from lookup, cite IDs, and, where available, recommend recording durable facts, correcting changed knowledge and marking helpful records used. An unconsolidated count alone SHALL NOT mandate consolidation.
+Initialization `instructions` SHALL begin with the habits, within the first 512 characters: context at the start, recall before asking the person, saving at once and before stopping. Then they SHALL describe the effective profile, read-only status, allowed scopes when restricted, search and write defaults, semantic availability and any degradation reason. They SHALL recommend only tools the session can call. An unconsolidated count alone SHALL NOT mandate consolidation.
+
+#### Scenario: Habits come first
+- **WHEN** a session with the built-in agent profile initializes
+- **THEN** the first 512 characters of the instructions name `memory_context`, `memory_recall`, `memory_write` and the skill
 
 #### Scenario: No embedding endpoint
 - **WHEN** a session initializes without an embedding endpoint

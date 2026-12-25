@@ -23,6 +23,9 @@
 - the starter package `commitments` has the view `open-promises`
 - new starter packages: `knowhow` for known pitfalls, decisions and procedures, and `work` for tasks and questions; `infrastructure` also says what a machine is for, how to reach it and what needs your yes, and has the view `machines`
 - one command sets up several starter packages: `docs/packages/agents.txt` for [several agents that share one memory](docs/guides/several-agents.md), `docs/packages/demo.txt` for what the demo uses
+- the skill `memi` has all instructions for agents, over MCP and in the terminal: `npx skills add zatevakhin/memi -g` installs it, and nothing needs to be copied into `AGENTS.md` or `CLAUDE.md`
+- the MCP `instructions` begin with when to look something up and what to save, and the descriptions of `memory_context` and `memory_write` say it too
+- the starter package `work` no longer merges two tasks with the same name: the second write answers `conflict` with the task that is there
 - `cargo install memi --locked` installs memi with its web UI and needs no Node.js
 - every build names the commit with seven characters, also the Docker image
 
