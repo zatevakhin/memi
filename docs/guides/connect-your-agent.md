@@ -68,7 +68,7 @@ A skill is a text that an agent reads when it needs it. This one says when to lo
 npx skills add zatevakhin/memi -g
 ```
 
-With Bun, use `bunx skills add zatevakhin/memi -g` instead. It asks which agents you use. The skill goes into `~/.agents/skills/memi`, which Codex and QueryMT read, and is linked for Claude Code and others.
+With Bun, use `bunx skills add zatevakhin/memi -g` instead. It asks which agents you use. The skill goes into `~/.agents/skills/memi`, which QueryMT and Codex read, and is linked for Claude Code and others.
 
 **Who can skip this:** QueryMT, and Claude Code since 2.1.331, if you connected them in step 1. They get the skill from memi, and ask you before they use it for the first time.
 

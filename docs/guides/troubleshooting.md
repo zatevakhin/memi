@@ -14,7 +14,7 @@ memi server status --pretty
 
 | What you see | What to do |
 | --- | --- |
-| The tools are not there | Start a new session. Check the list: `claude mcp list`, `codex mcp list`, or the settings of your client. Try the full path of `memi`. |
+| The tools are not there | Start a new session. Check the list: **+** and **MCP servers…** in the QueryMT app, `claude mcp list`, `codex mcp list`, or the settings of your client. Try the full path of `memi`. |
 | `claude mcp list` says `Not checked` | Claude Code does not trust this folder yet. Start `claude` in it once and accept, or run the check in a folder it trusts. |
 | The tools are there, but it does not use them | [Add the skill](connect-your-agent.md#2-add-the-skill) and start a new session. If your client asks whether it may use the skill, say yes. |
 | It says "I will remember", and memi has nothing | It used its own memory. Say "with memi", or turn its own memory off. |

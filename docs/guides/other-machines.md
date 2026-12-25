@@ -18,7 +18,18 @@ Now port 3040 on the laptop leads to memi on the server.
 
 - **Browser:** open <http://127.0.0.1:3040>, if the server shows the [page](keep-it-running.md#1-always-show-the-page).
 - **Terminal:** `memi --url http://127.0.0.1:3040 recall --text 'commits'`. Both sides need the same version of memi.
-- **Agent:** give it the address instead of the command. For Claude Code:
+- **Agent:** give it the address instead of the command.
+
+For QueryMT, choose **URL** instead of **Command** in the [desktop app](connect-your-agent.md#1-connect-memi), or put this into `~/.agents/mcp.json`:
+
+<!-- tested: address -->
+```json
+{ "mcpServers": { "memi": { "url": "http://127.0.0.1:3040/mcp" } } }
+```
+
+With this file, QueryMT starts a new session only while the tunnel is open.
+
+For Claude Code:
 
 ```sh
 claude mcp add --scope user --transport http memi http://127.0.0.1:3040/mcp
@@ -43,6 +54,13 @@ On the other machine:
 ```sh
 export MEMI_URL=http://your-server:3040 MEMI_TOKEN=another-long-secret
 memi recall --text 'commits'
+```
+
+For QueryMT, use the address `http://your-server:3040/mcp`. In the desktop app, click **Add header**: the name is `Authorization`, the value is `Bearer a-long-secret`. In `mcp.json`, put `"headers": { "Authorization": "Bearer a-long-secret" }` beside `url`.
+
+For Claude Code:
+
+```sh
 claude mcp add --scope user --transport http memi http://your-server:3040/mcp \
   --header 'Authorization: Bearer a-long-secret'
 ```

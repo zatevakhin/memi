@@ -1029,6 +1029,34 @@ fn guide_connect_your_agent() {
         assert!(!text.contains("AGENTS.md") && !text.contains("CLAUDE.md"));
         assert_eq!(text.contains(skill), !path.contains("several"), "{path}");
     }
+    // QueryMT comes first where agents are named, and before each command for Claude Code.
+    let mut pages = vec!["README.md".to_owned(), "docs/reference/mcp.md".to_owned()];
+    let guides = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/guides");
+    for entry in std::fs::read_dir(guides).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        pages.push(format!("docs/guides/{name}"));
+    }
+    let mut commands = 0;
+    for path in &pages {
+        let text = page(path);
+        let ours = text.find("QueryMT").unwrap_or(usize::MAX);
+        for other in ["Claude", "claude mcp", "Codex", "codex mcp", "Cursor"] {
+            assert!(
+                text.find(other).is_none_or(|at| ours < at),
+                "{path}: {other}"
+            );
+        }
+        let mut parts: Vec<_> = text.split("claude mcp add").collect();
+        parts.pop();
+        commands += parts.len();
+        assert!(parts.iter().all(|part| part.contains("QueryMT")), "{path}");
+    }
+    assert_eq!(commands, 7);
+    // Both clients get the same address.
+    let other = "docs/guides/other-machines.md";
+    let config: serde_json::Value = serde_json::from_str(&tested(other, "address")).unwrap();
+    let url = config["mcpServers"]["memi"]["url"].as_str().unwrap();
+    assert!(page(other).contains(&format!("--transport http memi {url}\n")));
 
     let home = TestHome::new();
     let mut agent = Agent::start(&home, &args);
@@ -1037,6 +1065,11 @@ fn guide_connect_your_agent() {
         .to_string();
     // The skill names tools and kinds that exist, also without any package.
     let skill = page("skills/memi/SKILL.md");
+    // Its description is a trigger. What to do stands in the text.
+    let mut lines = skill.lines();
+    let description = lines.find_map(|line| line.strip_prefix("description: "));
+    let words = description.unwrap().split_whitespace().count();
+    assert!(words <= 30, "{words} words");
     for tool in ["memory_context", "memory_recall", "memory_write"] {
         assert!(
             skill.contains(&format!("`{tool}`")) && tools.contains(tool),

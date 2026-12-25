@@ -1,6 +1,6 @@
 ---
 name: memi
-description: The long-term memory of this person, shared by all their agents. Load this skill at the start of every session, before any other work, and look up what is known. Use it again before you ask the person something; as soon as they state a rule, a preference, a decision or a fact, also in passing; when something went wrong or you learned a pitfall; and before you stop with work left. Save these without being asked. Writing them into a project file does not replace it.
+description: Long-term memory shared by all agents. Use when starting a session, before asking the user something, or when a rule, decision, lesson or open task comes up.
 ---
 
 # memi

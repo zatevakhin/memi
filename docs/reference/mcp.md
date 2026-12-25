@@ -18,6 +18,8 @@ All of them reach the same store. `memi server status` reports the socket (`mcp.
 
 ### A command (stdio)
 
+For QueryMT, use its desktop app or put the JSON above into `~/.agents/mcp.json`; [the guide](../guides/connect-your-agent.md#1-connect-memi) shows both. For Claude Code:
+
 ```sh
 claude mcp add --scope user memi -- memi mcp --start-server
 ```
@@ -28,11 +30,19 @@ claude mcp add --scope user memi -- memi mcp --start-server
 
 ### HTTP
 
+For QueryMT, in `~/.agents/mcp.json`:
+
+```json
+{"mcpServers": {"memi": {"url": "http://127.0.0.1:3040/mcp"}}}
+```
+
+For Claude Code:
+
 ```sh
 claude mcp add --scope user --transport http memi http://127.0.0.1:3040/mcp
 ```
 
-To require a token, set `MEMI_MCP_TOKEN` in the server's environment before it starts, and let the client send it with every request:
+To require a token, set `MEMI_MCP_TOKEN` in the server's environment before it starts, and let the client send it with every request. For QueryMT, put `"headers": {"Authorization": "Bearer ${MEMI_MCP_TOKEN}"}` beside `url`; it takes the token from its own environment. For Claude Code:
 
 ```sh
 claude mcp add --scope user --transport http memi http://127.0.0.1:3040/mcp \

@@ -28,13 +28,15 @@ memi server start --ui
 
 Open <http://127.0.0.1:3040>. This page shows your memory. It is still empty.
 
-**2. Connect your agent.** For Claude Code:
+**2. Connect your agent.** In the desktop app of QueryMT, click **+** at the message field, then **MCP servers…** and **New server…**. The name is `memi`, the command is the full path that `command -v memi` shows, and the arguments are `mcp` and `--start-server`. Click **Add and attach**.
+
+For Claude Code:
 
 ```sh
 claude mcp add --scope user memi -- memi mcp --start-server
 ```
 
-For [QueryMT, Codex, Cursor and others](docs/guides/connect-your-agent.md#1-connect-memi), add an MCP server with the command `memi` and the arguments `mcp --start-server`. An agent with a terminal can also use the command `memi` without MCP.
+For [Codex, Cursor and others](docs/guides/connect-your-agent.md#1-connect-memi), add an MCP server with the command `memi` and the arguments `mcp --start-server`. An agent with a terminal can also use the command `memi` without MCP.
 
 **3. Add the skill.** It tells your agent when to look something up, and what to save:
 
