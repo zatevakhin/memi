@@ -93,11 +93,31 @@ A `derive` rule such as `{"from": "person", "relation": "works_at", "to": "emplo
 
 ## Typed writes
 
+The type `machine` comes from the package [`infrastructure`](../packages/infrastructure.toml), so the scope needs that one first:
+
 ```sh
+memi package apply --in docs/packages/infrastructure.toml
+memi package bind infrastructure 'fleet:*'
 memi write --scope fleet:home --type machine --fields '{"host":"host:desk","ram_gb":64,"os":"NixOS"}' "Primary development machine."
-memi write --id <id> --expected-version 1 --fields '{"ram_gb":128}'
-memi write --in write.json     # one JSON object, or {"scope": ..., "writes": [...]}
 ```
+
+The answer has the ID, as `id` under `memory`. Put it in place of `ID` to change a field:
+
+```sh
+memi write --id ID --expected-version 1 --fields '{"ram_gb":128}'
+```
+
+A write can also come from a file, here `write.json`:
+
+```json
+{"scope":"fleet:home","type":"machine","text":"Keeps the backups.","fields":{"host":"host:attic","ram_gb":8}}
+```
+
+```sh
+memi write --in write.json
+```
+
+For several at once, the file holds `{"scope": ..., "writes": [...]}`.
 
 The type decides the kind and the rules for the fields. With fields, the text may be left out.
 
@@ -159,13 +179,13 @@ A value goes through these steps:
 The whole write fails with `invalid_argument`. This happens before memi looks for a repeated write, and nothing is stored. The message names the first problem:
 
 ```text
-entity `decision:101` breaks `entity_key_invalid` of type `decision` (package `workspace`); expected key pattern `^[0-9]{4}$`; closest valid form `decision:0101`
+entity `project:Tea Shop` breaks `entity_key_invalid` of type `project` (vocabulary `core`); expected key pattern `^[a-z0-9][a-z0-9._-]*$`; closest valid form `project:teashop`
 ```
 
 | Part of the error | Holds |
 | --- | --- |
 | `details.violations` | Every problem: `field`, `index`, `value`, `rule`, the type, the package, and a `suggestion` or the `examples` of the type |
-| `recovery.suggestions` | The closest valid form of each value |
+| `recovery.suggestions` | The closest valid form of each value, if there is one |
 | `recovery.package` | The `memi catalog --scope` command for this scope |
 
 A suggestion comes from the rules and from things you may see:
@@ -229,16 +249,19 @@ A relation connects two records, a record and a thing, or two things, in one dir
 | Two records claim different things | `contradicts` |
 | A record replaces another one completely | `write --supersede` |
 
-The exception does not revoke the rule:
+The exception does not revoke the rule. `$rule` and `$exception` hold the IDs of the two records:
 
 ```sh
+rule=$(memi write --scope demo 'The release procedure needs two reviewers.' | jq -r .memory.id)
+exception=$(memi write --scope shared 'Weekend hotfixes need one approver.' | jq -r .memory.id)
 memi link add "$exception" "$rule" --relation elaborates
 memi --no-touch context --scope demo --scope shared --query 'release procedure'
 ```
 
-Work history, with the [software package](../packages/software.toml) bound to `project:*`:
+Work history, with the [software package](../packages/software.toml) bound to `project:*`. `$event` holds the ID of a record, here a review:
 
 ```sh
+event=$(memi write --scope project:webapp --kind event 'Release review' | jq -r .memory.id)
 memi link add session:01abcdef-0000-4000-8000-000000000001 pr:webapp#1286 --relation worked_on --role worker --since 2026-12-01 --until 2026-12-03 --scope project:webapp
 memi link add session:01abcdef-0000-4000-8000-000000000001 "$event" --relation worked_on --role reviewer --since 2026-12-04
 memi get "$event"
@@ -306,7 +329,7 @@ memi package check --name software --scope 'project:*'
 | `entity_not_canonical` | Is right, but stored in another form, such as `mr:WebApp!61` |
 | `relation_unknown`, `relation_end_not_allowed`, `relation_role_not_allowed` | See [Rules](#rules) |
 
-The result has `total`, `counts` for each rule, and up to `--limit` items (100, at most 1000) with scope, value, rule and, if there is one, a `suggestion`. Forgotten records and scopes you may not read are left out.
+The result has `check.total`, `check.counts` for each rule, and in `check.items` up to `--limit` items (100, at most 1000) with scope, value, rule and, if there is one, a `suggestion`. Forgotten records and scopes you may not read are left out.
 
 ## Narrowing
 

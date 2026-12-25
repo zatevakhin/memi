@@ -108,6 +108,14 @@ Add the repository as a flake input and `inputs.memi.nixosModules.memi` to your 
 
 The image `ghcr.io/zatevakhin/memi` exists for linux/amd64 and linux/arm64. It runs `memi serve` as a normal user, with `MEMI_HOME=/data` and the listener on `0.0.0.0:3040` inside the container.
 
+Make the two tokens first, one for agents and one for the command line:
+
+```sh
+export MEMI_MCP_TOKEN=$(openssl rand -hex 32) MEMI_API_TOKEN=$(openssl rand -hex 32)
+```
+
+Keep them: your clients need them too. Then start memi:
+
 ```sh
 docker run -d --name memi \
   -v memi-data:/data \
@@ -118,13 +126,19 @@ docker run -d --name memi \
   ghcr.io/zatevakhin/memi:0.3
 ```
 
-The same with Compose:
+`http://embedder:8080/v1` stands for the address of your own [embedding service](embeddings.md). Without the two lines with `EMBEDDING`, search goes by words.
 
+Compose brings everything, also the embedding service. Save this as `compose.yaml`, make the two tokens as above, and run `docker compose up -d`:
+
+<!-- tested: compose -->
 ```yaml
 services:
   memi:
     image: ghcr.io/zatevakhin/memi:0.3
     restart: unless-stopped
+    depends_on:
+      embedder:
+        condition: service_healthy
     ports:
       - "127.0.0.1:3040:3040"
     volumes:
@@ -134,9 +148,33 @@ services:
       MEMI_API_TOKEN: ${MEMI_API_TOKEN:?set MEMI_API_TOKEN}
       MEMI_EMBEDDING_PRESET: embeddinggemma-2
       MEMI_EMBEDDING_URL: http://embedder:8080/v1
+  embedder:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    restart: unless-stopped
+    command: >-
+      --embedding -hf ggml-org/embeddinggemma-2-GGUF:Q8_0 --no-mmproj
+      --alias embeddinggemma-2 -c 8192 -b 8192 -ub 8192
+    environment:
+      LLAMA_CACHE: /models
+    volumes:
+      - models:/models
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 5s
+      start_period: 15m
 volumes:
   memi-data:
+  models:
 ```
+
+The first start downloads the model, and memi starts after that. Try it:
+
+```sh
+docker compose exec memi memi write 'A car is parked in the garage.' --wait 10s
+docker compose exec memi memi recall --text 'automobile'
+```
+
+`docker compose down` stops both and keeps the volumes with your memories and the model.
 
 - **`/data`** holds the store, the settings and the sockets. Keep it on a volume.
 - **The port** belongs on `127.0.0.1`, unless a TLS proxy or a private network is in front of it.
@@ -144,9 +182,11 @@ volumes:
 - **MCP** is at `http://127.0.0.1:3040/mcp`, with `Authorization: Bearer $MEMI_MCP_TOKEN`.
 - **The web UI** is off. `MEMI_UI=true` turns it on. It has **no login**: whoever reaches the port can read every memory.
 - **Commands** work inside the container: `docker exec memi memi server status`. The health check runs the same one.
-- **From another machine**, set `MEMI_URL=http://host:3040` and `MEMI_TOKEN` to the API token.
+- **From another machine**, open an [SSH tunnel](#ssh-tunnels), or publish the port in a private network. Then set `MEMI_URL` to the address and `MEMI_TOKEN` to the API token.
 
 ## Back up and restore
+
+Run this on the machine where memi runs, and while it is running:
 
 ```sh
 store=$(memi config show | jq -r .server.db.value)

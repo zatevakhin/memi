@@ -26,6 +26,7 @@
 - the skill `memi` has all instructions for agents, over MCP and in the terminal: `npx skills add zatevakhin/memi -g` installs it, and nothing needs to be copied into `AGENTS.md` or `CLAUDE.md`
 - the MCP `instructions` begin with when to look something up and what to save, and the descriptions of `memory_context` and `memory_write` say it too
 - the starter package `work` no longer merges two tasks with the same name: the second write answers `conflict` with the task that is there
+- the Docker Compose example also starts an embedding service, so search by meaning works at once
 - `cargo install memi --locked` installs memi with its web UI and needs no Node.js
 - every build names the commit with seven characters, also the Docker image
 

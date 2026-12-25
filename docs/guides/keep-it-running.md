@@ -21,7 +21,7 @@ memi server stop
 memi server start
 ```
 
-From now on, you no longer need `--ui`.
+From now on, you no longer need `--ui`. If you start memi with other options, give them again.
 
 ## 2. Start when you log in (Linux with systemd)
 
@@ -54,7 +54,7 @@ systemctl --user enable --now memi.service
 memi server status
 ```
 
-The last command answers with `"ok":true`. To keep memi running while you are logged out, run `loginctl enable-linger "$USER"`.
+The answer of the last command should have `"state":"running"` in it. To keep memi running while you are logged out, run `loginctl enable-linger "$USER"`.
 
 [NixOS](../reference/server.md#nixos) and [Docker](../reference/server.md#docker) have their own ways.
 

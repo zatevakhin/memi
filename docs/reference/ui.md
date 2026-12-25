@@ -197,7 +197,7 @@ The page is at `/`, its files at `/assets/`, its data at `/ui/api/<operation>`. 
 | `changes` | `entity`, `limit`, `before` | What happened to a thing and its records, the newest first. `before` is the number of the last event you have. |
 | `relations` | `entity`, `limit`, `offset` | All relations of a thing with the other ends, and the `total` |
 
-`limit` is 1 to 100 and 50 by default.
+`limit` is 1 to 100. The default is 10 for `search`, 20 for `records` and 50 for the others.
 
 **`overview`** has lists as `{items, total}`, the largest first. Only pairs of topics are cut, to the 100 strongest; `topic` adds all pairs of one, and `total` counts the cut ones too. `via` says what a connection is: `field`, `relation`, `derived` or `mention`. `identity_field` marks a type whose records each stand for one thing of one entity type. `past` marks a member that only old records mention.
 

@@ -53,20 +53,6 @@ fn duplicate_check_selectors_are_documented() {
 #[test]
 fn documented_relationship_follow_ups_do_not_replace_direct_results() {
     let server = TestServer::new();
-    let remember = |scope, text, entity| {
-        let mut args = vec!["write", "--scope", scope, text];
-        if let Some(entity) = entity {
-            args.extend(["--entity", entity]);
-        }
-        server.ok(&args)["memory"]["id"]
-            .as_str()
-            .unwrap()
-            .to_owned()
-    };
-    let manual = remember("demo", "Service manual", Some("host:node1"));
-    let event = remember("shared", "Replaced PSU", Some("host:node1"));
-    let rule = remember("demo", "Release procedure requires two reviewers", None);
-    let exception = remember("shared", "Weekend hotfixes need one approver", None);
     let block = |doc: &'static str, section| {
         doc.split_once(section)
             .unwrap()
@@ -84,10 +70,10 @@ fn documented_relationship_follow_ups_do_not_replace_direct_results() {
     );
     let qualification = block(
         include_str!("../docs/reference/packages.md"),
-        "The exception does not revoke the rule:",
+        "The exception does not revoke the rule.",
     );
     let output = server.home.run_script(&format!(
-        "set -e\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\nrule={rule}\nexception={exception}\n{probes}\n{qualification}"
+        "set -e\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\n{probes}\n{qualification}\njq -cn '$ARGS.positional' --args \"$rule\" \"$exception\""
     ));
     assert!(output.status.success(), "{output:?}");
     let results = std::str::from_utf8(&output.stdout)
@@ -95,17 +81,19 @@ fn documented_relationship_follow_ups_do_not_replace_direct_results() {
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(results.len(), 4);
-    let direct = &results[0]["results"][0];
-    let related = &results[1]["results"][0];
-    assert_eq!(direct["id"], manual);
+    assert_eq!(results.len(), 7);
+    let manual = &results[0]["memory"]["id"];
+    let event = &results[1]["memory"]["id"];
+    let direct = &results[2]["results"][0];
+    let related = &results[3]["results"][0];
+    assert_eq!(&direct["id"], manual);
     assert!(direct.get("leads").is_none());
-    assert_eq!(related["id"], manual);
+    assert_eq!(&related["id"], manual);
     assert_eq!(related["score"], direct["score"]);
-    assert_eq!(related["leads"][0]["id"], event);
-    let briefing = &results[3];
-    assert_eq!(briefing["items"][0]["id"], rule);
-    assert_eq!(briefing["items"][1]["id"], exception);
+    assert_eq!(&related["leads"][0]["id"], event);
+    let briefing = &results[5];
+    assert_eq!(briefing["items"][0]["id"], results[6][0]);
+    assert_eq!(briefing["items"][1]["id"], results[6][1]);
     assert_eq!(briefing["warnings"][0]["relation"], "elaborates");
 }
 
@@ -125,7 +113,7 @@ fn compare_two_builds_documented_probes() {
         "--pin",
         "Staging deploys require approval",
     ]);
-    let (_, guide) = include_str!("../docs/reference/retrieval.md")
+    let (_, guide) = include_str!("../docs/development.md")
         .split_once("## Compare two builds")
         .unwrap();
     let probes = guide
@@ -245,42 +233,73 @@ fn batch_remember_documented_example() {
 
 #[test]
 fn event_watcher_documented_example() {
-    use std::{fs, os::unix::fs::PermissionsExt};
     let server = TestServer::new();
-    // Memories that exist before the watcher starts must not count toward its threshold.
-    for i in 0..3 {
-        server.ok(&["write", "--scope", "myapp", &format!("watcher fixture {i}")]);
-    }
-    let agentctl = server.home.path().join("agentctl");
-    fs::write(
-        &agentctl,
-        // Without the first line, bash 5.3 sometimes crashes on macOS when it starts the file.
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MEMI_HOME/agentctl-args\"\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&agentctl, fs::Permissions::from_mode(0o700)).unwrap();
+    server.ok(&["write", "Before the watcher"]);
     let doc = include_str!("../docs/reference/events.md");
     let (_, block) = doc.split_once("```sh\n").unwrap();
     let (watcher, _) = block.split_once("```").unwrap();
-    // A background writer keeps adding memories until the fake agentctl has run, so the
-    // watcher sees ten new memories however late its follow subscribes.
-    let writer = "for i in $(seq 1 100); do test -e \"$MEMI_HOME/agentctl-args\" && break; \
-         memi --quiet write --scope myapp \"watcher new $i\" >/dev/null; sleep 0.05; done";
+    // The writer goes on until the watcher has printed something, however late it subscribes. Then
+    // the server stops, and the watcher ends with it.
     let script = format!(
-        "set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\nexport PATH=\"$MEMI_HOME:$PATH\" SESSION_ID=test-session\nunset cursor\n( {writer} ) &\nwriter=$!\n{watcher}\nwait \"$writer\"\ntest \"$cursor\" -ge 13\n"
+        "memi() {{ \"$MEMI_BIN\" --deadline 5s \"$@\"; }}\n\
+         ( for i in $(seq 1 100); do test -s \"$MEMI_HOME/seen\" && break; \
+         memi --quiet write --scope project:x \"Hello $i\" >/dev/null; sleep 0.05; done; \
+         memi server stop >/dev/null ) &\n\
+         {{\n{watcher}}} > \"$MEMI_HOME/seen\"\nwait"
     );
     let output = server.home.run_script(&script);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let args = fs::read_to_string(server.home.path().join("agentctl-args")).unwrap();
-    assert_eq!(
-        args.lines().take(3).collect::<Vec<_>>(),
-        ["--quiet", "prompt", "test-session"]
-    );
-    assert!(args.contains("consolidate prompt for scope myapp"));
+    let seen = std::fs::read_to_string(server.home.path().join("seen")).unwrap();
+    assert!(seen.starts_with("project:x: Hello "), "{seen}\n{output:?}");
+    assert!(!seen.contains("Before the watcher"), "{seen}");
+}
+
+/// The typed writes, with the package, the ID and the file the page names and nothing else.
+#[test]
+fn typed_writes_documented_example() {
+    let doc = page("docs/reference/packages.md");
+    let (_, section) = doc.split_once("## Typed writes\n").unwrap();
+    let (section, _) = section.split_once("### Wrong values").unwrap();
+    let blocks = |language: &str| -> String {
+        let start = format!("```{language}\n");
+        section
+            .split(&start)
+            .skip(1)
+            .map(|rest| rest.split_once("```").unwrap().0)
+            .collect()
+    };
+    let home = TestHome::new();
+    std::fs::write(home.path().join("write.json"), blocks("json")).unwrap();
+    let out = run_page(&home, START, &blocks("sh"), "memi query --scope fleet:home");
+    let last: serde_json::Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    let items = last["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{out}");
+    for item in items {
+        assert_eq!(item["validation"]["status"], "complete", "{item}");
+    }
+    assert!(items.iter().any(|item| item["fields"]["ram_gb"] == 128));
+}
+
+/// The Compose file starts the service of the guide, with the model that memi is told to use.
+#[test]
+fn compose_documented_example() {
+    let file = tested("docs/reference/server.md", "compose");
+    let guide = page("docs/guides/search-by-meaning.md");
+    for option in [
+        "--embedding -hf ggml-org/embeddinggemma-2-GGUF:Q8_0 --no-mmproj",
+        "--alias embeddinggemma-2",
+        "-c 8192 -b 8192 -ub 8192",
+    ] {
+        assert!(file.contains(option) && guide.contains(option), "{option}");
+    }
+    for line in [
+        "condition: service_healthy",
+        "MEMI_EMBEDDING_PRESET: embeddinggemma-2",
+        "MEMI_EMBEDDING_URL: http://embedder:8080/v1",
+        "LLAMA_CACHE: /models",
+        "- models:/models",
+    ] {
+        assert!(file.contains(line), "{line}");
+    }
 }
 
 #[test]
@@ -1094,11 +1113,11 @@ fn guide_correct_and_remove() {
         last.contains("\"missing\":[\"") || last.contains("not_found"),
         "{out}"
     );
-    // A password: it is gone from the files at once, and the replaced memory is listed.
+    // A password: the search finds it in the replaced memory, and what is purged is gone at once.
     let out = run_page(
         &TestHome::new(),
         "memi server start >/dev/null
-memi write 'The old password is tea' >/dev/null
+memi write 'For mail, the old password is tea' >/dev/null
 memi write --supersede \"$ID\" 'The new password is coffee' >/dev/null
 memi server stop >/dev/null
 memi server start >/dev/null
@@ -1108,7 +1127,22 @@ grep -q 'password is coffee' \"$MEMI_HOME\"/memi.db",
         "! grep -qi 'coffe' \"$MEMI_HOME\"/memi.db* || echo 'still in the files'",
     );
     assert!(!out.contains("still in the files"), "{out}");
-    assert!(out.contains("\tThe old password is tea\n"), "{out}");
+    assert!(out.contains("the old password is tea"), "{out}");
+    // It is only in an earlier version: that is found too, and the good sentence can come back.
+    let out = run_page(
+        &TestHome::new(),
+        "memi server start >/dev/null
+memi write 'the old password is coffee' >/dev/null
+memi write --id \"$ID\" --summary Mail 'Mail runs on attic.' >/dev/null",
+        &tested(guide, "secret"),
+        "memi write 'Mail runs on attic.'
+memi server stop >/dev/null
+! grep -qi 'coffe' \"$MEMI_HOME\"/memi.db* || echo 'still in the files'",
+    );
+    let found: serde_json::Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    assert_eq!(found["type"], "version", "{out}");
+    assert!(out.contains("\"result\":\"created\""), "{out}");
+    assert!(!out.contains("still in the files"), "{out}");
 }
 
 #[test]
@@ -1554,32 +1588,26 @@ fn work_history_documented_example() {
     let vocabulary = concat!(env!("CARGO_MANIFEST_DIR"), "/docs/packages/software.toml");
     server.ok(&["package", "apply", "--in", vocabulary]);
     server.ok(&["package", "bind", "software", "project:*"]);
-    let event = server.ok(&[
-        "write",
-        "--scope",
-        "project:webapp",
-        "--kind",
-        "event",
-        "Release review",
-    ])["memory"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
     // The work history block of docs/reference/packages.md, run as written.
     let doc = include_str!("../docs/reference/packages.md");
     let (_, section) = doc.split_once("Work history, with the").unwrap();
     let (_, block) = section.split_once("```sh\n").unwrap();
     let (commands, _) = block.split_once("```").unwrap();
-    let script = format!(
-        "set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\nevent={event}\n{commands}"
-    );
+    let script =
+        format!("set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 2s \"$@\"; }}\n{commands}");
     let output = server.home.run_script(&script);
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let got = &server.ok(&["get", &event])["memories"][0];
+    let got: Vec<serde_json::Value> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let got = &got[2]["memories"][0];
+    assert_eq!(got["text"], "Release review");
     assert_eq!(got["relations"]["incoming"][0]["role"], "reviewer", "{got}");
     let graph = server.ok(&["graph", "session:01abcdef-0000-4000-8000-000000000001"]);
     assert_eq!(graph["edges"].as_array().unwrap().len(), 2, "{graph}");

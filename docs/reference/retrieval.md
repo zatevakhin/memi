@@ -109,9 +109,11 @@ memi doctor
 
 ## Relationship follow-ups
 
-`recall` does not follow relations by itself. With `--related` (`related: true` in MCP) each result also has `leads`: up to five IDs that may be worth a look. A service manual and an event may both mention `host:node1`, even by different aliases, and share no word.
+`recall` does not follow relations by itself. With `--related` (`related: true` in MCP) each result also has `leads`: up to five IDs that may be worth a look. Here a service manual and a repair both mention `host:node1` and share no word. The second search also leads to the repair:
 
 ```sh
+memi write --scope demo --entity host:node1 'Service manual: hold the button to switch it off.'
+memi write --scope shared --entity host:node1 --kind event 'Replaced the power supply.'
 memi --no-touch recall --scope demo --scope shared --mode keyword --limit 1 'service manual'
 memi --no-touch recall --scope demo --scope shared --mode keyword --limit 1 --related 'service manual'
 ```
@@ -126,31 +128,3 @@ memi --no-touch recall --scope demo --scope shared --mode keyword --limit 1 --re
 `elaborates` and `contradicts` are different. When a result has an incoming `elaborates` link, or a `contradicts` link in either direction, `recall` and `context` warn with both IDs, also without `--related`.
 
 A briefing adds the summary of the other record after the direct matches, if it fits and is not there yet. If it does not fit, `truncated` is set and the warning stays outside the text. Neither link changes a state or decides who is right. [Relations](packages.md#relations) says when to use a link and when to supersede.
-
-## Compare two builds
-
-This is for work on memi itself: it shows whether a change made search better or worse.
-
-1. **Prepare.** Make a private `MEMI_HOME` outside the repository, without other `MEMI_*` variables or real services. Fill it once with a small invented sample: facts, pins or words that compete, and a superseded fact with its replacement. Keep the IDs and use the same store for both builds. Stop the first server before you start the second, and use each build's own binary for server and commands.
-2. **Write down what you expect** before you search: the right and the wrong IDs for each question, also outdated ones. Include a question without an answer, a task that needs two scopes, and one where the budget is too small. Keep scopes, weights, mode, limits and budget the same. Use a test clock, or run both close together, so that decay and expiry do not differ.
-3. **Ask, without recording use.** For example with a Postgres fact about staging in `demo`, a deployment rule in `shared` and an empty `global`:
-
-```sh
-memi --no-touch recall --mode keyword --limit 3 'Which Postgres version runs on staging?'
-memi --no-touch recall --scope demo --scope shared --mode keyword --limit 3 'Which Postgres version runs on staging?'
-memi --no-touch recall --scope demo --scope shared --limit 3 'favourite pizza topping'
-memi --no-touch context --scope demo --scope shared --query 'staging' --budget 160
-```
-
-4. **Repeat with embeddings** if you test search by meaning: the same model and dimensions, all records embedded. Without a service, compare keyword runs apart from degraded hybrid runs.
-5. **Read the results with care.** Look at `degraded`, errors and `searched_scopes` before you call an empty result a miss. Keep timeouts, missing signals and cut briefings apart from bad ranking. `--explain` shows where a score comes from. Read `text` and `items` together to see which lines fit. A question without an answer is not answered because some record came first.
-
-Write one row per case and build, with the IDs in their order, and `n/a` for what does not apply. Keep the report and the sample outside the repository.
-
-```text
-Build / evaluation time:
-Store schema / fixture / allowed scopes / default:
-Weights / model and embedded coverage / mode / limit / context budget:
-Case | expected IDs | forbidden IDs | first hit | top three | stale hits | no-answer outcome | briefing IDs / expected coverage | truncated / used_chars | degraded reason / error
-Regressions and explanations:
-```

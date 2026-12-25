@@ -4,7 +4,7 @@ At the end, you know what is in the memory, what is new, and what your agent get
 
 ## In the browser
 
-Open <http://127.0.0.1:3040>. If nothing is there, start the page with `memi server restart --ui`.
+Open <http://127.0.0.1:3040>. If nothing is there, [turn the page on](keep-it-running.md#1-always-show-the-page).
 
 ![The Activity page: a list of changes with time, what happened, the memory and its scope](../images/activity.png)
 

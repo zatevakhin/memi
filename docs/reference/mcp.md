@@ -88,7 +88,7 @@ A call that succeeds returns `structuredContent` and a text for clients that sho
 | --- | --- |
 | `memory_recall`, `memory_query`, `memory_similar` | One line per record: `<id>\t<scope>\t<kind>\t<summary>` |
 | `memory_write` | `<id>\t<version>\t<result>\t<summary>`, then `issue:` lines for values that were not accepted |
-| `memory_get` | Every record in full, as lines with labels |
+| `memory_get` | Summary, text and details of every record, as lines with labels. Type, fields, version and validation are only in the structured result. |
 | `memory_context` | The briefing |
 
 **After the rows.** `memory_recall`, `memory_query` and `memory_context` end with `searched: <scopes>`, the scopes joined by `, `. Then comes one line `warning: <code>: <message>` for each warning. An example is `default_scopes_empty`: no scope was named, and the default scopes hold no live record.
