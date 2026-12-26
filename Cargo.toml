@@ -6,6 +6,7 @@ rust-version = "1.89.0"
 license = "MIT"
 description = "Local-first memory server for AI agents: SQLite + sqlite-vec, CLI and MCP"
 repository = "https://github.com/zatevakhin/memi"
+homepage = "https://github.com/zatevakhin/memi"
 readme = "README.md"
 keywords = ["memory", "ai-agents", "mcp", "sqlite", "search"]
 categories = ["artificial-intelligence", "command-line-utilities"]
