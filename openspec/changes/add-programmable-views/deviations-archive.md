@@ -34,10 +34,10 @@
 - Planned: Failed nested invocations abort the enclosing request, even under `pcall`.
 - Implemented: The inherited test that repeats malformed calls now tests rollback on one protected missing dependency; a separate nested fixture tests exhaustion using valid calls inside `pcall`.
 - Why: A failed view invocation can no longer be repeated inside a successful protected loop, so malformed arguments are not a valid way to exercise the shared budget.
-- Decision: arbiter
+- Decision: user
 - Status: resolved
-- Decided by: arbiter
-- Ruling: "option 1, accept the split fixtures." `knowledge-query` requires that "A failed nested invocation SHALL abort the enclosing request, including pending writes" and the budget scenario requires the same outcome under `pcall`. "Keep the separate fixture that reaches `lua_limit` with valid calls."
+- Decided by: user
+- Operator ruling: "option 1, accept the split fixtures." `knowledge-query` requires that "A failed nested invocation SHALL abort the enclosing request, including pending writes" and the budget scenario requires the same outcome under `pcall`. "Keep the separate fixture that reaches `lua_limit` with valid calls."
 
 ## DEV-12: Keep the README unchanged
 - Ref: task 3.2

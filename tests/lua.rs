@@ -1273,7 +1273,7 @@ fn lua_literal_json_keys_survive_control_and_committed_records() {
 fn lua_integer_overflow_cannot_commit_rounded_parameters() {
     let server = server(true);
     let mut socket = connect(&server);
-    for number in ["18446744073709551617", "-9223372036854775809"] {
+    for number in ["18446744073709551617", "-9223372036854775809", "1e-400"] {
         // Send the original digits rather than rounding them in the test client.
         writeln!(
             socket.get_mut(),
@@ -1312,6 +1312,9 @@ fn lua_number_parameters_distinguish_large_floats_and_exact_integers() {
             Some(expected.to_bits()),
             "{response}"
         );
+        if number == "18446744073709551616" {
+            assert_eq!(response["result"]["value"].to_string(), number);
+        }
     }
 }
 

@@ -1463,7 +1463,13 @@ fn into_lua(lua: &Lua, value: &Value, depth: usize) -> Result<LuaValue> {
                 let token = v.as_str();
                 // For integer tokens outside i64/u64, compare the exact decimal
                 // digits of the double, not its shortest round-tripping spelling.
-                token.contains(['.', 'e', 'E']) || format!("{n:.0}") == token
+                if n == 0.0 {
+                    // A nonzero significand must not silently underflow to zero.
+                    let significand = token.split(['e', 'E']).next().unwrap_or_default();
+                    !significand.bytes().any(|b| matches!(b, b'1'..=b'9'))
+                } else {
+                    token.contains(['.', 'e', 'E']) || format!("{n:.0}") == token
+                }
             };
             if !exact {
                 return Err(invalid_value());
@@ -1526,6 +1532,9 @@ fn from_lua(
                 Number::from(v as i64)
             } else if v.is_sign_positive() && v.fract() == 0.0 && v < 18446744073709551616.0 {
                 Number::from(v as u64)
+            } else if v.fract() == 0.0 && v != 0.0 {
+                // Shortest float notation can change the integer seen by JSON readers.
+                format!("{v:.0}").parse().map_err(|_| invalid_value())?
             } else {
                 Number::from_f64(v).ok_or_else(invalid_value)?
             };
