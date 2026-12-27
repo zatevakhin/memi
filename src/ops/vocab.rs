@@ -94,9 +94,11 @@ pub struct PackageCheckResult {
     pub items: Vec<CheckItem>,
 }
 
-pub(crate) async fn check(
-    server: &Server,
+pub(crate) fn check_on(
+    conn: &rusqlite::Connection,
+    policy: &crate::server::ScopePolicy,
     request: PackageCheckRequest,
+    visible_only: bool,
 ) -> Result<PackageCheckResult> {
     let limit = request.limit.unwrap_or(100) as usize;
     if !(1..=1000).contains(&limit) {
@@ -105,45 +107,42 @@ pub(crate) async fn check(
     for pattern in &request.scopes {
         model::validate_scope_pattern(pattern)?;
     }
-    let policy = server.policy.clone();
-    server
-        .store
-        .read(move |conn| {
-            let catalog = Catalog::load(conn)?;
-            if let Some(name) = &request.name
-                && catalog.get(name).is_none()
-            {
-                return Err(not_found(name));
-            }
-            let selected = |scope: &str| {
-                policy.allows(scope)
-                    && (request.scopes.is_empty()
-                        || request
-                            .scopes
-                            .iter()
-                            .any(|pattern| model::scope_matches(pattern, scope)))
-            };
-            let mut items = collect(conn, &catalog, request.name.as_deref(), &selected, &policy)?;
-            // Field diagnostics are reported, never used to refuse a definition change: a new
-            // required field must not block its own package.
-            items.extend(field_items(conn, &catalog, &selected)?);
-            // D5 rule 1, as on writes: an untyped string matching one visible entity suggests it.
-            let mut matches = HashMap::<String, Option<String>>::new();
-            for item in &mut items {
-                if item.kind == "entity" && item.rule == "entity_untyped" {
-                    let value = item.value.trim();
-                    if !matches.contains_key(value) {
-                        let mut found =
-                            crate::store::entities::untyped_matches(conn, value, &policy)?;
-                        let one = (found.len() == 1).then(|| found.remove(0));
-                        matches.insert(value.to_owned(), one);
-                    }
-                    item.suggestion = matches[value].clone();
-                }
-            }
-            Ok(summarize(items, limit))
+    let catalog = Catalog::load(conn)?;
+    if let Some(name) = &request.name
+        && catalog.get(name).is_none_or(|v| {
+            visible_only
+                && !v.bindings.is_empty()
+                && !v.bindings.iter().any(|pattern| policy.may_match(pattern))
         })
-        .await
+    {
+        return Err(not_found(name));
+    }
+    let selected = |scope: &str| {
+        policy.allows(scope)
+            && (request.scopes.is_empty()
+                || request
+                    .scopes
+                    .iter()
+                    .any(|pattern| model::scope_matches(pattern, scope)))
+    };
+    let mut items = collect(conn, &catalog, request.name.as_deref(), &selected, policy)?;
+    // Field diagnostics are reported, never used to refuse a definition change: a new
+    // required field must not block its own package.
+    items.extend(field_items(conn, &catalog, &selected)?);
+    // D5 rule 1, as on writes: an untyped string matching one visible entity suggests it.
+    let mut matches = HashMap::<String, Option<String>>::new();
+    for item in &mut items {
+        if item.kind == "entity" && item.rule == "entity_untyped" {
+            let value = item.value.trim();
+            if !matches.contains_key(value) {
+                let mut found = crate::store::entities::untyped_matches(conn, value, policy)?;
+                let one = (found.len() == 1).then(|| found.remove(0));
+                matches.insert(value.to_owned(), one);
+            }
+            item.suggestion = matches[value].clone();
+        }
+    }
+    Ok(summarize(items, limit))
 }
 
 /// Typed records of selected scopes whose fields break the active definition: rejected or

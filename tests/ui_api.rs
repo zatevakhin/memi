@@ -180,6 +180,32 @@ async fn ui_refuses_mutations() {
 }
 
 #[tokio::test]
+async fn lua_source_is_not_accepted_by_the_ui() {
+    let (home, _endpoint, http) = fixture("[lua]\nenabled = true\n");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    assert_eq!(
+        server.ok(&["server", "status"])["lua"]["enabled"],
+        cfg!(feature = "lua")
+    );
+    let url = server.ui_url();
+    let eval = post(&http, &url, "lua.eval", json!({"script":"return 42"})).await;
+    let write = post(
+        &http,
+        &url,
+        "lua.write",
+        json!({
+            "script":"return memi.write({text='must not run'})", "scopes":["global"],"mode":"commit"
+        }),
+    )
+    .await;
+    for ((status, body), method) in [(eval, "lua.eval"), (write, "lua.write")] {
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}: {body}");
+        assert_eq!(body["error"]["code"], "method_not_found", "{method}");
+    }
+    assert_eq!(server.ok(&["query"])["items"], json!([]));
+}
+
+#[tokio::test]
 async fn ui_honors_the_existing_scope_policy() {
     let (home, _endpoint, http) = fixture("");
     let seed = TestServer::start(home.clone(), &[], &[]);

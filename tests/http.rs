@@ -212,6 +212,26 @@ async fn api_refuses_browser_origins() {
     assert_eq!(local.status(), 426);
 }
 
+#[cfg(feature = "lua")]
+#[test]
+fn lua_over_api_respects_read_only_servers() {
+    let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &["--read-only"], &[]);
+    let client = TestHome::new().with_socket("missing.sock");
+    std::fs::write(client.path().join("test.lua"), "return false").unwrap();
+    let base = base_url(&server);
+    let args = ["lua", "eval", "--scope", "demo", "--in", "test.lua"];
+    assert_eq!(
+        ok(&remote(&client, &base, None, &args)),
+        json!({"ok":true,"value":false})
+    );
+    for flag in ["--dry-run", "--write"] {
+        let args = [&args[..], &[flag]].concat();
+        fault(&remote(&client, &base, None, &args), 3, "read_only");
+    }
+}
+
 #[path = "support/fake_embedder.rs"]
 mod fake_embedder;
 

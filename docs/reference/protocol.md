@@ -45,6 +45,12 @@ The socket needs no token. memi has no TLS.
 - An error of memi has the code `-32000`. Its `error.data` has a stable `code`, `retryable`, and sometimes `details` and `recovery`. An unknown method has `-32601`.
 - `_meta.timeout_ms` limits a request, counted from its arrival; the command line sets 30 seconds. `_meta.no_touch` records no use.
 
+## Evaluate Luau
+
+The socket and `/api` accept the same [opt-in Luau](cli.md#evaluate-luau) requests. Call `lua.eval` with `script`, `scopes` and optional object `parameters`. For example, `{"script":"return args.n * 2","scopes":["demo"],"parameters":{"n":21}}` returns `{"value":42}`.
+
+`lua.write` additionally requires `mode` (`preview` or `commit`) and exactly one literal scope. Its result has `value`, `committed` and `changes`. The UI has no evaluation routes.
+
 ## Cancel and retry
 
 To stop a request, send `cancel` with its ID:

@@ -29,6 +29,7 @@ use crate::{
         embeddings::{ReindexRequest, RetryRequest, StatusRequest},
         feed::{EventsRequest, FollowRequest},
         graph::GraphRequest,
+        lua::{self, EvalRequest as LuaEvalRequest, WriteRequest as LuaWriteRequest},
         query::QueryRequest,
         read::{Filters, GetRequest, Order, UsedRequest},
         records::{ConsolidateRequest, WriteItem, WriteRequest},
@@ -183,6 +184,11 @@ enum Cmd {
     View {
         #[command(subcommand)]
         action: ViewAction,
+    },
+    /// Evaluate Luau source without installing it. Requires server opt-in.
+    Lua {
+        #[command(subcommand)]
+        action: LuaAction,
     },
     /// Read the neighbourhood of a memory or entity: relations, mentions and near-duplicates.
     /// `--scope` patterns restrict memory nodes and relation scopes (default: every allowed scope).
@@ -402,6 +408,24 @@ enum PackageAction {
     Bind { package: String, pattern: String },
     /// Remove a binding; refused while stored data would break.
     Unbind { package: String, pattern: String },
+}
+
+#[derive(Subcommand)]
+enum LuaAction {
+    /// Evaluate source from a file, or use `--in -` for standard input.
+    Eval {
+        #[arg(long = "in", value_name = "FILE")]
+        input: PathBuf,
+        /// JSON object available as `args`.
+        #[arg(long)]
+        parameters: Option<String>,
+        /// Run mutations and roll them back.
+        #[arg(long, conflicts_with = "write")]
+        dry_run: bool,
+        /// Commit mutations atomically.
+        #[arg(long)]
+        write: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -779,6 +803,29 @@ fn parse_references(input: &str) -> Result<ReferenceList> {
             "references must be a JSON array of attachments: {error}"
         ))
     })
+}
+
+fn read_lua_source(path: &std::path::Path) -> Result<String> {
+    let mut bytes = Vec::new();
+    let reader: Box<dyn Read> = if path == std::path::Path::new("-") {
+        Box::new(io::stdin().lock())
+    } else {
+        Box::new(std::fs::File::open(path).map_err(|_| Error::usage("cannot open Luau source"))?)
+    };
+    reader
+        .take((lua::SOURCE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| Error::usage("cannot read Luau source"))?;
+    if bytes.len() > lua::SOURCE_BYTES {
+        return Err(Error::new("lua_limit", "Luau source bytes limit exceeded"));
+    }
+    String::from_utf8(bytes).map_err(|_| Error::usage("Luau source must be UTF-8 text"))
+}
+
+#[test]
+fn lua_parameters_preserve_precision_even_without_a_local_runtime() {
+    let args = parse_object(r#"{"n":0.9007199254740993}"#).unwrap();
+    assert_eq!(args["n"].as_f64(), Some(0.9007199254740993));
 }
 
 fn parse_object(input: &str) -> Result<serde_json::Map<String, Value>> {
@@ -1437,6 +1484,67 @@ impl Cli {
                 .await?,
             ),
             Cmd::View { action } => self.view(&config, action).await?,
+            Cmd::Lua {
+                action:
+                    LuaAction::Eval {
+                        input,
+                        parameters,
+                        dry_run,
+                        write,
+                    },
+            } => {
+                let mut scopes = self.scope.clone();
+                let mode = if *write {
+                    Some(lua::Mode::Commit)
+                } else if *dry_run {
+                    Some(lua::Mode::Preview)
+                } else {
+                    None
+                };
+                if mode.is_some() {
+                    let [scope] = scopes.as_slice() else {
+                        return Err(Error::usage(
+                            "Lua mutations require exactly one literal --scope",
+                        ));
+                    };
+                    crate::model::validate_scope(scope)?;
+                } else if scopes.is_empty() {
+                    scopes.push(config.default_scope.value.clone());
+                }
+                let script = read_lua_source(input)?;
+                let parameters = parameters
+                    .as_deref()
+                    .map(parse_object)
+                    .transpose()?
+                    .unwrap_or_default();
+                match mode {
+                    Some(mode) => (
+                        LuaWriteRequest::META.method,
+                        self.operation(
+                            &config,
+                            LuaWriteRequest {
+                                script,
+                                scopes,
+                                parameters,
+                                mode,
+                            },
+                        )
+                        .await?,
+                    ),
+                    None => (
+                        LuaEvalRequest::META.method,
+                        self.operation(
+                            &config,
+                            LuaEvalRequest {
+                                script,
+                                scopes,
+                                parameters,
+                            },
+                        )
+                        .await?,
+                    ),
+                }
+            }
             Cmd::Maintenance { action } => self.maintenance(&config, action).await?,
             Cmd::Get {
                 ids,

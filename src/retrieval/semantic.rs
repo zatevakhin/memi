@@ -48,7 +48,30 @@ pub(crate) struct Query {
     pub vector: Vec<u8>,
 }
 
+pub(crate) struct Index {
+    generation: Option<String>,
+    dims: Option<usize>,
+}
+
+impl Index {
+    pub(crate) fn load(conn: &Connection) -> Result<Self> {
+        Ok(Self {
+            generation: meta(conn, "embedding.generation")?,
+            dims: meta(conn, "embedding.dims")?.and_then(|d| d.parse().ok()),
+        })
+    }
+}
+
+#[cfg(feature = "ui")]
 pub(crate) async fn query(server: &Server, text: &str) -> Result<EmbedResult<Query>> {
+    query_with_index(server, text, None).await
+}
+
+pub(crate) async fn query_with_index(
+    server: &Server,
+    text: &str,
+    index: Option<Index>,
+) -> Result<EmbedResult<Query>> {
     let Some(embed) = &server.embed else {
         return Ok(Err(Failure::new(
             "not_configured",
@@ -61,15 +84,10 @@ pub(crate) async fn query(server: &Server, text: &str) -> Result<EmbedResult<Que
         failure.retry_after = Some(remaining);
         return Ok(Err(failure));
     }
-    let (generation, dims) = server
-        .store
-        .read(|conn| {
-            Ok((
-                meta(conn, "embedding.generation")?,
-                meta(conn, "embedding.dims")?.and_then(|d| d.parse::<usize>().ok()),
-            ))
-        })
-        .await?;
+    let Index { generation, dims } = match index {
+        Some(index) => index,
+        None => server.store.read(Index::load).await?,
+    };
     let input = embed.settings.query(text);
     let mut sha = Sha256::new();
     if let Some(generation) = &generation {

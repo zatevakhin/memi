@@ -73,6 +73,18 @@ pub(crate) async fn similar(server: &Server, request: SimilarRequest) -> Result<
         request.default_scope.as_deref(),
         true,
     )?;
+    let query = similar_query(server, &request, None).await?;
+    let policy = server.policy.clone();
+    server
+        .store
+        .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            similar_on(&tx, &policy, request, selection, query)
+        })
+        .await
+}
+
+fn bounds(request: &SimilarRequest) -> Result<(usize, f64)> {
     let limit = request.limit.unwrap_or(10) as usize;
     let min = request.min_similarity.unwrap_or(0.0);
     if !(1..=100).contains(&limit) || !(-1.0..=1.0).contains(&min) {
@@ -80,66 +92,85 @@ pub(crate) async fn similar(server: &Server, request: SimilarRequest) -> Result<
             "limit must be 1 to 100 and min_similarity must be -1 to 1",
         ));
     }
-    let text = match (&request.id, &request.text) {
+    Ok((limit, min))
+}
+
+pub(crate) async fn similar_query(
+    server: &Server,
+    request: &SimilarRequest,
+    index: Option<semantic::Index>,
+) -> Result<Option<semantic::Query>> {
+    bounds(request)?;
+    match (&request.id, &request.text) {
         (Some(id), None) => {
             validate_ids(std::slice::from_ref(id))?;
-            None
+            Ok(None)
         }
-        (None, Some(text)) => Some(semantic::query(server, text).await?.map_err(|error| {
-            Error::new("embedding_unavailable", error.message)
-                .with_details(serde_json::json!({"reason":error.code}))
-        })?),
-        _ => return Err(Error::usage("provide either a memory ID or --query")),
-    };
-    let policy = server.policy.clone();
+        (None, Some(text)) => Ok(Some(
+            semantic::query_with_index(server, text, index)
+                .await?
+                .map_err(|error| {
+                    Error::new("embedding_unavailable", error.message)
+                        .with_details(serde_json::json!({"reason":error.code}))
+                })?,
+        )),
+        _ => Err(Error::usage("provide either a memory ID or --query")),
+    }
+}
+
+pub(crate) fn similar_on(
+    conn: &Connection,
+    policy: &crate::server::ScopePolicy,
+    request: SimilarRequest,
+    selection: ScopeSelection,
+    query: Option<semantic::Query>,
+) -> Result<SimilarResult> {
+    let (limit, min) = bounds(&request)?;
     let now = model::timestamp(model::now());
-    server
-        .store
-        .read(move |conn| {
-            let tx = conn.unchecked_transaction()?;
-            let names = selection.resolve(&tx)?;
-            let hits = if let Some(text) = text {
-                semantic::nearest(&tx, &text, &names, &conditions(&now, None), limit)?
-            } else {
-                let id = request.id.as_deref().expect("validated ID");
-                let anchor = crate::ops::changes::get_required(&tx, id, &now, &policy)?;
-                if anchor.embedding.state != "embedded" {
-                    return Err(Error::new("embedding_pending", "memory is not embedded"));
-                }
-                let rowid: i64 =
-                    tx.query_row("SELECT id FROM memories WHERE public_id=?1", [id], |r| {
-                        r.get(0)
-                    })?;
-                let generation = meta(&tx, "embedding.generation")?;
-                let mut stmt = tx.prepare(
-                    "SELECT embedding FROM memory_vectors WHERE memory_id=?1 ORDER BY chunk",
-                )?;
-                let vectors = stmt
-                    .query_map([rowid], |r| r.get(0))?
-                    .collect::<rusqlite::Result<Vec<Vec<u8>>>>()?;
-                nearest_for_chunks(
-                    &tx,
-                    generation,
-                    vectors,
-                    &names,
-                    &conditions(&now, Some(rowid)),
-                    limit,
-                )?
-            };
-            let mut results = Vec::new();
-            for hit in hits.into_iter().filter(|hit| hit.similarity >= min) {
-                if let Some(stored) = records::find(&tx, &now, "WHERE m.id=?1", [hit.id])? {
-                    let mut memory = stored.memory;
-                    memory.text.clear();
-                    results.push(SimilarMatch {
-                        memory,
-                        similarity: hit.similarity,
-                    });
-                }
-            }
-            Ok(SimilarResult { results })
-        })
-        .await
+    let names = selection.resolve(conn)?;
+    let hits = if let Some(query) = query {
+        semantic::nearest(conn, &query, &names, &conditions(&now, None), limit)?
+    } else {
+        let id = request
+            .id
+            .as_ref()
+            .ok_or_else(|| Error::usage("provide either a memory ID or --query"))?;
+        validate_ids(std::slice::from_ref(id))?;
+        let anchor = crate::ops::changes::get_required(conn, id, &now, policy)?;
+        if anchor.embedding.state != "embedded" {
+            return Err(Error::new("embedding_pending", "memory is not embedded"));
+        }
+        let rowid: i64 =
+            conn.query_row("SELECT id FROM memories WHERE public_id=?1", [id], |r| {
+                r.get(0)
+            })?;
+        let generation = meta(conn, "embedding.generation")?;
+        let mut stmt =
+            conn.prepare("SELECT embedding FROM memory_vectors WHERE memory_id=?1 ORDER BY chunk")?;
+        let vectors = stmt
+            .query_map([rowid], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<Vec<u8>>>>()?;
+        nearest_for_chunks(
+            conn,
+            generation,
+            vectors,
+            &names,
+            &conditions(&now, Some(rowid)),
+            limit,
+        )?
+    };
+    let mut results = Vec::new();
+    for hit in hits.into_iter().filter(|hit| hit.similarity >= min) {
+        if let Some(stored) = records::find(conn, &now, "WHERE m.id=?1", [hit.id])? {
+            let mut memory = stored.memory;
+            memory.text.clear();
+            results.push(SimilarMatch {
+                memory,
+                similarity: hit.similarity,
+            });
+        }
+    }
+    Ok(SimilarResult { results })
 }
 
 fn nearest_for_chunks(

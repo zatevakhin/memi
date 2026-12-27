@@ -230,6 +230,37 @@ pub(crate) fn prepare_memory_with(
 
 /// One write: a creation, a patch by `id` or a replacement by `supersede`.
 pub(crate) async fn write(server: &Server, request: WriteRequest) -> Result<WriteResult> {
+    let prepared = prepare_write(&server.policy, &server.default_scope, request)?;
+    let scoped = server.scoped(false, None, None);
+    let instant = model::now();
+    if let PreparedWrite::Unchanged(id, version) = prepared {
+        return server
+            .store
+            .read(move |conn| unchanged_on(conn, &scoped.policy, &id, version, instant))
+            .await;
+    }
+    server
+        .store
+        .write(move |tx, outbox| prepared.run(tx, outbox, &Ctx::new(&scoped, instant), || Ok(())))
+        .await
+}
+
+pub(crate) enum PreparedWrite {
+    Create {
+        scope: String,
+        writes: Option<Vec<WriteItem>>,
+        single: WriteItem,
+    },
+    Unchanged(String, Option<i64>),
+    Patch(super::changes::UpdateRequest),
+    Replace(super::changes::SupersedeRequest),
+}
+
+pub(crate) fn prepare_write(
+    policy: &crate::server::ScopePolicy,
+    default_scope: &str,
+    request: WriteRequest,
+) -> Result<PreparedWrite> {
     let WriteRequest {
         scope,
         writes,
@@ -271,7 +302,15 @@ pub(crate) async fn write(server: &Server, request: WriteRequest) -> Result<Writ
                 "`expected_version`, `force` and `change_reason` need a target: `id` or `supersede`",
             ));
         }
-        return create(server, scope, writes, item).await;
+        let scope = scope.unwrap_or_else(|| default_scope.to_owned());
+        model::validate_scope(&scope)?;
+        policy.check(&scope)?;
+        validate_batch(writes.as_deref())?;
+        return Ok(PreparedWrite::Create {
+            scope,
+            writes,
+            single: item,
+        });
     }
     if let Some(id) = id {
         if scope.is_some() {
@@ -282,68 +321,101 @@ pub(crate) async fn write(server: &Server, request: WriteRequest) -> Result<Writ
         if change_reason.is_some() {
             return Err(Error::usage("`change_reason` applies to `supersede`"));
         }
-        let idle = item.text.is_none()
-            && item.type_name.is_none()
-            && item.typed_fields.is_none()
-            && item.evidence.is_empty()
+        let idle = !single
             && serde_json::to_value(&item.fields)
                 .ok()
                 .and_then(|value| value.as_object().cloned())
                 .is_some_and(|map| map.values().all(Value::is_null));
         if idle {
-            return unchanged(server, id, expected_version).await;
+            return Ok(PreparedWrite::Unchanged(id, expected_version));
         }
-        let updated = super::changes::update(
-            server,
-            super::changes::UpdateRequest {
-                id,
-                expected_version,
-                force,
-                text: item.text,
-                type_name: item.type_name,
-                typed_fields: item.typed_fields,
-                evidence: item.evidence,
-                fields: item.fields,
-            },
-        )
-        .await?;
-        let result = if updated.promoted {
-            "formalized"
-        } else {
-            "updated"
-        };
-        return Ok(WriteResult::new(result, false, updated.memory));
-    }
-    let replaced = super::changes::supersede(
-        server,
-        super::changes::SupersedeRequest {
-            id: supersede.expect("checked above"),
+        return Ok(PreparedWrite::Patch(super::changes::UpdateRequest {
+            id,
             expected_version,
             force,
             text: item.text,
-            scope,
-            change_reason,
             type_name: item.type_name,
             typed_fields: item.typed_fields,
             evidence: item.evidence,
             fields: item.fields,
-        },
-    )
-    .await?;
-    Ok(WriteResult {
-        previous: Some(replaced.previous),
-        ..WriteResult::new("superseded", true, replaced.memory)
-    })
+        }));
+    }
+    if let Some(scope) = &scope {
+        model::validate_scope(scope)?;
+        policy.check(scope)?;
+    }
+    Ok(PreparedWrite::Replace(super::changes::SupersedeRequest {
+        id: supersede.expect("checked above"),
+        expected_version,
+        force,
+        text: item.text,
+        scope,
+        change_reason,
+        type_name: item.type_name,
+        typed_fields: item.typed_fields,
+        evidence: item.evidence,
+        fields: item.fields,
+    }))
+}
+
+impl PreparedWrite {
+    pub(crate) fn run(
+        self,
+        tx: &rusqlite::Transaction<'_>,
+        outbox: &mut crate::store::events::Outbox,
+        ctx: &Ctx<'_>,
+        mut charge: impl FnMut() -> Result<()>,
+    ) -> Result<WriteResult> {
+        match self {
+            Self::Create {
+                scope,
+                writes,
+                single,
+            } => create_in(tx, outbox, ctx, &scope, writes, single, charge),
+            Self::Unchanged(id, version) => {
+                charge()?;
+                unchanged_on(tx, ctx.policy, &id, version, ctx.instant)
+            }
+            Self::Patch(request) => {
+                charge()?;
+                let updated = super::changes::update_in(
+                    tx,
+                    outbox,
+                    ctx.policy,
+                    ctx.embed,
+                    ctx.max_text,
+                    request,
+                    ctx.instant,
+                )?;
+                let result = if updated.promoted {
+                    "formalized"
+                } else {
+                    "updated"
+                };
+                Ok(WriteResult::new(result, false, updated.memory))
+            }
+            Self::Replace(request) => {
+                charge()?;
+                let replaced = super::changes::supersede_in(tx, outbox, request, ctx)?;
+                Ok(WriteResult {
+                    previous: Some(replaced.previous),
+                    ..WriteResult::new("superseded", true, replaced.memory)
+                })
+            }
+        }
+    }
 }
 
 /// A patch that supplies nothing changes nothing: no new version, no history entry.
-async fn unchanged(server: &Server, id: String, expected: Option<i64>) -> Result<WriteResult> {
-    let policy = server.policy.clone();
-    let now = model::timestamp(model::now());
-    let memory = server
-        .store
-        .read(move |conn| super::changes::get_required(conn, &id, &now, &policy))
-        .await?;
+fn unchanged_on(
+    conn: &rusqlite::Connection,
+    policy: &crate::server::ScopePolicy,
+    id: &str,
+    expected: Option<i64>,
+    instant: DateTime<Utc>,
+) -> Result<WriteResult> {
+    let now = model::timestamp(instant);
+    let memory = super::changes::get_required(conn, id, &now, policy)?;
     if let Some(expected) = expected
         && expected != memory.version
     {
@@ -354,16 +426,8 @@ async fn unchanged(server: &Server, id: String, expected: Option<i64>) -> Result
     Ok(WriteResult::new("unchanged", false, memory))
 }
 
-async fn create(
-    server: &Server,
-    scope: Option<String>,
-    writes: Option<Vec<WriteItem>>,
-    single: WriteItem,
-) -> Result<WriteResult> {
-    let scope = scope.unwrap_or_else(|| server.default_scope.clone());
-    model::validate_scope(&scope)?;
-    server.policy.check(&scope)?;
-    for (index, item) in writes.iter().flatten().enumerate() {
+fn validate_batch(writes: Option<&[WriteItem]>) -> Result<()> {
+    for (index, item) in writes.into_iter().flatten().enumerate() {
         for (key, present) in [
             ("writes", item.nested_writes.is_some()),
             ("id", item.target_id.is_some()),
@@ -379,55 +443,62 @@ async fn create(
             }
         }
     }
-    let policy = server.policy.clone();
-    let embed = server.embed.clone();
-    let max_text = server.max_text_bytes;
-    let instant = model::now();
-    server
-        .store
-        .write(move |tx, outbox| {
-            let ctx = Ctx {
-                policy: &policy,
-                embed: embed.as_deref(),
-                max_text,
-                instant,
-            };
-            let Some(items) = writes else {
-                return write_one(tx, outbox, &ctx, &scope, single, &HashMap::new());
-            };
-            if items.is_empty() {
-                return Err(Error::usage("`writes` needs at least one item"));
-            }
-            let mut labels = HashMap::new();
-            let mut results: Vec<WriteResult> = Vec::new();
-            for (index, item) in items.into_iter().enumerate() {
-                let label = item.label.clone();
-                if let Some(label) = &label
-                    && (label.is_empty() || labels.contains_key(label))
-                {
-                    return Err(indexed(
-                        index,
-                        Error::usage(format!("label `{label}` is empty or reused")),
-                    ));
-                }
-                let result = write_one(tx, outbox, &ctx, &scope, item, &labels)
-                    .map_err(|error| indexed(index, error))?;
-                if let Some(label) = label {
-                    labels.insert(label, result.memory.id.clone());
-                }
-                results.push(result);
-            }
-            let created = results.iter().any(|r| r.created);
-            Ok(WriteResult {
-                items: Some(results.clone()),
-                ..WriteResult::new(
-                    if created { "created" } else { "reused" },
-                    created,
-                    results[0].memory.clone(),
-                )
-            })
-        })
-        .await
+    Ok(())
+}
+
+fn create_in(
+    tx: &rusqlite::Transaction<'_>,
+    outbox: &mut crate::store::events::Outbox,
+    ctx: &Ctx<'_>,
+    scope: &str,
+    writes: Option<Vec<WriteItem>>,
+    single: WriteItem,
+    mut charge: impl FnMut() -> Result<()>,
+) -> Result<WriteResult> {
+    let Some(items) = writes else {
+        charge()?;
+        return write_one(tx, outbox, ctx, scope, single, &HashMap::new());
+    };
+    if items.is_empty() {
+        return Err(Error::usage("`writes` needs at least one item"));
+    }
+    let mut labels = HashMap::new();
+    let mut results = Vec::new();
+    for (index, item) in items.into_iter().enumerate() {
+        charge()?;
+        let label = item.label.clone();
+        if let Some(label) = &label
+            && (label.is_empty() || labels.contains_key(label))
+        {
+            return Err(indexed(
+                index,
+                Error::usage(format!("label `{label}` is empty or reused")),
+            ));
+        }
+        let result = write_one(tx, outbox, ctx, scope, item, &labels)
+            .map_err(|error| indexed(index, error))?;
+        if let Some(label) = label {
+            labels.insert(label, result.memory.id.clone());
+        }
+        results.push(result);
+    }
+    let created = results.iter().any(|r| r.created);
+    let first = results[0].memory.clone();
+    Ok(WriteResult {
+        items: Some(results),
+        ..WriteResult::new(if created { "created" } else { "reused" }, created, first)
+    })
+}
+
+impl<'a> Ctx<'a> {
+    pub(crate) fn new(server: &'a Server, instant: DateTime<Utc>) -> Self {
+        Self {
+            policy: &server.policy,
+            embed: server.embed.as_deref(),
+            max_text: server.max_text_bytes,
+            instant,
+        }
+    }
 }
 
 fn indexed(index: usize, mut error: Error) -> Error {

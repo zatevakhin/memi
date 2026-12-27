@@ -698,6 +698,30 @@ fn guide_troubleshooting() {
 }
 
 /// `settings.md` shows a file with all defaults: with it, a server has the same settings as without.
+#[cfg(feature = "lua")]
+#[test]
+fn documented_lua_expression_is_not_an_installation() {
+    let home = TestHome::new();
+    let page = "docs/reference/cli.md";
+    std::fs::write(home.path().join("config.toml"), tested(page, "lua-opt-in")).unwrap();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let catalog = server.ok(&["catalog", "--scope", "demo"]);
+    let stats = server.ok(&["stats", "--scope", "demo"]);
+    let commands = tested(page, "lua-expression");
+    let output = home.run_script(&format!(
+        "set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 5s \"$@\"; }}\n{commands}"
+    ));
+    assert_eq!(
+        support::server::ok(&output),
+        serde_json::json!({"ok":true,"value":42})
+    );
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &[], &[]);
+    assert_eq!(server.ok(&["catalog", "--scope", "demo"]), catalog);
+    assert_eq!(server.ok(&["stats", "--scope", "demo"]), stats);
+    assert_eq!(server.ok(&["events"])["events"], serde_json::json!([]));
+}
+
 #[test]
 fn documented_settings_are_the_defaults() {
     let show = |config: Option<String>| {

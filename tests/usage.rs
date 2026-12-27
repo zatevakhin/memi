@@ -159,6 +159,24 @@ fn listing_records_nothing() {
     assert_eq!(get(&server, id)["usage"], m["usage"]);
 }
 
+#[cfg(feature = "lua")]
+#[test]
+fn lua_listing_records_no_usage() {
+    let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let m = remember(&server, "no touch on script reads");
+    let source = server.home.path().join("passive.lua");
+    std::fs::write(
+        &source,
+        "local row = memi.query({})(); return memi.get(row.id).id",
+    )
+    .unwrap();
+    let result = server.ok(&["lua", "eval", "--in", source.to_str().unwrap()]);
+    assert_eq!(result["value"], m["id"]);
+    assert_eq!(server.ok(&["query"])["items"][0]["usage"], m["usage"]);
+}
+
 #[test]
 fn marking_memories_used() {
     let server = TestServer::start(TestHome::new(), &[], &[("MEMI_TEST_SCALE", "0.01")]);

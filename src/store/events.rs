@@ -19,6 +19,11 @@ pub struct Event {
 pub struct Outbox(pub(super) Vec<Event>);
 
 impl Outbox {
+    #[cfg(feature = "lua")]
+    pub(crate) fn last_event(&self) -> Option<&Event> {
+        self.0.last()
+    }
+
     pub fn append(
         &mut self,
         tx: &Transaction<'_>,

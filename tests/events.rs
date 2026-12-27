@@ -519,6 +519,39 @@ fn failure_rolls_back_derived_work() {
     assert_eq!(again["created"], true);
 }
 
+#[cfg(feature = "lua")]
+#[test]
+fn lua_only_publishes_events_after_commit() {
+    let home = support::server::TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let path = server.home.path().join("script.lua");
+    std::fs::write(&path, "local a=memi.write({text='first'}); local b=memi.write({text='second'}); return memi.link({from=b.memory.id,to=a.memory.id,relation='elaborates'}).changed").unwrap();
+    let eval = |mode| {
+        server.ok(&[
+            "--scope",
+            "global",
+            "lua",
+            "eval",
+            mode,
+            "--in",
+            path.to_str().unwrap(),
+        ])
+    };
+    assert_eq!(eval("--dry-run")["value"], true);
+    assert_eq!(server.ok(&["events"])["events"], json!([]));
+    assert_eq!(eval("--write")["value"], true);
+    let events = server.ok(&["events"]);
+    let kinds = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(kinds, ["memory.created", "memory.created", "link.added"]);
+    assert!(!events.to_string().contains("first"));
+}
+
 #[test]
 fn local_view_events_are_content_free_and_follow_scope_policy() {
     let home = support::server::TestHome::new();

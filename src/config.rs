@@ -33,6 +33,13 @@ struct FileConfig {
     policy: PolicyConfig,
     events: Option<crate::ops::feed::Retention>,
     mcp: McpConfig,
+    lua: LuaConfig,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct LuaConfig {
+    enabled: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -142,6 +149,7 @@ pub struct Config {
     pub(crate) mcp: Setting<bool>,
     pub(crate) api: Setting<bool>,
     pub(crate) ui: Setting<bool>,
+    pub(crate) lua_enabled: Setting<bool>,
     pub(crate) mcp_token: Setting<Option<String>>,
     pub(crate) api_token: Setting<Option<String>>,
     pub(crate) mcp_output_schema: Setting<bool>,
@@ -317,6 +325,7 @@ impl Config {
             mcp,
             api,
             ui,
+            lua_enabled: choose(None, None, file.lua.enabled, false),
             mcp_token,
             api_token,
             url,
@@ -352,7 +361,7 @@ impl Config {
             "db":{"value":self.paths.db,"source":self.db_source}, "read_only":self.read_only, "max_text_bytes":self.max_text_bytes,
             "semantic_budget_ms":self.semantic_budget_ms, "near_duplicate_threshold":self.near_duplicate_threshold, "recall_counts_as_use": self.recall_counts_as_use, "weights":self.retrieval_weights, "allowed_scopes":self.allowed_scopes, "events":self.event_retention,
             "embedding":self.embedding_settings(), "http":self.http, "http_host":self.http_host, "http_port":self.http_port,
-            "mcp":self.mcp, "api":self.api, "ui":self.ui,
+            "mcp":self.mcp, "api":self.api, "ui":self.ui, "lua":{"enabled":self.lua_enabled},
             "mcp_token":token_presence(&self.mcp_token), "api_token":token_presence(&self.api_token),
             "mcp_output_schema":self.mcp_output_schema})
     }

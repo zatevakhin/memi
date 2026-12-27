@@ -106,7 +106,11 @@ fn oversized_line() {
 
 #[test]
 fn catalog_protocol_and_cli_parity() {
-    let server = TestServer::new();
+    let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let lua_source = "return false";
+    std::fs::write(home.path().join("parity.lua"), lua_source).unwrap();
+    let server = TestServer::start(home, &[], &[]);
     let mut stream = connect(&server);
     writeln!(
         stream.get_mut(),
@@ -345,6 +349,22 @@ fn catalog_protocol_and_cli_parity() {
                 vec!["graph", memory_id, "--depth", "2"],
                 serde_json::json!({"node":memory_id,"depth":2}),
             ),
+            "lua.eval" => (
+                vec!["lua", "eval", "--in", "parity.lua"],
+                serde_json::json!({"script":lua_source}),
+            ),
+            "lua.write" => (
+                vec![
+                    "lua",
+                    "eval",
+                    "--in",
+                    "parity.lua",
+                    "--scope",
+                    "global",
+                    "--dry-run",
+                ],
+                serde_json::json!({"script":lua_source,"scopes":["global"],"mode":"preview"}),
+            ),
             _ => panic!("missing parity fixture for {}", operation.method),
         };
         assert!(args.starts_with(operation.cli_path), "{}", operation.method);
@@ -361,6 +381,7 @@ fn catalog_protocol_and_cli_parity() {
             "view.save" => Some((3, "conflict")),
             "embeddings.retry" | "embeddings.reindex" => Some((2, "embedding_unavailable")),
             "similar" => Some((3, "embedding_pending")),
+            "lua.eval" | "lua.write" if !cfg!(feature = "lua") => Some((2, "lua_unavailable")),
             _ => None,
         };
         let mut cli = if let Some((exit, code)) = fault_fixture {
@@ -433,6 +454,116 @@ fn errors_use_json_rpc_error_objects() {
     assert_eq!(reply["error"]["code"], -32000);
     assert_eq!(reply["error"]["data"]["code"], "not_found");
     assert_eq!(reply["error"]["message"], cli["message"]);
+}
+
+#[cfg(feature = "lua")]
+fn assert_lua_control_source_error(params: Value, line: Option<usize>) {
+    let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &["-v"], &[]);
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
+    )
+    .unwrap();
+    read(&mut stream);
+    writeln!(
+        stream.get_mut(),
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"lua.eval","params":params})
+    )
+    .unwrap();
+    let reply = read(&mut stream);
+    assert_eq!(
+        reply["error"]["data"]["code"], "invalid_argument",
+        "{reply}"
+    );
+    if let Some(line) = line {
+        assert_eq!(reply["error"]["data"]["details"]["line"], line, "{reply}");
+    }
+    assert!(!reply.to_string().contains("private "), "{reply}");
+    assert!(!server.stderr().contains("private "));
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_reports_syntax_line_without_source() {
+    assert_lua_control_source_error(
+        serde_json::json!({"script":"-- private script marker\nlocal ="}),
+        Some(2),
+    );
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_rejects_malformed_parameters() {
+    assert_lua_control_source_error(
+        serde_json::json!({"script":"return 42","parameters":["private parameter marker"]}),
+        None,
+    );
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_rejects_bytecode() {
+    let bytecode = mlua::Compiler::new().compile("return 42").unwrap();
+    assert_lua_control_source_error(
+        serde_json::json!({"script":String::from_utf8_lossy(&bytecode)}),
+        None,
+    );
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_rejects_server_paths() {
+    assert_lua_control_source_error(serde_json::json!({"path":"server-owned-path.lua"}), None);
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_write_requires_mode() {
+    let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        "{}",
+        serde_json::json!({
+            "jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":2}
+        })
+    )
+    .unwrap();
+    assert_eq!(read(&mut stream)["result"]["protocol"], 2);
+    writeln!(
+        stream.get_mut(),
+        "{}",
+        serde_json::json!({
+            "jsonrpc":"2.0","id":2,"method":"lua.write","params":{
+                "scopes":["demo"],"script":"return memi.write({text='mode is missing'})"
+            }
+        })
+    )
+    .unwrap();
+    let reply = read(&mut stream);
+    assert_eq!(
+        reply["error"]["data"]["code"], "invalid_argument",
+        "{reply}"
+    );
+    assert_eq!(
+        server.ok(&["query", "--scope", "demo"])["items"],
+        serde_json::json!([])
+    );
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_rejects_explicit_null_parameters() {
+    assert_lua_control_source_error(
+        serde_json::json!({"script":"return args","parameters":null}),
+        None,
+    );
 }
 
 #[test]

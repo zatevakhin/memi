@@ -789,6 +789,56 @@ fn sync_result_inline() {
 }
 
 #[test]
+fn lua_disabled_server_is_usable() {
+    let server = TestServer::new();
+    let output = server
+        .home
+        .run_script("printf 'return 42' | \"$MEMI_BIN\" lua eval --in -");
+    fault(&output, 2, "lua_unavailable");
+    assert!(server.ok(&["query"])["items"].is_array());
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_expression_is_not_an_installation() {
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let stats = server.ok(&["--scope", "demo", "stats"]);
+    let catalog = server.ok(&["--scope", "demo", "catalog"]);
+    let output = home.run_script(r#"printf 'return args.n * 2' | "$MEMI_BIN" lua eval --scope demo --in - --parameters '{"n":21}'"#);
+    assert_eq!(ok(&output), serde_json::json!({"ok":true,"value":42}));
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &[], &[]);
+    assert_eq!(server.ok(&["--scope", "demo", "stats"]), stats);
+    assert_eq!(server.ok(&["--scope", "demo", "catalog"]), catalog);
+    assert_eq!(server.ok(&["events"])["events"], serde_json::json!([]));
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_source_errors_are_actionable() {
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &["-v"], &[]);
+    let output = server.home.run_script(
+        r#"printf '%s\n' '-- secret-source-marker' 'local =' | "$MEMI_BIN" lua eval --in -"#,
+    );
+    let error = fault(&output, 1, "invalid_argument");
+    assert_eq!(error["details"]["line"], 2, "{error}");
+    assert!(!server.stderr().contains("secret-source-marker"));
+    let output = server
+        .home
+        .run_script(r#"printf 'return 42' | "$MEMI_BIN" lua eval --in - --parameters '[]'"#);
+    fault(&output, 1, "invalid_argument");
+    let output = server
+        .home
+        .run_script(r#"printf '\002\000' | "$MEMI_BIN" lua eval --in -"#);
+    fault(&output, 1, "invalid_argument");
+    assert_eq!(server.ok(&["query"])["items"], serde_json::json!([]));
+}
+
+#[test]
 fn machine_readable_success() {
     let server = TestServer::new();
     let output = server.run(&["--quiet", "stats"]);

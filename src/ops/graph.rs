@@ -588,6 +588,18 @@ pub(crate) fn relations_of(
 }
 
 pub(crate) async fn graph(server: &Server, request: GraphRequest) -> Result<GraphResult> {
+    let policy = server.policy.clone();
+    server
+        .store
+        .read(move |conn| graph_on(conn, &policy, request))
+        .await
+}
+
+pub(crate) fn graph_on(
+    conn: &Connection,
+    policy: &ScopePolicy,
+    request: GraphRequest,
+) -> Result<GraphResult> {
     let depth = request.depth.unwrap_or(1);
     if !(1..=3).contains(&depth) {
         return Err(Error::usage("depth must be from 1 to 3"));
@@ -598,11 +610,7 @@ pub(crate) async fn graph(server: &Server, request: GraphRequest) -> Result<Grap
     for relation in &request.relations {
         super::changes::validate_relation(relation)?;
     }
-    let policy = server.policy.clone();
-    server
-        .store
-        .read(move |conn| read(conn, &policy, &request, depth))
-        .await
+    read(conn, policy, &request, depth)
 }
 
 /// The breadth-first walk of a validated request.

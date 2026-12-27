@@ -9,6 +9,7 @@ pub mod embeddings;
 pub mod entity;
 pub mod feed;
 pub mod graph;
+pub(crate) mod lua;
 use feed::{EventsRequest, FollowRequest};
 pub mod query;
 pub mod read;
@@ -153,6 +154,8 @@ catalog!(
     entity::EntityUnaliasRequest,
     entity::EntityRemoveRequest,
     graph::GraphRequest,
+    lua::EvalRequest,
+    lua::WriteRequest,
 );
 
 pub(crate) fn decode<T: Operation>(params: Value) -> Result<T> {
@@ -178,6 +181,12 @@ pub async fn dispatch(
         .iter()
         .find(|entry| entry.method == method)
         .ok_or_else(|| Error::new("method_not_found", "unknown method"))?;
+    if matches!(method, "lua.eval" | "lua.write") && !server.lua_enabled {
+        return Err(Error::new(
+            "lua_unavailable",
+            "Luau execution is unavailable",
+        ));
+    }
     if server.read_only && !metadata.read_only {
         return Err(Error::new("read_only", "server is read-only"));
     }
@@ -332,6 +341,14 @@ pub async fn dispatch(
         }
         method if method == graph::GraphRequest::META.method => {
             encode(graph::graph(server, decode(params)?).await?)
+        }
+        "lua.eval" | "lua.write" => {
+            #[cfg(feature = "lua")]
+            {
+                crate::lua::dispatch(server, method, params, context).await
+            }
+            #[cfg(not(feature = "lua"))]
+            unreachable!("uncompiled Luau cannot be enabled");
         }
         _ => unreachable!("catalog entry without a handler"),
     }

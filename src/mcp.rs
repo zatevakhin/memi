@@ -504,10 +504,7 @@ impl ServerHandler for Session {
             .is_some_and(|engine| engine.output_schema);
         let tools = tools()
             .iter()
-            .filter(|(name, variants)| {
-                self.profile.toolset.allows(name, variants[0].toolset)
-                    && (!server.read_only || read_only(variants))
-            })
+            .filter(|(name, _)| self.has_tool(&server, name))
             .map(|(name, variants)| describe(name, variants, output_schema))
             .collect();
         Ok(ListToolsResult {
@@ -523,10 +520,7 @@ impl ServerHandler for Session {
     ) -> std::result::Result<CallToolResponse, ErrorData> {
         let server = self.scoped()?;
         let name = request.name.as_ref();
-        let Some(variants) = tools()
-            .get(name)
-            .filter(|v| self.profile.toolset.allows(name, v[0].toolset))
-        else {
+        let Some(variants) = self.selected_tool(&server, name) else {
             return Err(ErrorData::new(
                 ErrorCode::METHOD_NOT_FOUND,
                 "unknown tool",
@@ -543,7 +537,7 @@ impl ServerHandler for Session {
             &server,
             variants,
             request.arguments.unwrap_or_default(),
-            self.profile.passive,
+            self,
         );
         let result = tokio::select! {
             biased;
@@ -563,11 +557,16 @@ impl ServerHandler for Session {
 }
 
 impl Session {
-    fn has_tool(&self, server: &Server, name: &str) -> bool {
-        tools().get(name).is_some_and(|variants| {
+    fn selected_tool(&self, server: &Server, name: &str) -> Option<&'static [&'static Metadata]> {
+        tools().get(name).map(Vec::as_slice).filter(|variants| {
             self.profile.toolset.allows(name, variants[0].toolset)
-                && (!server.read_only || read_only(variants))
+                && (server.lua_enabled || !matches!(name, "memory_lua_eval" | "memory_lua_write"))
         })
+    }
+
+    fn has_tool(&self, server: &Server, name: &str) -> bool {
+        self.selected_tool(server, name)
+            .is_some_and(|variants| !server.read_only || read_only(variants))
     }
 
     fn scoped(&self) -> std::result::Result<Server, ErrorData> {
@@ -654,6 +653,10 @@ fn tool_description(name: &str) -> &'static str {
         }
         "memory_link" => {
             "Add or remove a typed, directed relation between memories or entities (type:key), with an optional role, since/until and evidence memory. Relations and ends follow the scope's vocabulary (memory_catalog)."
+        }
+        "memory_lua_eval" => "Evaluate Luau source in a passive snapshot and return a JSON value.",
+        "memory_lua_write" => {
+            "Evaluate Luau source in one literal scope. Mode preview rolls changes back; mode commit applies them atomically."
         }
         "memory_query" => {
             "Find memories by value, not relevance: filters, typed conditions on a type's fields, or a named view; exact, stably ordered, cursor-paged. Rows carry id and version."
@@ -940,7 +943,7 @@ async fn execute(
     server: &Server,
     variants: &[&Metadata],
     mut args: JsonObject,
-    passive: bool,
+    session: &Session,
 ) -> Result<(&'static str, Value)> {
     let method = if variants.len() == 1 {
         variants[0].method
@@ -968,11 +971,24 @@ async fn execute(
         result["ok"] = json!(true);
         return Ok((method, result));
     }
-    let no_touch = args
-        .remove("no_touch")
-        .and_then(|v| v.as_bool())
-        .unwrap_or_default();
-    let context = protocol::RequestContext::unary(server.stopping.subscribe(), passive || no_touch);
+    let is_lua = matches!(method, "lua.eval" | "lua.write");
+    let no_touch = !is_lua && args.remove("no_touch").and_then(|v| v.as_bool()) == Some(true);
+    let context = protocol::RequestContext::unary(
+        server.stopping.subscribe(),
+        session.profile.passive || no_touch,
+    );
+    #[cfg(feature = "lua")]
+    let context = if is_lua {
+        context.with_lua_operations(
+            tools()
+                .iter()
+                .filter(|(name, _)| session.has_tool(server, name))
+                .flat_map(|(_, variants)| variants.iter().map(|entry| entry.method))
+                .collect(),
+        )
+    } else {
+        context
+    };
     if method == "wait" {
         let timeout = match args.remove("timeout") {
             None => Duration::from_secs(30),

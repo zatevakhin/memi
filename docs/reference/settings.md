@@ -45,6 +45,9 @@ max_events = 100000
 
 [mcp]
 output_schema = false
+
+[lua]
+enabled = false
 ```
 
 ## Where things are
@@ -93,6 +96,7 @@ output_schema = false
 | `[events] max_events` | | | 100000 | How many events it keeps at most |
 | `[mcp] output_schema` | | | `false` | Send output schemas with the tool list |
 | `[mcp.profiles.NAME]` | | | None | Your own [profiles](mcp.md#profiles) |
+| `[lua] enabled` | | | `false` | Allow [Luau evaluation](cli.md#evaluate-luau) on a server built with Cargo feature `lua` |
 
 Switches in the environment take `true`, `false`, `1` and `0`.
 

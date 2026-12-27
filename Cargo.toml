@@ -37,6 +37,7 @@ required-features = ["ui"]
 [features]
 default = ["ui"]
 ui = ["dep:base64", "dep:flate2", "dep:mime_guess", "dep:nalgebra", "dep:rust-embed", "dep:tokio-stream"]
+lua = ["dep:mlua"]
 test-hooks = []
 
 [dependencies]
@@ -51,6 +52,7 @@ hyper = "1"
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 mime_guess = { version = "2", optional = true }
+mlua = { version = "0.11.6", features = ["luau", "serde"], optional = true }
 nalgebra = { version = "0.34", default-features = false, features = ["std"], optional = true }
 percent-encoding = "2.3"
 regex = "1"
@@ -61,7 +63,7 @@ rust-embed = { version = "8", features = ["debug-embed", "deterministic-timestam
 rust-stemmers = "1"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 shlex = "2"
 sqlite-vec = "=0.1.9"

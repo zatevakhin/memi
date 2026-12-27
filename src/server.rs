@@ -50,6 +50,7 @@ pub struct Shared {
     pub(crate) semantic_budget: Duration,
     pub(crate) near_duplicate_threshold: f64,
     pub(crate) mcp: Option<crate::mcp::Engine>,
+    pub(crate) lua_enabled: bool,
     http: crate::http::Status,
     pub(crate) usage: Accumulator,
     pub(crate) recall_counts_as_use: bool,
@@ -193,6 +194,7 @@ impl Server {
             "api": self.http.api_json(),
             "embedding": embedding,
             "ui": {"enabled": self.http.ui, "url": self.http.ui_url()},
+            "lua": {"compiled": cfg!(feature = "lua"), "enabled": self.lua_enabled},
             "subsystems": {"store": "ok", "embedding":subsystem, "mcp":"ok"},
             "options": self.options, "config": self.settings
         }))
@@ -332,6 +334,7 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
             store,
             paths,
             mcp,
+            lua_enabled: cfg!(feature = "lua") && config.lua_enabled.value,
             http,
             max_text_bytes,
             embed,

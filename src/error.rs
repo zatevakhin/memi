@@ -64,6 +64,7 @@ impl Error {
             | "daemon_running"
             | "daemon_unavailable"
             | "mcp_disabled"
+            | "lua_unavailable"
             | "protocol_mismatch"
             | "connection_lost"
             | "store_unavailable"

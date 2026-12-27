@@ -7,6 +7,8 @@ pub mod embed;
 pub mod error;
 mod http;
 pub mod lifecycle;
+#[cfg(feature = "lua")]
+mod lua;
 mod mcp;
 pub mod model;
 pub mod ops;
