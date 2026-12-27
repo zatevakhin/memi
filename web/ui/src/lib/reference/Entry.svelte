@@ -36,7 +36,7 @@
   <div class={['line', { more }]}>
     {#if more}<button class="name" aria-expanded={shown} onclick={onturn}><span class={['fold', { shown }]}><Icon name="chevron" size={14} /></span>{@render label()}</button>
     {:else}<span class="name"><span class="fold"></span>{@render label()}</span>{/if}
-    <span class="quiet wrap about">{def.description}{#if sort === 'operation' && def.scope} <span class="small">({def.scope})</span>{/if}</span>
+    <span class="quiet wrap about">{def.description}{#if sort === 'operation' && def.scope}{' '}<span class="small">for {def.scope}</span>{/if}</span>
     <span class="use small">
       {#if sort === 'view'}<a href={to.view(def)}>Open</a>
       {:else if use}

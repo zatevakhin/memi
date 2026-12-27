@@ -75,7 +75,7 @@ For mutations, supply one literal `--scope` and either `--dry-run` or `--write`.
 
 In either mutation mode, recall must be explicitly keyword-only, context must have no query, and similarity must use a stored ID. No model request is made inside a mutation. A failed mutation or invalid return value rolls back the invocation. See [control methods](protocol.md#evaluate-luau) and [MCP tools](mcp.md#luau-tools) for the equivalent request shapes.
 
-An uncaught `error("stop")` or `assert(false, "record changed")` returns `lua_error` with bounded text to the caller. For other raised values, the error names the type instead. Nested failures include the view call chain. Error text is not logged or added to events.
+An uncaught `error("stop")` or `assert(false, "record changed")` returns `lua_error` with bounded text to the caller. For other raised values, the error names the type instead. Syntax errors include a short compiler hint when it can be shown without quoting source. Nested failures include the view call chain. Error text is not logged or added to events.
 
 ## Save Luau programs
 

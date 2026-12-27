@@ -188,7 +188,7 @@ enum Cmd {
     /// Save and remove local transactional operations.
     Operation {
         #[command(subcommand)]
-        action: ViewAction,
+        action: OperationAction,
     },
     /// Evaluate Luau source without installing it. Requires server opt-in.
     Lua {
@@ -442,6 +442,22 @@ enum ViewAction {
         input: String,
     },
     /// Remove a local view (`local.NAME`) from the scope given by --scope.
+    Remove {
+        name: String,
+        #[arg(long)]
+        expected_version: i64,
+    },
+}
+
+#[derive(Subcommand)]
+enum OperationAction {
+    /// Save a local operation from a JSON file or `-` in the scope given by --scope. To replace an
+    /// existing operation, include its current `expected_version`.
+    Save {
+        #[arg(long = "in", value_name = "FILE")]
+        input: String,
+    },
+    /// Remove a local operation (`local.NAME`) from the scope given by --scope.
     Remove {
         name: String,
         #[arg(long)]
@@ -1508,7 +1524,21 @@ impl Cli {
                 .await?,
             ),
             Cmd::View { action } => self.view(&config, action, false).await?,
-            Cmd::Operation { action } => self.view(&config, action, true).await?,
+            Cmd::Operation { action } => {
+                let shared = match action {
+                    OperationAction::Save { input } => ViewAction::Save {
+                        input: input.clone(),
+                    },
+                    OperationAction::Remove {
+                        name,
+                        expected_version,
+                    } => ViewAction::Remove {
+                        name: name.clone(),
+                        expected_version: *expected_version,
+                    },
+                };
+                self.view(&config, &shared, true).await?
+            }
             Cmd::Lua {
                 action:
                     LuaAction::Eval {

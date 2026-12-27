@@ -967,10 +967,12 @@ fn lua_mutation_is_explicit_and_never_grants_write_access() {
     {
         let server = TestServer::start(home.clone(), &[], &[]);
         let mut socket = connect(&server);
-        assert_eq!(
-            eval(&mut socket, script)["error"]["data"]["code"],
-            "lua_error"
-        );
+        for source in [script, "return memi.link({})"] {
+            let response = eval(&mut socket, source);
+            let error = &response["error"]["data"];
+            assert_eq!(error["code"], "lua_error", "{response}");
+            assert_eq!(error["details"]["phase"], "host", "{response}");
+        }
         let response = request(
             &mut socket,
             "lua.write",

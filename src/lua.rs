@@ -355,7 +355,7 @@ fn diagnostic(mut error: Error, phase: &str, line: Option<usize>) -> Error {
         Some(other) => json!({"operation_details":other}),
         None => json!({}),
     };
-    if let Some(line) = line {
+    if let Some(line) = line.filter(|_| details.get("line").is_none()) {
         error.message = format!("{} (line {line})", error.message);
         details["line"] = json!(line);
     }
@@ -396,10 +396,83 @@ fn vm_error(error: mlua::Error, phase: &str) -> Error {
     let line = source_line(&error.to_string());
     let error = match error {
         mlua::Error::MemoryError(_) => limit("memory"),
-        mlua::Error::SyntaxError { .. } => Error::usage("invalid Luau syntax"),
+        mlua::Error::SyntaxError { message, .. } => {
+            let hint = syntax_hint(&message)
+                .unwrap_or_else(|| "compiler detail omitted because it may quote source".into());
+            Error::usage(format!("invalid Luau syntax: {hint}"))
+        }
         _ => Error::new("lua_error", "Luau execution failed"),
     };
     diagnostic(error, phase, line)
+}
+
+fn syntax_hint(message: &str) -> Option<String> {
+    // Compiler errors can interpolate names, literals and other source text.
+    // Only relay fixed diagnostics or a pair of known grammar tokens.
+    if message.len() > 256 || message.contains(['\n', '\r']) {
+        return None;
+    }
+    let (line, reason) = message.strip_prefix("script:")?.split_once(": ")?;
+    line.parse::<usize>().ok()?;
+    match reason {
+        "Incomplete statement: expected assignment or a function call"
+        | "Malformed string; did you forget to finish it?"
+        | "Malformed number"
+        | "Expected ',' after table constructor element"
+        | "Expected end of file" => return Some(reason.into()),
+        _ => {}
+    }
+    let (expected, found) = reason.strip_prefix("Expected ")?.split_once(", got ")?;
+    let expected = expected
+        .split_once(" when parsing ")
+        .or_else(|| expected.split_once(" (to close "))
+        .map_or(expected, |(token, _)| token);
+    let token = |text| {
+        matches!(
+            text,
+            "identifier" | "expression" | "type" | "a statement" | "<eof>"
+        ) || matches!(
+            text,
+            "'('"
+                | "')'"
+                | "'['"
+                | "']'"
+                | "'{'"
+                | "'}'"
+                | "'='"
+                | "','"
+                | "'.'"
+                | "':'"
+                | "'::'"
+                | "';'"
+                | "'->'"
+                | "'<'"
+                | "'>'"
+                | "'...'"
+                | "'and'"
+                | "'break'"
+                | "'do'"
+                | "'else'"
+                | "'elseif'"
+                | "'end'"
+                | "'false'"
+                | "'for'"
+                | "'function'"
+                | "'if'"
+                | "'in'"
+                | "'local'"
+                | "'nil'"
+                | "'not'"
+                | "'or'"
+                | "'repeat'"
+                | "'return'"
+                | "'then'"
+                | "'true'"
+                | "'until'"
+                | "'while'"
+        )
+    };
+    (token(expected) && token(found)).then(|| format!("expected {expected}, got {found}"))
 }
 
 fn install_protected_calls(lua: &Lua, fatal: &Rc<RefCell<Option<Error>>>) -> mlua::Result<()> {
@@ -763,39 +836,44 @@ impl Host<'_, '_, '_> {
             crate::retrieval::similar::SimilarRequest::META,
             Self::similar,
         )?;
-        if self.mutation || self.depth > 0 {
-            for (name, operation, action) in [
-                (
-                    "write",
-                    ops::records::WriteRequest::META,
-                    Self::write as fn(&Self, Value) -> Result<Value>,
-                ),
-                ("link", ops::changes::LinkAddRequest::META, Self::link),
-            ] {
-                bindings.raw_set(
-                    name,
-                    scope.create_function(move |lua, argument: LuaValue| {
-                        self.checked(lua, || {
-                            let applied = (|| {
-                                self.charge_call()?;
-                                if !self.mutation {
-                                    return Err(Error::new(
-                                        "permission_denied",
-                                        "nested views are read-only",
-                                    ));
-                                }
-                                self.authorize(operation)?;
-                                let argument = self.argument(lua, argument)?;
-                                self.result(lua, action(self, argument)?)
-                            })();
-                            if let Err(error) = &applied {
-                                self.fatal.replace(Some(error.clone()));
-                            }
-                            applied
-                        })
-                    })?,
-                )?;
-            }
+        for (name, operation, action) in [
+            (
+                "write",
+                ops::records::WriteRequest::META,
+                Self::write as fn(&Self, Value) -> Result<Value>,
+            ),
+            ("link", ops::changes::LinkAddRequest::META, Self::link),
+        ] {
+            bindings.raw_set(
+                name,
+                scope.create_function(move |lua, argument: LuaValue| {
+                    self.checked(lua, || {
+                        if !self.mutation {
+                            self.charge_call()?;
+                            return Err(if self.depth > 0 {
+                                Error::new("permission_denied", "nested views are read-only")
+                            } else if !self.active.borrow().is_empty() {
+                                Error::new("lua_error", "saved views are read-only")
+                            } else {
+                                Error::new(
+                                    "lua_error",
+                                    "writing requires --write or --dry-run (MCP: memory_lua_write)",
+                                )
+                            });
+                        }
+                        let applied = (|| {
+                            self.charge_call()?;
+                            self.authorize(operation)?;
+                            let argument = self.argument(lua, argument)?;
+                            self.result(lua, action(self, argument)?)
+                        })();
+                        if let Err(error) = &applied {
+                            self.fatal.replace(Some(error.clone()));
+                        }
+                        applied
+                    })
+                })?,
+            )?;
         }
         bindings.raw_set(
             "query",
@@ -856,12 +934,15 @@ impl Host<'_, '_, '_> {
             let fatal = conversion
                 || (self.depth > 0 && error.code == "permission_denied")
                 || matches!(error.code.as_str(), "lua_limit" | "interrupted" | "timeout");
-            let phase = if conversion { "conversion" } else { "host" };
-            let error = if error.code == "lua_error" {
-                // A child chunk already reported its own phase and source line.
+            let error = if error
+                .details
+                .as_ref()
+                .is_some_and(|d| d.get("phase").is_some())
+            {
+                // Keep the original phase and source line when a child fails.
                 error
             } else {
-                diagnostic(error, phase, stack_line(lua))
+                diagnostic(error, "host", stack_line(lua))
             };
             if fatal || self.fatal.borrow().is_some() {
                 self.fatal.replace(Some(error.clone()));
@@ -886,7 +967,7 @@ impl Host<'_, '_, '_> {
     fn argument(&self, lua: &Lua, argument: LuaValue) -> Result<Value> {
         let mut bytes = JSON_BYTES;
         let argument = from_lua(lua, argument, &mut bytes, &mut HashSet::new(), 0)
-            .map_err(|error| diagnostic(error, "conversion", None))?;
+            .map_err(|error| diagnostic(error, "conversion", stack_line(lua)))?;
         self.charge_bytes(&argument)?;
         Ok(argument)
     }
@@ -894,7 +975,7 @@ impl Host<'_, '_, '_> {
     fn result(&self, lua: &Lua, result: Value) -> Result<LuaValue> {
         self.control.check()?;
         self.charge_bytes(&result)?;
-        into_lua(lua, &result, 0).map_err(|error| diagnostic(error, "conversion", None))
+        into_lua(lua, &result, 0).map_err(|error| diagnostic(error, "conversion", stack_line(lua)))
     }
 
     fn charge_row(&self) -> Result<()> {
