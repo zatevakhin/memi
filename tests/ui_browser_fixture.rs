@@ -116,6 +116,10 @@ fn main() {
                 });
                 json!(null)
             }
+            ("refused_endpoint", _) => {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                json!(format!("http://{}/v1", listener.local_addr().unwrap()))
+            }
             ("server", state) => {
                 server = None;
                 if state == "start" {

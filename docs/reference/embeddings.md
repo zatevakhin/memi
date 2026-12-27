@@ -2,15 +2,67 @@
 
 ```toml
 [embedding]
-preset = "embeddinggemma-2"
 url = "http://localhost:8091/v1"
 model = "embeddinggemma-2"
 dims = 768
 ```
 
-An embedding is a list of numbers that stands for the meaning of a text. memi does not run a model. It asks a service that speaks the OpenAI-compatible `POST /v1/embeddings`, on your machine or elsewhere. `url` is the base that ends in `/v1`; memi adds `/embeddings`. Without `[embedding]`, search goes by words only.
+An embedding is a list of numbers that stands for the meaning of a text. The server uses one provider for indexing and search: FastEmbed in the memi process, or an OpenAI-compatible HTTP service as shown above. For HTTP, memi adds `/embeddings` to the base `url`, usually ending in `/v1`. Without embedding configuration, keyword and structured search still work. [Search by meaning](../guides/search-by-meaning.md) shows the whole way, and [Settings](settings.md#embeddings) lists all keys.
 
-We recommend EmbeddingGemma 2. A local service such as llama.cpp or Ollama is enough for everything memi does. [Search by meaning](../guides/search-by-meaning.md) shows the whole way, and [Settings](settings.md#embeddings) lists all keys.
+## Local inference
+
+| Install the server with Cargo | What the build includes |
+| --- | --- |
+| `cargo install memi --locked` | No local runtime. Use HTTP or leave embeddings off. This is also the default for the Nix package and Docker image. |
+| `cargo install memi --locked --features fastembed` | CPU inference with FastEmbed and Candle, no GPU runtime required. |
+| `cargo install memi --locked --features cuda` | NVIDIA CUDA plus CPU on Linux x86_64. |
+| `cargo install memi --locked --features metal` | Metal plus CPU on Apple Silicon. Qwen3 0.6B passed the full Metal test on an M2 Pro. BGE and Gemma 2 retained their indexes across CPU/Metal switches; full reruns are pending. 4B GGUF is unverified on Metal. |
+
+Install requirements include Rust 1.89 or newer and a native C toolchain. The CUDA build needs the CUDA toolkit (`nvcc`, `CUDA_PATH`, a supported host compiler and a compute capability for the GPU) and needs the matching CUDA libraries and a compatible NVIDIA driver at runtime. The Linux x86_64 checks used CUDA 12.9 with GCC 14.4; make the libraries visible to the dynamic loader if your installation does not do so. The `metal` build needs the native Xcode/Metal tooling. If an accelerator binary cannot start or the driver terminates the process, it cannot fall back; install the separate `fastembed` CPU build instead. The feature choice is independent of the UI, and applies to the server, not to clients connecting to it.
+
+Enable local inference explicitly in `config.toml`:
+
+```toml
+[embedding]
+provider = "fastembed"
+```
+
+This selects `google/embeddinggemma-2`, `device = "auto"`, `auto_download = true` and `idle_timeout = "10m"`. Do not set `url` or `api_key_env` for FastEmbed, including via environment overrides. A repository name by itself does not select FastEmbed.
+
+### Checkpoints and resource limits
+
+These are examples, not an allowlist or a hardware guarantee. The sizes are approximate downloads of the assets used in the Linux checks (decimal units), not runtime RAM or VRAM. Check the repository license and access terms separately from memi's license. Compatible checkpoints need a supported architecture, compatible weights and tokenizer, and an unambiguous pooling rule.
+
+| Repository | Download | Asset license |
+| --- | ---: | --- |
+| `BAAI/bge-small-en-v1.5` | 134 MB | MIT |
+| `google/embeddinggemma-2` | 1.52 GB | Apache-2.0 |
+| `Qwen/Qwen3-Embedding-0.6B` | 1.20 GB | Apache-2.0 |
+| `Qwen/Qwen3-Embedding-4B-GGUF` with the file and tokenizer below | 2.51 GB | Apache-2.0 (both repositories) |
+
+To choose quantized weights, give the exact repository-relative GGUF filename, not a URL or quantization alias. `tokenizer` is a repository ID, not a local path. It defaults to `model`; in this example `tokenizer.json` comes from a different repository. Without `file`, FastEmbed loads safetensors.
+
+```toml
+[embedding]
+provider = "fastembed"
+model = "Qwen/Qwen3-Embedding-4B-GGUF"
+file = "Qwen3-Embedding-4B-Q4_K_M.gguf"
+tokenizer = "Qwen/Qwen3-Embedding-4B"
+```
+
+**The measured Qwen3 4B GGUF is too slow for interactive CPU search at the default budget:** warm uncached CPU recall averaged 7.4–7.5 s on Linux with two CPU threads and a 64-token limit, versus the 3 s default. The indexing-overlap check used 12 records, `batch_size = 1` and a 50 s budget, not the default. For CPU search choose a smaller checkpoint, such as BGE Small for English, or use a suitable GPU or HTTP service. Cold preparation and background indexing can take longer. Quantized weights do not make stored vectors quantized.
+
+For local inference, `cpu_threads` sets a positive CPU thread limit, `batch_size` sets an input ceiling from 1 to 16 (automatic by default), and interactive queries have priority between indexing batches. `max_tokens` sets an optional positive ceiling within the model's capacity, including rendered instructions, title and special tokens. memi splits long documents again within the chunk cap; an oversized query fails instead of being silently shortened.
+
+### Prepare the cache and check status
+
+1. Start the server with the chosen local model and `auto_download = true`. No install command includes weights. When assets are missing, the server fetches them from Hugging Face without sending records, queries or the HTTP provider's key. `config init` and `config show` do not download or load a model.
+2. Check `memi embeddings status` until the model is `ready`. The complete cache is in the server's data directory under `models` (`$MEMI_HOME/models` for an isolated home). To prepare another server offline, copy the complete `models` directory, including its layout, into that server's data directory with the same model, file and tokenizer settings.
+3. Set `auto_download = false` and restart to forbid all model-host requests, including metadata checks. Complete cached assets are reused without checking for updates; a required missing asset reports `failed`. There is no automatic cache eviction. The cache is separate from SQLite and not part of a JSONL export.
+
+`device = "cpu"` skips GPU initialization; `auto` prefers a working accelerator in the build. `gpu` requests acceleration but does not require it. If the request cannot be met or a recoverable accelerator failure occurs, memi tries the same model on CPU, warns and reports the reason. If neither works, keyword search and writes still work; memi does not switch models or providers.
+
+`memi embeddings status` and `memi server status` report the provider (`disabled`, `http` or `fastembed`) and indexing progress separately from the local `model_state` (`downloading`, `loading`, `ready`, `unloaded` or `failed`). Check `requested_device`, `device`, `backend` and `fallback_reason` for local execution. HTTP does not report remote hardware. After ten idle minutes by default, memi releases the model, not its files or vectors. The next uncached inference request reloads it. `idle_timeout = "0"` keeps it warm. Status reads and `memi doctor` do not wake it.
 
 ## llama.cpp and EmbeddingGemma 2
 
@@ -26,10 +78,10 @@ llama-server --embedding -hf ggml-org/embeddinggemma-2-GGUF:Q8_0 --no-mmproj \
 Then write the section above into `config.toml`, or let memi do it:
 
 ```sh
-memi config init --preset embeddinggemma-2 --url http://localhost:8091/v1
+memi config init --model embeddinggemma-2 --url http://localhost:8091/v1
 ```
 
-It writes `preset`, `url`, `model` (the name of the preset) and `dims`, if the preset knows it. The templates are not written; they come from the preset.
+It writes `url` and `model`. A URL selects the HTTP provider unless you set `provider` explicitly. The known model name supplies its templates and default dimension.
 
 ## Ollama
 
@@ -37,7 +89,6 @@ Start `ollama serve` if it is not running, then `ollama pull nomic-embed-text`. 
 
 ```toml
 [embedding]
-preset = "nomic-embed-text"
 url = "http://localhost:11434/v1"
 model = "nomic-embed-text"
 dims = 768
@@ -57,21 +108,41 @@ api_key_env = "OPENAI_API_KEY"
 
 The service then receives the text of every record and every question. A distant service also answers later, and hybrid search waits for it only as long as `semantic_budget_ms` allows.
 
-## Presets
+## Model defaults
 
-Many models want a certain text around a question or a record. A preset knows it.
+Known models supply default query and document templates. Unknown model names use plain text unless you set templates.
 
-| Preset | Length of a vector | Can be shortened to |
+| Model | Length of a vector | Can be shortened to |
 | --- | --- | --- |
-| `embeddinggemma-2`, `embeddinggemma` | 768 | 512, 256, 128 |
+| `embeddinggemma-2`, `embeddinggemma`, `google/embeddinggemma-2` | 768 | 512, 256, 128 |
 | `nomic-embed-text` | 768 | 512, 256, 128, 64 |
 | `qwen3-embedding` | What the service returns | |
-| `plain` (default): the text as it is | What the service returns | |
+| `BAAI/bge-small-en-v1.5` | 384 | |
+| Other model names | What the model returns | |
 
 - You can leave out `dims`. If you set it, it must be what the model returns, or one of the shorter lengths above.
-- Without a `preset`, `model` is required.
-- For another model, set `query_template` and `document_template` yourself. Both must contain `{text}`.
+- Set `model` to the name the service expects for HTTP, or to the checkpoint repository for FastEmbed.
+- To override the defaults, set `query_template` and `document_template`. Both must contain `{text}`.
+
+## Migrating from presets
+
+Use `--model` instead of `--preset`, remove `[embedding] preset`, and use `MEMI_EMBEDDING_MODEL` instead of `MEMI_EMBEDDING_PRESET`. If an old configuration had only a preset and a URL, use the preset's name as `model`. If it already used a custom HTTP alias, keep that alias and explicitly set any templates, dimensions and chunk sizing inherited from the old preset. For a known model name that previously used plain input, set both templates to `{text}`. The retired selectors are errors, not ignored settings.
+
+For example, an HTTP service that expects `my-embedder` and previously used the EmbeddingGemma 2 preset can keep its wire name and formatting:
+
+<!-- tested: migrated-http-alias -->
+```toml
+[embedding]
+url = "http://localhost:8091/v1"
+model = "my-embedder"
+dims = 768
+chunk_chars = 1500
+query_template = "task: search result | query: {text}"
+document_template = "title: {title} | text: {text}"
+```
+
+On upgrade from 0.3.0, existing HTTP vectors are re-embedded, even if you keep the same alias, URL, dimensions and templates. The old fingerprint did not record the endpoint or chunk size, so memi cannot verify the old vectors belong to the migrated configuration. The old index stays on disk until the configured endpoint passes a probe; records and history are retained. If the preset used to shorten a service's vectors for an unrecognized alias, configure the service to return the chosen `dims`, or expose a recognized model name that supports that dimension.
 
 ## Changing the model
 
-After a change of the model, `dims` or a template, the server makes all vectors again when it restarts. If the service has a new model under the old name, run `memi embeddings reindex`. See [Degradation and re-embedding](retrieval.md#degradation-and-re-embedding).
+After an incompatible setting changes, the restarted server hides the previous vectors until it verifies the replacement. If the probe fails, the previous index stays on disk and keyword search still works. If it succeeds, the server rebuilds the vector index in the background. If only the local backend changes, activation compares a sample of stored inputs, including the longest, on the new backend. It retains the index only if it can compare and the minimum dot product is at least 0.99999 and the largest component difference at most 0.001. Otherwise it uses a separate identity and rebuilds after probing. Same label or dimensions alone never prove compatibility between HTTP and FastEmbed. If the HTTP service changed the model under the old name, run `memi embeddings reindex`. See [Degradation and re-embedding](retrieval.md#degradation-and-re-embedding).

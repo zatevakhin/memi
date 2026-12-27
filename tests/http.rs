@@ -261,7 +261,7 @@ async fn container_environment_takes_effect() {
         ("MEMI_HTTP_HOST", "0.0.0.0"),
         ("MEMI_MCP_TOKEN", "mcp-secret"),
         ("MEMI_API_TOKEN", "api-secret"),
-        ("MEMI_EMBEDDING_PRESET", "embeddinggemma-2"),
+        ("MEMI_EMBEDDING_MODEL", "embeddinggemma-2"),
         ("MEMI_EMBEDDING_URL", fake.url.as_str()),
     ];
     let server = TestServer::start(home.clone(), &[], &env);

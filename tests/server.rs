@@ -187,6 +187,71 @@ fn stale_socket_after_a_crash() {
     server.ok(&["server", "stop"]);
 }
 
+#[cfg(not(feature = "fastembed"))]
+#[test]
+fn distinguish_absent_support_from_unavailable_hardware() {
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[embedding]\nprovider = 'fastembed'\n",
+    )
+    .unwrap();
+    let error = fault(&home.run(&["serve"]), 1, "invalid_config");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("Cargo feature `fastembed`")
+    );
+    assert!(!home.path().join("memi.db").exists());
+    assert!(!home.socket().exists());
+}
+
+#[test]
+fn invalid_local_configuration_never_sends_data() {
+    let fake = fake_embedder::FakeEmbedder::start();
+    for (setting, value) in [
+        ("url", format!("'{}'", fake.url)),
+        ("api_key_env", "'TEST_HTTP_SECRET'".into()),
+        ("device", "'invalid'".into()),
+        ("cpu_threads", "0".into()),
+        ("max_tokens", "0".into()),
+        ("idle_timeout", "'-1s'".into()),
+        ("file", "'../escape.gguf'".into()),
+    ] {
+        let home = TestHome::new();
+        fs::write(
+            home.path().join("config.toml"),
+            format!("[embedding]\nprovider = 'fastembed'\n{setting} = {value}\n"),
+        )
+        .unwrap();
+        let error = fault(&home.run(&["serve"]), 1, "invalid_config");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("embedding.{setting}"))
+        );
+        assert!(!home.path().join("memi.db").exists());
+    }
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[embedding]\nprovider = 'fastembed'\n",
+    )
+    .unwrap();
+    let output = home
+        .command(&["serve"])
+        .env("MEMI_EMBEDDING_API_KEY_ENV", "TEST_HTTP_SECRET")
+        .env("TEST_HTTP_SECRET", "synthetic-private-key")
+        .output()
+        .unwrap();
+    let error = fault(&output, 1, "invalid_config").to_string();
+    assert!(error.contains("embedding.api_key_env"));
+    assert!(!error.contains("synthetic-private-key"));
+    assert!(fake.requests().is_empty());
+}
+
 #[test]
 fn unsupported_store_schema_is_refused_untouched() {
     for schema in [3, 900] {

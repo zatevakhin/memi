@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
+import type { EmbeddingStatus, ServerStatus } from '../src/lib/types';
 
 type Write = { text?: string; [name: string]: unknown };
 
@@ -35,6 +36,7 @@ export class Memi {
 
   run = <T = Record<string, unknown>>(...args: string[]) => this.#ask<T>({ run: args });
   embedder = (state: 'up' | 'down') => this.#ask({ embedder: state });
+  refusedEndpoint = () => this.#ask<string>({ refused_endpoint: true });
   server = (state: 'stop' | 'start') => this.#ask({ server: state });
   /** Starts the server again with another configuration file. */
   configure = async (config: string) => {
@@ -73,6 +75,20 @@ export const test = base.extend<{ memi: Memi }>({
   },
 });
 export { expect };
+
+/** Replace only readiness, to exercise local device transitions without a model or GPU. */
+export async function localStatus(page: Page, state: () => Partial<EmbeddingStatus>) {
+  await page.route('**/ui/api/server.status', async (route) => {
+    const response = await route.fetch();
+    const json: ServerStatus = await response.json();
+    json.embedding = { ...json.embedding, provider: 'fastembed', endpoint: null, circuit: undefined, engine: 'candle', model: 'fixtures/encoder', requested_device: 'gpu', ...state() };
+    if (json.embedding.model_state === 'failed') {
+      json.state = 'degraded';
+      json.subsystems.embedding = { state: 'degraded', error: json.embedding.last_error ?? undefined };
+    }
+    await route.fulfill({ response, json });
+  });
+}
 
 /** Opens a page as somebody who was last here at `seen`. */
 export async function open(page: Page, memi: Memi, path = '', seen?: string) {

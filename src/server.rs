@@ -214,14 +214,12 @@ impl Server {
     pub(crate) async fn status(&self) -> Result<Value> {
         use crate::ops::embeddings::{StatusRequest, status};
         let embedding = status(self, StatusRequest {}).await?;
-        let error = embedding
-            .last_error
-            .as_ref()
-            .filter(|_| embedding.consecutive_failures > 0);
-        let subsystem = error.map_or(
-            json!("ok"),
-            |error| json!({"state":"degraded", "error":error}),
-        );
+        let degraded = embedding.degraded();
+        let subsystem = if degraded {
+            json!({"state":"degraded", "error":embedding.last_error})
+        } else {
+            json!("ok")
+        };
         let mut mcp = self.mcp.as_ref().map_or_else(
             || json!({"enabled": false, "sessions": 0}),
             crate::mcp::Engine::status,
@@ -229,7 +227,7 @@ impl Server {
         mcp["url"] = json!(self.http.mcp_url());
         mcp["token"] = json!(self.http.mcp_token);
         Ok(json!({
-            "state": if error.is_some() { "degraded" } else { "running" }, "pid": std::process::id(), "version": crate::VERSION,
+            "state": if degraded { "degraded" } else { "running" }, "pid": std::process::id(), "version": crate::VERSION,
             "build": crate::BUILD, "protocol": protocol::VERSION, "started_at": self.started_at,
             "store": {"path": self.paths.db, "schema": SCHEMA, "size_bytes": fs::metadata(&self.paths.db).map_or(0, |m| m.len())},
             "socket": self.paths.socket, "http": self.http.to_json(), "mcp": mcp,
@@ -317,8 +315,14 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     let embed = config
         .embedding
         .as_ref()
-        .map(|config| {
-            crate::embed::EmbedClient::new(crate::embed::Settings::resolve(config)?).map(Arc::new)
+        .map(|embedding| {
+            let cache = config
+                .paths
+                .db
+                .parent()
+                .ok_or_else(|| Error::config("database path must have a parent directory"))?
+                .join("models");
+            crate::embed::EmbedClient::for_server(embedding, cache).map(Arc::new)
         })
         .transpose()?;
     let paths = config.paths.clone();

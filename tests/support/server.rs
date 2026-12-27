@@ -16,9 +16,75 @@ pub struct TestHome {
     xdg: bool,
     socket: Option<PathBuf>,
     binary: Option<PathBuf>,
+    library_path: Option<std::ffi::OsString>,
 }
 
 impl TestHome {
+    // Tiny local checkpoint with invented weights. No model host or GPU is involved.
+    #[cfg(all(feature = "fastembed", feature = "test-hooks"))]
+    pub fn local_encoder(device: &str) -> Self {
+        use serde_json::json;
+
+        let home = Self::new();
+        let repo = "fixtures/encoder";
+        fs::write(home.path().join("config.toml"), format!("[embedding]\nprovider = 'fastembed'\nmodel = '{repo}'\ndevice = '{device}'\nauto_download = false\n")).unwrap();
+        let selector = memi::embed::fingerprint(&[repo.into(), String::new(), repo.into()]);
+        let assets = home.path().join("models").join(selector).join(repo);
+        fs::create_dir_all(assets.join("1_Pooling")).unwrap();
+        fs::write(
+            assets.join("config.json"),
+            json!({
+                "model_type":"bert", "vocab_size":4, "hidden_size":4, "num_hidden_layers":0,
+                "num_attention_heads":1, "intermediate_size":4, "max_position_embeddings":32,
+                "type_vocab_size":1, "layer_norm_eps":0.00001, "pad_token_id":0,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            assets.join("1_Pooling/config.json"),
+            r#"{"pooling_mode_cls_token":true}"#,
+        )
+        .unwrap();
+        fs::write(
+            assets.join("tokenizer.json"),
+            r###"{
+            "version":"1.0", "truncation":null, "padding":null, "added_tokens":[],
+            "normalizer":null, "pre_tokenizer":{"type":"Whitespace"}, "decoder":null,
+            "post_processor":{"type":"BertProcessing","sep":["[SEP]",2],"cls":["[CLS]",1]},
+            "model":{"type":"WordPiece","unk_token":"[UNK]","continuing_subword_prefix":"##",
+            "max_input_chars_per_word":100,"vocab":{"[UNK]":0,"[CLS]":1,"[SEP]":2,"invoice":3}}
+        }"###,
+        )
+        .unwrap();
+        let mut data = Vec::new();
+        let mut header = serde_json::Map::new();
+        for (name, shape, values) in [
+            (
+                "word_embeddings.weight",
+                vec![4, 4],
+                [1_f32, 2., 4., 8.].repeat(4),
+            ),
+            ("position_embeddings.weight", vec![32, 4], vec![0.; 128]),
+            ("token_type_embeddings.weight", vec![1, 4], vec![0.; 4]),
+            ("LayerNorm.weight", vec![4], vec![1.; 4]),
+            ("LayerNorm.bias", vec![4], vec![0.; 4]),
+        ] {
+            let start = data.len();
+            data.extend(values.into_iter().flat_map(f32::to_le_bytes));
+            header.insert(
+                format!("embeddings.{name}"),
+                json!({"dtype":"F32", "shape":shape, "data_offsets":[start,data.len()]}),
+            );
+        }
+        let header = serde_json::to_vec(&header).unwrap();
+        let mut weights = (header.len() as u64).to_le_bytes().to_vec();
+        weights.extend(header);
+        weights.extend(data);
+        fs::write(assets.join("model.safetensors"), weights).unwrap();
+        home
+    }
+
     pub fn new() -> Self {
         // Socket paths must fit macOS's 104-byte sockaddr_un even if TMPDIR is long.
         Self {
@@ -30,7 +96,33 @@ impl TestHome {
             xdg: false,
             socket: None,
             binary: None,
+            library_path: None,
         }
+    }
+
+    #[cfg(feature = "fastembed")]
+    pub fn embedding_home() -> Self {
+        let parent = Path::new("/tmp/memi-embeddings");
+        fs::create_dir_all(parent).unwrap();
+        Self {
+            root: tempfile::Builder::new()
+                .prefix("home-")
+                .tempdir_in(parent)
+                .unwrap()
+                .into(),
+            xdg: false,
+            socket: None,
+            binary: None,
+            library_path: None,
+        }
+    }
+
+    #[cfg(feature = "fastembed")]
+    pub fn with_installed_binary(mut self, binary: PathBuf) -> Self {
+        assert!(binary.is_absolute() && binary.is_file(), "{binary:?}");
+        self.binary = Some(binary);
+        self.library_path = std::env::var_os("MEMI_LIVE_LD_LIBRARY_PATH");
+        self
     }
 
     pub fn xdg() -> Self {
@@ -56,7 +148,7 @@ impl TestHome {
     pub fn embedding_config(&self, url: &str, extra: &str) {
         fs::write(
             self.path().join("config.toml"),
-            format!("[embedding]\npreset = 'embeddinggemma-2'\nurl = '{url}'\n{extra}"),
+            format!("[embedding]\nmodel = 'embeddinggemma-2'\nurl = '{url}'\n{extra}"),
         )
         .unwrap();
     }
@@ -85,6 +177,9 @@ impl TestHome {
             .current_dir(self.path())
             .args(args)
             .stdin(Stdio::null());
+        if let Some(path) = &self.library_path {
+            command.env("LD_LIBRARY_PATH", path);
+        }
         if self.xdg {
             for (env, dir) in [
                 ("XDG_DATA_HOME", "data"),
@@ -261,6 +356,44 @@ impl TestServer {
     }
     pub fn stdout(&self) -> String {
         fs::read_to_string(self.home.path().join("stdout.log")).unwrap()
+    }
+
+    pub fn space_fingerprint(&self) -> String {
+        let conn = rusqlite::Connection::open(self.home.path().join("memi.db")).unwrap();
+        conn.query_row(
+            "SELECT value FROM meta WHERE key='embedding.fingerprint'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    }
+
+    // Single-chunk, untitled HTTP fixtures using the default document template.
+    pub fn fixture_embedding(&self, dims: usize) -> impl Fn(&str) -> Value {
+        let seed = self.run(&["export", "--scope", "seed", "--include-vectors"]);
+        assert!(seed.status.success(), "{seed:?}");
+        let identity = String::from_utf8(seed.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|record| record["type"] == "vectors")
+            .unwrap()["embedding"]
+            .clone();
+        assert_eq!(identity["dims"], dims);
+        let probe = identity.clone();
+        let space = self.space_fingerprint();
+        let for_text = move |text: &str| {
+            let mut embedding = identity.clone();
+            embedding["fingerprint"] = Value::String(memi::embed::fingerprint(&[
+                "memi-export/vector-input/v1".into(),
+                space.clone(),
+                dims.to_string(),
+                memi::embed::fingerprint(&[format!("title: none | text: {text}")]),
+            ]));
+            embedding
+        };
+        assert_eq!(for_text("configuration probe"), probe);
+        for_text
     }
 
     pub fn wait_embedding(&self, id: &str, state: &str) -> Value {

@@ -76,10 +76,20 @@ struct ClientConfig {
     start_server: Option<bool>,
 }
 
-#[derive(Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct EmbeddingConfig {
-    pub preset: Option<String>,
+    #[doc(hidden)]
+    #[serde(skip_serializing)]
+    pub preset: Option<toml::Value>,
+    pub provider: Option<String>,
+    pub file: Option<String>,
+    pub tokenizer: Option<String>,
+    pub device: Option<String>,
+    pub auto_download: Option<bool>,
+    pub idle_timeout: Option<String>,
+    pub cpu_threads: Option<usize>,
+    pub max_tokens: Option<usize>,
     pub url: Option<String>,
     pub model: Option<String>,
     pub dims: Option<u32>,
@@ -91,6 +101,124 @@ pub struct EmbeddingConfig {
     pub max_attempts: Option<u32>,
     pub circuit_failures: Option<u32>,
     pub circuit_cooldown_secs: Option<u64>,
+}
+
+pub(crate) const DEFAULT_LOCAL_MODEL: &str = "google/embeddinggemma-2";
+const PRESET_MIGRATION: &str =
+    "Keep a custom HTTP model alias and set explicit templates for its previous prompts.";
+
+pub(crate) fn preset_flag_migration(preset: &str) -> String {
+    let model = match preset {
+        "embeddinggemma-2" | "embeddinggemma" | "nomic-embed-text" | "qwen3-embedding"
+        | "plain" => preset,
+        _ => "<model>",
+    };
+    format!("--preset was removed; use --model {model}. {PRESET_MIGRATION}")
+}
+
+impl EmbeddingConfig {
+    pub(crate) fn is_local(&self) -> bool {
+        self.provider.as_deref() == Some("fastembed")
+    }
+
+    pub(crate) fn model_name(&self) -> Option<&str> {
+        self.model
+            .as_deref()
+            .or_else(|| self.is_local().then_some(DEFAULT_LOCAL_MODEL))
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self.preset.is_some() {
+            return Err(Error::config(format!(
+                "[embedding] preset was removed; use embedding.model. {PRESET_MIGRATION}"
+            )));
+        }
+        if !matches!(self.provider.as_deref(), None | Some("http" | "fastembed")) {
+            return Err(Error::config(
+                "embedding.provider must be http or fastembed",
+            ));
+        }
+        if self.is_local() {
+            for (field, present) in [
+                ("url", self.url.is_some()),
+                ("api_key_env", self.api_key_env.is_some()),
+            ] {
+                if present {
+                    return Err(Error::config(format!(
+                        "embedding.{field} is not allowed with fastembed"
+                    )));
+                }
+            }
+            for (field, repo) in [
+                ("model", self.model_name()),
+                ("tokenizer", self.tokenizer.as_deref()),
+            ] {
+                if let Some(repo) = repo
+                    && (!safe_asset_path(repo) || repo.split('/').count() > 2)
+                {
+                    return Err(Error::config(format!(
+                        "embedding.{field} must be a model repository ID"
+                    )));
+                }
+            }
+            if self
+                .file
+                .as_deref()
+                .is_some_and(|file| !safe_asset_path(file) || !file.ends_with(".gguf"))
+            {
+                return Err(Error::config(
+                    "embedding.file must be a repository-relative .gguf filename",
+                ));
+            }
+            if !matches!(self.device.as_deref(), None | Some("auto" | "cpu" | "gpu")) {
+                return Err(Error::config("embedding.device must be auto, cpu or gpu"));
+            }
+            if self
+                .idle_timeout
+                .as_deref()
+                .is_some_and(|value| value != "0" && humantime::parse_duration(value).is_err())
+            {
+                return Err(Error::config(
+                    "embedding.idle_timeout must be a nonnegative duration",
+                ));
+            }
+            for (field, value) in [
+                ("cpu_threads", self.cpu_threads),
+                ("max_tokens", self.max_tokens),
+            ] {
+                if value == Some(0) {
+                    return Err(Error::config(format!("embedding.{field} must be positive")));
+                }
+            }
+        } else {
+            for (field, present) in [
+                ("file", self.file.is_some()),
+                ("tokenizer", self.tokenizer.is_some()),
+                ("device", self.device.is_some()),
+                ("auto_download", self.auto_download.is_some()),
+                ("idle_timeout", self.idle_timeout.is_some()),
+                ("cpu_threads", self.cpu_threads.is_some()),
+                ("max_tokens", self.max_tokens.is_some()),
+            ] {
+                if present {
+                    return Err(Error::config(format!(
+                        "embedding.{field} requires provider fastembed"
+                    )));
+                }
+            }
+        }
+        crate::embed::Settings::resolve(self)?;
+        Ok(())
+    }
+}
+
+pub(crate) fn safe_asset_path(path: &str) -> bool {
+    path.split('/').all(|segment| {
+        !matches!(segment, "" | "." | "..")
+            && segment
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+    })
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -390,7 +518,7 @@ impl Config {
 
     fn embedding_settings(&self) -> Value {
         let Some(config) = &self.embedding else {
-            return Value::Null;
+            return json!({"provider": {"value": "disabled", "source": "default"}});
         };
         let mut value = serde_json::to_value(config).expect("serializable configuration");
         let obj = value.as_object_mut().expect("configuration object");
@@ -412,17 +540,34 @@ impl Config {
                 .unwrap_or("file");
             *v = json!({"value":*v, "source":source});
         }
+        let mut default = |key: &str, value: Value| {
+            obj.entry(key.to_owned())
+                .or_insert_with(|| json!({"value": value, "source": "default"}));
+        };
+        if config.is_local() {
+            default("model", json!(DEFAULT_LOCAL_MODEL));
+            default("device", json!("auto"));
+            default("auto_download", json!(true));
+            default("idle_timeout", json!("10m"));
+        } else {
+            default("provider", json!("http"));
+        }
         value
     }
 }
 
-/// Applies `MEMI_EMBEDDING_*` over the `[embedding]` section; any of them enables embedding.
+/// Apply overrides before validating the effective embedding configuration.
 fn embedding_with_env(
     mut embedding: Option<EmbeddingConfig>,
 ) -> Result<(
     Option<EmbeddingConfig>,
     std::collections::BTreeMap<&'static str, &'static str>,
 )> {
+    if env_string("MEMI_EMBEDDING_PRESET")?.is_some() {
+        return Err(Error::config(format!(
+            "MEMI_EMBEDDING_PRESET was removed; use MEMI_EMBEDDING_MODEL. {PRESET_MIGRATION}"
+        )));
+    }
     let mut sources = std::collections::BTreeMap::new();
     let mut set =
         |key: &'static str, apply: &mut dyn FnMut(&mut EmbeddingConfig, String) -> Result<()>| {
@@ -433,8 +578,8 @@ fn embedding_with_env(
             }
             Ok::<_, Error>(())
         };
-    set("preset", &mut |config, value| {
-        config.preset = Some(value);
+    set("provider", &mut |config, value| {
+        config.provider = Some(value);
         Ok(())
     })?;
     set("url", &mut |config, value| {
@@ -453,14 +598,14 @@ fn embedding_with_env(
         );
         Ok(())
     })?;
-    set("api_key_env", &mut |config, value| {
-        config.api_key_env = Some(value);
-        Ok(())
-    })?;
-    if !sources.is_empty()
-        && let Some(config) = &embedding
-    {
-        crate::embed::Settings::resolve(config)?;
+    if let Some(config) = &mut embedding {
+        if let Some(value) =
+            env_string("MEMI_EMBEDDING_API_KEY_ENV")?.filter(|value| !value.is_empty())
+        {
+            config.api_key_env = Some(value);
+            sources.insert("api_key_env", "env");
+        }
+        config.validate()?;
     }
     Ok((embedding, sources))
 }
@@ -513,9 +658,6 @@ fn load_file(path: &Path) -> Result<Option<FileConfig>> {
             path.display()
         ))
     })?;
-    if let Some(embedding) = &file.embedding {
-        crate::embed::Settings::resolve(embedding)?;
-    }
     Ok(Some(file))
 }
 
@@ -593,21 +735,27 @@ pub fn parse_duration(text: &str) -> Result<Duration> {
         .map_err(|_| Error::usage("expected a duration such as 2s, 5m or 90d"))
 }
 
-pub fn init(path: &Path, preset: &str, url: &str, force: bool) -> Result<Value> {
-    let dims = crate::embed::Preset::named(preset)?.dims;
-    let valid_url = reqwest::Url::parse(url)
-        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.host().is_some());
-    if !valid_url {
-        return Err(Error::usage("embedding URL must be an HTTP(S) URL"));
-    }
-    let document = toml::to_string(&EmbeddingConfig {
-        preset: Some(preset.into()),
-        url: Some(url.into()),
-        model: Some(preset.into()),
-        dims,
-        ..Default::default()
-    })
-    .map_err(|_| Error::config("cannot render starter configuration"))?;
+pub fn init(
+    path: &Path,
+    provider: Option<&str>,
+    model: Option<&str>,
+    url: Option<&str>,
+    force: bool,
+) -> Result<Value> {
+    let embedding = if provider.is_some() || model.is_some() || url.is_some() {
+        let settings = EmbeddingConfig {
+            provider: provider.map(str::to_owned),
+            model: model.map(str::to_owned),
+            url: url.map(str::to_owned),
+            ..Default::default()
+        };
+        settings.validate()?;
+        let document = toml::to_string(&settings)
+            .map_err(|_| Error::config("cannot render starter configuration"))?;
+        format!("[embedding]\n{document}")
+    } else {
+        "# [embedding]\n# provider = \"http\"\n# model = \"embeddinggemma-2\"\n# url = \"http://127.0.0.1:8091/v1\"\n".to_owned()
+    };
     let parent = path
         .parent()
         .ok_or_else(|| Error::config("configuration needs a parent directory"))?;
@@ -622,7 +770,7 @@ pub fn init(path: &Path, preset: &str, url: &str, force: bool) -> Result<Value> 
         .create_new(!force)
         .open(path)
         .map_err(|error| Error::config(format!("cannot write {}: {error}", path.display())))?;
-    writeln!(file, "# memi configuration\n# default_scope = \"global\"\n\n# Omit this section for keyword-only retrieval.\n[embedding]\n{document}")
+    writeln!(file, "# memi configuration\n# default_scope = \"global\"\n\n# Omit this section for keyword-only retrieval.\n{embedding}")
         .map_err(|error| Error::config(format!("cannot write {}: {error}", path.display())))?;
     Ok(json!({"path":path}))
 }

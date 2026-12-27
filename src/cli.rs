@@ -990,9 +990,13 @@ enum ConfigAction {
     /// Write a starter configuration.
     Init {
         #[arg(long)]
-        preset: String,
+        provider: Option<String>,
         #[arg(long)]
-        url: String,
+        model: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, hide = true)]
+        preset: Option<String>,
         #[arg(long)]
         force: bool,
     },
@@ -1157,11 +1161,6 @@ impl Cli {
         match &self.command {
             Cmd::Version => return Ok(Outcome::Version),
             Cmd::Doctor => return self.doctor(&no_options).await,
-            Cmd::Serve(options) => {
-                let config = Config::load(self.overrides(options))?;
-                server::serve(config, self.serve_args(options)?).await?;
-                return Ok(Outcome::Silent);
-            }
             Cmd::Server {
                 action: Lifecycle::Start { options, timeout },
             } => {
@@ -1236,11 +1235,29 @@ impl Cli {
                 json!({"path": paths.config, "exists": config.config_file_exists}),
             ),
             Cmd::Config {
-                action: ConfigAction::Init { preset, url, force },
-            } => (
-                "config init",
-                config::init(&paths.config, preset, url, *force)?,
-            ),
+                action:
+                    ConfigAction::Init {
+                        provider,
+                        model,
+                        url,
+                        preset,
+                        force,
+                    },
+            } => {
+                if let Some(preset) = preset {
+                    return Err(Error::config(config::preset_flag_migration(preset)));
+                }
+                (
+                    "config init",
+                    config::init(
+                        &paths.config,
+                        provider.as_deref(),
+                        model.as_deref(),
+                        url.as_deref(),
+                        *force,
+                    )?,
+                )
+            }
             Cmd::Config {
                 action: ConfigAction::Show,
             } => {
@@ -3085,7 +3102,11 @@ fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
     Ok(cli)
 }
 
-pub async fn main() -> ExitCode {
+/// Run the command-line program.
+///
+/// # Safety
+/// Call from the single-threaded binary entry point, before creating any threads.
+pub unsafe fn main() -> ExitCode {
     let mut cli = match parse_cli_from(std::env::args_os()) {
         Ok(cli) => cli,
         Err(error)
@@ -3117,8 +3138,41 @@ pub async fn main() -> ExitCode {
     if serving {
         cli.quiet = false;
     }
+    let serve = if let Cmd::Serve(options) = &cli.command {
+        let prepared = Config::load(cli.overrides(options))
+            .and_then(|config| Ok((config, cli.serve_args(options)?)));
+        #[cfg(feature = "fastembed")]
+        if let Ok((config, _)) = &prepared
+            && let Some(embedding) = config.embedding.as_ref().filter(|e| e.is_local())
+        {
+            // SAFETY: this is still the single-threaded entry point. Candle reads these
+            // process settings when constructing its native pools, including on fallback.
+            unsafe { crate::embed::configure_cpu_threads(embedding.cpu_threads) };
+        }
+        Some(prepared)
+    } else {
+        None
+    };
     init_logs(serving, cli.quiet, cli.verbose, cli.log_format);
-    match cli.run().await {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build Tokio runtime");
+    let result = runtime.block_on(async {
+        if let Some(prepared) = serve {
+            let (config, options) = prepared?;
+            server::serve(config, options).await?;
+            Ok(Outcome::Silent)
+        } else {
+            cli.run().await
+        }
+    });
+    if serving {
+        // The server has drained requests and closed the store. A cancelled native
+        // inference can still be running; it has no store handle and must not delay exit.
+        runtime.shutdown_background();
+    }
+    match result {
         Ok(Outcome::Silent) => ExitCode::SUCCESS,
         Ok(Outcome::Exit(code)) => ExitCode::from(code),
         Ok(Outcome::Version) => {

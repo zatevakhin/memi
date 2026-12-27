@@ -3,7 +3,7 @@
   import Copy from '../parts/Copy.svelte';
   import Note from '../parts/Note.svelte';
   import { clock, exact, lasting } from '../time.svelte';
-  import { bytes, everywhere, moment, partName, settingsOf, type Setting } from './says';
+  import { activeCpuFallback, bytes, everywhere, execution, modelState, moment, partName, settingsOf, type Setting } from './says';
   import Says from './Says.svelte';
   import { status } from './status.svelte';
   // Everything the server says about itself, in the panel.
@@ -38,7 +38,7 @@
         <dt>Control socket</dt><dd><Copy text={it.socket} label="the control socket" /></dd>
         {#if it.options.length}<dt>Start options</dt><dd><code class="wrap">{#each it.options as option, at (at)}<span class="option">{option}</span>{' '}{/each}</code></dd>{/if}
         <dt>Health</dt>
-        <dd class="lines">{#each Object.entries(it.subsystems) as [key, health] (key)}{#if key === 'embedding' && !embedding.endpoint}<span class="quiet">Embeddings switched off</span>{:else if health === 'ok'}<Note tone="ok">{partName(key)}</Note>{:else}<Note tone="bad"><span class="wrap">{partName(key)}: {typeof health === 'string' ? health : health.error?.message ?? health.state}</span></Note>{/if}{/each}</dd>
+        <dd class="lines">{#each Object.entries(it.subsystems) as [key, health] (key)}{#if key === 'embedding' && embedding.provider === 'disabled'}<span class="quiet">Embeddings switched off</span>{:else if health === 'ok'}<Note tone="ok">{partName(key)}</Note>{:else}<Note tone="bad"><span class="wrap">{partName(key)}: {typeof health === 'string' ? health : health.error?.message ?? health.state}</span></Note>{/if}{/each}</dd>
       </dl>
     </section>
     <section aria-labelledby="server-store">
@@ -65,12 +65,20 @@
     </section>
     <section aria-labelledby="server-embeddings">
       <h3 id="server-embeddings">Embeddings</h3>
-      {#if status.embeddings}<Says line={status.embeddings} />{/if}
-      {#if !embedding.endpoint}
+      {#if status.embeddings}<Says line={activeCpuFallback(embedding) ? { ...status.embeddings, detail: undefined } : status.embeddings} />{/if}
+      {#if embedding.provider === 'disabled'}
         <p class="quiet">Search goes by words only. An <code>[embedding]</code> section in the configuration file switches them on.</p>
       {:else}
         <dl>
-          <dt>Endpoint</dt><dd><Copy text={embedding.endpoint} label="the embedding endpoint" /></dd>
+          <dt>Provider</dt><dd>{embedding.provider === 'fastembed' ? 'FastEmbed (local)' : 'HTTP'}</dd>
+          {#if embedding.endpoint}<dt>Endpoint</dt><dd><Copy text={embedding.endpoint} label="the embedding endpoint" /></dd>{/if}
+          {#if embedding.provider === 'fastembed'}
+            <dt>Engine</dt><dd>{embedding.engine === 'candle' ? 'Candle' : embedding.engine ?? 'Unknown'}</dd>
+            <dt>Model state</dt><dd>{embedding.model_state ? modelState[embedding.model_state] : 'Unknown'}</dd>
+            <dt>Device preference</dt><dd>{embedding.requested_device === 'auto' ? 'Automatic' : embedding.requested_device?.toUpperCase() ?? 'Unknown'}</dd>
+            <dt>Running on</dt><dd>{execution(embedding) ?? 'Not loaded'}</dd>
+            {#if embedding.fallback_reason}<dt>GPU fallback</dt><dd><Note tone="warn"><span class="wrap">{embedding.fallback_reason}</span></Note></dd>{/if}
+          {/if}
           <dt>Model</dt><dd class="wrap">{embedding.model ?? 'Unknown'}</dd>
           <dt>Dimensions</dt><dd>{embedding.dims ?? 'Not known yet'}</dd>
           <dt>Embedded</dt><dd>{embedding.embedded}</dd>
@@ -79,7 +87,7 @@
           <dt>Work</dt><dd>{#if embedding.circuit === 'open'}<Note tone="warn">Stopped trying for now, goes on by itself</Note>{:else}{work[embedding.worker] ?? embedding.worker}{/if}</dd>
           <dt>Last success</dt><dd>{embedding.last_success ? exact(embedding.last_success) : 'None since memi started'}</dd>
           <dt>Last error</dt><dd class="wrap">{#if embedding.last_error}{embedding.last_error.message} <span class="quiet small">{embedding.last_error.code}</span>{:else}None since memi started{/if}</dd>
-          <dt>Failures in a row</dt><dd>{embedding.consecutive_failures}</dd>
+          {#if embedding.provider === 'http'}<dt>Failures in a row</dt><dd>{embedding.consecutive_failures}</dd>{/if}
         </dl>
       {/if}
     </section>

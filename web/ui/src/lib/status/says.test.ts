@@ -6,7 +6,7 @@ const now = new Date(2030, 0, 10, 15, 0).getTime();
 const before = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
 const unreachable = { code: 'endpoint_unavailable', message: 'could not reach the embedding endpoint' };
 const embedding = (change: Partial<EmbeddingStatus> = {}): EmbeddingStatus => ({
-  endpoint: 'http://127.0.0.1:1/v1/embeddings', model: 'm', dims: 3, worker: 'idle', embedded: 9, pending: 0, failed: 0, reembedding: false,
+  provider: 'http', endpoint: 'http://127.0.0.1:1/v1/embeddings', model: 'm', dims: 3, worker: 'idle', embedded: 9, pending: 0, failed: 0, reembedding: false,
   last_success: before(120), last_error: null, consecutive_failures: 0, circuit: 'closed', ...change,
 });
 const server = (change: Partial<ServerStatus> = {}) => ({ started_at: before(200), subsystems: { store: 'ok', embedding: 'ok', mcp: 'ok' }, embedding: embedding(), ...change }) as ServerStatus;
@@ -42,7 +42,7 @@ it('embeddings in words', () => {
   const says = (change: Partial<EmbeddingStatus>) => { const { tone, text, detail } = embeddingLine(embedding(change), now); return [tone, text, detail]; };
   expect(says({})).toEqual(['ok', 'Embeddings up to date', undefined]);
   expect(says({ embedded: 0, last_success: null })).toEqual(['ok', 'Nothing to embed yet', undefined]);
-  expect(says({ endpoint: null, embedded: 0 })).toEqual(['off', 'Embeddings switched off', undefined]);
+  expect(says({ provider: 'disabled', endpoint: null, embedded: 0 })).toEqual(['off', 'Embeddings switched off', undefined]);
   expect(says({ pending: 5 })).toEqual(['busy', 'Embeddings: 5 waiting', undefined]);
   expect(says({ pending: 120, reembedding: true })).toEqual(['busy', 'Embeddings being redone', '120 waiting']);
   expect(says({ failed: 3, pending: 5, last_error: { code: 'input_too_large', message: 'input is too large' } })).toEqual(['warn', 'Embeddings: 3 failed', '5 waiting, input is too large']);
@@ -53,6 +53,20 @@ it('embeddings in words', () => {
   expect(says({ ...failing, last_error: { code: 'endpoint_timeout', message: 'embedding endpoint timed out' } })[1]).toBe('Embeddings: no answer');
   // It answers, but with an error.
   expect(says({ ...failing, last_error: { code: 'endpoint_unavailable', message: 'invalid API key' } })).toEqual(['bad', 'Embeddings: errors', 'Last success 2 h ago: invalid API key']);
+});
+
+it('shows local model readiness without an HTTP endpoint', () => {
+  const local = embedding({ endpoint: null, provider: 'fastembed', engine: 'candle' });
+  const says = (model_state: EmbeddingStatus['model_state'], extra: Partial<EmbeddingStatus> = {}) => embeddingLine({ ...local, model_state, ...extra }, now);
+  expect(says('downloading')).toMatchObject({ tone: 'busy', text: 'Downloading embedding model' });
+  expect(says('loading')).toMatchObject({ tone: 'busy', text: 'Loading embedding model' });
+  expect(says('unloaded')).toMatchObject({ tone: 'ok', text: 'Embedding model idle' });
+  expect(says('failed', { last_error: { code: 'model_unavailable', message: 'Prepare the model cache' } })).toMatchObject({ tone: 'bad', text: 'Embedding model failed', detail: expect.stringContaining('Prepare the model cache') });
+});
+
+it('puts CPU in the active fallback headline and keeps the reason on Home', () => {
+  const fallback = embedding({ provider: 'fastembed', model_state: 'ready', device: 'cpu', backend: 'cpu', fallback_reason: 'Accelerator inference failed' });
+  expect(embeddingLine(fallback, now)).toEqual({ tone: 'warn', text: 'Embeddings up to date (CPU fallback)', detail: 'GPU fallback: Accelerator inference failed' });
 });
 
 it('settings, sizes and addresses', () => {

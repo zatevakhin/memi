@@ -121,7 +121,7 @@ docker run -d --name memi \
   -v memi-data:/data \
   -p 127.0.0.1:3040:3040 \
   -e MEMI_MCP_TOKEN -e MEMI_API_TOKEN \
-  -e MEMI_EMBEDDING_PRESET=embeddinggemma-2 \
+  -e MEMI_EMBEDDING_MODEL=embeddinggemma-2 \
   -e MEMI_EMBEDDING_URL=http://embedder:8080/v1 \
   ghcr.io/zatevakhin/memi:0.4
 ```
@@ -145,7 +145,7 @@ services:
     environment:
       MEMI_MCP_TOKEN: ${MEMI_MCP_TOKEN:?set MEMI_MCP_TOKEN}
       MEMI_API_TOKEN: ${MEMI_API_TOKEN:?set MEMI_API_TOKEN}
-      MEMI_EMBEDDING_PRESET: embeddinggemma-2
+      MEMI_EMBEDDING_MODEL: embeddinggemma-2
       MEMI_EMBEDDING_URL: http://embedder:8080/v1
   embedder:
     image: ghcr.io/ggml-org/llama.cpp:server
