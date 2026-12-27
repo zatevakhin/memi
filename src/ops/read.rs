@@ -348,10 +348,10 @@ pub enum Order {
 
 /// A field that is `Some` whenever its key is present, even with a `null` value. The value is
 /// kept so that a client forwarding a parsed request (`--in`) still sends it to be refused.
-pub(crate) fn present<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<serde_json::Value>, D::Error> {
-    serde_json::Value::deserialize(deserializer).map(Some)
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 /// A non-fatal note on a read (design V0.3).

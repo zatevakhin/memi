@@ -3,9 +3,9 @@ import type { CatalogResult, EntityTypeDef, FieldDef, KindDef, Overview, Relatio
 
 export type Definition =
   | { sort: 'kind'; name: string; def: KindDef } | { sort: 'type'; name: string; def: TypeDef } | { sort: 'entity'; name: string; def: EntityTypeDef }
-  | { sort: 'relation'; name: string; def: RelationDef } | { sort: 'view'; name: string; def: ViewDef };
+  | { sort: 'relation'; name: string; def: RelationDef } | { sort: 'view' | 'operation'; name: string; def: ViewDef };
 
-export const sorts: Record<DefinitionSort, string> = { kind: 'Kinds', type: 'Types', entity: 'Entity types', relation: 'Relations', view: 'Views' };
+export const sorts: Record<DefinitionSort, string> = { kind: 'Kinds', type: 'Types', entity: 'Entity types', relation: 'Relations', view: 'Views', operation: 'Operations' };
 
 /** What a package defines, in the order a reader of the package needs it. Views of a scope belong to none. */
 export function definitionsOf(catalog: CatalogResult, pkg: string): Definition[] {
@@ -16,6 +16,7 @@ export function definitionsOf(catalog: CatalogResult, pkg: string): Definition[]
     ...own(catalog.entities).map((def): Definition => ({ sort: 'entity', name: def.name, def })),
     ...own(catalog.relations).map((def): Definition => ({ sort: 'relation', name: def.name, def })),
     ...own(catalog.views).map((def): Definition => ({ sort: 'view', name: def.name, def })),
+    ...own(catalog.operations).map((def): Definition => ({ sort: 'operation', name: def.name, def })),
   ];
 }
 
@@ -23,7 +24,7 @@ const fieldText = (fields: Record<string, FieldDef>) => Object.entries(fields).f
 
 /** Everything of a definition the filter looks at: names, descriptions and accepted values. */
 export function textOf({ name, def, sort }: Definition): string {
-  const more = sort === 'type' ? fieldText(def.fields) : sort === 'view' ? fieldText(def.parameters) : sort === 'relation' ? [def.inverse, ...(def.roles ?? [])] : sort === 'entity' ? def.examples ?? [] : [];
+  const more = sort === 'type' ? fieldText(def.fields) : sort === 'view' || sort === 'operation' ? fieldText(def.parameters) : sort === 'relation' ? [def.inverse, ...(def.roles ?? [])] : sort === 'entity' ? def.examples ?? [] : [];
   return [name, def.description, ...more].filter(Boolean).join('\n').toLowerCase();
 }
 
@@ -36,7 +37,7 @@ export const inDetails = (definition: Definition, words: string[]) => {
 };
 
 /** Whether there is more to a definition than its line. */
-export const hasDetails = ({ sort, def }: Definition, use?: Use) => sort === 'type' || sort === 'view' || Boolean(use?.types?.length)
+export const hasDetails = ({ sort, def }: Definition, use?: Use) => sort === 'type' || sort === 'view' || sort === 'operation' || Boolean(use?.types?.length)
   || (sort === 'entity' && Boolean(def.case || def.pattern || def.examples?.length)) || (sort === 'relation' && Boolean(def.inverse || def.roles?.length));
 
 /** The engine's words for the ends of a relation; everything else there is the name of an entity type. */

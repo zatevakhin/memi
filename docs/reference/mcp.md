@@ -104,6 +104,12 @@ default_scope = "notes:inbox"
 
 Call `memory_lua_eval` with `script`, `scopes` and optional object `parameters`. `memory_lua_write` additionally requires `mode: "preview"` or `mode: "commit"` and exactly one literal scope. Preview needs the same permissions as commit; neither is callable in a read-only session. Profiles are not authentication: anyone who can reach the listener can choose a profile, including `admin`. Keep the listener accessible only to trusted callers if you enable Luau.
 
+### Saved programs
+
+Discover definitions through `memory_catalog`; add `view` or `operation` and, for local definitions, a literal `scope` to inspect source. Run a view with `memory_query` (`view`, `scopes`, optional `parameters`), or run an operation with `memory_write` (`operation`, literal `scope`, optional `parameters`). Use `dry_run: true` to preview a named write; read-only callers can neither preview nor commit. These are ordinary tools, not new tools per definition. Calls obey the current profile's permissions and scopes, including inside the saved source.
+
+Publishing (`memory_view`, `memory_operation` and `memory_package`) and ad hoc evaluation are separate from each other and from ordinary invocation. Publish a local definition with `action: "save"`, an existing `scope`, `name`, `description` and inline `lua` (or `query` for a declarative view); use `action: "remove"` to remove it. Use `expected_version` to change or remove an existing definition. MCP never resolves `lua_file`.
+
 ## Tool results
 
 A call that succeeds returns `structuredContent` and a text for clients that show only text. `memi --text` prints the same text, and the prompts `consolidate` and `recall_answer` contain the same rows.
@@ -115,6 +121,8 @@ A call that succeeds returns `structuredContent` and a text for clients that sho
 | `memory_get` | Summary, text and details of every record, as lines with labels. Type, fields, version and validation are only in the structured result. |
 | `memory_context` | The briefing |
 | `memory_lua_eval`, `memory_lua_write` | JSON matching `structuredContent`, including false and null values |
+
+**Saved programs.** Computed views return `value`, `view`, `searched_scopes` and `warnings`, without items or a cursor. Named writes return `value`, `operation`, `revision`, `changes` and `committed`. Both print parseable JSON in text mode, even for a null or false result. Opt-in output schemas distinguish these envelopes from record results.
 
 **After the rows.** `memory_recall`, `memory_query` and `memory_context` end with `searched: <scopes>`, the scopes joined by `, `. Then comes one line `warning: <code>: <message>` for each warning. An example is `default_scopes_empty`: no scope was named, and the default scopes hold no live record.
 

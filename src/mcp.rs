@@ -862,17 +862,20 @@ fn tool_description(name: &str) -> &'static str {
             "Evaluate Luau source in one literal scope. Mode preview rolls changes back; mode commit applies them atomically."
         }
         "memory_query" => {
-            "Find memories by value, not relevance: filters, typed conditions on a type's fields, or a named view; exact, stably ordered, cursor-paged. Rows carry id and version."
+            "Find memories by value, not relevance: filters, typed conditions, or a named view. Record rows are cursor-paged and carry id and version. Computed views return a JSON value, without paging."
         }
         "memory_view" => {
-            "Save or remove a local view: a named, data-only question kept in one existing scope (local.NAME). Run it with memory_query; read it with memory_catalog."
+            "Save or remove a local declarative or Luau view in one existing scope (local.NAME). Run it with memory_query; read it with memory_catalog."
+        }
+        "memory_operation" => {
+            "Save or remove a local Luau operation in one existing scope (local.NAME). Inspect it with memory_catalog."
         }
         "memory_purge" => {
             "Permanently delete forgotten memories. Requires confirm: true; cannot be undone."
         }
         "memory_recall" => "Search memories by keyword or meaning, ranked by relevance.",
         "memory_write" => {
-            "Save without being asked, at once, one thing each: a rule or preference (pinned), a decision with its reason, a pitfall, a lasting fact, and unfinished work before you stop. If memory_catalog shows a type that fits, use it. No target creates, id patches, supersede replaces, writes creates several atomically. An exact duplicate returns the existing record; a stale expected_version is a conflict."
+            "Save lasting facts, decisions with reasons, pitfalls, pinned rules and preferences, and unfinished work without being asked. Use a fitting type from memory_catalog. No target creates, id patches, supersede replaces, and writes creates a batch atomically. A stale expected_version conflicts. To run a saved operation, give its name, literal scope and parameters instead; dry_run previews."
         }
         "memory_restore" => "Undo memory_forget or memory_invalidate.",
         "memory_similar" => {
@@ -884,7 +887,7 @@ fn tool_description(name: &str) -> &'static str {
         "memory_stats" => "Report memory counts and embedding coverage.",
         "memory_used" => "Mark memories that helped with a task, boosting them in future recall.",
         "memory_catalog" => {
-            "Discover what is active: packages, memory types with fields and accepted values, named views with parameters, scopes (section scopes). Use search, package, type, view or scope. With check: true, preview what a binding would break. Read-only; call it before writing typed records in a new scope."
+            "Discover what is active: packages, memory types with fields and accepted values, named views and operations with parameters and availability, scopes (section scopes). Use search, package, type, view, operation or scope. Definition detail includes source. With check: true, preview what a binding would break. Read-only; call it before writing typed records in a new scope."
         }
         "memory_package" => {
             "Change packages (action apply, bind, unbind): apply a definition, bind or unbind a scope pattern. Needs an unrestricted scope policy; narrowing is refused while stored data would break."
@@ -932,25 +935,38 @@ fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> 
             input["properties"]["timeout"] = json!({"type":"string","default":"30s","description":"Positive duration with a unit, up to 300 seconds"});
         }
         inputs.push(input);
+        if entry.method == "write" {
+            inputs.push(schemars::schema_for!(ops::records::NamedWriteRequest).to_value());
+        }
         if output_schema {
-            let mut output = if entry.method == "export" {
-                schemars::schema_for!(ops::transfer::InlineExport).to_value()
-            } else {
-                output.to_value()
+            let branches = match entry.method {
+                "export" => vec![schemars::schema_for!(ops::transfer::InlineExport).to_value()],
+                "query" => vec![
+                    schemars::schema_for!(ops::query::QueryResult).to_value(),
+                    schemars::schema_for!(ops::query::ComputedResult).to_value(),
+                ],
+                "write" => vec![
+                    output.to_value(),
+                    schemars::schema_for!(ops::lua::NamedWriteResult).to_value(),
+                ],
+                _ => vec![output.to_value()],
             };
-            if output["required"].is_null() {
-                output["required"] = json!([]);
+            for mut output in branches {
+                if output["required"].is_null() {
+                    output["required"] = json!([]);
+                }
+                if entry.method == "wait" {
+                    output["properties"]["timed_out"] = json!({"type":"boolean"});
+                    output["required"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("timed_out"));
+                }
+                output["type"] = json!("object");
+                output["properties"]["ok"] = json!({"type":"boolean","const":true});
+                output["required"].as_array_mut().unwrap().push(json!("ok"));
+                outputs.push(output);
             }
-            if entry.method == "wait" {
-                output["properties"]["timed_out"] = json!({"type":"boolean"});
-                output["required"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!("timed_out"));
-            }
-            output["properties"]["ok"] = json!({"type":"boolean","const":true});
-            output["required"].as_array_mut().unwrap().push(json!("ok"));
-            outputs.push(output);
         }
     }
     // Output schemas are only advertised locally (`[mcp] output_schema = true`); providers never
@@ -1181,7 +1197,9 @@ async fn execute(
         session.profile.passive || no_touch,
     );
     #[cfg(feature = "lua")]
-    let context = if is_lua {
+    let named_write = method == "write" && args.contains_key("operation");
+    #[cfg(feature = "lua")]
+    let context = if is_lua || method == "query" || named_write {
         context.with_lua_operations(
             tools()
                 .iter()

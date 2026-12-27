@@ -984,6 +984,30 @@ fn skip_replay_restores_versions_and_vectors() {
 }
 
 #[test]
+fn restricted_export_omits_hidden_programs() {
+    let server = TestServer::new();
+    let file = server.home.path().join("package.json");
+    for (name, scope) in [("hidden", "secret"), ("visible", "work")] {
+        let definition = json!({"name":name,"description":"Programs","operations":{
+            "run":{"description":"Script","lua":format!("return '{scope}'")}
+        }});
+        fs::write(&file, definition.to_string()).unwrap();
+        server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+        server.ok(&["package", "bind", name, scope]);
+    }
+    let home = server.home.clone();
+    drop(server);
+    let server = TestServer::start(home, &["--allow-scope", "work"], &[]);
+    let records = export_all(&server, &["--scope", "work"]);
+    let text = json!(records).to_string();
+    assert!(text.contains("return 'work'"));
+    assert!(
+        !text.contains("secret") && !text.contains("hidden"),
+        "{text}"
+    );
+}
+
+#[test]
 fn export_to_standard_output_or_a_file() {
     let server = TestServer::new();
     server.ok(&["write", "portable text", "--scope", "myapp"]);
@@ -1803,6 +1827,125 @@ fn typed_import_checks_entity_fields_and_explicit_mentions() {
     assert_eq!(result["rejected"], json!([]), "{result}");
     let imported = &to.ok(&["get", &id])["memories"][0];
     assert_eq!(imported["entities"], json!(["person:sam", "person:alex"]));
+}
+
+#[test]
+fn programmable_definitions_round_trip_in_schema_four() {
+    let home = TestHome::new();
+    let config = home.path().join("config.toml");
+    if cfg!(feature = "lua") {
+        fs::write(&config, "[lua]\nenabled = true\n").unwrap();
+    }
+    let mut from = TestServer::start(home, &[], &[]);
+    from.ok(&["write", "--scope", "work", "Seed"]);
+    let file = from.home.path().join("definition.json");
+    let view = json!({"description":"Read", "lua":"return false"});
+    let operation =
+        json!({"description":"Write", "lua":"return memi.write({text='only when invoked'})"});
+    let package_operation = json!({"description":"Write", "lua":"memi.write({text='only when package invoked'}); return 42"});
+    fs::write(&file, json!({"name":"programs", "description":"Programs", "views":{"read":view}, "operations":{"write":package_operation}}).to_string()).unwrap();
+    from.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    from.ok(&["package", "bind", "programs", "work"]);
+    for (command, name, raw) in [
+        ("view", "local.read", view),
+        ("operation", "local.write", operation),
+    ] {
+        let mut raw = raw;
+        raw["name"] = json!(name);
+        fs::write(&file, raw.to_string()).unwrap();
+        from.ok(&[
+            command,
+            "save",
+            "--scope",
+            "work",
+            "--in",
+            file.to_str().unwrap(),
+        ]);
+        raw["expected_version"] = json!(1);
+        raw["description"] = json!("New revision");
+        fs::write(&file, raw.to_string()).unwrap();
+        assert_eq!(
+            from.ok(&[
+                command,
+                "save",
+                "--scope",
+                "work",
+                "--in",
+                file.to_str().unwrap()
+            ])["revision"],
+            2
+        );
+    }
+    fs::remove_file(file).unwrap();
+    let original = export_all(&from, &[]);
+    // In the feature matrix, reopen this same database with the non-Lua build.
+    if cfg!(feature = "lua")
+        && let Some(binary) = std::env::var_os("MEMI_TEST_LUA_DISABLED_BIN")
+    {
+        assert!(from.stop().success());
+        fs::write(&config, "[lua]\nenabled = false\n").unwrap();
+        let disabled = TestServer::start(from.home.clone().with_binary(binary.into()), &[], &[]);
+        let detail = disabled.ok(&["catalog", "--scope", "work", "--operation", "local.write"]);
+        assert_eq!(detail["operations"][0]["available"], false);
+        assert_eq!(&export_all(&disabled, &[])[1..], &original[1..]);
+        from = disabled;
+    }
+    let records = export_all(&from, &[]);
+    assert_eq!(records[0]["version"], 4);
+    assert_eq!(records[0]["schema"], 4);
+    let scope_records = export_all(&from, &["--scope", "work"]);
+    let exported = from.home.path().join("scoped.jsonl");
+    from.ok(&[
+        "export",
+        "--scope",
+        "work",
+        "--out",
+        exported.to_str().unwrap(),
+    ]);
+    let file_records = lines(&fs::read_to_string(exported).unwrap());
+    assert_eq!(&file_records[1..], &scope_records[1..]);
+    let home = TestHome::new();
+    if cfg!(feature = "lua") {
+        fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    }
+    let to = TestServer::start(home, &[], &[]);
+    let file = write_jsonl(&to, "programs.jsonl", &records);
+    to.ok(&["import", "--in", file.to_str().unwrap()]);
+    let again = export_all(&to, &[]);
+    assert_eq!(&again[1..], &records[1..]);
+    let query = || {
+        to.ok(&["query", "--scope", "work"])["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(query().len(), 1);
+    let invoke = |name| to.run(&["write", "--scope", "work", "--operation", name]);
+    if cfg!(feature = "lua") {
+        for name in ["local.read", "programs.read"] {
+            let result = to.ok(&["query", "--scope", "work", "--view", name]);
+            assert_eq!(result["value"], false);
+        }
+        let local = support::server::ok(&invoke("local.write"));
+        assert_eq!(local["committed"], true);
+        assert_eq!(local["revision"], 2);
+        assert_eq!(local["value"]["memory"]["text"], "only when invoked");
+        let package = support::server::ok(&invoke("programs.write"));
+        assert_eq!(package["committed"], true);
+        assert_eq!(package["revision"], 1);
+        assert_eq!(package["value"], 42);
+        let items = query();
+        assert!(items.iter().any(|item| item["text"] == "only when invoked"));
+        assert!(
+            items
+                .iter()
+                .any(|item| item["text"] == "only when package invoked")
+        );
+    } else {
+        let response = support::server::value(&invoke("local.write"));
+        assert_eq!(response["error"]["code"], "lua_unavailable", "{response}");
+        assert_eq!(query().len(), 1);
+    }
 }
 
 #[test]

@@ -15,7 +15,7 @@ use crate::{
     error::{Error, Result},
     model,
     server::Server,
-    views::{self, ViewDef},
+    views,
     vocab::{Catalog, Definition, Stored},
 };
 
@@ -34,6 +34,9 @@ pub struct CatalogRequest {
     /// Show this view (`<package>.<name>` or `local.<name>`): parameters and query.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
+    /// Show one operation's parameters and source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
     /// A literal scope: show what is in effect there and its local views. With `check`, a scope
     /// pattern to check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +74,7 @@ pub struct PackageEntry {
     pub kinds: usize,
     pub types: usize,
     pub views: usize,
+    pub operations: usize,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +90,8 @@ pub struct CatalogResult {
     /// Package and local views with description, parameters, columns and revision.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -106,25 +112,31 @@ impl Operation for CatalogRequest {
     };
 }
 
-fn view_entry(
+fn definition_entry(
     name: &str,
-    owner: Option<&str>,
-    scope: Option<&str>,
+    (owner, scope): (Option<&str>, Option<&str>),
     revision: i64,
-    definition: &ViewDef,
+    raw: &Value,
+    category: &str,
     detail: bool,
+    lua_enabled: bool,
 ) -> Value {
+    let computed = raw.get("lua").is_some();
     let mut entry = json!({
         "name": name,
         "package": owner,
         "scope": scope,
         "revision": revision,
-        "description": definition.description,
-        "parameters": definition.parameters,
-        "columns": definition.columns,
+        "category": category,
+        "implementation": if computed { "lua" } else { "query" },
+        "available": !computed || lua_enabled,
+        "description": raw["description"],
+        "parameters": raw.get("parameters").cloned().unwrap_or_else(|| json!({})),
+        "columns": raw.get("columns").cloned().unwrap_or_else(|| json!([])),
     });
     if detail {
-        entry["query"] = json!(definition.query);
+        let key = if computed { "lua" } else { "query" };
+        entry[key] = raw[key].clone();
     }
     entry
 }
@@ -141,6 +153,7 @@ fn package_entry(stored: &Stored) -> PackageEntry {
         kinds: definition.kinds.len(),
         types: definition.types.len(),
         views: definition.views.len(),
+        operations: definition.operations.len(),
     }
 }
 
@@ -175,6 +188,7 @@ pub(crate) fn catalog_on(
         if request.search.is_some()
             || request.type_name.is_some()
             || request.view.is_some()
+            || request.operation.is_some()
             || request.section.is_some()
         {
             return Err(Error::usage(
@@ -257,7 +271,30 @@ pub(crate) fn catalog_on(
         scope: scope.clone(),
         ..CatalogResult::default()
     };
-    let narrow = request.type_name.is_some() || request.view.is_some();
+    if request.operation.is_some() && (request.view.is_some() || request.type_name.is_some()) {
+        return Err(Error::usage("select one of operation, view or type"));
+    }
+    let narrow =
+        request.type_name.is_some() || request.view.is_some() || request.operation.is_some();
+    let show = |name: &str, raw: &Value, operation: bool| {
+        let selected = if operation {
+            &request.operation
+        } else {
+            &request.view
+        };
+        let other = if operation {
+            &request.view
+        } else {
+            &request.operation
+        };
+        other.is_none()
+            && selected.as_ref().is_none_or(|n| n == name)
+            && request
+                .type_name
+                .as_ref()
+                .is_none_or(|ty| raw["query"]["type"].as_str() == Some(ty))
+            && (narrow || hit(&[name, raw["description"].as_str().unwrap_or_default()]))
+    };
     let detail = request.package.is_some() || (scope.is_some() && !searching);
     if let Some(name) = &request.package
         && !candidates.iter().any(|s| s.definition.name == *name)
@@ -275,7 +312,7 @@ pub(crate) fn catalog_on(
         }
         let mut matched = hit(&[&definition.name, &definition.description]);
         let mut types = Vec::new();
-        if request.view.is_none() {
+        if request.view.is_none() && request.operation.is_none() {
             for entry in type_entries(definition) {
                 let name = entry["name"].as_str().unwrap_or_default();
                 if request.type_name.as_ref().is_some_and(|n| n != name) {
@@ -288,26 +325,34 @@ pub(crate) fn catalog_on(
             }
         }
         let mut view_entries = Vec::new();
-        for (name, raw) in &definition.views {
-            let full = format!("{}.{name}", definition.name);
-            if request.view.as_ref().is_some_and(|n| *n != full) {
-                continue;
-            }
-            let Ok(parsed) = serde_json::from_value::<ViewDef>(raw.clone()) else {
-                continue;
-            };
-            if request.type_name.is_some() && parsed.query.type_name != request.type_name {
-                continue;
-            }
-            if narrow || hit(&[&full, &parsed.description]) {
-                view_entries.push(view_entry(
-                    &full,
-                    Some(&definition.name),
-                    None,
-                    stored.version,
-                    &parsed,
-                    request.view.is_some(),
-                ));
+        let mut operation_entries = Vec::new();
+        for (category, definitions, entries, explicit) in [
+            (
+                "view",
+                &definition.views,
+                &mut view_entries,
+                request.view.is_some(),
+            ),
+            (
+                views::OPERATION,
+                &definition.operations,
+                &mut operation_entries,
+                request.operation.is_some(),
+            ),
+        ] {
+            for (name, raw) in definitions {
+                let full = format!("{}.{name}", definition.name);
+                if show(&full, raw, category == views::OPERATION) {
+                    entries.push(definition_entry(
+                        &full,
+                        (Some(&definition.name), None),
+                        stored.version,
+                        raw,
+                        category,
+                        explicit,
+                        server.lua_enabled,
+                    ));
+                }
             }
         }
         let mut others = false;
@@ -338,9 +383,12 @@ pub(crate) fn catalog_on(
             }
         }
         if searching {
-            matched |= !types.is_empty() || !view_entries.is_empty() || others;
+            matched |= !types.is_empty()
+                || !view_entries.is_empty()
+                || !operation_entries.is_empty()
+                || others;
         }
-        if narrow && types.is_empty() && view_entries.is_empty() {
+        if narrow && types.is_empty() && view_entries.is_empty() && operation_entries.is_empty() {
             continue;
         }
         if matched {
@@ -349,6 +397,7 @@ pub(crate) fn catalog_on(
         if matched || !searching {
             result.types.extend(types);
             result.views.extend(view_entries);
+            result.operations.extend(operation_entries);
         }
     }
     // Local views: those of the scope, or of every scope the policy allows.
@@ -372,23 +421,29 @@ pub(crate) fn catalog_on(
                 continue;
             }
             let full = format!("{}.{name}", views::LOCAL);
-            if request.view.as_ref().is_some_and(|n| *n != full) {
-                continue;
-            }
-            let Ok(parsed) = serde_json::from_str::<ViewDef>(&text) else {
+            let Ok(crate::package_file::JsonValue::<false>(raw)) = serde_json::from_str(&text)
+            else {
                 continue;
             };
-            if request.type_name.is_some() && parsed.query.type_name != request.type_name {
-                continue;
-            }
-            if narrow || hit(&[&full, &parsed.description]) {
-                result.views.push(view_entry(
+            let operation = views::is_operation(&raw);
+            if show(&full, &raw, operation) {
+                let (entries, category, detail) = if operation {
+                    (
+                        &mut result.operations,
+                        views::OPERATION,
+                        request.operation.is_some(),
+                    )
+                } else {
+                    (&mut result.views, "view", request.view.is_some())
+                };
+                entries.push(definition_entry(
                     &full,
-                    None,
-                    Some(&scope_name),
+                    (None, Some(&scope_name)),
                     revision,
-                    &parsed,
-                    request.view.is_some(),
+                    &raw,
+                    category,
+                    detail,
+                    server.lua_enabled,
                 ));
             }
         }
@@ -402,6 +457,11 @@ pub(crate) fn catalog_on(
         && result.views.is_empty()
     {
         return Err(not_found("view", name));
+    }
+    if let Some(name) = &request.operation
+        && result.operations.is_empty()
+    {
+        return Err(not_found("operation", name));
     }
     Ok(result)
 }

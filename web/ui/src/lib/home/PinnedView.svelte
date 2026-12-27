@@ -22,7 +22,7 @@
   const view = $derived(catalog.value?.views?.find((view) => view.name === name && (!scope || view.scope === scope)));
   /** It cannot run without what somebody has to choose first. */
   const asked = $derived(view && parametersOf(view, {}));
-  const rows = new Read(async () => (view && asked && !asked.missing.length
+  const rows = new Read(async () => (view && view.implementation !== 'lua' && asked && !asked.missing.length
     ? ask<QueryResult>('query', { view: name, scopes: view.scope ? [view.scope] : ['*'], limit: 5, ...(Object.keys(asked.values).length ? { parameters: asked.values } : {}) }) : undefined)).use(() => JSON.stringify([view, asked?.values]));
   const title = $derived(sentences(view?.description || name).first);
   const list = new Hold(() => rows.value?.items, (record) => record.id, untrack(() => still));
@@ -35,6 +35,7 @@
     <button class="btn plain icon" onclick={() => pins.toggle(pin)} aria-label="Unpin {title}" title="Unpin"><Icon name="close" size={14} /></button>
   </div>
   {#if !view}<p class="quiet">This view is no longer available.</p>
+  {:else if view.implementation === 'lua'}<p class="quiet">{view.available === false ? 'Luau execution is unavailable.' : 'Open the view to run it.'}</p>
   {:else if asked?.missing.length}<p class="quiet"><a href={to.view(view)}>Choose {asked.missing.map(([name]) => name).join(' and ')}</a></p>
   {:else if !rows.value}<Trouble read={rows} />
   {:else if !list.rows.length}<p class="quiet">No records</p>

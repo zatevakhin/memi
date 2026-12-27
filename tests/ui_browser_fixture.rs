@@ -39,12 +39,27 @@ fn main() {
                 let file = file.to_str().unwrap();
                 server.as_ref().unwrap().ok(&["write", "--in", file])
             }
-            ("view", view) => {
-                let file = home.path().join("view.json");
-                fs::write(&file, view.to_string()).unwrap();
+            (kind @ ("view" | "operation" | "package"), definition) => {
+                let file = home.path().join("definition.json");
+                fs::write(&file, definition.to_string()).unwrap();
                 let file = file.to_str().unwrap();
-                let args = ["view", "save", "--scope", "home", "--in", file];
+                let args = if kind == "package" {
+                    vec![kind, "apply", "--in", file]
+                } else {
+                    vec![kind, "save", "--scope", "home", "--in", file]
+                };
                 server.as_ref().unwrap().ok(&args)
+            }
+            ("lua", enabled) => {
+                drop(server.take());
+                let enabled = enabled.as_bool().unwrap();
+                home.embedding_config(&fake.url, &format!("\n[lua]\nenabled = {enabled}\n"));
+                server = Some(TestServer::start(
+                    home.clone(),
+                    &["--ui", "--http-port", &port],
+                    &[],
+                ));
+                json!(cfg!(feature = "lua") && enabled)
             }
             ("embedder", state) => {
                 let down = state == "down";

@@ -230,6 +230,23 @@ fn lua_over_api_respects_read_only_servers() {
         let args = [&args[..], &[flag]].concat();
         fault(&remote(&client, &base, None, &args), 3, "read_only");
     }
+    fault(
+        &remote(
+            &client,
+            &base,
+            None,
+            &[
+                "write",
+                "--scope",
+                "demo",
+                "--operation",
+                "local.adjust",
+                "--dry-run",
+            ],
+        ),
+        3,
+        "read_only",
+    );
 }
 
 #[path = "support/fake_embedder.rs"]

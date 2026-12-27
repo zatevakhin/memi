@@ -14,6 +14,7 @@ use super::{
 use crate::{
     error::{Error, Result},
     model::{self, Memory},
+    protocol::RequestContext,
     retrieval::{InsightSupport, ScopeSelection, SupportReader, add_scopes},
     server::Server,
     store::records::{SELECT_MEMORY, Stored},
@@ -124,7 +125,7 @@ pub struct ListItem {
 }
 
 impl Operation for QueryRequest {
-    type Output = QueryResult;
+    type Output = QueryAnswer;
     const META: Metadata = Metadata {
         toolset: Toolset::Agent,
         ..read_meta("query", &["query"], "memory_query")
@@ -281,8 +282,16 @@ impl Narrow {
     }
 }
 
+enum ViewBody {
+    Query(Box<ViewQuery>),
+    Computed {
+        source: String,
+        parameters: Map<String, Value>,
+    },
+}
+
 struct Located {
-    query: ViewQuery,
+    body: ViewBody,
     reference: ViewRef,
     /// For a package view: the package whose bindings limit the scopes.
     package: Option<String>,
@@ -369,7 +378,29 @@ fn locate(
         let view = stored.definition.views.get(short).ok_or_else(not_found)?;
         (view.to_string(), stored.version, Some(owner.to_owned()))
     };
-    let definition: ViewDef = serde_json::from_str(&definition)
+    let raw = serde_json::from_str::<crate::package_file::JsonValue>(&definition)
+        .map_err(|_| Error::new("store_unavailable", "invalid stored view"))?
+        .0;
+    if views::is_operation(&raw) {
+        return Err(not_found());
+    }
+    if raw.get("lua").is_some() {
+        let program = views::validate_program(&format!("view `{name}`"), &raw)?;
+        let parameters = views::bind_parameters(&program.parameters, parameters)?;
+        return Ok(Located {
+            body: ViewBody::Computed {
+                source: program.lua,
+                parameters,
+            },
+            reference: ViewRef {
+                name: name.into(),
+                revision,
+                columns: Vec::new(),
+            },
+            package,
+        });
+    }
+    let definition: ViewDef = serde_json::from_value(raw)
         .map_err(|_| Error::new("store_unavailable", "invalid stored view"))?;
     // The active definitions may have changed since the view was saved.
     // A package view reads the types of its own package; a local view those in effect in its scope.
@@ -385,7 +416,7 @@ fn locate(
     views::validate(&format!("view `{name}`"), &definition, &lookup)?;
     let query = views::bind(&definition, parameters)?;
     Ok(Located {
-        query,
+        body: ViewBody::Query(Box::new(query)),
         reference: ViewRef {
             name: name.to_owned(),
             revision,
@@ -395,16 +426,89 @@ fn locate(
     })
 }
 
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum QueryAnswer {
+    Page(QueryResult),
+    Computed(ComputedResult),
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ComputedResult {
+    pub value: Value,
+    pub view: ViewRef,
+    pub searched_scopes: Vec<String>,
+    pub warnings: Vec<Warning>,
+}
+
+pub(crate) struct Computed {
+    #[cfg_attr(not(feature = "lua"), allow(dead_code))]
+    pub(crate) source: String,
+    #[cfg_attr(not(feature = "lua"), allow(dead_code))]
+    pub(crate) parameters: Map<String, Value>,
+    pub(crate) result: ComputedResult,
+}
+
+pub(crate) fn decode_request(mut raw: Value) -> Result<QueryRequest> {
+    // Typed invocation arguments must not pass through the flattened filter decoder.
+    let parameters = raw
+        .as_object_mut()
+        .and_then(|object| object.remove("parameters"));
+    let mut request: QueryRequest = super::decode(raw)?;
+    request.parameters = match parameters {
+        Some(Value::Object(parameters)) => Some(parameters),
+        None | Some(Value::Null) => None,
+        _ => return Err(Error::usage("view parameters must be an object")),
+    };
+    Ok(request)
+}
+
+#[cfg(feature = "ui")]
 pub(crate) async fn query(server: &Server, request: QueryRequest) -> Result<QueryResult> {
     let scoped = server.scoped(false, None, None);
     server
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
-            let Selection::Page(result) = select_on(&scoped, &tx, request, Target::Page)? else {
-                unreachable!("page target must return a page")
-            };
-            Ok(result)
+            match select_on(&scoped, &tx, request, Target::Page)? {
+                Selection::Page(page) => Ok(page),
+                Selection::Computed(_) => {
+                    Err(Error::usage("select a declarative view for record results"))
+                }
+                Selection::Ids(..) => unreachable!("page target must not return IDs"),
+            }
+        })
+        .await
+}
+
+pub(crate) async fn answer(
+    server: &Server,
+    request: QueryRequest,
+    context: Option<RequestContext>,
+) -> Result<QueryAnswer> {
+    #[cfg(feature = "lua")]
+    let (_cancel, control) = crate::lua::control(context);
+    #[cfg(not(feature = "lua"))]
+    let _ = context;
+    let scoped = server.scoped(false, None, None);
+    server
+        .store
+        .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            match select_on(&scoped, &tx, request, Target::Page)? {
+                Selection::Page(result) => Ok(QueryAnswer::Page(result)),
+                Selection::Computed(mut plan) => {
+                    #[cfg(feature = "lua")]
+                    if !plan.result.searched_scopes.is_empty() {
+                        plan.result.value =
+                            crate::lua::read_view_on(&scoped, &tx, &control, &plan)?;
+                    }
+                    #[cfg(not(feature = "lua"))]
+                    let _ = &mut plan;
+                    Ok(QueryAnswer::Computed(plan.result))
+                }
+                Selection::Ids(..) => unreachable!("page target must not return IDs"),
+            }
         })
         .await
 }
@@ -417,7 +521,11 @@ enum Target<'a> {
 
 enum Selection {
     Page(QueryResult),
-    Ids(#[cfg_attr(not(feature = "lua"), allow(dead_code))] Vec<String>),
+    Computed(Computed),
+    Ids(
+        #[cfg_attr(not(feature = "lua"), allow(dead_code))] Vec<String>,
+        #[cfg_attr(not(feature = "lua"), allow(dead_code))] Vec<String>,
+    ),
 }
 
 #[cfg(feature = "lua")]
@@ -428,8 +536,29 @@ pub(crate) fn ids_on(
     charge: &mut dyn FnMut() -> Result<()>,
 ) -> Result<Vec<String>> {
     match select_on(server, conn, request, Target::Ids(charge))? {
-        Selection::Ids(ids) => Ok(ids),
+        Selection::Ids(ids, _) => Ok(ids),
         Selection::Page(_) => unreachable!("ID target must return IDs"),
+        Selection::Computed(_) => unreachable!("query iterators cannot name a view"),
+    }
+}
+
+#[cfg(feature = "lua")]
+pub(crate) enum NestedView {
+    Rows(Vec<String>, Vec<String>),
+    Computed(Computed),
+}
+
+#[cfg(feature = "lua")]
+pub(crate) fn view_on(
+    server: &Server,
+    conn: &Connection,
+    request: QueryRequest,
+    charge: &mut dyn FnMut() -> Result<()>,
+) -> Result<NestedView> {
+    match select_on(server, conn, request, Target::Ids(charge))? {
+        Selection::Ids(ids, scopes) => Ok(NestedView::Rows(ids, scopes)),
+        Selection::Computed(plan) => Ok(NestedView::Computed(plan)),
+        Selection::Page(_) => unreachable!("view iterators cannot produce a page"),
     }
 }
 
@@ -543,7 +672,45 @@ fn select_on(
                     .any(|stored| stored.definition.name == *package)
             });
         }
-        let q = located.query.clone();
+        if searched_scopes.is_empty() && matches!(target, Target::Ids(_)) {
+            return Err(Error::new(
+                "not_found",
+                format!("view `{name}` not available in the selected scopes"),
+            ));
+        }
+        let q = match located.body {
+            ViewBody::Query(query) => *query,
+            ViewBody::Computed { source, parameters } => {
+                if request.cursor.is_some() || request.limit.is_some() {
+                    return Err(Error::usage(
+                        "a computed view does not take limit or cursor",
+                    ));
+                }
+                if !server.lua_enabled {
+                    return Err(Error::new(
+                        "lua_unavailable",
+                        "Luau execution is unavailable",
+                    ));
+                }
+                if searched_scopes.is_empty() {
+                    warnings.push(Warning {
+                        code: "view_scopes_empty".into(),
+                        message: "no selected scope is available to this view".into(),
+                        qualification: None,
+                    });
+                }
+                return Ok(Selection::Computed(Computed {
+                    source,
+                    parameters,
+                    result: ComputedResult {
+                        value: Value::Null,
+                        view: located.reference,
+                        searched_scopes,
+                        warnings,
+                    },
+                }));
+            }
+        };
         bound = json!(q);
         request.type_name = q.type_name;
         request.validation = q.validation;
@@ -776,7 +943,7 @@ fn select_on(
             charge()?;
             ids.push(row.get(0)?);
         }
-        return Ok(Selection::Ids(ids));
+        return Ok(Selection::Ids(ids, searched_scopes));
     }
     let mut sql = format!(
         "{SELECT_MEMORY} WHERE {} ORDER BY {order_sql}",
@@ -816,7 +983,7 @@ fn select_on(
         }
     }
     if matches!(target, Target::Ids(_)) {
-        return Ok(Selection::Ids(ids));
+        return Ok(Selection::Ids(ids, searched_scopes));
     }
     let next_cursor = if memories.len() > limit as usize {
         memories.pop();

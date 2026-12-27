@@ -32,14 +32,14 @@ use crate::{
         lua::{self, EvalRequest as LuaEvalRequest, WriteRequest as LuaWriteRequest},
         query::QueryRequest,
         read::{Filters, GetRequest, Order, UsedRequest},
-        records::{ConsolidateRequest, WriteItem, WriteRequest},
+        records::{ConsolidateRequest, NamedWriteRequest, WriteItem, WriteRequest},
         retention::{ForgetRequest, PurgeRequest},
         sources::{SourcesListRequest, SyncRequest},
         transfer::{
             ExportRequest,
             import::{BATCH_SIZE, Conflict, Header, ImportRequest, ImportResult, parse_record},
         },
-        view::{ViewRemoveRequest, ViewSaveRequest},
+        view::{OperationRemoveRequest, OperationSaveRequest, ViewRemoveRequest, ViewSaveRequest},
         wait::{self, WaitRequest},
     },
     paths::{Paths, absolute},
@@ -182,6 +182,11 @@ enum Cmd {
     },
     /// Save and remove local views: named questions kept in one scope.
     View {
+        #[command(subcommand)]
+        action: ViewAction,
+    },
+    /// Save and remove local transactional operations.
+    Operation {
         #[command(subcommand)]
         action: ViewAction,
     },
@@ -695,6 +700,9 @@ struct CatalogArgs {
     /// Show one view: `<package>.<name>` or `local.<name>`.
     #[arg(long)]
     view: Option<String>,
+    /// Inspect a named transactional operation.
+    #[arg(long)]
+    operation: Option<String>,
     /// List scopes with live memories instead.
     #[arg(long)]
     scopes: bool,
@@ -719,6 +727,15 @@ struct WriteArgs {
     /// Replace this live memory with a new assertion.
     #[arg(long)]
     supersede: Option<String>,
+    /// Invoke a stored operation in one literal scope.
+    #[arg(long)]
+    operation: Option<String>,
+    /// The operation's typed parameters as a JSON object.
+    #[arg(long, value_parser = parse_object)]
+    parameters: Option<serde_json::Map<String, Value>>,
+    /// Preview a named operation and roll back all changes.
+    #[arg(long)]
+    dry_run: bool,
     /// With --id or --supersede: fail with `conflict` if the version differs.
     #[arg(long)]
     expected_version: Option<i64>,
@@ -1453,11 +1470,16 @@ impl Cli {
                 .await?,
             ),
             Cmd::Write(args) => {
-                let request = self.write_request(&config, args)?;
-                (
-                    WriteRequest::META.method,
-                    self.writing_operation(&config, args.wait, request).await?,
-                )
+                let method = WriteRequest::META.method;
+                let mut params = self.write_request(&config, args)?;
+                let result = if let Some(bound) = args.wait {
+                    params["wait_ms"] = json!(wait_millis(bound)?);
+                    self.waiting_request(&config, method, params, bound, true)
+                        .await?
+                } else {
+                    self.request(&config, method, params, true).await?
+                };
+                (method, result)
             }
             Cmd::Query(args) => {
                 let request = self.query_request(&config, args)?;
@@ -1475,6 +1497,7 @@ impl Cli {
                         package: args.package.clone(),
                         type_name: args.type_name.clone(),
                         view: args.view.clone(),
+                        operation: args.operation.clone(),
                         scope: self.scope.last().cloned(),
                         section: args.scopes.then(|| "scopes".to_owned()),
                         prefix: args.prefix.clone(),
@@ -1484,7 +1507,8 @@ impl Cli {
                 )
                 .await?,
             ),
-            Cmd::View { action } => self.view(&config, action).await?,
+            Cmd::View { action } => self.view(&config, action, false).await?,
+            Cmd::Operation { action } => self.view(&config, action, true).await?,
             Cmd::Lua {
                 action:
                     LuaAction::Eval {
@@ -1815,7 +1839,7 @@ impl Cli {
         })
     }
 
-    fn write_request(&self, config: &Config, args: &WriteArgs) -> Result<WriteRequest> {
+    fn write_request(&self, config: &Config, args: &WriteArgs) -> Result<Value> {
         // A creation names its scope (default scope when none was given); a patch never does;
         // a replacement moves scope only when asked.
         let create_scope = Some(config.default_scope.value.clone());
@@ -1830,26 +1854,30 @@ impl Cli {
                  use `write --supersede ID --scope S` to move it",
             ))
         };
+        let record_options = args.text.is_some()
+            || args.id.is_some()
+            || args.supersede.is_some()
+            || args.expected_version.is_some()
+            || args.force
+            || args.change_reason.is_some()
+            || args.idempotency_key.is_some()
+            || args.allow_duplicate
+            || args.type_name.is_some()
+            || args.typed_fields.is_some()
+            || !args.evidence.is_empty()
+            || args.authority.is_some()
+            || args.authority_locator.is_some()
+            || args.unpin
+            || serde_json::to_value(Fields::from(args.fields.clone()))
+                .ok()
+                .and_then(|value| value.as_object().cloned())
+                .is_none_or(|map| map.values().any(|v| !v.is_null()));
         if let Some(input) = &args.input {
-            let inline = args.text.is_some()
-                || args.id.is_some()
-                || args.supersede.is_some()
-                || args.expected_version.is_some()
-                || args.force
-                || args.change_reason.is_some()
-                || args.idempotency_key.is_some()
-                || args.allow_duplicate
-                || args.type_name.is_some()
-                || args.typed_fields.is_some()
-                || !args.evidence.is_empty()
-                || args.authority.is_some()
-                || args.authority_locator.is_some()
-                || args.unpin
-                || serde_json::to_value(Fields::from(args.fields.clone()))
-                    .ok()
-                    .and_then(|value| value.as_object().cloned())
-                    .is_none_or(|map| map.values().any(|v| !v.is_null()));
-            if inline {
+            if record_options
+                || args.operation.is_some()
+                || args.parameters.is_some()
+                || args.dry_run
+            {
                 return Err(Error::usage(
                     "--in supplies the whole request and cannot be combined with TEXT or other write options",
                 ));
@@ -1864,6 +1892,16 @@ impl Cli {
                 std::fs::read_to_string(input)
                     .map_err(|error| Error::usage(format!("cannot read {input}: {error}")))?
             };
+            if let Ok(crate::package_file::JsonValue::<false>(raw)) = serde_json::from_str(&text)
+                && raw.get("operation").is_some()
+            {
+                if args.wait.is_some() || (!self.scope.is_empty() && !self.inherited_scope) {
+                    return Err(Error::usage(
+                        "--in supplies the whole named operation request",
+                    ));
+                }
+                return ops::request(NamedWriteRequest::parse(&text)?);
+            }
             // Validate the original field stream before duplicate targets can collapse.
             let protected = crate::mcp::protect_keys(text.as_bytes());
             let mut request: WriteRequest =
@@ -1885,7 +1923,28 @@ impl Cli {
             if request.id.is_none() && request.supersede.is_none() {
                 request.scope = request.scope.or(create_scope);
             }
-            return Ok(request);
+            return ops::request(request);
+        }
+        if let Some(operation) = &args.operation {
+            if record_options || args.wait.is_some() {
+                return Err(Error::usage(
+                    "--operation cannot be combined with record write options or --wait",
+                ));
+            }
+            let [scope] = self.scope.as_slice() else {
+                return Err(Error::usage("--operation requires one literal --scope"));
+            };
+            return ops::request(NamedWriteRequest {
+                scope: scope.clone(),
+                operation: operation.clone(),
+                parameters: args.parameters.clone().unwrap_or_default(),
+                dry_run: args.dry_run,
+            });
+        }
+        if args.parameters.is_some() || args.dry_run {
+            return Err(Error::usage(
+                "--parameters and --dry-run require --operation",
+            ));
         }
         if args.id.is_some() {
             scoped_patch()?;
@@ -1904,7 +1963,7 @@ impl Cli {
             (None, Some(_)) => self.scope.last().cloned(),
             (Some(_), _) => None,
         };
-        Ok(WriteRequest {
+        ops::request(WriteRequest {
             scope,
             writes: None,
             id: args.id.clone(),
@@ -2024,16 +2083,42 @@ impl Cli {
         }
     }
 
-    async fn view(&self, config: &Config, action: &ViewAction) -> Result<(&'static str, Value)> {
-        let scope = self
-            .scope
-            .last()
-            .cloned()
-            .ok_or_else(|| Error::usage("name the view's scope with --scope"))?;
+    async fn view(
+        &self,
+        config: &Config,
+        action: &ViewAction,
+        operation: bool,
+    ) -> Result<(&'static str, Value)> {
+        let [scope] = self.scope.as_slice() else {
+            return Err(Error::usage(
+                "name one literal definition scope with --scope",
+            ));
+        };
+        let scope = scope.clone();
         Ok(match action {
             ViewAction::Save { input } => {
                 let mut object = Self::read_json_input(input)?;
-                object.entry("scope").or_insert(json!(scope));
+                crate::package_file::resolve_lua_file(
+                    (input != "-").then(|| std::path::Path::new(input)),
+                    &mut object,
+                    "lua_file",
+                )?;
+                if object
+                    .get("scope")
+                    .is_some_and(|s| s.as_str() != Some(&scope))
+                {
+                    return Err(Error::usage("the input scope must match --scope"));
+                }
+                object.insert("scope".into(), json!(scope));
+                if operation {
+                    let request: OperationSaveRequest =
+                        serde_json::from_value(Value::Object(object))
+                            .map_err(|error| Error::usage(format!("invalid operation: {error}")))?;
+                    return Ok((
+                        OperationSaveRequest::META.method,
+                        self.operation(config, request).await?,
+                    ));
+                }
                 let request: ViewSaveRequest = serde_json::from_value(Value::Object(object))
                     .map_err(|error| Error::usage(format!("invalid view: {error}")))?;
                 (
@@ -2044,18 +2129,25 @@ impl Cli {
             ViewAction::Remove {
                 name,
                 expected_version,
-            } => (
-                ViewRemoveRequest::META.method,
-                self.operation(
-                    config,
-                    ViewRemoveRequest {
-                        scope,
-                        name: name.clone(),
-                        expected_version: *expected_version,
-                    },
-                )
-                .await?,
-            ),
+            } => {
+                let request = ViewRemoveRequest {
+                    scope,
+                    name: name.clone(),
+                    expected_version: *expected_version,
+                };
+                if operation {
+                    (
+                        OperationRemoveRequest::META.method,
+                        self.operation(config, OperationRemoveRequest(request))
+                            .await?,
+                    )
+                } else {
+                    (
+                        ViewRemoveRequest::META.method,
+                        self.operation(config, request).await?,
+                    )
+                }
+            }
         })
     }
 

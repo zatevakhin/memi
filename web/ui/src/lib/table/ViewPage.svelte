@@ -16,7 +16,7 @@
   import { selectionPatterns } from '../scopes';
   import { PAGE } from '../search/searches.svelte';
   import { names, overview } from '../store.svelte';
-  import type { CatalogResult, Memory, ViewDef } from '../types';
+  import type { CatalogResult, ComputedResult, Memory, ViewDef } from '../types';
   import Choices from './Choices.svelte';
   import { sentences } from './columns';
   import Parameter from './Parameter.svelte';
@@ -28,21 +28,45 @@
   const asked = $derived(askedOf(view));
   const scopes = $derived(view.scope ? [view.scope] : selectionPatterns(asked.scopes));
   const { values, missing } = $derived(parametersOf(view, asked.given));
-  const about = $derived(JSON.stringify([view.name, scopes, values]));
+  const computed = $derived(view.implementation === 'lua');
+  const request = $derived({ view: view.name, scopes, ...(Object.keys(values).length ? { parameters: values } : {}) });
+  const about = $derived(JSON.stringify([request, view.revision, computed, view.available]));
   const question = $derived(JSON.stringify([about, missing.length, asked.shown, names.types.size]));
 
   type Answer = Page & { question: string; /** The question without how many rows. */ about: string; type?: string; called: [string, string | null][] };
   const read = new Read<Answer | undefined>(async () => {
-    if (missing.length) return undefined;
+    if (computed || missing.length) return undefined;
     const now = { question, about };
     const [page, full] = await Promise.all([
-      firstOf('query', { view: view.name, scopes, ...(Object.keys(values).length ? { parameters: values } : {}) }, asked.shown),
+      firstOf('query', request, asked.shown),
       // Only the definition of the view itself says which type its columns belong to.
       ask<CatalogResult>('catalog', { view: view.name, ...(view.scope ? { scope: view.scope } : {}) }).catch(() => ({ views: [] })),
     ]);
-    const type = (full.views?.[0] as { query?: { type?: string } } | undefined)?.query?.type ?? page.items[0]?.type ?? undefined;
+    const type = full.views?.[0]?.query?.type ?? page.items[0]?.type ?? undefined;
     return { ...page, ...now, type, called: await namesIn(page.items, names.types) };
   }).use(() => question);
+
+  let runOn = $state('');
+  let pending = $state(false);
+  let runNumber = 0;
+  const program = new Read(async () => {
+    const forQuestion = about;
+    const result = await ask<ComputedResult>('query', request);
+    if (!Object.hasOwn(result, 'value')) throw new Error('The computed view has changed.');
+    return { forQuestion, result };
+  });
+  const result = $derived(program.value?.forQuestion === about ? program.value?.result : undefined);
+  async function run() {
+    const number = ++runNumber;
+    runOn = about;
+    pending = true;
+    await program.again();
+    if (number === runNumber) pending = false;
+  }
+  const source = new Read(async () => {
+    const detail = await ask<CatalogResult>('catalog', { view: view.name, scope: view.scope });
+    return detail.views?.[0];
+  });
 
   const answer = $derived(missing.length ? undefined : read.value);
   // Rows for other parameters are no answer to these.
@@ -59,6 +83,7 @@
     const { [name]: _, ...others } = asked.given;
     asked.given = given ? { ...others, [name]: given } : others;
     asked.shown = PAGE;
+    runOn = '';
   }
 </script>
 
@@ -69,16 +94,38 @@
     <button class="btn" aria-pressed={pinned} aria-label={pinned ? 'Unpin from Home' : 'Pin to Home'} onclick={() => pins.toggle(pin)}><Icon name="pin" />{pinned ? 'Pinned' : 'Pin'}</button>
   </div>
   {#if said.rest}<p class="quiet rest">{said.rest}</p>{/if}
-  <p class="small facts"><code class="quiet">{view.name}</code>{#if view.package}<a href={to.reference(view.package, 'view', view.name)}>Definition</a>{:else if view.scope}<span class="quiet">{view.scope}</span>{/if}</p>
+  <p class="small facts"><code class="quiet">{view.name}</code>{#if computed}<span class="quiet">Computed view</span>{/if}{#if view.package}<a href={to.reference(view.package, 'view', view.name)}>Definition</a>{:else if view.scope}<span class="quiet">{view.scope}</span>{/if}</p>
+  {#if computed && view.scope}
+    {#key view.revision}<details ontoggle={(event) => { if (event.currentTarget.open) void source.again(); }}>
+      <summary>Source</summary>
+      {#if source.value?.lua !== undefined && source.value.revision === view.revision && !source.error}<pre>{source.value.lua}</pre>{:else}<Trouble read={source} />{/if}
+    </details>{/key}
+  {/if}
 
+  {#if view.available === false}
+    <p class="quiet status">Luau execution is unavailable.</p>
+  {:else}
   <div class="form">
     {#each Object.entries(view.parameters) as [name, def] (name)}<Parameter {name} {def} given={asked.given[name]} scopes={view.scope ? scopes : undefined} onchange={(given) => set(name, given)} />{/each}
-    {#if !view.scope}<div class="scopes"><ScopePicker bind:value={() => asked.scopes, (scopes) => { asked.scopes = scopes; asked.shown = PAGE; }} /></div>{/if}
+    {#if !view.scope}<div class="scopes"><ScopePicker bind:value={() => asked.scopes, (scopes) => { asked.scopes = scopes; asked.shown = PAGE; runOn = ''; }} /></div>{/if}
+    {#if computed}<button class="btn" disabled={missing.length > 0} onclick={run}>Run</button>{/if}
   </div>
 
   {#if missing.length}
     {#key missing[0][0]}<Choices name={missing[0][0]} def={missing[0][1]} scopes={view.scope ? scopes : undefined} onchoose={(given) => set(missing[0][0], given)} />{/key}
-  {:else if !answer || (read.error && answer.question !== question)}<Trouble {read} />
+  {:else if computed}
+    {#if runOn === about}
+      {#if pending}<p class="quiet" role="status">Running...</p>
+      {:else if !result || program.error}<Trouble read={program} />
+      {:else}
+        <section aria-label="Computed result">
+          <h2>Result</h2>
+          <pre>{JSON.stringify(result.value, null, 2)}</pre>
+          {#each result.warnings as warning}<p class="small quiet">{warning.message}</p>{/each}
+        </section>
+      {/if}
+    {/if}
+  {:else if !answer || read.error}<Trouble {read} />
   {:else}
     <div class="count-line"><h2 class={{ old: late.now }}>{answer.more ? `First ${list.rows.length}` : list.rows.length || 'No'} {list.rows.length === 1 && !answer.more ? 'record' : 'records'}</h2><Waiting {list} /></div>
     <div class={{ old: late.now }} aria-busy={late.now} {@attach list.guard}>
@@ -87,6 +134,7 @@
       {:else}<div class="lines">{#each list.rows as record (record.id)}<RecordLine {record} called={new Map(answer.called)} />{/each}</div>{/if}
     </div>
     {#if answer.more}<p class="more"><button class="btn" onclick={() => { asked.shown += PAGE; }}>More</button></p>{/if}
+  {/if}
   {/if}
 </div>
 
@@ -101,6 +149,8 @@
   .count-line { display: flex; align-items: baseline; gap: 12px; min-height: 28px; margin-bottom: 4px; }
   .old { opacity: 0.35; }
   .lines { margin: 0 -12px; }
-  .more { margin-top: 14px; }
+  .more, .status, details { margin-top: 14px; }
+  summary { cursor: pointer; }
+  pre { margin: 6px 0 0; padding: 10px 12px; max-width: 100%; overflow-wrap: anywhere; white-space: pre-wrap; font: 12.5px/1.5 var(--mono); background: var(--subtle); border-radius: var(--r-s); }
   @media (max-width: 760px) { .form :global(.parameter) { width: 100%; } .scopes { margin-left: 0; } }
 </style>

@@ -584,11 +584,15 @@ pub(crate) fn replace_parts(
             params![name, package, json!(ty).to_string(), types.get(name).copied().unwrap_or(version)],
         )?;
     }
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO package_views (package,name,definition_json) VALUES (?1,?2,?3)",
+    )?;
     for (name, view) in &definition.views {
-        tx.execute(
-            "INSERT INTO package_views (package,name,definition_json) VALUES (?1,?2,?3)",
-            params![package, name, view.to_string()],
-        )?;
+        insert.execute(params![package, name, view.to_string()])?;
+    }
+    for (name, operation) in &definition.operations {
+        let raw = crate::views::tagged_operation(operation.clone());
+        insert.execute(params![package, name, raw.to_string()])?;
     }
     Ok(())
 }
@@ -691,6 +695,8 @@ pub(crate) async fn apply(
 ) -> Result<PackageChangeResult> {
     unrestricted(server)?;
     let definition = request.definition.normalized();
+    #[cfg(feature = "lua")]
+    let check_syntax = server.lua_enabled;
     if definition.name == CORE {
         return Err(vocab::core_is_built_in());
     }
@@ -701,12 +707,22 @@ pub(crate) async fn apply(
             let catalog = Catalog::load(tx)?;
             let name = definition.name.clone();
             let existing = catalog.get(&name).cloned();
+            catalog.without(&name).validate(&definition)?;
+            #[cfg(feature = "lua")]
+            if check_syntax {
+                for (category, definitions) in [("views", &definition.views), ("operations", &definition.operations)] {
+                    for (short, raw) in definitions {
+                        if let Some(source) = raw.get("lua").and_then(Value::as_str) {
+                            crate::views::check_syntax(&format!("{category}.{short}"), source)?;
+                        }
+                    }
+                }
+            }
             if let Some(stored) = &existing
                 && stored.definition == definition
             {
                 return Ok(PackageChangeResult { package: name, version: stored.version, changed: false });
             }
-            catalog.without(&name).validate(&definition)?;
             let version = if let Some(stored) = &existing {
                 let kept = definition.entities.iter().map(|t| t.name.as_str()).collect::<BTreeSet<_>>();
                 let removed = stored

@@ -551,9 +551,14 @@ impl Batch<'_, '_> {
                     return Err(Error::usage("invalid saved view in import"));
                 }
                 crate::views::name(&name, "saved view")?;
-                serde_json::from_value::<crate::views::ViewDef>(definition.clone()).map_err(
-                    |error| Error::usage(format!("invalid saved view `{name}`: {error}")),
-                )?;
+                if crate::views::is_operation(&definition) || definition.get("lua").is_some() {
+                    let raw = crate::views::untag_operation(definition.clone());
+                    crate::views::validate_program(&format!("saved definition `{name}`"), &raw)?;
+                } else {
+                    serde_json::from_value::<crate::views::ViewDef>(definition.clone()).map_err(
+                        |error| Error::usage(format!("invalid saved view `{name}`: {error}")),
+                    )?;
+                }
                 tx.execute(
                     "INSERT INTO scopes(name,created_at,updated_at) VALUES (?1,?2,?2) ON CONFLICT(name) DO NOTHING",
                     params![scope, created_at],

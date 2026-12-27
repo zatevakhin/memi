@@ -255,17 +255,21 @@ fn catalog_protocol_and_cli_parity() {
                 vec!["catalog", "--scope", "parity"],
                 serde_json::json!({"scope":"parity"}),
             ),
-            "view.save" => {
-                server.ok(&["write", "--scope", "parity", "view owner"]);
-                let definition =
-                    serde_json::json!({"name":"local.parity","description":"d","query":{}});
+            method @ ("view.save" | "operation.save") => {
+                let (command, _) = method.split_once('.').unwrap();
+                server.ok(&["write", "--scope", "parity", "definition owner"]);
+                let mut definition = if command == "view" {
+                    serde_json::json!({"name":"local.read","description":"d","query":{}})
+                } else {
+                    serde_json::json!({"name":"local.change","description":"d","lua":"return 1"})
+                };
                 std::fs::write(
                     server.home.path().join("parity-view.json"),
                     definition.to_string(),
                 )
                 .unwrap();
                 let args = vec![
-                    "view",
+                    command,
                     "save",
                     "--in",
                     "parity-view.json",
@@ -273,14 +277,12 @@ fn catalog_protocol_and_cli_parity() {
                     "parity",
                 ];
                 server.ok(&args); // Seed it; the repeat without a version is a conflict.
-                (
-                    args,
-                    serde_json::json!({"scope":"parity","name":"local.parity","description":"d","query":{}}),
-                )
+                definition["scope"] = serde_json::json!("parity");
+                (args, definition)
             }
-            "view.remove" => (
+            method @ ("view.remove" | "operation.remove") => (
                 vec![
-                    "view",
+                    method.split_once('.').unwrap().0,
                     "remove",
                     "local.missing",
                     "--expected-version",
@@ -377,8 +379,9 @@ fn catalog_protocol_and_cli_parity() {
             | "link.add"
             | "link.remove"
             | "view.remove"
+            | "operation.remove"
             | "entity.remove" => Some((3, "not_found")),
-            "view.save" => Some((3, "conflict")),
+            "view.save" | "operation.save" => Some((3, "conflict")),
             "embeddings.retry" | "embeddings.reindex" => Some((2, "embedding_unavailable")),
             "similar" => Some((3, "embedding_pending")),
             "lua.eval" | "lua.write" if !cfg!(feature = "lua") => Some((2, "lua_unavailable")),
@@ -717,6 +720,80 @@ async fn cli_and_mcp_report_the_same_violation() {
     );
 }
 
+#[cfg(feature = "lua")]
+#[test]
+fn named_operation_control_rejects_ambiguous_intent_and_unbound_names() {
+    use serde_json::json;
+    let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let mut stream = connect(&server);
+    let mut id = 0;
+    let mut call = |method, params| {
+        id += 1;
+        writeln!(
+            stream.get_mut(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+        read(&mut stream)
+    };
+    assert!(
+        call("hello", json!({"protocol":memi::protocol::VERSION}))
+            .get("result")
+            .is_some()
+    );
+    for scope in ["work", "other"] {
+        server.ok(&["write", "--scope", scope, "seed"]);
+    }
+    let package = call(
+        "package.apply",
+        json!({"definition":{
+            "name":"corrections", "description":"Corrections",
+            "views":{"read":{"description":"Read", "query":{}}},
+            "operations":{"add":{"description":"Add a note", "parameters":{"n":{"type":"integer"}},
+                "lua":"memi.write({text='added'}); return args.n"}}
+        }}),
+    );
+    assert_eq!(package["result"]["version"], 1, "{package}");
+    server.ok(&["package", "bind", "corrections", "work"]);
+
+    let before = server.ok(&["stats"])["total"].clone();
+    let name = "corrections.add";
+    let valid = json!({"scope":"work","operation":name,"parameters":{"n":7}});
+    for (field, value) in [
+        ("script", json!("return memi.write({text='inline'})")),
+        ("writes", json!([{"text":"batch"}])),
+        ("text", json!("record")),
+        ("parameters", json!({"n":"1"})),
+        ("scope", json!(["work", "other"])),
+        ("scope", json!("*")),
+    ] {
+        let mut params = valid.clone();
+        params[field] = value;
+        let error = call("write", params);
+        assert_eq!(
+            error["error"]["data"]["code"], "invalid_argument",
+            "{error}"
+        );
+    }
+    for (field, value) in [("operation", "corrections.read"), ("scope", "other")] {
+        let mut params = valid.clone();
+        params[field] = json!(value);
+        let error = call("write", params);
+        assert_eq!(error["error"]["data"]["code"], "not_found", "{error}");
+    }
+    assert_eq!(server.ok(&["stats"])["total"], before);
+    let commit = call("write", valid);
+    assert_eq!(commit["result"]["operation"], name, "{commit}");
+    assert_eq!(commit["result"]["revision"], 1);
+    assert_eq!(commit["result"]["value"], 7);
+    assert_eq!(commit["result"]["committed"], true);
+    let added = server.ok(&["query", "--scope", "work", "--text-contains", "added"]);
+    assert_eq!(added["items"][0]["text"], "added");
+}
+
 #[test]
 fn batch_write_over_the_socket() {
     let server = TestServer::new();
@@ -761,6 +838,7 @@ fn batch_write_over_the_socket() {
         serde_json::json!({"text":"outer","writes":[{"text":"inner"}]}),
         serde_json::json!({"text":"outer","id":"mem_x"}),
         serde_json::json!({"text":"outer","supersede":"mem_x"}),
+        serde_json::json!({"text":"outer","operation":"local.write"}),
     ]
     .into_iter()
     .enumerate()

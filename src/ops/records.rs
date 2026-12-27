@@ -67,6 +67,14 @@ pub struct WriteItem {
     )]
     #[schemars(skip)]
     pub target_supersede: Option<Value>,
+    #[serde(
+        default,
+        rename = "operation",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::read::present"
+    )]
+    #[schemars(skip)]
+    pub target_operation: Option<Box<Value>>,
     #[serde(flatten)]
     pub fields: Fields,
 }
@@ -95,7 +103,57 @@ pub struct WriteRequest {
     pub item: WriteItem,
 }
 
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NamedWriteRequest {
+    pub scope: String,
+    /// Run this saved operation instead of writing a record directly. Requires one literal scope.
+    pub operation: String,
+    /// Typed arguments for the selected operation, as listed by memory_catalog.
+    #[serde(
+        default,
+        deserialize_with = "NamedWriteRequest::deserialize_parameters"
+    )]
+    pub parameters: serde_json::Map<String, Value>,
+    /// Preview the named transaction without committing.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+impl NamedWriteRequest {
+    fn deserialize_parameters<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<serde_json::Map<String, Value>, D::Error> {
+        match crate::package_file::JsonValue::<false>::deserialize(deserializer)?.0 {
+            Value::Object(parameters) => Ok(parameters),
+            _ => Err(serde::de::Error::custom("parameters must be an object")),
+        }
+    }
+
+    pub(crate) fn parse(text: &str) -> Result<Self> {
+        serde_json::from_str(text)
+            .map_err(|error| Error::usage(format!("invalid named operation request: {error}")))
+    }
+
+    pub(crate) fn validate_scope(&self) -> Result<()> {
+        if model::is_scope_pattern(&self.scope) {
+            return Err(Error::usage("a named operation requires one literal scope"));
+        }
+        model::validate_scope(&self.scope)
+    }
+}
+
+impl Operation for NamedWriteRequest {
+    type Output = super::lua::NamedWriteResult;
+    const META: Metadata = WriteRequest::META;
+}
+
 pub(crate) fn decode_write(mut params: Value) -> Result<WriteRequest> {
+    if params.get("operation").is_some() {
+        return Err(Error::usage(
+            "a record write cannot invoke a named operation",
+        ));
+    }
     // Flatten buffers JSON values through Serde's generic representation. Move
     // the already decoded data fields out and back without interpreting them again.
     fn take_fields(params: &mut Value) -> (Option<Value>, Option<serde_json::Map<String, Value>>) {
@@ -464,6 +522,7 @@ fn validate_batch(writes: Option<&[WriteItem]>) -> Result<()> {
             ("writes", item.nested_writes.is_some()),
             ("id", item.target_id.is_some()),
             ("supersede", item.target_supersede.is_some()),
+            ("operation", item.target_operation.is_some()),
         ] {
             if present {
                 return Err(indexed(
@@ -583,6 +642,7 @@ fn write_one(
         nested_writes: _,
         target_id: _,
         target_supersede: _,
+        target_operation: _,
         mut fields,
     } = item;
     let now = model::timestamp(ctx.instant);

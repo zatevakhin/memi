@@ -587,7 +587,45 @@ fn local_view_events_are_content_free_and_follow_scope_policy() {
         "--expected-version",
         "1",
     ]);
+    let file = server.home.path().join("op.json");
+    fs::write(server.home.path().join("op.lua"), "return 'private source'").unwrap();
+    fs::write(
+        &file,
+        json!({"name":"local.check","description":"Sensitive operation","lua_file":"op.lua"})
+            .to_string(),
+    )
+    .unwrap();
+    for scope in ["work", "secret"] {
+        server.ok(&[
+            "operation",
+            "save",
+            "--scope",
+            scope,
+            "--in",
+            file.to_str().unwrap(),
+        ]);
+    }
     let events = server.ok(&["events", "--since", &since])["events"].clone();
+    for event in events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "operation.changed")
+    {
+        assert_eq!(
+            event["data"],
+            json!({"name":"local.check","revision":1,"action":"save"})
+        );
+    }
+    assert_eq!(
+        events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "operation.changed")
+            .count(),
+        2
+    );
     let views: Vec<&Value> = events
         .as_array()
         .unwrap()
@@ -601,12 +639,15 @@ fn local_view_events_are_content_free_and_follow_scope_policy() {
     assert_eq!(views[2]["data"]["action"], "remove");
     let text = serde_json::to_string(&events).unwrap();
     assert!(
-        !text.contains("Sensitive") && !text.contains("merger"),
+        !text.contains("Sensitive") && !text.contains("merger") && !text.contains("private source"),
         "{text}"
     );
     drop(server);
     let restricted = TestServer::start(home, &["--allow-scope", "work"], &[]);
     let seen = restricted.ok(&["events", "--since", &since])["events"].to_string();
-    assert!(seen.contains("view.changed"), "{seen}");
+    assert!(
+        seen.contains("view.changed") && seen.contains("operation.changed"),
+        "{seen}"
+    );
     assert!(!seen.contains("secret"), "{seen}");
 }

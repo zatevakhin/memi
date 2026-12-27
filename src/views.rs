@@ -110,6 +110,68 @@ pub struct ViewDef {
     pub columns: Vec<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramDef {
+    /// What this program does or returns.
+    pub description: String,
+    /// Required typed arguments by name, if any.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parameters: BTreeMap<String, FieldDef>,
+    /// Inline Luau source, not a path or bytecode.
+    pub lua: String,
+}
+
+/// The stored discriminator is only needed for mutations. Plain views keep their old shape.
+pub(crate) const OPERATION: &str = "operation";
+
+pub(crate) fn is_operation(raw: &Value) -> bool {
+    raw.get("category").and_then(Value::as_str) == Some(OPERATION)
+}
+
+pub(crate) fn tagged_operation(mut raw: Value) -> Value {
+    raw["category"] = json!(OPERATION);
+    raw
+}
+
+pub(crate) fn untag_operation(mut raw: Value) -> Value {
+    if is_operation(&raw) {
+        raw.as_object_mut()
+            .expect("tagged object")
+            .remove("category");
+    }
+    raw
+}
+
+pub(crate) fn validate_program(path: &str, raw: &Value) -> Result<ProgramDef> {
+    let body: ProgramDef =
+        serde_json::from_value(raw.clone()).map_err(|error| invalid(path, error.to_string()))?;
+    validate_header(path, &body.description, &body.parameters)?;
+    let path = format!("{path}.lua");
+    if body.lua.trim().is_empty() || body.lua.as_bytes().contains(&0) {
+        return Err(invalid(&path, "expected nonempty text source"));
+    }
+    if body.lua.len() > crate::ops::lua::SOURCE_BYTES {
+        return Err(invalid(&path, "source exceeds 64 KiB"));
+    }
+    Ok(body)
+}
+
+#[cfg(feature = "lua")]
+pub(crate) fn check_syntax(path: &str, source: &str) -> Result<()> {
+    crate::lua::check_syntax(source).map_err(|error| {
+        let mut result = invalid(&format!("{path}.lua"), error.message);
+        if let Some(line) = error
+            .details
+            .as_ref()
+            .and_then(|details| details.get("line"))
+        {
+            result.details.as_mut().expect("validation details")["line"] = line.clone();
+        }
+        result
+    })
+}
+
 fn invalid(path: &str, reason: impl Into<String>) -> Error {
     let reason = reason.into();
     Error::usage(format!("{path}: {reason}")).with_details(json!({"path": path, "reason": reason}))
@@ -290,13 +352,22 @@ pub fn validate<'a>(
     view: &ViewDef,
     lookup: &dyn Fn(&str) -> Option<&'a MemoryType>,
 ) -> Result<()> {
-    if view.description.trim().is_empty() || view.description.chars().count() > MAX_DESCRIPTION {
+    validate_header(path, &view.description, &view.parameters)?;
+    validate_query(path, view, lookup)
+}
+
+fn validate_header(
+    path: &str,
+    description: &str,
+    parameters: &BTreeMap<String, FieldDef>,
+) -> Result<()> {
+    if description.trim().is_empty() || description.chars().count() > MAX_DESCRIPTION {
         return Err(invalid(
             &format!("{path}.description"),
             format!("needs 1 to {MAX_DESCRIPTION} characters"),
         ));
     }
-    for (name, def) in &view.parameters {
+    for (name, def) in parameters {
         let valid = name.len() <= 32
             && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
             && name
@@ -310,6 +381,14 @@ pub fn validate<'a>(
         }
         crate::vocab::validate_field(&format!("{path}.parameters.{name}"), def)?;
     }
+    Ok(())
+}
+
+fn validate_query<'a>(
+    path: &str,
+    view: &ViewDef,
+    lookup: &dyn Fn(&str) -> Option<&'a MemoryType>,
+) -> Result<()> {
     let ty = match &view.query.type_name {
         Some(name) => Some(lookup(name).ok_or_else(|| {
             invalid(
@@ -348,26 +427,7 @@ pub fn validate<'a>(
 /// Substitutes the call's parameters into the view's query. Every declared parameter is
 /// required, none may be extra, and each value must have its declared type.
 pub fn bind(view: &ViewDef, parameters: &Map<String, Value>) -> Result<ViewQuery> {
-    for name in parameters.keys() {
-        if !view.parameters.contains_key(name) {
-            return Err(
-                Error::usage(format!("parameter `{name}` is not declared by the view"))
-                    .with_details(json!({"parameter": name})),
-            );
-        }
-    }
-    let mut values = BTreeMap::new();
-    for (name, def) in &view.parameters {
-        let Some(value) = parameters.get(name) else {
-            return Err(Error::usage(format!("parameter `{name}` is required"))
-                .with_details(json!({"parameter": name})));
-        };
-        let value = check_value(def, value).map_err(|reason| {
-            Error::usage(format!("parameter `{name}`: {reason}"))
-                .with_details(json!({"parameter": name}))
-        })?;
-        values.insert(name.clone(), value);
-    }
+    let values = bind_parameters(&view.parameters, parameters)?;
     let substitute = |value: &Value| match param_of(value) {
         Some(name) => values[name].clone(),
         None => value.clone(),
@@ -380,4 +440,31 @@ pub fn bind(view: &ViewDef, parameters: &Map<String, Value>) -> Result<ViewQuery
         };
     }
     Ok(query)
+}
+
+pub(crate) fn bind_parameters(
+    declared: &BTreeMap<String, FieldDef>,
+    parameters: &Map<String, Value>,
+) -> Result<Map<String, Value>> {
+    for name in parameters.keys() {
+        if !declared.contains_key(name) {
+            return Err(Error::usage(format!(
+                "parameter `{name}` is not declared by the definition"
+            ))
+            .with_details(json!({"parameter": name})));
+        }
+    }
+    let mut values = Map::new();
+    for (name, def) in declared {
+        let Some(value) = parameters.get(name) else {
+            return Err(Error::usage(format!("parameter `{name}` is required"))
+                .with_details(json!({"parameter": name})));
+        };
+        let value = check_value(def, value).map_err(|reason| {
+            Error::usage(format!("parameter `{name}`: {reason}"))
+                .with_details(json!({"parameter": name}))
+        })?;
+        values.insert(name.clone(), value);
+    }
+    Ok(values)
 }

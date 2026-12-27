@@ -48,6 +48,8 @@ export class Memi {
   batch = (writes: Write[], scope = 'home') => this.#ask({ write: { scope, writes } });
   /** Saves a view in the scope `home`. */
   view = (name: string, description: string, query: object, parameters: object = {}) => this.#ask({ view: { name, description, query, parameters } });
+  program = (kind: 'view' | 'operation' | 'package', definition: object) => this.#ask({ [kind]: definition });
+  lua = (enabled: boolean) => this.#ask<boolean>({ lua: enabled });
   /** The package of invented names. */
   install = async (scope: string) => {
     await this.run('package', 'apply', '--in', resolve(import.meta.dirname, '../../../tests/fixtures/unfamiliar.toml'));

@@ -49,7 +49,9 @@ The socket needs no token. memi has no TLS.
 
 The socket and `/api` accept the same [opt-in Luau](cli.md#evaluate-luau) requests. Call `lua.eval` with `script`, `scopes` and optional object `parameters`. For example, `{"script":"return args.n * 2","scopes":["demo"],"parameters":{"n":21}}` returns `{"value":42}`.
 
-`lua.write` additionally requires `mode` (`preview` or `commit`) and exactly one literal scope. Its result has `value`, `committed` and `changes`. The UI has no evaluation routes.
+`lua.write` additionally requires `mode` (`preview` or `commit`) and exactly one literal scope. Its result has `value`, `committed` and `changes`. The UI has no ad hoc evaluation routes.
+
+[Saved programs](cli.md#save-luau-programs) use `view.save`, `view.remove`, `operation.save` and `operation.remove` for local definitions, and inline source on the wire. Inspect with `catalog` and run a named view with `query`. Invoke an operation with `write` and `scope`, `operation`, optional `parameters` and `dry_run`; no single-record fields or `writes` batch belong to this request. The named result includes the operation name and revision along with the ordinary Luau write envelope.
 
 ## Cancel and retry
 

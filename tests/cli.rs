@@ -1263,6 +1263,104 @@ fn flags_and_json_agree() {
 }
 
 #[test]
+fn equivalent_package_lua_sources_keep_one_revision() {
+    let server = TestServer::new();
+    let directory = server.home.path().join("answers");
+    fs::create_dir(&directory).unwrap();
+    let source = directory.join("answer.lua");
+    let definition = directory.join("package.json");
+    let apply = || server.ok(&["package", "apply", "--in", definition.to_str().unwrap()]);
+    let mut package = serde_json::json!({"name":"answers","description":"Answers","views":{
+        "answer":{"description":"An answer","lua":"return 42\n"}
+    }});
+    fs::write(&definition, package.to_string()).unwrap();
+    assert_eq!(apply()["version"], 1);
+    fs::write(&source, "return 42\n").unwrap();
+    package["views"]["answer"] =
+        serde_json::json!({"description":"An answer","lua_file":"answer.lua"});
+    fs::write(&definition, package.to_string()).unwrap();
+    let unchanged = apply();
+    assert_eq!(unchanged["version"], 1);
+    assert_eq!(unchanged["changed"], false);
+    fs::write(&source, "return 43\n").unwrap();
+    assert_eq!(apply()["version"], 2);
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn named_write_flags_and_json_agree() {
+    use serde_json::json;
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let seeded = server.ok(&["write", "--scope", "work", "before"]);
+    let id = &seeded["memory"]["id"];
+    let definition = server.home.path().join("operation.json");
+    fs::write(
+        &definition,
+        json!({
+            "name":"local.correct", "description":"Correct a note",
+            "parameters":{"id":{"type":"string"}, "text":{"type":"string"}},
+            "lua":"memi.write({id=args.id,text=args.text,expected_version=1}); return args.text"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    server.ok(&[
+        "operation",
+        "save",
+        "--scope",
+        "work",
+        "--in",
+        definition.to_str().unwrap(),
+    ]);
+    let params = json!({"id":id,"text":"after"});
+    let file = server.home.path().join("write.json");
+    fs::write(
+        &file,
+        json!({"scope":"work","operation":"local.correct","parameters":params,"dry_run":true})
+            .to_string(),
+    )
+    .unwrap();
+    let file = file.to_str().unwrap();
+    let arguments = params.to_string();
+    let flags = [
+        "write",
+        "--scope",
+        "work",
+        "--operation",
+        "local.correct",
+        "--parameters",
+        &arguments,
+    ];
+    let preview = server.ok(&[flags.as_slice(), &["--dry-run"]].concat());
+    assert_eq!(preview, server.ok(&["write", "--in", file]));
+    assert_eq!(preview["value"], "after");
+    assert_eq!(preview["committed"], false);
+    for args in [
+        vec!["write", "--in", file, "--dry-run"],
+        vec!["write", "--in", file, "--operation", "local.correct"],
+        [flags.as_slice(), &["--kind", "note"]].concat(),
+        [flags.as_slice(), &["--scope", "other"]].concat(),
+    ] {
+        let error = support::server::value(&server.run(&args));
+        assert_eq!(
+            error["error"]["code"], "invalid_argument",
+            "{args:?}: {error}"
+        );
+    }
+    let commit = server.run(&[flags.as_slice(), &["--text"]].concat());
+    assert!(commit.status.success(), "{commit:?}");
+    let commit: serde_json::Value = serde_json::from_slice(&commit.stdout).unwrap();
+    assert_eq!(commit["committed"], true);
+    assert_eq!(commit["changes"], preview["changes"]);
+    assert_eq!(
+        server.ok(&["get", id.as_str().unwrap()])["memories"][0]["text"],
+        "after"
+    );
+}
+
+#[test]
 fn ambiguous_writes_fail_before_committing() {
     let server = TestServer::new();
     let id = commitment(&server);

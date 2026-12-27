@@ -49,7 +49,7 @@
         <ul {@attach list.guard}>
           {#each list.rows as view (`${view.name} ${view.scope}`)}
             {const said = $derived(sentences(view.description || view.name))}
-            <li><a href={to.view(view)} title={view.name}><span class="said"><span class="title">{said.first}</span>{#if said.rest}<span class="quiet small">{said.rest}</span>{/if}</span><span class="quiet small asks">{Object.keys(view.parameters).join(', ')}</span></a></li>
+            <li><a href={to.view(view)} title={view.name}><span class="said"><span class="title">{said.first}</span>{#if said.rest}<span class="quiet small">{said.rest}</span>{/if}</span><span class="quiet small asks">{#if view.implementation === 'lua'}{view.available === false ? 'Computed (unavailable)' : 'Computed'}{:else}{Object.keys(view.parameters).join(', ')}{/if}</span></a></li>
           {/each}
         </ul>
         {#if !list.rows.length}<p class="quiet">No view has these words</p>{/if}

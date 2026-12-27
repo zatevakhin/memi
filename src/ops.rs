@@ -143,6 +143,8 @@ catalog!(
     transfer::import::ImportRequest,
     view::ViewSaveRequest,
     view::ViewRemoveRequest,
+    view::OperationSaveRequest,
+    view::OperationRemoveRequest,
     vocab::PackageApplyRequest,
     vocab::PackageBindRequest,
     vocab::PackageUnbindRequest,
@@ -235,15 +237,37 @@ pub async fn dispatch(
             encode(catalog::catalog(server, decode(params)?).await?)
         }
         method if method == ViewSaveRequest::META.method => {
-            encode(view::save(server, decode(params)?).await?)
+            encode(view::save(server, decode_preserving_numbers(&params)?, false).await?)
         }
         method if method == ViewRemoveRequest::META.method => {
-            encode(view::remove(server, decode(params)?).await?)
+            encode(view::remove(server, decode(params)?, false).await?)
+        }
+        "operation.save" => {
+            encode(view::save_operation(server, decode_preserving_numbers(&params)?).await?)
+        }
+        "operation.remove" => {
+            let view::OperationRemoveRequest(request) = decode(params)?;
+            encode(view::remove(server, request, true).await?)
         }
         method if method == DescribeScopeRequest::META.method => {
             encode(changes::describe_scope(server, decode(params)?).await?)
         }
         method if method == WriteRequest::META.method => {
+            if params.get("operation").is_some() {
+                let request = records::NamedWriteRequest::parse(&params.to_string())?;
+                request.validate_scope()?;
+                server.policy.check(&request.scope)?;
+                if !server.lua_enabled {
+                    return Err(Error::new(
+                        "lua_unavailable",
+                        "Luau execution is unavailable",
+                    ));
+                }
+                #[cfg(feature = "lua")]
+                return crate::lua::write_named(server, request, context).await;
+                #[cfg(not(feature = "lua"))]
+                unreachable!("uncompiled Luau cannot be enabled");
+            }
             let result = records::write(server, records::decode_write(params)?).await?;
             #[cfg(feature = "test-hooks")]
             if result.created
@@ -261,7 +285,7 @@ pub async fn dispatch(
             encode(read::used(server, decode(params)?, context.meta.no_touch).await?)
         }
         method if method == QueryRequest::META.method => {
-            encode(query::query(server, decode(params)?).await?)
+            encode(query::answer(server, query::decode_request(params)?, Some(context)).await?)
         }
         method if method == HistoryRequest::META.method => {
             encode(changes::history(server, decode(params)?).await?)

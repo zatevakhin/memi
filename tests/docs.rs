@@ -723,6 +723,63 @@ fn documented_lua_expression_is_not_an_installation() {
 }
 
 #[test]
+fn documented_saved_programs_survive_without_their_files() {
+    use serde_json::json;
+    use support::server::{fault, ok};
+
+    let home = TestHome::new();
+    let page = "docs/reference/cli.md";
+    std::fs::write(home.path().join("config.toml"), tested(page, "lua-opt-in")).unwrap();
+    let commands = tested(page, "saved-programs-publish");
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let published = home.run_script(&format!(
+        "set -eo pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 5s \"$@\"; }}\n{commands}"
+    ));
+    assert!(published.status.success(), "{published:?}");
+    assert!(server.stop().success());
+    let server = TestServer::start(home.clone(), &[], &[]);
+    let records = || {
+        server.ok(&["query", "--scope", "demo"])["items"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(
+        records(),
+        1,
+        "saving the operation did not write a second note"
+    );
+    let enabled = cfg!(feature = "lua");
+    for (flag, name, key, needle) in [
+        ("--view", "local.note-count", "views", "memi.query"),
+        ("--operation", "local.add-note", "operations", "memi.write"),
+    ] {
+        let detail = server.ok(&["catalog", "--scope", "demo", flag, name]);
+        assert_eq!(detail[key][0]["available"], enabled);
+        assert_eq!(detail[key][0]["revision"], 1);
+        assert!(detail[key][0]["lua"].as_str().unwrap().contains(needle));
+    }
+    let request = |marker| {
+        let commands = tested(page, marker);
+        home.run_script(&format!(
+            "set -eo pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 5s \"$@\"; }}\n{commands}"
+        ))
+    };
+    let query = request("saved-programs-query");
+    let preview = request("saved-programs-preview");
+    if enabled {
+        assert_eq!(ok(&query)["value"], json!(1));
+        let preview = ok(&preview);
+        assert_eq!(preview["committed"], false);
+        assert_eq!(preview["changes"].as_array().unwrap().len(), 1);
+    } else {
+        fault(&query, 2, "lua_unavailable");
+        fault(&preview, 2, "lua_unavailable");
+    }
+    assert_eq!(records(), 1, "preview never adds a record");
+}
+
+#[test]
 fn documented_settings_are_the_defaults() {
     let show = |config: Option<String>| {
         let home = TestHome::new();

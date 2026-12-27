@@ -46,7 +46,10 @@ pub fn error_text(error: &Error) -> String {
 
 /// The concise text rendering of a result, shared by `--text`, MCP tool text blocks and prompts.
 pub fn text(method: &str, result: &Value) -> String {
-    if matches!(method, "lua.eval" | "lua.write") {
+    if matches!(method, "lua.eval" | "lua.write")
+        || (method == "query" && result.get("value").is_some())
+        || (method == "write" && result.get("operation").is_some())
+    {
         return result.to_string();
     }
     let body = body(method, result);

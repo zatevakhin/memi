@@ -258,13 +258,87 @@ pub fn load(path: &Path) -> Result<Value> {
             path.display()
         ))
     })?;
-    parse(format, &text).map_err(|error| {
+    let mut definition = parse(format, &text).map_err(|error| {
         Error::usage(format!(
             "invalid package file {} ({}): {error}",
             path.display(),
             format.name()
         ))
-    })
+    })?;
+    for category in ["views", "operations"] {
+        if let Some(definitions) = definition.get_mut(category).and_then(Value::as_object_mut) {
+            for (name, value) in definitions {
+                if let Some(body) = value.as_object_mut() {
+                    resolve_lua_file(Some(path), body, &format!("{category}.{name}.lua_file"))?;
+                }
+            }
+        }
+    }
+    Ok(definition)
+}
+
+/// Resolve a source reference only at the CLI boundary. No server path calls this helper.
+pub(crate) fn resolve_lua_file(
+    definition: Option<&Path>,
+    body: &mut serde_json::Map<String, Value>,
+    field: &str,
+) -> Result<()> {
+    use cap_std::{
+        ambient_authority,
+        fs::{Dir, OpenOptions, OpenOptionsExt},
+    };
+    use std::{io::Read, path::Component};
+
+    let Some(source) = body.get("lua_file") else {
+        return Ok(());
+    };
+    let invalid = |reason: &str| {
+        Error::usage(format!("{field}: {reason}"))
+            .with_details(serde_json::json!({"path":field,"reason":reason}))
+    };
+    if body.contains_key("lua") || body.contains_key("query") {
+        return Err(invalid("specify just one of lua_file, lua or query"));
+    }
+    let definition = definition.ok_or_else(|| invalid("requires a named definition file"))?;
+    let source = source
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid("expected a relative file path"))?;
+    let source = Path::new(source);
+    if source
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(invalid("expected a relative file path without traversal"));
+    }
+    let base = definition
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = Dir::open_ambient_dir(base, ambient_authority())
+        .map_err(|_| invalid("cannot open the definition directory"))?;
+    // Do not block opening a FIFO before checking the opened file's type.
+    let file = dir
+        .open_with(
+            source,
+            OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK),
+        )
+        .map_err(|_| invalid("cannot open source within the definition directory"))?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(invalid("source must be a regular file"));
+    }
+    let max = crate::ops::lua::SOURCE_BYTES;
+    let mut bytes = Vec::new();
+    file.take((max + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| invalid("cannot read source"))?;
+    if bytes.len() > max {
+        return Err(invalid("source exceeds 64 KiB"));
+    }
+    let source = String::from_utf8(bytes).map_err(|_| invalid("source must be UTF-8 text"))?;
+    body.remove("lua_file");
+    body.insert("lua".into(), Value::String(source));
+    Ok(())
 }
 
 /// 1-based line and column (in characters) of a byte offset.

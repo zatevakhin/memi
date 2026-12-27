@@ -53,6 +53,14 @@ pub(crate) struct WriteResult {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+pub(crate) struct NamedWriteResult {
+    pub operation: String,
+    pub revision: i64,
+    #[serde(flatten)]
+    pub result: WriteResult,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct Change {
     pub action: String,
     pub ids: Vec<String>,

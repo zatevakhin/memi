@@ -22,6 +22,7 @@
     return { ...one, all, found: whole ? all : all.filter((definition) => matches(definition, words)) };
   }).filter((one) => !words.length || one.found.length));
 
+  const local = $derived((catalog.value?.operations ?? []).filter((def) => def.scope).map((def) => ({ sort: 'operation' as const, name: def.name, def })).filter((def) => matches(def, words)));
   let open = $state.raw<string[]>([]);
   /** Entries somebody opened or closed. The others are open while the filter finds something in their details. */
   let turned = $state.raw<Record<string, boolean>>({});
@@ -114,7 +115,20 @@
           </div>
         {/if}
       </section>
-    {:else}<p class="quiet">Nothing is defined with these words</p>{/each}
+    {/each}
+    {#if local.length}
+      <section aria-label="Local operations">
+        <div class="body">
+          <div class="sort"><h2>Local operations</h2></div>
+          <ul>
+            {#each local as definition (`${definition.name} ${definition.def.scope}`)}
+              {const id = $derived(`local/operation/${definition.name}/${encodeURIComponent(definition.def.scope ?? '')}`)}
+              <Entry {id} {definition} shown={isOpen(id, definition)} named={false} {still} onturn={() => { turned = { ...turned, [id]: !isOpen(id, definition) }; }} />
+            {/each}
+          </ul>
+        </div>
+      </section>
+    {:else if !packages.length}<p class="quiet">Nothing is defined with these words</p>{/if}
   </div>
   <p class="ready"><ReadyMade /></p>
 {/if}

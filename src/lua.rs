@@ -32,6 +32,8 @@ const VM_BYTES: usize = 16 * 1024 * 1024;
 const JSON_DEPTH: usize = 64;
 const INTERRUPTS: usize = 1_000_000;
 const HOST_CALLS: usize = 1024;
+// Each computed child re-enters Rust on the reader or writer thread's native stack.
+const VIEW_DEPTH: usize = 16;
 const HOST_BYTES: usize = 8 * JSON_BYTES;
 const HOST_ROWS: usize = 1024;
 const HOST_MUTATIONS: usize = 128;
@@ -43,7 +45,7 @@ struct Request {
     mode: Option<Mode>,
 }
 
-struct CancelOnDrop(Arc<AtomicBool>);
+pub(crate) struct CancelOnDrop(Arc<AtomicBool>);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {
@@ -51,7 +53,7 @@ impl Drop for CancelOnDrop {
     }
 }
 
-struct Control {
+pub(crate) struct Control {
     cancelled: Arc<AtomicBool>,
     stopping: tokio::sync::watch::Receiver<bool>,
     deadline: Option<Instant>,
@@ -143,17 +145,7 @@ pub(crate) async fn dispatch(
         _ => None,
     };
     let scoped = server.scoped(false, Some(&request.scopes), default_scope);
-    let cancelled = CancelOnDrop(Arc::new(AtomicBool::new(false)));
-    let control = Arc::new(Control {
-        cancelled: cancelled.0.clone(),
-        stopping: context.stopping,
-        runtime: tokio::runtime::Handle::current(),
-        operations: context.lua_operations,
-        deadline: context
-            .meta
-            .timeout_ms
-            .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms))),
-    });
+    let (_cancelled, control) = control(Some(context));
     match request.mode {
         None => {
             server
@@ -161,36 +153,195 @@ pub(crate) async fn dispatch(
                 .read(move |conn| {
                     let tx = conn.unchecked_transaction()?;
                     encode(EvalResult {
-                        value: evaluate(&request, &control, &scoped, &tx, None)?,
+                        value: evaluate(&request, &control, &scoped, &tx, None, None)?,
                     })
                 })
                 .await
         }
         Some(mode) => {
-            let result = server
-                .store
-                .script_write(mode == Mode::Commit, move |tx, outbox| {
-                    let writer = Writer {
-                        tx,
-                        outbox: RefCell::new(outbox),
-                        changes: RefCell::new(Vec::new()),
-                        remaining: Cell::new(HOST_MUTATIONS),
-                    };
-                    let value = evaluate(&request, &control, &scoped, tx, Some(&writer))?;
-                    let result = encode(WriteResult {
-                        value,
-                        committed: mode == Mode::Commit,
-                        changes: writer.changes.into_inner(),
-                    })?;
-                    control.check()?;
-                    Ok(result)
-                })
-                .await?;
-            if mode == Mode::Commit && server.embed.is_some() {
-                server.embedding_worker.wake.notify_one();
-            }
-            Ok(result)
+            run_write(server, control, mode, move |control, writer| {
+                let value = evaluate(&request, control, &scoped, writer.tx, Some(writer), None)?;
+                Ok((value, None))
+            })
+            .await
         }
+    }
+}
+
+pub(crate) async fn write_named(
+    server: &Server,
+    named: ops::records::NamedWriteRequest,
+    context: RequestContext,
+) -> Result<Value> {
+    let mode = if named.dry_run {
+        Mode::Preview
+    } else {
+        Mode::Commit
+    };
+    let scopes = vec![named.scope.clone()];
+    let scoped = server.scoped(false, Some(&scopes), Some(&named.scope));
+    let (_cancelled, control) = control(Some(context));
+    run_write(server, control, mode, move |control, writer| {
+        let (program, revision) = resolve_operation(writer.tx, &named.scope, &named.operation)?;
+        let request = Request {
+            script: program.lua,
+            scopes,
+            parameters: crate::views::bind_parameters(&program.parameters, &named.parameters)?,
+            mode: Some(mode),
+        };
+        let value = evaluate(
+            &request,
+            control,
+            &scoped,
+            writer.tx,
+            Some(writer),
+            Some(&named.operation),
+        )?;
+        Ok((value, Some((named.operation, revision))))
+    })
+    .await
+}
+
+fn resolve_operation(
+    conn: &rusqlite::Connection,
+    scope: &str,
+    name: &str,
+) -> Result<(crate::views::ProgramDef, i64)> {
+    use crate::{views, vocab::Catalog};
+    use rusqlite::OptionalExtension;
+
+    let (owner, short) = name.split_once('.').ok_or_else(|| {
+        Error::usage(format!(
+            "operation `{name}` must be written `<package>.<name>` or `local.<name>`"
+        ))
+    })?;
+    let not_found = || Error::new("not_found", format!("operation `{name}` not found"));
+    let (raw, revision) = if owner == views::LOCAL {
+        let (text, revision): (String, i64) = conn.query_row(
+            "SELECT v.definition_json,v.revision FROM saved_views v JOIN scopes s ON s.id=v.scope_id
+             WHERE s.name=?1 AND v.name=?2",
+            rusqlite::params![scope, short],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?.ok_or_else(not_found)?;
+        let crate::package_file::JsonValue::<false>(raw) = serde_json::from_str(&text)
+            .map_err(|_| Error::new("store_unavailable", "invalid stored operation"))?;
+        if !views::is_operation(&raw) {
+            return Err(not_found());
+        }
+        (views::untag_operation(raw), revision)
+    } else {
+        let catalog = Catalog::load(conn)?;
+        let package = catalog
+            .in_effect(scope, None)
+            .into_iter()
+            .find(|stored| stored.definition.name == owner)
+            .ok_or_else(not_found)?;
+        let raw = package
+            .definition
+            .operations
+            .get(short)
+            .ok_or_else(not_found)?;
+        (raw.clone(), package.version)
+    };
+    Ok((
+        views::validate_program(&format!("operation `{name}`"), &raw)?,
+        revision,
+    ))
+}
+
+type OperationRevision = (String, i64);
+
+async fn run_write(
+    server: &Server,
+    control: Arc<Control>,
+    mode: Mode,
+    execute: impl FnOnce(&Arc<Control>, &Writer<'_, '_>) -> Result<(Value, Option<OperationRevision>)>
+    + Send
+    + 'static,
+) -> Result<Value> {
+    let committed = mode == Mode::Commit;
+    let result = server
+        .store
+        .script_write(committed, move |tx, outbox| {
+            control.check()?;
+            let writer = Writer {
+                tx,
+                outbox: RefCell::new(outbox),
+                changes: RefCell::new(Vec::new()),
+                remaining: Cell::new(HOST_MUTATIONS),
+            };
+            let (value, named) = execute(&control, &writer)?;
+            let result = WriteResult {
+                value,
+                committed,
+                changes: writer.changes.into_inner(),
+            };
+            let result = match named {
+                Some((operation, revision)) => encode(ops::lua::NamedWriteResult {
+                    operation,
+                    revision,
+                    result,
+                }),
+                None => encode(result),
+            }?;
+            control.check()?;
+            Ok(result)
+        })
+        .await?;
+    if committed && server.embed.is_some() {
+        server.embedding_worker.wake.notify_one();
+    }
+    Ok(result)
+}
+
+pub(crate) fn control(context: Option<RequestContext>) -> (CancelOnDrop, Arc<Control>) {
+    let cancelled = CancelOnDrop(Arc::new(AtomicBool::new(false)));
+    let deadline = context
+        .as_ref()
+        .and_then(|c| c.meta.timeout_ms)
+        .and_then(|ms| Instant::now().checked_add(Duration::from_millis(ms)));
+    let (stopping, operations) = match context {
+        Some(context) => (context.stopping, context.lua_operations),
+        None => (tokio::sync::watch::channel(false).1, None),
+    };
+    let control = Arc::new(Control {
+        cancelled: cancelled.0.clone(),
+        stopping,
+        operations,
+        deadline,
+        runtime: tokio::runtime::Handle::current(),
+    });
+    (cancelled, control)
+}
+
+pub(crate) fn read_view_on(
+    server: &Server,
+    conn: &rusqlite::Connection,
+    control: &Arc<Control>,
+    plan: &ops::query::Computed,
+) -> Result<Value> {
+    let scopes = &plan.result.searched_scopes;
+    let scoped = server.view_reader(scopes, one_scope(scopes));
+    let request = Request {
+        script: plan.source.clone(),
+        parameters: plan.parameters.clone(),
+        scopes: scopes.to_vec(),
+        mode: None,
+    };
+    evaluate(
+        &request,
+        control,
+        &scoped,
+        conn,
+        None,
+        Some(&plan.result.view.name),
+    )
+}
+
+fn one_scope(scopes: &[String]) -> Option<&str> {
+    match scopes {
+        [one] if !crate::model::is_scope_pattern(one) => Some(one),
+        _ => None,
     }
 }
 
@@ -209,8 +360,23 @@ fn diagnostic(mut error: Error, phase: &str, line: Option<usize>) -> Error {
         details["line"] = json!(line);
     }
     details["phase"] = json!(phase);
-    details["call_chain"] = json!(["script"]);
+    if details.get("call_chain").is_none() {
+        details["call_chain"] = json!(["script"]);
+    }
     error.with_details(details)
+}
+
+pub(crate) fn check_syntax(source: &str) -> Result<()> {
+    let lua = Lua::new_with(StdLib::NONE, LuaOptions::default())
+        .map_err(|error| vm_error(error, "setup"))?;
+    lua.set_memory_limit(VM_BYTES)
+        .map_err(|error| vm_error(error, "setup"))?;
+    lua.load(source.as_bytes())
+        .set_name("=script")
+        .set_mode(ChunkMode::Text)
+        .into_function()
+        .map_err(|error| vm_error(error, "compile"))?;
+    Ok(())
 }
 
 fn source_line(message: &str) -> Option<usize> {
@@ -355,6 +521,7 @@ fn evaluate(
     server: &Server,
     conn: &rusqlite::Connection,
     writer: Option<&Writer<'_, '_>>,
+    name: Option<&str>,
 ) -> Result<Value> {
     control.check()?;
     let fatal = Rc::new(RefCell::new(None));
@@ -400,60 +567,137 @@ fn evaluate(
         ] {
             globals.raw_set(name, LuaValue::Nil)?;
         }
+        // Native error adds a location by coercing numbers to strings. Keep the
+        // raised type and account for this extra frame for string locations.
+        let raise: mlua::Function = lua
+            .load(
+                r#"
+                local raise, kind = error, type
+                return function(value, level)
+                    if kind(value) == "number" then raise(value, 0) end
+                    if level == nil then level = 1 end
+                    raise(value, if level > 0 then level + 1 else level)
+                end
+                "#,
+            )
+            .eval()?;
+        globals.raw_set("error", raise)?;
         install_protected_calls(&lua, &fatal)?;
-        Ok(globals)
+        lua.sandbox(true)
     };
-    let globals = prepare().map_err(|e| vm_error(e, "setup"))?;
-    let params = Value::Object(request.parameters.clone());
-    check_bytes(&params).map_err(|e| diagnostic(e, "conversion", None))?;
-    let args = into_lua(&lua, &params, 0).map_err(|e| diagnostic(e, "conversion", None))?;
-    globals
-        .raw_set("args", args)
-        .map_err(|e| vm_error(e, "setup"))?;
+    prepare().map_err(|e| vm_error(e, "setup"))?;
+    let budget = Budget {
+        calls: Cell::new(HOST_CALLS),
+        bytes: Cell::new(HOST_BYTES),
+        rows: Cell::new(HOST_ROWS),
+        #[cfg(feature = "test-hooks")]
+        iterator_opened: Cell::new(false),
+    };
+    let active = RefCell::new(
+        name.into_iter()
+            .map(|name| identity(name, &request.scopes))
+            .collect(),
+    );
     let host = Host {
         server,
         conn,
         control,
         scopes: &request.scopes,
         writer,
-        calls: Cell::new(HOST_CALLS),
-        bytes: Cell::new(HOST_BYTES),
-        rows: Cell::new(HOST_ROWS),
-        #[cfg(feature = "test-hooks")]
-        iterator_opened: Cell::new(false),
+        mutation: writer.is_some(),
+        depth: 0,
+        budget: &budget,
+        active: &active,
         fatal: &fatal,
     };
-    let value = lua.scope(|scope| {
-        globals.raw_set("memi", host.bindings(&lua, scope)?)?;
-        lua.sandbox(true)
-            .map_err(|e| mlua::Error::external(vm_error(e, "setup")))?;
-        let chunk = lua
-            .load(request.script.as_bytes())
-            .set_name("=script")
-            .set_mode(ChunkMode::Text)
-            .into_function()
-            .map_err(|e| mlua::Error::external(vm_error(e, "compile")))?;
-        control.check().map_err(mlua::Error::external)?;
-        chunk.call::<MultiValue>(())
-    });
+    let result = execute(&lua, &host, &request.script, &request.parameters);
     if let Some(error) = fatal.borrow_mut().take() {
         return Err(error);
     }
-    control.check()?;
-    let mut values = value.map_err(|e| vm_error(e, "execute"))?;
+    result
+}
+
+fn execute(
+    lua: &Lua,
+    host: &Host<'_, '_, '_>,
+    source: &str,
+    parameters: &Map<String, Value>,
+) -> Result<Value> {
+    let params = Value::Object(parameters.clone());
+    check_bytes(&params).map_err(|e| diagnostic(e, "conversion", None))?;
+    let args = into_lua(lua, &params, 0).map_err(|e| diagnostic(e, "conversion", None))?;
+    let mut values = lua
+        .scope(|scope| {
+            // Each chunk gets fresh globals. The only shared environment is the sandboxed standard library.
+            let env = lua.create_table()?;
+            let fallback = lua.create_table()?;
+            fallback.raw_set("__index", lua.globals())?;
+            fallback.raw_set("__metatable", false)?;
+            env.set_metatable(Some(fallback))?;
+            env.raw_set("_G", env.clone())?;
+            env.raw_set("args", args)?;
+            env.raw_set("memi", host.bindings(lua, scope)?)?;
+            let chunk = lua
+                .load(source.as_bytes())
+                .set_name("=script")
+                .set_mode(ChunkMode::Text)
+                .set_environment(env)
+                .into_function()
+                .map_err(|e| mlua::Error::external(vm_error(e, "compile")))?;
+            host.control.check().map_err(mlua::Error::external)?;
+            // Capture the raised value before mlua converts it into a traceback.
+            let protected: mlua::Function = lua.globals().get("pcall")?;
+            protected.call::<MultiValue>(chunk)
+        })
+        .map_err(|e| vm_error(e, "execute"))?;
+    host.control.check()?;
+    if !matches!(values.pop_front(), Some(LuaValue::Boolean(true))) {
+        let raised = values.pop_front().unwrap_or(LuaValue::Nil);
+        let reason = match raised {
+            LuaValue::Error(error) => return Err(vm_error(*error, "execute")),
+            LuaValue::String(text) => {
+                let bytes = text.as_bytes();
+                let mut message = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
+                if bytes.len() > 1024 {
+                    message.to_mut().push_str("...");
+                }
+                message.into_owned()
+            }
+            LuaValue::Integer(_) | LuaValue::Number(_) => "raised number".into(),
+            other => format!("raised {}", other.type_name()),
+        };
+        let (line, reason) = reason
+            .strip_prefix("script:")
+            .and_then(|s| s.split_once(": "))
+            .and_then(|(line, text)| Some((Some(line.parse().ok()?), text)))
+            .unwrap_or((None, reason.as_str()));
+        let error = Error::new("lua_error", format!("Luau execution failed: {reason}"));
+        return Err(diagnostic(error, "execute", line));
+    }
     if values.len() > 1 {
         return Err(diagnostic(invalid_value(), "conversion", None));
     }
     let value = values.pop_front().unwrap_or(LuaValue::Nil);
     let mut remaining = JSON_BYTES;
-    let value = from_lua(&lua, value, &mut remaining, &mut HashSet::new(), 0)
+    let value = from_lua(lua, value, &mut remaining, &mut HashSet::new(), 0)
         .and_then(|value| {
             check_bytes(&value)?;
             Ok(value)
         })
         .map_err(|e| diagnostic(e, "conversion", None))?;
-    control.check()?;
+    host.control.check()?;
     Ok(value)
+}
+
+type DefinitionId = (String, Option<String>);
+
+fn identity(name: &str, scopes: &[String]) -> DefinitionId {
+    let owner = if name.starts_with("local.") {
+        one_scope(scopes).map(str::to_owned)
+    } else {
+        None
+    };
+    (name.to_owned(), owner)
 }
 
 struct Writer<'tx, 'conn> {
@@ -469,12 +713,19 @@ struct Host<'a, 'tx, 'conn> {
     control: &'a Control,
     scopes: &'a [String],
     writer: Option<&'a Writer<'tx, 'conn>>,
+    mutation: bool,
+    depth: usize,
+    budget: &'a Budget,
+    active: &'a RefCell<Vec<DefinitionId>>,
+    fatal: &'a RefCell<Option<Error>>,
+}
+
+struct Budget {
     calls: Cell<usize>,
     bytes: Cell<usize>,
     rows: Cell<usize>,
     #[cfg(feature = "test-hooks")]
     iterator_opened: Cell<bool>,
-    fatal: &'a RefCell<Option<Error>>,
 }
 
 impl Host<'_, '_, '_> {
@@ -512,7 +763,7 @@ impl Host<'_, '_, '_> {
             crate::retrieval::similar::SimilarRequest::META,
             Self::similar,
         )?;
-        if self.writer.is_some() {
+        if self.mutation || self.depth > 0 {
             for (name, operation, action) in [
                 (
                     "write",
@@ -527,6 +778,12 @@ impl Host<'_, '_, '_> {
                         self.checked(lua, || {
                             let applied = (|| {
                                 self.charge_call()?;
+                                if !self.mutation {
+                                    return Err(Error::new(
+                                        "permission_denied",
+                                        "nested views are read-only",
+                                    ));
+                                }
                                 self.authorize(operation)?;
                                 let argument = self.argument(lua, argument)?;
                                 self.result(lua, action(self, argument)?)
@@ -543,13 +800,13 @@ impl Host<'_, '_, '_> {
         bindings.raw_set(
             "query",
             scope.create_function(move |lua, argument: LuaValue| {
-                self.open_iterator(lua, scope, argument, None)
+                self.open_iterator(lua, scope, argument)
             })?,
         )?;
         bindings.raw_set(
             "view",
             scope.create_function(move |lua, (name, parameters): (LuaValue, LuaValue)| {
-                self.open_iterator(lua, scope, parameters, Some(name))
+                self.nested_view(lua, scope, name, parameters)
             })?,
         )?;
         bindings.set_readonly(true);
@@ -597,9 +854,15 @@ impl Host<'_, '_, '_> {
             let conversion =
                 error.details.as_ref().and_then(|d| d["phase"].as_str()) == Some("conversion");
             let fatal = conversion
+                || (self.depth > 0 && error.code == "permission_denied")
                 || matches!(error.code.as_str(), "lua_limit" | "interrupted" | "timeout");
             let phase = if conversion { "conversion" } else { "host" };
-            let error = diagnostic(error, phase, stack_line(lua));
+            let error = if error.code == "lua_error" {
+                // A child chunk already reported its own phase and source line.
+                error
+            } else {
+                diagnostic(error, phase, stack_line(lua))
+            };
             if fatal || self.fatal.borrow().is_some() {
                 self.fatal.replace(Some(error.clone()));
             }
@@ -610,8 +873,9 @@ impl Host<'_, '_, '_> {
     }
 
     fn charge_call(&self) -> Result<()> {
-        self.calls.set(
-            self.calls
+        self.budget.calls.set(
+            self.budget
+                .calls
                 .get()
                 .checked_sub(1)
                 .ok_or_else(|| limit("host calls"))?,
@@ -621,7 +885,8 @@ impl Host<'_, '_, '_> {
 
     fn argument(&self, lua: &Lua, argument: LuaValue) -> Result<Value> {
         let mut bytes = JSON_BYTES;
-        let argument = from_lua(lua, argument, &mut bytes, &mut HashSet::new(), 0)?;
+        let argument = from_lua(lua, argument, &mut bytes, &mut HashSet::new(), 0)
+            .map_err(|error| diagnostic(error, "conversion", None))?;
         self.charge_bytes(&argument)?;
         Ok(argument)
     }
@@ -634,8 +899,9 @@ impl Host<'_, '_, '_> {
 
     fn charge_row(&self) -> Result<()> {
         self.control.check()?;
-        self.rows.set(
-            self.rows
+        self.budget.rows.set(
+            self.budget
+                .rows
                 .get()
                 .checked_sub(1)
                 .ok_or_else(|| limit("host rows"))?,
@@ -648,61 +914,150 @@ impl Host<'_, '_, '_> {
         lua: &Lua,
         scope: &'scope mlua::Scope<'scope, 'env>,
         argument: LuaValue,
-        name: Option<LuaValue>,
     ) -> mlua::Result<mlua::Function> {
         let ids = self.checked(lua, || {
             self.charge_call()?;
             self.authorize(ops::query::QueryRequest::META)?;
             let input = empty_request(self.argument(lua, argument)?);
-            let mut request: ops::query::QueryRequest = if let Some(name) = name {
-                let LuaValue::String(name) = name else {
-                    return Err(invalid_value());
-                };
-                let name = name.to_str().map_err(|_| invalid_value())?;
-                self.charge_bytes(&Value::String(name.to_owned()))?;
-                let Value::Object(parameters) = input else {
-                    return Err(Error::usage("view parameters must be an object"));
-                };
-                ops::query::QueryRequest {
-                    view: Some(name.to_owned()),
-                    parameters: Some(parameters),
-                    ..Default::default()
-                }
-            } else {
-                if input.as_object().is_some_and(|fields| {
-                    ["cursor", "limit", "view"]
-                        .iter()
-                        .any(|key| fields.contains_key(*key))
-                }) {
-                    return Err(Error::usage(
-                        "query iterators do not take a cursor, limit or view",
-                    ));
-                }
-                decode(input)?
-            };
+            if input.as_object().is_some_and(|fields| {
+                ["cursor", "limit", "view"]
+                    .iter()
+                    .any(|key| fields.contains_key(*key))
+            }) {
+                return Err(Error::usage(
+                    "query iterators do not take a cursor, limit or view",
+                ));
+            }
+            let mut request: ops::query::QueryRequest = decode(input)?;
             if request.scopes.is_empty() && request.default_scope.is_none() {
                 request.scopes = self.scopes.to_vec();
             }
             let ids =
                 ops::query::ids_on(self.server, self.conn, request, &mut || self.charge_row())?;
-            #[cfg(feature = "test-hooks")]
-            if !self.iterator_opened.replace(true)
-                && let Some(path) = std::env::var_os("MEMI_TEST_LUA_ITERATOR_BARRIER")
-            {
-                self.test_barrier(&std::path::PathBuf::from(path))?;
-            }
+            self.iterator_barrier()?;
             Ok(ids)
         })?;
+        self.iterator(scope, ids, self.server.scoped(false, None, None))
+    }
+
+    fn nested_view<'scope, 'env: 'scope>(
+        &'env self,
+        lua: &Lua,
+        scope: &'scope mlua::Scope<'scope, 'env>,
+        name: LuaValue,
+        parameters: LuaValue,
+    ) -> mlua::Result<LuaValue> {
+        use ops::query::{self, NestedView, QueryRequest};
+        self.checked(lua, || {
+            let mut target = None;
+            let value = (|| {
+                self.charge_call()?;
+                self.authorize(QueryRequest::META)?;
+                let LuaValue::String(name) = name else {
+                    return Err(invalid_value());
+                };
+                let name = name.to_str().map_err(|_| invalid_value())?.to_owned();
+                self.charge_bytes(&Value::String(name.clone()))?;
+                target = Some(name.clone());
+                let Value::Object(parameters) = empty_request(self.argument(lua, parameters)?)
+                else {
+                    return Err(Error::usage("view parameters must be an object"));
+                };
+                let request = QueryRequest {
+                    scopes: self.scopes.to_vec(),
+                    view: Some(name.clone()),
+                    parameters: Some(parameters),
+                    ..Default::default()
+                };
+                let invocation =
+                    query::view_on(self.server, self.conn, request, &mut || self.charge_row())?;
+                match invocation {
+                    NestedView::Rows(ids, scopes) => {
+                        self.iterator_barrier()?;
+                        let server = self.server.view_reader(&scopes, one_scope(&scopes));
+                        self.iterator(scope, ids, server)
+                            .map(LuaValue::Function)
+                            .map_err(|e| vm_error(e, "host"))
+                    }
+                    NestedView::Computed(plan) => {
+                        let scopes = &plan.result.searched_scopes;
+                        let id = identity(&name, scopes);
+                        if self.active.borrow().contains(&id) {
+                            return Err(Error::new("lua_cycle", "recursive view call"));
+                        }
+                        if self.depth >= VIEW_DEPTH {
+                            return Err(limit("view nesting"));
+                        }
+                        let server = self.server.view_reader(scopes, one_scope(scopes));
+                        let child = Host {
+                            server: &server,
+                            conn: self.conn,
+                            control: self.control,
+                            scopes,
+                            writer: self.writer,
+                            mutation: false,
+                            depth: self.depth + 1,
+                            budget: self.budget,
+                            active: self.active,
+                            fatal: self.fatal,
+                        };
+                        self.active.borrow_mut().push(id);
+                        let result = execute(lua, &child, &plan.source, &plan.parameters);
+                        self.active.borrow_mut().pop();
+                        self.result(lua, result?)
+                    }
+                }
+            })();
+            value.map_err(|mut error| {
+                let fatal = self.fatal.borrow().clone();
+                if let Some(fatal) = fatal
+                    && fatal
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.get("call_chain"))
+                        .is_some_and(|v| v != &json!(["script"]))
+                {
+                    return fatal;
+                }
+                let mut chain: Vec<String> = self
+                    .active
+                    .borrow()
+                    .iter()
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                chain.extend(target);
+                let mut details = error.details.take().unwrap_or_else(|| json!({}));
+                details["call_chain"] = json!(chain);
+                error.details = Some(details);
+                self.fatal.replace(Some(error.clone()));
+                error
+            })
+        })
+    }
+
+    fn iterator_barrier(&self) -> Result<()> {
+        #[cfg(feature = "test-hooks")]
+        if !self.budget.iterator_opened.replace(true)
+            && let Some(path) = std::env::var_os("MEMI_TEST_LUA_ITERATOR_BARRIER")
+        {
+            self.test_barrier(&std::path::PathBuf::from(path))?;
+        }
+        Ok(())
+    }
+
+    fn iterator<'scope, 'env: 'scope>(
+        &'env self,
+        scope: &'scope mlua::Scope<'scope, 'env>,
+        ids: Vec<String>,
+        server: Server,
+    ) -> mlua::Result<mlua::Function> {
         let mut ids = ids.into_iter();
         scope.create_function_mut(move |lua, ()| {
             self.checked(lua, || {
                 let Some(id) = ids.next() else {
                     return Ok(LuaValue::Nil);
                 };
-                self.result(
-                    lua,
-                    encode(ops::query::item_on(self.server, self.conn, &id)?)?,
-                )
+                self.result(lua, encode(ops::query::item_on(&server, self.conn, &id)?)?)
             })
         })
     }
@@ -733,8 +1088,9 @@ impl Host<'_, '_, '_> {
 
     fn charge_bytes(&self, value: &Value) -> Result<()> {
         let bytes = serialized_bytes(value)?;
-        self.bytes.set(
-            self.bytes
+        self.budget.bytes.set(
+            self.budget
+                .bytes
                 .get()
                 .checked_sub(bytes)
                 .ok_or_else(|| limit("host bytes"))?,

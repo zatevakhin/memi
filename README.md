@@ -64,6 +64,12 @@ No agent yet? Run `memi write 'I like small commits.'`, or [look around with mad
 
 ![Activity: a list of changes with time, what happened, the memory and its scope](docs/images/activity.png)
 
+## Save a question or a change
+
+With [Luau enabled](docs/reference/cli.md#evaluate-luau), try a question once with `memi lua eval --scope demo --in note-count.lua`. To share it, [save the same source as a view](docs/reference/cli.md#save-luau-programs). Anyone with access can then run `memi query --scope demo --view local.note-count` without the original file.
+
+For a change, save an operation instead. Preview it with `memi write --scope demo --operation local.add-note --parameters '{"text":"Another note"}' --dry-run`. Omit `--dry-run` to commit. Nothing runs automatically. Review package source before using it: programs run with your permissions, not the author's. If a revision conflicts, inspect the current definition before retrying.
+
 ## I want to ...
 
 - [connect my agent](docs/guides/connect-your-agent.md), or [share one memory between several](docs/guides/several-agents.md)

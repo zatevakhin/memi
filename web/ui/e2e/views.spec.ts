@@ -174,3 +174,120 @@ test('Read a definition', async ({ page, memi }) => {
   await expect(page.locator('[id="jabber/type/blicket"]').getByRole('button', { name: 'blicket', expanded: true })).toBeInViewport();
   await noSideways(page);
 });
+
+test('Inspect and explicitly run a saved program as passive data', async ({ page, memi }) => {
+  const enabled = await memi.lua(true);
+  const id = await memi.write({ text: 'A regular note' });
+  const markup = '<b id="program-markup">literal</b>';
+  const source = `return {label=args.label, data={false, 0, memi.get('${id}').expires_at}, markup='${markup}'}`;
+  await memi.program('view', {
+    name: 'local.answer', description: 'Computed answer', lua: source,
+    parameters: { label: { type: 'string', default: 'initial' } },
+  });
+  await memi.program('operation', { name: 'local.change', description: 'Local change', lua: 'return memi.write({text="never run in the browser"})' });
+  await memi.program('package', {
+    name: 'programs', description: 'A package with programs',
+    views: { answer: { description: 'Package answer', lua: 'return nil' }, records: { description: 'Regular notes', query: { kind: 'note' } } },
+    operations: { update: { description: 'Package update', lua: 'return 0' } },
+  });
+  await memi.run('package', 'bind', 'programs', 'home');
+
+  const query = '**/ui/api/query';
+  const seen: object[] = [];
+  await page.route(query, async (route) => {
+    const request = route.request().postDataJSON();
+    if (request.view === 'local.answer') seen.push(request);
+    await route.continue();
+  });
+  await open(page, memi, 'views');
+  const link = page.getByRole('link', { name: /Computed answer/ });
+  await link.click();
+  const run = page.getByRole('button', { name: 'Run', exact: true });
+  const unavailable = page.getByText('Luau execution is unavailable.');
+  const result = page.getByRole('region', { name: 'Computed result' });
+  await page.getByText('Source', { exact: true }).click();
+  await expect(page.locator('pre').filter({ hasText: 'memi.get' })).toContainText(markup);
+  expect(seen).toEqual([]);
+  if (enabled) {
+    await run.click();
+    await expect(result.locator('pre')).toBeVisible();
+    expect(JSON.parse((await result.locator('pre').textContent())!)).toEqual({ data: [false, 0, null], label: 'initial', markup });
+    expect(seen).toEqual([{ view: 'local.answer', scopes: ['home'], parameters: { label: 'initial' } }]);
+    await expect(page.locator('#program-markup')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'More', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('table')).toHaveCount(0);
+  } else {
+    await expect(unavailable).toBeVisible();
+    await expect(run).toHaveCount(0);
+  }
+  const shots = process.env.MEMI_UI_SHOTS;
+  const shot = async (name: string) => {
+    if (!shots) return;
+    for (const [size, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]] as const) {
+      await page.setViewportSize({ width, height });
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme });
+        await noSideways(page);
+        await page.screenshot({ path: resolve(shots, `${enabled ? 'lua' : 'default'}-${name}-${size}-${theme}.png`), fullPage: true });
+      }
+    }
+  };
+  await shot('view');
+  const requests = seen.length;
+  await page.getByRole('button', { name: 'Pin to Home' }).click();
+  await open(page, memi);
+  await expect(page.getByText(enabled ? 'Open the view to run it.' : 'Luau execution is unavailable.')).toBeVisible();
+  await shot('home');
+  expect(seen).toHaveLength(requests);
+  await open(page, memi, 'reference/programs/operation/programs.update');
+  const entry = page.locator('[id="programs/operation/programs.update"]');
+  await entry.getByRole('button', { name: 'Source' }).click();
+  await expect(entry.locator('pre')).toContainText('return 0');
+  await expect(run).toHaveCount(0);
+  if (!enabled) await expect(entry).toContainText('Unavailable');
+  await shot('packages');
+  await open(page, memi, 'reference');
+  const local = page.getByRole('region', { name: 'Local operations' });
+  await local.getByRole('button', { name: /local.change/ }).click();
+  await local.getByRole('button', { name: 'Source' }).click();
+  await expect(local.locator('pre')).toContainText('never run in the browser');
+  await expect(run).toHaveCount(0);
+  await open(page, memi, 'views');
+  await expect(link).toBeVisible();
+  await shot('views');
+  await page.getByRole('link', { name: /Regular notes/ }).click();
+  await expect(page.getByText('A regular note')).toBeVisible();
+});
+
+test('A late computed reply cannot replace a newer question', async ({ page, memi }) => {
+  test.skip(!await memi.lua(true), 'Requires the Luau runtime');
+  await memi.write({ text: 'Seed home scope' });
+  await memi.program('view', { name: 'local.echo', description: 'Echo a label', lua: 'return args.label', parameters: { label: { type: 'string', default: 'first' } } });
+  let arrived!: () => void;
+  let release!: () => void;
+  let finished!: () => void;
+  const old = new Promise<void>((resolve) => { arrived = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const done = new Promise<void>((resolve) => { finished = resolve; });
+  await page.route('**/ui/api/query', async (route) => {
+    if (route.request().postDataJSON().parameters?.label !== 'first') return route.continue();
+    const response = await route.fetch();
+    arrived();
+    await gate;
+    await route.fulfill({ response });
+    finished();
+  });
+  await open(page, memi, 'views');
+  await page.getByRole('link', { name: /Echo a label/ }).click();
+  const run = page.getByRole('button', { name: 'Run', exact: true });
+  const result = page.getByRole('region', { name: 'Computed result' });
+  try {
+    await run.click();
+    await old;
+    await page.getByLabel('label', { exact: true }).fill('second');
+    await run.click();
+    await expect(result).toContainText('"second"');
+  } finally { release(); }
+  await done;
+  await expect(result).toContainText('"second"');
+});

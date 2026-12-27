@@ -837,3 +837,93 @@ async fn a_view_changes_between_pages() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
 }
+
+#[tokio::test]
+async fn a_saved_program_is_passive_ui_data() {
+    let (home, _endpoint, http) = fixture("[lua]\nenabled = true\n");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    let seed = server.ok(&["write", "--scope", "home", "A regular note"]);
+    let id = seed["memory"]["id"].as_str().unwrap();
+    let usage = || server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
+    let before = usage();
+    let source = format!(
+        "return {{data={{false, 0, memi.get('{id}').expires_at}}, markup='<b>plain text</b>'}}"
+    );
+    let path = server.home.path().join("view.json");
+    std::fs::write(
+        &path,
+        json!({"name":"local.answer","description":"Compute the answer","lua":source}).to_string(),
+    )
+    .unwrap();
+    server.ok(&[
+        "view",
+        "save",
+        "--scope",
+        "home",
+        "--in",
+        path.to_str().unwrap(),
+    ]);
+    let operation = "return memi.write({text='must not run'})";
+    std::fs::write(
+        &path,
+        json!({"name":"local.change","description":"Change records","lua":operation}).to_string(),
+    )
+    .unwrap();
+    server.ok(&[
+        "operation",
+        "save",
+        "--scope",
+        "home",
+        "--in",
+        path.to_str().unwrap(),
+    ]);
+    let url = server.ui_url();
+    let enabled = cfg!(feature = "lua");
+    for (field, name, key, body) in [
+        ("view", "local.answer", "views", source.as_str()),
+        ("operation", "local.change", "operations", operation),
+    ] {
+        let (status, detail) =
+            post(&http, &url, "catalog", json!({"scope":"home",(field):name})).await;
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        assert_eq!(detail[key][0]["lua"], body);
+        assert_eq!(detail[key][0]["available"], enabled);
+    }
+    let request = json!({"scopes":["home"],"view":"local.answer"});
+    let (status, result) = post(&http, &url, "query", request).await;
+    if enabled {
+        assert_eq!(status, StatusCode::OK, "{result}");
+        let mut agent = server.ok(&["query", "--scope", "home", "--view", "local.answer"]);
+        agent.as_object_mut().unwrap().remove("ok");
+        assert_eq!(result, agent);
+        assert_eq!(
+            result["value"],
+            json!({"data":[false,0,null],"markup":"<b>plain text</b>"})
+        );
+        assert!(result.get("items").is_none());
+        assert!(result.get("next_cursor").is_none());
+    } else {
+        assert_eq!(result["error"]["code"], "lua_unavailable");
+    }
+    let (status, _) = post(
+        &http,
+        &url,
+        "write",
+        json!({"scope":"home","operation":"local.change"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = post(
+        &http,
+        &url,
+        "query",
+        json!({"scopes":["home"],"view":"local.change"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        server.ok(&["query", "--scope", "home"])["items"][0]["id"],
+        id
+    );
+    assert_eq!(usage(), before);
+}
