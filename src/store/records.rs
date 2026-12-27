@@ -68,7 +68,7 @@ impl Stored {
                 state,
                 status_reason: row.get(13)?,
                 version: row.get(14)?,
-                metadata: json_column(row, 15)?,
+                metadata: json_column::<crate::package_file::JsonValue>(row, 15)?.0,
                 managed,
                 embedding: Embedding {
                     state: row.get(19)?,
@@ -90,7 +90,12 @@ impl Stored {
                 invalidated_at: row.get(24)?,
                 forgotten_at: row.get(25)?,
                 type_name: row.get("type_name")?,
-                fields: json_column(row, row.as_ref().column_index("fields_json")?)?,
+                fields: json_column::<
+                    std::collections::BTreeMap<String, crate::package_file::JsonValue>,
+                >(row, row.as_ref().column_index("fields_json")?)?
+                .into_iter()
+                .map(|(key, value)| (key, value.0))
+                .collect(),
                 validation: {
                     let issues: Vec<model::Issue> =
                         json_column(row, row.as_ref().column_index("issues_json")?)?;

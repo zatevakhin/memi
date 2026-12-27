@@ -12,7 +12,7 @@ pub(crate) struct EvalRequest {
     pub script: String,
     #[serde(default)]
     pub scopes: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "parameters")]
     pub parameters: Map<String, Value>,
 }
 
@@ -21,9 +21,16 @@ pub(crate) struct EvalRequest {
 pub(crate) struct WriteRequest {
     pub script: String,
     pub scopes: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "parameters")]
     pub parameters: Map<String, Value>,
     pub mode: Mode,
+}
+
+fn parameters<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Map<String, Value>, D::Error> {
+    match crate::package_file::JsonValue::<false>::deserialize(d)?.0 {
+        Value::Object(map) => Ok(map),
+        _ => Err(serde::de::Error::custom("expected a JSON object")),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]

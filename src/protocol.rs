@@ -130,7 +130,7 @@ struct Request {
 
 impl Request {
     fn parse(line: &[u8]) -> std::result::Result<Self, Value> {
-        let value: Value = serde_json::from_slice(line)
+        let crate::package_file::JsonValue::<false>(value) = serde_json::from_slice(line)
             .map_err(|_| failure(Value::Null, -32700, Error::usage("invalid JSON")))?;
         let id = value.get("id").cloned();
         let invalid = || {

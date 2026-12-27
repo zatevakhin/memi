@@ -418,8 +418,9 @@ fn write_export(
         result.memories += 1;
         let mut prior = versions.query([rowid])?;
         while let Some(version) = prior.next()? {
-            let snapshot: Value = serde_json::from_str(&version.get::<_, String>(1)?)
-                .map_err(|_| Error::new("store_unavailable", "invalid version snapshot"))?;
+            let crate::package_file::JsonValue::<false>(snapshot) =
+                serde_json::from_str(&version.get::<_, String>(1)?)
+                    .map_err(|_| Error::new("store_unavailable", "invalid version snapshot"))?;
             emit(
                 json!({"type":"version","id":memory.id,"version":version.get::<_, i64>(0)?,
                 "snapshot":snapshot,"replaced_at":version.get::<_, String>(2)?}),

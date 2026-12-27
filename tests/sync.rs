@@ -497,6 +497,29 @@ fn export_file(from: &TestServer, to: &TestServer, flags: &[&str]) -> PathBuf {
 }
 
 #[test]
+fn export_preserves_literal_metadata_and_integer_tokens() {
+    let from = TestServer::new();
+    let to = TestServer::new();
+    let input = from.home.path().join("record.json");
+    fs::write(
+        &input,
+        r#"{"scope":"myapp","text":"before","metadata":{"nested":[{"$serde_json::private::Number":"1.5"},18446744073709551617]}}"#,
+    )
+    .unwrap();
+    let created = from.ok(&["write", "--in", input.to_str().unwrap()]);
+    let id = created["memory"]["id"].as_str().unwrap();
+    let expected = &created["memory"]["metadata"];
+    assert_eq!(expected["nested"][0]["$serde_json::private::Number"], "1.5");
+    assert_eq!(expected["nested"][1].to_string(), "18446744073709551617");
+    from.ok(&["write", "--id", id, "after"]);
+    let file = export_file(&from, &to, &[]);
+    to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(&to.ok(&["get", id])["memories"][0]["metadata"], expected);
+    let history = to.ok(&["history", id]);
+    assert_eq!(&history["versions"][0]["snapshot"]["metadata"], expected);
+}
+
+#[test]
 fn export_round_trips_through_import() {
     let from = TestServer::new();
     let to = TestServer::new();

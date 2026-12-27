@@ -310,7 +310,9 @@ pub fn ok(output: &Output) -> Value {
 }
 
 pub fn value(output: &Output) -> Value {
-    serde_json::from_slice(&output.stdout).unwrap()
+    serde_json::from_slice::<memi::package_file::JsonValue>(&output.stdout)
+        .unwrap()
+        .0
 }
 
 pub fn fault(output: &Output, code: i32, error: &str) -> Value {

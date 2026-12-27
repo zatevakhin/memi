@@ -340,6 +340,40 @@ fn with_config(config: &str) -> TestServer {
     TestServer::start(home, &["--mcp"], &[])
 }
 
+#[tokio::test]
+async fn mcp_media_headers_precede_body_limit() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let server = with_config("");
+    let addr = address(&server);
+    let size = memi::protocol::MAX_FRAME + 1;
+    for (accept, content, status) in [
+        ("application/json", "application/json", 406),
+        ("application/json, text/event-stream", "text/plain", 415),
+    ] {
+        let mut socket = tokio::net::TcpStream::connect(&addr).await.unwrap();
+        let headers = format!(
+            "POST /mcp/admin HTTP/1.1\r\nHost: {addr}\r\nAccept: {accept}\r\nContent-Type: {content}\r\nContent-Length: {size}\r\nExpect: 100-continue\r\n\r\n"
+        );
+        socket.write_all(headers.as_bytes()).await.unwrap();
+        let mut line = String::new();
+        timeout(BOUND, BufReader::new(socket).read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(line.starts_with(&format!("HTTP/1.1 {status} ")), "{line}");
+    }
+    let response = http()
+        .post(format!("http://{addr}/mcp/admin"))
+        .header("accept", "application/json, text/event-stream")
+        .header("content-type", "application/json")
+        .body(vec![b' '; size])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 413);
+}
+
 async fn tool_fault(client: &Client, name: &str, args: Value, code: &str) {
     let reply = call(client, name, args).await;
     assert_eq!(reply.is_error, Some(true), "{reply:?}");
@@ -642,6 +676,198 @@ async fn lua_results_and_errors_match_across_clients() {
         )
         .await;
     }
+    cancel(http).await;
+    cancel(stdio).await;
+    assert!(
+        timeout(BOUND, child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
+#[cfg(feature = "lua")]
+#[tokio::test]
+async fn lua_literal_json_keys_survive_cli_and_mcp() {
+    use memi::package_file::JsonValue;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let server = with_config("[lua]\nenabled = true\n");
+    let url = format!("http://{}", address(&server));
+    let remote = TestHome::new().with_socket("missing.sock");
+    let file = server.home.path().join("literal.lua");
+    let script = "return {kind=type(args.x[1]), nested=args.x}";
+    fs::write(&file, script).unwrap();
+    let value = json!([{"$serde_json::private::Number":"1.5"}, {"$$$serde_json::private::Number":false}, 1.5]);
+    let params = json!({"x":value});
+    let parameter_text = params.to_string();
+    let args = [
+        "lua",
+        "eval",
+        "--in",
+        file.to_str().unwrap(),
+        "--parameters",
+        &parameter_text,
+    ];
+    let remote_args = [&["--url", &url][..], &args].concat();
+    let expected = json!({"ok":true,"value":{"kind":"table","nested":value}});
+    assert_eq!(server.ok(&args), expected);
+    assert_eq!(ok(&remote.run(&remote_args)), expected);
+
+    // Inspect the wire output, independent of rmcp's own Value deserializer.
+    let initialize = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+    }});
+    let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+        "name":"memory_lua_eval","arguments":{"script":script,"parameters":params}
+    }});
+    let client = http();
+    let post = |frame: &Value| {
+        client
+            .post(format!("{url}/mcp/admin"))
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-11-25")
+            .json(frame)
+    };
+    let reply = post(&initialize)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let session = reply.headers()["mcp-session-id"].clone();
+    post(&ready)
+        .header("mcp-session-id", &session)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let body = post(&call)
+        .header("mcp-session-id", &session)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let http_text = body
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("data:")
+                .filter(|line| !line.trim().is_empty())
+        })
+        .unwrap_or(&body);
+    let JsonValue::<false>(http_value) = serde_json::from_str(http_text).unwrap();
+
+    let mut child = bridge(&server.home, &["mcp", "--profile", "admin"]);
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    stdin
+        .write_all(format!("{initialize}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    assert_ne!(
+        timeout(BOUND, stdout.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    stdin
+        .write_all(format!("{ready}\n{call}\n").as_bytes())
+        .await
+        .unwrap();
+    line.clear();
+    assert_ne!(
+        timeout(BOUND, stdout.read_line(&mut line))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+    let JsonValue::<false>(stdio_value) = serde_json::from_str(&line).unwrap();
+    drop(stdin);
+    assert!(
+        timeout(BOUND, child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+
+    for reply in [http_value, stdio_value] {
+        assert_eq!(reply["result"]["structuredContent"], expected, "{reply}");
+        let JsonValue::<false>(text) =
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text, expected);
+    }
+}
+
+#[cfg(feature = "lua")]
+#[tokio::test]
+async fn lua_number_parameters_keep_their_kind_through_cli_api_and_mcp() {
+    let server = with_config("[lua]\nenabled = true\n");
+    let addr = address(&server);
+    let url = format!("http://{addr}");
+    let remote = TestHome::new().with_socket("missing.sock");
+    let http = tcp(&addr, "/mcp/admin", None).await;
+    let mut child = bridge(&server.home, &["mcp", "--profile", "admin"]);
+    let stdio = stdio(&mut child).await;
+    let file = server.home.path().join("number.lua");
+    let script = "memi.write({text='staged'}); return args.n";
+    fs::write(&file, script).unwrap();
+    for (number, mode, flag, expected) in [
+        ("18446744073709551617", "commit", "--write", None),
+        ("1e30", "preview", "--dry-run", Some(1e30)),
+    ] {
+        let parameters = format!(r#"{{"n":{number}}}"#);
+        let args = [
+            "lua",
+            "eval",
+            "--in",
+            file.to_str().unwrap(),
+            "--scope",
+            "demo",
+            "--parameters",
+            &parameters,
+            flag,
+        ];
+        let remote_args = [&["--url", &url][..], &args].concat();
+        for output in [server.run(&args), remote.run(&remote_args)] {
+            if let Some(expected) = expected {
+                assert_eq!(ok(&output)["value"].as_f64(), Some(expected));
+            } else {
+                let error = support::server::fault(&output, 1, "invalid_argument");
+                assert_eq!(error["details"]["phase"], "conversion", "{error}");
+            }
+        }
+        let params: Value = serde_json::from_str(&parameters).unwrap();
+        for client in [&http, &stdio] {
+            let result = call(
+                client,
+                "memory_lua_write",
+                json!({
+                    "script":script, "scopes":["demo"], "mode":mode, "parameters":params
+                }),
+            )
+            .await;
+            let body = result.structured_content.unwrap();
+            assert_eq!(result.is_error, Some(expected.is_none()), "{body}");
+            if let Some(expected) = expected {
+                assert_eq!(body["value"].as_f64(), Some(expected), "{body}");
+            } else {
+                assert_eq!(body["error"]["code"], "invalid_argument", "{body}");
+                assert_eq!(body["error"]["details"]["phase"], "conversion", "{body}");
+            }
+        }
+    }
+    assert_eq!(server.ok(&["--scope", "demo", "query"])["items"], json!([]));
     cancel(http).await;
     cancel(stdio).await;
     assert!(

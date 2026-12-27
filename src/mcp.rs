@@ -12,12 +12,19 @@ use std::{
     time::Duration,
 };
 
-use axum::{Router, middleware};
+use axum::{
+    Router,
+    body::Body,
+    extract::Request as HttpRequest,
+    http::{Method, StatusCode},
+    middleware,
+    response::{IntoResponse, Response as HttpResponse},
+};
 use rmcp::{
     ServerHandler, ServiceExt,
     model::*,
     transport::{
-        async_rw::AsyncRwTransport,
+        async_rw::{AsyncRwTransport, DEFAULT_MAX_LINE_LENGTH},
         streamable_http_server::{
             StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
         },
@@ -26,7 +33,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::UnixListener,
     sync::mpsc,
     task::JoinSet,
@@ -209,7 +216,7 @@ impl Engine {
         let mut router = Router::new();
         let config = StreamableHttpServerConfig::default()
             .disable_allowed_hosts()
-            .with_max_request_body_bytes(protocol::MAX_FRAME)
+            .with_max_request_body_bytes(2 * protocol::MAX_FRAME)
             .with_cancellation_token(self.stop.clone());
         for (name, profile) in &self.profiles.profiles {
             let name = name.clone();
@@ -235,7 +242,7 @@ impl Engine {
             }
             router = router.route_service(&path, service);
         }
-        router
+        router.layer(middleware::from_fn(protect_http_keys))
     }
 
     pub(crate) async fn attach(
@@ -285,12 +292,20 @@ impl Engine {
             return;
         }
         drop(server);
-        if let Some((session, stop)) = session
-            && let Ok(running) = session
-                .serve_with_ct(AsyncRwTransport::new(reader, writer), stop)
-                .await
-        {
-            let _ = running.waiting().await;
+        if let Some((session, stop)) = session {
+            let (filtered, input) = tokio::io::duplex(8192);
+            let transport = AsyncRwTransport::new(filtered, writer)
+                .with_max_line_length(2 * DEFAULT_MAX_LINE_LENGTH);
+            let session = async {
+                if let Ok(running) = session.serve_with_ct(transport, stop).await {
+                    let _ = running.waiting().await;
+                }
+            };
+            let pump = async {
+                let _ = protect_stream_keys(reader, input).await;
+                std::future::pending::<()>().await;
+            };
+            tokio::select! { () = session => {}, () = pump => {} }
         }
     }
 }
@@ -299,6 +314,194 @@ impl Drop for Engine {
     fn drop(&mut self) {
         let _ = remove_socket(&self.socket);
     }
+}
+
+// rmcp buffers JSON through serde_json::Value. Shield literal keys only on its
+// input boundary, then undo the one-key prefix before dispatching arguments.
+const KEY_PREFIX: &str = "$$";
+
+pub(crate) fn protect_keys(input: &[u8]) -> Option<Vec<u8>> {
+    let mut result = Vec::new();
+    let mut copied = 0;
+    let mut at = 0;
+    while at < input.len() {
+        if input[at] != b'"' {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        at += 1;
+        while at < input.len() && input[at] != b'"' {
+            at += if input[at] == b'\\' { 2 } else { 1 };
+        }
+        if at >= input.len() {
+            break;
+        }
+        at += 1;
+        if input[at..].iter().find(|b| !b.is_ascii_whitespace()) != Some(&b':') {
+            continue;
+        }
+        let name = &input[start + 1..at - 1];
+        let name = if name.contains(&b'\\') {
+            let Ok(key) = serde_json::from_slice::<String>(&input[start..at]) else {
+                continue;
+            };
+            std::borrow::Cow::Owned(key.into_bytes())
+        } else {
+            std::borrow::Cow::Borrowed(name)
+        };
+        if name.starts_with(KEY_PREFIX.as_bytes())
+            || matches!(
+                name.as_ref(),
+                b"$serde_json::private::Number" | b"$serde_json::private::RawValue"
+            )
+        {
+            result.extend_from_slice(&input[copied..start + 1]);
+            result.extend_from_slice(KEY_PREFIX.as_bytes());
+            copied = start + 1;
+        }
+    }
+    if copied == 0 {
+        return None;
+    }
+    result.extend_from_slice(&input[copied..]);
+    Some(result)
+}
+
+pub(crate) fn restore_keys(object: JsonObject) -> JsonObject {
+    fn restore(value: Value) -> Value {
+        match value {
+            Value::Object(object) => Value::Object(restore_keys(object)),
+            Value::Array(values) => Value::Array(values.into_iter().map(restore).collect()),
+            value => value,
+        }
+    }
+    object
+        .into_iter()
+        .map(|(key, value)| {
+            let key = key
+                .strip_prefix(KEY_PREFIX)
+                .map(str::to_owned)
+                .unwrap_or(key);
+            (key, restore(value))
+        })
+        .collect()
+}
+
+// Buffer only when rmcp polls the body, after it has validated media headers.
+struct ProtectedBody {
+    inner: Body,
+    bytes: Option<Vec<u8>>,
+    oversized: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl hyper::body::Body for ProtectedBody {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<std::result::Result<hyper::body::Frame<Self::Data>, Self::Error>>>
+    {
+        use std::task::{Poll, ready};
+        let this = self.get_mut();
+        let Some(bytes) = &mut this.bytes else {
+            return Poll::Ready(None);
+        };
+        while let Some(frame) = ready!(std::pin::Pin::new(&mut this.inner).poll_frame(cx)) {
+            if let Ok(data) = frame?.into_data() {
+                if data.len() > protocol::MAX_FRAME - bytes.len() {
+                    this.oversized.store(true, Ordering::Relaxed);
+                    return Poll::Ready(Some(Err(axum::Error::new("request body too large"))));
+                }
+                bytes.extend_from_slice(&data);
+            }
+        }
+        let bytes = this.bytes.take().unwrap();
+        let data = protect_keys(&bytes).unwrap_or(bytes);
+        Poll::Ready(Some(Ok(hyper::body::Frame::data(data.into()))))
+    }
+}
+
+async fn protect_http_keys(request: HttpRequest, next: middleware::Next) -> HttpResponse {
+    if request.method() != Method::POST {
+        return next.run(request).await;
+    }
+    let oversized = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let request = request.map(|inner| {
+        Body::new(ProtectedBody {
+            inner,
+            bytes: Some(Vec::new()),
+            oversized: oversized.clone(),
+        })
+    });
+    let response = next.run(request).await;
+    if oversized.load(Ordering::Relaxed) {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "Payload Too Large: request body exceeds {} bytes",
+                protocol::MAX_FRAME
+            ),
+        )
+            .into_response();
+    }
+    response
+}
+
+async fn protect_stream_keys(
+    mut reader: impl tokio::io::AsyncBufRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+) -> io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let count = (&mut reader)
+            .take((DEFAULT_MAX_LINE_LENGTH + 1) as u64)
+            .read_until(b'\n', &mut line)
+            .await?;
+        if count == 0 {
+            break;
+        }
+        if count > DEFAULT_MAX_LINE_LENGTH {
+            // The internal decoder has room for prefixes. Keep the original cap
+            // by forwarding this as an oversized line at its internal boundary.
+            let ended = line.last() == Some(&b'\n');
+            writer
+                .write_all(&line[..line.len() - usize::from(ended)])
+                .await?;
+            let padding = [b' '; 8192];
+            let mut remaining = DEFAULT_MAX_LINE_LENGTH;
+            while remaining != 0 {
+                let n = remaining.min(padding.len());
+                writer.write_all(&padding[..n]).await?;
+                remaining -= n;
+            }
+            if !ended {
+                loop {
+                    let bytes = reader.fill_buf().await?;
+                    if bytes.is_empty() {
+                        return writer.shutdown().await;
+                    }
+                    if let Some(end) = bytes.iter().position(|&b| b == b'\n') {
+                        reader.consume(end + 1);
+                        break;
+                    }
+                    let len = bytes.len();
+                    reader.consume(len);
+                }
+            }
+            writer.write_all(b"\n").await?;
+        } else {
+            let protected = protect_keys(&line);
+            writer
+                .write_all(protected.as_deref().unwrap_or(&line))
+                .await?;
+        }
+    }
+    writer.shutdown().await
 }
 
 fn listener_error(error: io::Error) -> Error {
@@ -536,7 +739,7 @@ impl ServerHandler for Session {
         let work = execute(
             &server,
             variants,
-            request.arguments.unwrap_or_default(),
+            restore_keys(request.arguments.unwrap_or_default()),
             self,
         );
         let result = tokio::select! {

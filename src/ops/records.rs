@@ -95,6 +95,38 @@ pub struct WriteRequest {
     pub item: WriteItem,
 }
 
+pub(crate) fn decode_write(mut params: Value) -> Result<WriteRequest> {
+    // Flatten buffers JSON values through Serde's generic representation. Move
+    // the already decoded data fields out and back without interpreting them again.
+    fn take_fields(params: &mut Value) -> (Option<Value>, Option<serde_json::Map<String, Value>>) {
+        let Some(params) = params.as_object_mut() else {
+            return (None, None);
+        };
+        let metadata = params.remove("metadata").filter(|value| !value.is_null());
+        let fields = match params.get_mut("fields") {
+            Some(Value::Object(fields)) => Some(std::mem::take(fields)),
+            _ => None,
+        };
+        (metadata, fields)
+    }
+
+    let (metadata, fields) = take_fields(&mut params);
+    let batch = params
+        .get_mut("writes")
+        .and_then(Value::as_array_mut)
+        .map(|writes| writes.iter_mut().map(take_fields).collect::<Vec<_>>());
+    let mut request: WriteRequest = super::decode_preserving_numbers(&params)?;
+    request.item.fields.metadata = metadata;
+    request.item.typed_fields = fields;
+    if let (Some(items), Some(batch)) = (&mut request.writes, batch) {
+        for (item, (metadata, fields)) in items.iter_mut().zip(batch) {
+            item.fields.metadata = metadata;
+            item.typed_fields = fields;
+        }
+    }
+    Ok(request)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WriteResult {
     /// `created`, `updated`, `formalized`, `superseded`, `reused` or `unchanged`.

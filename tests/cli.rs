@@ -1287,7 +1287,14 @@ fn ambiguous_writes_fail_before_committing() {
     let moved = json(serde_json::json!({"id": id, "scope": "elsewhere", "text": "z"}));
     let create = json(serde_json::json!({"text": "a creation"}));
     let patch = json(serde_json::json!({"id": id, "fields": {"status": "done"}}));
+    let duplicate = server.home.path().join("duplicate.json");
+    fs::write(
+        &duplicate,
+        r#"{"scope":"a","scope":"b","text":"ambiguous"}"#,
+    )
+    .unwrap();
     let cases: Vec<Vec<&str>> = vec![
+        vec!["write", "--in", duplicate.to_str().unwrap()],
         vec!["write", "--id", &id, "--supersede", &id, "text"],
         vec!["write", "--expected-version", "2", "text"],
         vec!["write", "--change-reason", "correction", "text"],

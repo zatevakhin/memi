@@ -42,7 +42,9 @@ fn send(socket: &mut BufReader<UnixStream>, mut frame: Value) {
 fn receive(socket: &mut BufReader<UnixStream>) -> Value {
     let mut line = String::new();
     assert_ne!(socket.read_line(&mut line).unwrap(), 0);
-    serde_json::from_str(&line).unwrap()
+    serde_json::from_str::<memi::package_file::JsonValue>(&line)
+        .unwrap()
+        .0
 }
 
 fn request(socket: &mut BufReader<UnixStream>, method: &str, params: Value) -> Value {
@@ -674,6 +676,145 @@ fn check_protected_write_interruption(timeout_ms: Option<u64>, code: &str) {
         server.ok(&["--scope", "test", "write", "--key", "stage", "staged"])["created"],
         true
     );
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_literal_json_keys_survive_control_and_committed_records() {
+    let server = server(true);
+    let mut socket = connect(&server);
+    let value = json!({"nested":[
+        {"$serde_json::private::Number":"1.5"},
+        {"$serde_json::private::Number":{"flag":false,"empty":[],"null":null}},
+        1.5
+    ]});
+    let result = request(
+        &mut socket,
+        "lua.write",
+        json!({"scopes":["test"], "mode":"commit", "parameters":{"x":value},
+            "script":"local w = memi.write({text='literal', metadata=args.x}); return {id=w.memory.id, x=args.x}"}),
+    );
+    assert_eq!(result["result"]["value"]["x"], value, "{result}");
+    assert_eq!(result["result"]["committed"], true);
+    let id = &result["result"]["value"]["id"];
+    let records = server.ok(&["--scope", "test", "query"]);
+    assert_eq!(records["items"][0]["metadata"], value, "{records}");
+    let reread = request(
+        &mut socket,
+        "lua.eval",
+        json!({"scopes":["test"], "parameters":{"id":id},
+            "script":"return memi.get(args.id).metadata"}),
+    );
+    assert_eq!(reread["result"]["value"], value, "{reread}");
+
+    let updated = request(
+        &mut socket,
+        "lua.write",
+        json!({"scopes":["test"], "mode":"commit", "parameters":{"id":id},
+            "script":"memi.write({id=args.id, text='updated'}); return memi.history(args.id).versions[1].snapshot.metadata"}),
+    );
+    assert_eq!(updated["result"]["value"], value, "{updated}");
+    assert_eq!(updated["result"]["committed"], true);
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_integer_overflow_cannot_commit_rounded_parameters() {
+    let server = server(true);
+    let mut socket = connect(&server);
+    for number in ["18446744073709551617", "-9223372036854775809"] {
+        // Send the original digits rather than rounding them in the test client.
+        writeln!(
+            socket.get_mut(),
+            r#"{{"jsonrpc":"2.0","id":1,"method":"lua.write","params":{{"scopes":["test"],"mode":"commit","script":"memi.write({{text=tostring(args.n)}}); return args.n","parameters":{{"n":{number}}}}}}}"#
+        )
+        .unwrap();
+        let response = receive(&mut socket);
+        assert_eq!(
+            response["error"]["data"]["code"], "invalid_argument",
+            "{response}"
+        );
+        assert_eq!(response["error"]["data"]["details"]["phase"], "conversion");
+        assert_eq!(server.ok(&["--scope", "test", "query"])["items"], json!([]));
+    }
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_number_parameters_distinguish_large_floats_and_exact_integers() {
+    let server = server(true);
+    let mut socket = connect(&server);
+    for (number, expected) in [
+        ("1e30", 1e30),
+        ("-1e30", -1e30),
+        ("18446744073709551616", 2_f64.powi(64)),
+        ("-0", -0.0),
+    ] {
+        writeln!(
+            socket.get_mut(),
+            r#"{{"jsonrpc":"2.0","id":1,"method":"lua.eval","params":{{"script":"return args.n[1]","parameters":{{"n":[{number}]}}}}}}"#
+        )
+        .unwrap();
+        let response = receive(&mut socket);
+        assert_eq!(
+            response["result"]["value"].as_f64().map(f64::to_bits),
+            Some(expected.to_bits()),
+            "{response}"
+        );
+    }
+}
+
+#[cfg(feature = "lua")]
+fn write_number_metadata(socket: &mut BufReader<UnixStream>, number: &str) -> Value {
+    writeln!(
+        socket.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"write","params":{{"scope":"test","text":"seed","metadata":{{"amount":{number}}}}}}}"#
+    )
+    .unwrap();
+    let response = receive(socket);
+    let id = &response["result"]["memory"]["id"];
+    assert!(id.is_string(), "{response}");
+    id.clone()
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_number_host_result_accepts_large_floats() {
+    let server = server(true);
+    let mut socket = connect(&server);
+    let id = write_number_metadata(&mut socket, "1e30");
+    let response = request(
+        &mut socket,
+        "lua.eval",
+        json!({"scopes":["test"], "script":"return memi.get(args.id).metadata.amount", "parameters":{"id":id}}),
+    );
+    assert_eq!(
+        response["result"]["value"].as_f64(),
+        Some(1e30),
+        "{response}"
+    );
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_number_lossy_host_result_rolls_back_even_when_protected() {
+    let server = server(true);
+    let mut socket = connect(&server);
+    let id = write_number_metadata(&mut socket, "18446744073709551617");
+    let response = request(
+        &mut socket,
+        "lua.write",
+        json!({"scopes":["test"], "mode":"commit", "parameters":{"id":id},
+            "script":"memi.write({text='staged'}); return pcall(memi.get, args.id) and true or false"}),
+    );
+    assert_eq!(
+        response["error"]["data"]["code"], "invalid_argument",
+        "{response}"
+    );
+    assert_eq!(response["error"]["data"]["details"]["phase"], "conversion");
+    let rows = server.ok(&["--scope", "test", "query"]);
+    assert_eq!(rows["items"].as_array().unwrap().len(), 1, "{rows}");
+    assert_eq!(rows["items"][0]["id"], id);
 }
 
 #[cfg(feature = "lua")]

@@ -96,7 +96,7 @@ pub(crate) async fn dispatch(
             scopes,
             parameters,
             mode,
-        } = decode(params)?;
+        } = ops::decode_preserving_numbers(&params)?;
         Request {
             script,
             scopes,
@@ -108,7 +108,7 @@ pub(crate) async fn dispatch(
             script,
             scopes,
             parameters,
-        } = decode(params)?;
+        } = ops::decode_preserving_numbers(&params)?;
         Request {
             script,
             scopes,
@@ -594,8 +594,12 @@ impl Host<'_, '_, '_> {
             action()
         });
         result.map_err(|error| {
-            let fatal = matches!(error.code.as_str(), "lua_limit" | "interrupted" | "timeout");
-            let error = diagnostic(error, "host", stack_line(lua));
+            let conversion =
+                error.details.as_ref().and_then(|d| d["phase"].as_str()) == Some("conversion");
+            let fatal = conversion
+                || matches!(error.code.as_str(), "lua_limit" | "interrupted" | "timeout");
+            let phase = if conversion { "conversion" } else { "host" };
+            let error = diagnostic(error, phase, stack_line(lua));
             if fatal || self.fatal.borrow().is_some() {
                 self.fatal.replace(Some(error.clone()));
             }
@@ -625,7 +629,7 @@ impl Host<'_, '_, '_> {
     fn result(&self, lua: &Lua, result: Value) -> Result<LuaValue> {
         self.control.check()?;
         self.charge_bytes(&result)?;
-        into_lua(lua, &result, 0)
+        into_lua(lua, &result, 0).map_err(|error| diagnostic(error, "conversion", None))
     }
 
     fn charge_row(&self) -> Result<()> {
@@ -753,7 +757,7 @@ impl Host<'_, '_, '_> {
     fn write(&self, argument: Value) -> Result<Value> {
         use ops::records::{self, Ctx, prepare_write};
         let writer = self.writer.expect("only mutation mode binds write");
-        let request: records::WriteRequest = decode(argument)?;
+        let request = records::decode_write(argument)?;
         if let Some(scope) = &request.scope {
             self.server.policy.check(scope)?;
         }
@@ -1000,7 +1004,8 @@ fn record_change(
         ).optional()?;
         stored
             .map(|value| {
-                serde_json::from_str(&value)
+                serde_json::from_str::<crate::package_file::JsonValue>(&value)
+                    .map(|value| value.0)
                     .map_err(|_| Error::new("store_unavailable", "invalid version snapshot"))
             })
             .transpose()?
@@ -1094,9 +1099,17 @@ fn into_lua(lua: &Lua, value: &Value, depth: usize) -> Result<LuaValue> {
                 .as_f64()
                 .filter(|n| n.is_finite())
                 .ok_or_else(invalid_value)?;
-            if v.as_i64().is_some_and(|i| n as i128 != i128::from(i))
-                || v.as_u64().is_some_and(|i| n as i128 != i128::from(i))
-            {
+            let exact = if let Some(i) = v.as_i64() {
+                n as i128 == i128::from(i)
+            } else if let Some(i) = v.as_u64() {
+                n as i128 == i128::from(i)
+            } else {
+                let token = v.as_str();
+                // For integer tokens outside i64/u64, compare the exact decimal
+                // digits of the double, not its shortest round-tripping spelling.
+                token.contains(['.', 'e', 'E']) || format!("{n:.0}") == token
+            };
+            if !exact {
                 return Err(invalid_value());
             }
             LuaValue::Number(n)

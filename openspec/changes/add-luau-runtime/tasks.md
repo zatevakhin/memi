@@ -7,6 +7,10 @@
 
 - [x] 1.4 Implement DEV-2: preserve native Luau error values through `pcall` and `xpcall`, and expose readable nonfatal host errors containing the memi code. Verify strings, table identity and host codes in `tests/lua.rs`, plus fatal memory, time, budget, cancellation and mutation rollback under protected calls.
 
+- [x] 1.5 Preserve original JSON number representations across CLI, control and MCP transports through Luau conversion. Verify finite large floats in parameters and host results succeed, lossy integers fail with conversion diagnostics before commit, and the existing overflow regression at `tests/lua.rs:681` remains green.
+
+- [x] 1.6 Preserve literal `$serde_json::private::Number` keys across CLI, control, MCP and storage without weakening task 1.5. Verify nested objects retain their keys, values and types through script parameters, results and committed record round trips, while genuine numbers retain existing precision and conversion behavior.
+
 ## 2. Compose existing operations
 
 - [x] 2.1 Adapt transaction-aware passive reads and declarative view iteration. Test Complete iteration with concurrent changes and A graph is not an unrestricted search in `tests/lua.rs`, `tests/graph.rs` and `tests/usage.rs`.

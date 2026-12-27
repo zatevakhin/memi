@@ -1,14 +1,31 @@
 # Deviations archive
 
+## DEV-6: A literal JSON object can become a number before script execution
+- Ref: tasks 1.5 and 1.6; A script returns one JSON value
+- Planned: Preserve JSON object shapes and reject lossy conversions before commit.
+- Implemented: Distinguish literal keys from number tokens in CLI, control, MCP, record reads, snapshots and JSONL transfer. Regression cases cover nested objects alongside genuine numbers and protected rollback.
+- Why: With arbitrary precision, decoding directly into `Value` could interpret a literal `$serde_json::private::Number` object as a number before execution.
+- Decision: arbiter
+- Status: resolved
+- Decided by: arbiter
+- RULING DEV-6: (Preserve literal keys) Preserve literal JSON keys throughout transport decoding and storage while retaining numeric precision. Direct `Value` decoding at `src/cli.rs:832` and `src/protocol.rs:133` loses object identity before Luau conversion; reserving the synthetic key would change the JSON contract.
+
+## DEV-7: Pre-decoding changes some malformed-input diagnostics
+- Ref: task 1.6; `src/cli.rs:1867`, `src/mcp.rs:391`
+- Planned: Preserve the existing transport and write contracts while retaining literal keys and numeric precision.
+- Implemented: Restore typed validation of the original write field stream, protecting literal keys without collapsing duplicates. Defer MCP body processing until rmcp validates media headers. Duplicate scopes fail without committing; invalid media headers still take precedence over body size.
+- Why: Pre-decoding could accept an ambiguous write and return 413 instead of 406 or 415. Restoring the previous behavior requires no contract change.
+- Decision: reviewer
+- Status: resolved
+- Decided by: reviewer
+
 ## DEV-2: Protected-call error objects differ from native Luau
 - Ref: design, Runtime and transaction boundary; tasks 1.2 and 1.4
 - Planned: Use ordinary Luau `error` and `assert`; fatal failures must escape protected calls.
 - Implemented: Monitored calls now keep the original Luau values on the VM stack and preserve typed host errors readable with `tostring`. Fatal VM and host errors still abort outside protected calls. Task 1.4 verifies the correction.
 - Why: Unmonitored protected calls can hide allocator failure.
-- Decision: arbiter
+- Decision: user
 - Status: resolved
-- Decided by: arbiter
-- RULING DEV-2: “preserve native Luau error values.” `pcall` and `xpcall` must preserve the raised value. Memory, time, budget, cancellation and failed mutations remain fatal. Nonfatal host errors must be readable and include the memi code.
 - Decided by: user
 - Operator ruling under the design: **preserve native Luau error values.** `pcall` and `xpcall` return exactly what the script raised (string, table or other value), as in ordinary Luau. The design asks for ordinary `error`/`assert`. Keep the fatal cases outside the reach of the script: memory, time, budget and cancellation limits, and failed mutations, still end the whole invocation even when caught. A failed host call that is not fatal should give the script an error that it can read, with memi's error code in it.
 
@@ -43,3 +60,13 @@
 - Status: resolved
 - RULING DEV-4: (Accept partial handoff) Keep task 2.1 open. `src/lua.rs:349` registers only get, history, graph and stats; the remaining bindings, row limits, concurrent iteration and cross-fixture verification remain required in subsequent work.
 - Decided by: arbiter
+
+## DEV-5: Integer overflow loses its original JSON representation
+- Ref: tasks 1.2 and 1.5; `src/lua.rs:1098`; `tests/lua.rs:681`
+- Planned: Preserve finite numbers and reject lossy integer input before commit.
+- Implemented: Arbitrary-precision JSON replaces the provisional magnitude guard. The bridge checks exact integer representability and latches host conversion failures. Focused tests passed on `215c0ef75ec46ea06d19265c9f8d9ac74e900b30`, including protected rollback. See DEV-6 for a separate object-key collision.
+- Why: Decoding overflowing integer tokens as doubles lost their original digits.
+- Decision: arbiter
+- Status: resolved
+- Decided by: arbiter
+- RULING DEV-5: (preserve original JSON number representations across transports) The guard at `src/lua.rs:1099` rejects legitimate finite floats such as `1e30`, contrary to the approved conversion contract. Preserve numeric representations internally without changing wire shapes, accepting finite floats while rejecting integers that cannot round-trip exactly before commit.

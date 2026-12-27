@@ -337,11 +337,32 @@ fn decode_record(mut value: Value) -> Result<Record> {
             object.insert("summary_defaulted".into(), json!(true));
         }
     }
-    serde_json::from_value(value).map_err(|_| Error::usage("invalid import record"))
+    // Keep arbitrary metadata out of the tagged enum's Serde content buffer.
+    let data = match value["type"].as_str() {
+        Some("memory" | "entity") => Some(&mut value),
+        Some("version") => value.get_mut("snapshot"),
+        _ => None,
+    };
+    let metadata = data
+        .and_then(|data| data.get_mut("metadata"))
+        .map(Value::take);
+    let mut record: Record =
+        serde_json::from_value(value).map_err(|_| Error::usage("invalid import record"))?;
+    if let Some(metadata) = metadata {
+        match &mut record {
+            Record::Memory(portable) => portable.memory.metadata = metadata,
+            Record::Version { snapshot, .. } => snapshot.metadata = metadata,
+            Record::Entity(entity) if !metadata.is_null() => entity.metadata = Some(metadata),
+            _ => {}
+        }
+    }
+    Ok(record)
 }
 
 pub(crate) fn parse_record(line: &str) -> Result<Value> {
-    serde_json::from_str(line).map_err(|_| Error::usage("invalid JSONL record"))
+    serde_json::from_str::<crate::package_file::JsonValue>(line)
+        .map(|value| value.0)
+        .map_err(|_| Error::usage("invalid JSONL record"))
 }
 
 pub(crate) async fn inline(server: &Server, input: InlineImport) -> Result<ImportResult> {

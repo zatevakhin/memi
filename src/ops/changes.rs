@@ -490,7 +490,7 @@ pub(crate) fn history_on(
         Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))
     })? {
         let (version, replaced_at, data) = row?;
-        let snapshot = serde_json::from_str(&data)
+        let snapshot = Memory::from_snapshot(&data)
             .map_err(|_| Error::new("store_unavailable", "invalid version snapshot"))?;
         versions.push(PreviousVersion {
             version,

@@ -159,11 +159,18 @@ catalog!(
 );
 
 pub(crate) fn decode<T: Operation>(params: Value) -> Result<T> {
-    serde_json::from_value(params).map_err(|error| {
-        // Serde's full error can quote user-provided data. Report the operation instead.
-        let _ = error;
-        Error::usage(format!("invalid {} parameters", T::META.method))
-    })
+    serde_json::from_value(params).map_err(|_| invalid_parameters::<T>())
+}
+
+pub(crate) fn decode_preserving_numbers<T: Operation>(params: &Value) -> Result<T> {
+    // Deserializing from Value normalizes -0 and can send i128/u128 to Serde's
+    // flatten buffer, which cannot represent them. Reparse from JSON text.
+    serde_json::from_str(&params.to_string()).map_err(|_| invalid_parameters::<T>())
+}
+
+fn invalid_parameters<T: Operation>() -> Error {
+    // Serde's full error can quote user-provided data. Report the operation instead.
+    Error::usage(format!("invalid {} parameters", T::META.method))
 }
 
 pub(crate) fn encode<T: Serialize>(result: T) -> Result<Value> {
@@ -192,7 +199,16 @@ pub async fn dispatch(
     }
     match method {
         method if method == transfer::import::ImportRequest::META.method => {
-            encode(transfer::import::import(server, decode(params)?).await?)
+            let mut params = params;
+            let records = params
+                .get_mut("records")
+                .and_then(Value::as_array_mut)
+                .map(std::mem::take);
+            let mut request: transfer::import::ImportRequest = decode(params)?;
+            if let Some(records) = records {
+                request.records = records;
+            }
+            encode(transfer::import::import(server, request).await?)
         }
         method if method == transfer::ExportRequest::META.method => {
             encode(transfer::export(server, decode(params)?, context).await?)
@@ -228,7 +244,7 @@ pub async fn dispatch(
             encode(changes::describe_scope(server, decode(params)?).await?)
         }
         method if method == WriteRequest::META.method => {
-            let result = records::write(server, decode(params)?).await?;
+            let result = records::write(server, records::decode_write(params)?).await?;
             #[cfg(feature = "test-hooks")]
             if result.created
                 && std::env::var("MEMI_TEST_FAULT").as_deref() == Ok("crash_after_commit:write")

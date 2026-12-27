@@ -201,7 +201,8 @@ impl Client {
             else {
                 return Err(lost());
             };
-            let mut response: Value = serde_json::from_slice(&line).map_err(|_| lost())?;
+            let crate::package_file::JsonValue::<false>(mut response) =
+                serde_json::from_slice(&line).map_err(|_| lost())?;
             if response["jsonrpc"] != "2.0" {
                 return Err(lost());
             }

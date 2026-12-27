@@ -790,7 +790,8 @@ struct FieldsArgs {
 /// Parses `--metadata` as JSON. Without an explicit parser clap would take
 /// the raw input as a JSON string (`From<String>` wins over `FromStr`).
 fn parse_metadata(input: &str) -> Result<Value> {
-    serde_json::from_str(input)
+    serde_json::from_str::<crate::package_file::JsonValue>(input)
+        .map(|value| value.0)
         .map_err(|error| Error::usage(format!("metadata must be valid JSON: {error}")))
 }
 
@@ -829,8 +830,8 @@ fn lua_parameters_preserve_precision_even_without_a_local_runtime() {
 }
 
 fn parse_object(input: &str) -> Result<serde_json::Map<String, Value>> {
-    match serde_json::from_str(input) {
-        Ok(Value::Object(map)) => Ok(map),
+    match serde_json::from_str::<crate::package_file::JsonValue>(input) {
+        Ok(crate::package_file::JsonValue(Value::Object(map))) => Ok(map),
         _ => Err(Error::usage("expected a JSON object")),
     }
 }
@@ -1863,8 +1864,21 @@ impl Cli {
                 std::fs::read_to_string(input)
                     .map_err(|error| Error::usage(format!("cannot read {input}: {error}")))?
             };
-            let mut request: WriteRequest = serde_json::from_str(&text)
-                .map_err(|error| Error::usage(format!("invalid write input: {error}")))?;
+            // Validate the original field stream before duplicate targets can collapse.
+            let protected = crate::mcp::protect_keys(text.as_bytes());
+            let mut request: WriteRequest =
+                serde_json::from_slice(protected.as_deref().unwrap_or(text.as_bytes()))
+                    .map_err(|error| Error::usage(format!("invalid write input: {error}")))?;
+            if protected.is_some() {
+                for item in
+                    std::iter::once(&mut request.item).chain(request.writes.iter_mut().flatten())
+                {
+                    if let Some(Value::Object(map)) = &mut item.fields.metadata {
+                        *map = crate::mcp::restore_keys(std::mem::take(map));
+                    }
+                    item.typed_fields = item.typed_fields.take().map(crate::mcp::restore_keys);
+                }
+            }
             if request.id.is_some() {
                 scoped_patch()?;
             }
