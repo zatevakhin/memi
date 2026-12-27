@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- An optional Luau runtime runs scripts in a sandbox.
+- Save Luau scripts as named read-only views or transactional write operations.
+
 ## 0.3.0
 
 - breaking: the web UI is new, and links to its old pages, such as `#memories/ID`, no longer open them
