@@ -114,7 +114,7 @@ The DEV-11 switch-time probe is implemented after these Linux measurements. When
 
 ## Apple Silicon
 
-From the worktree root on `aarch64-apple-darwin` with Xcode command-line tools and Metal available. The operator ran these commands with two build jobs:
+For the full Apple Silicon cases, run from the worktree root on `aarch64-apple-darwin` with Xcode command-line tools and Metal available. The operator used two build jobs:
 
 ```sh
 export CARGO_BUILD_JOBS=2
@@ -124,7 +124,7 @@ nix develop -c cargo install --path . --locked --features fastembed \
   --root "$base/cpu" --target-dir "$base/target-cpu"
 nix develop -c cargo install --path . --locked --features metal \
   --root "$base/metal" --target-dir "$base/target-metal"
-for model in bge gemma qwen gguf; do
+for model in bge gemma qwen; do
   MEMI_LIVE_CPU_BIN="$base/cpu/bin/memi" MEMI_LIVE_GPU_BIN="$base/metal/bin/memi" \
     MEMI_LIVE_GPU_BACKEND=metal nix develop -c cargo test --release --locked \
     --features fastembed --target-dir "$base/target-cpu" --test live \
@@ -148,7 +148,7 @@ Apple M2 Pro, 16 GB, macOS 26.6.2, commit `a613ca5`. Recall cells show latency a
 | Gemma 2 / Metal gpu | 5245 | 45 | Reused | - | - | 362 -> 346 | 0.99999998 / 0.00000030 |
 | Qwen3 0.6B / CPU | 33165 (with download) | 240 | 1469 (1/0); 1679 (1/5) | 244 -> 228 | 10.5 | 2877 -> 783 | - |
 
-Qwen3 0.6B fell back to CPU for both Metal requests (`auto` and `gpu`), so neither was a Metal pass. A standalone FastEmbed 8.1.2 run reproduced `no metal implementation for qk-norm-rope`; adding `fastembed/metal` there gave dot product 0.9999995 against CPU and a 40 ms warm batch of two. This was not a memi run. Apple GGUF is unverified.
+Qwen3 0.6B fell back to CPU for both Metal requests (`auto` and `gpu`), so neither was a Metal pass. A standalone FastEmbed 8.1.2 run reproduced `no metal implementation for qk-norm-rope`; adding `fastembed/metal` there gave dot product 0.9999995 against CPU and a 40 ms warm batch of two. This was not a memi run. This round did not test GGUF.
 
 ### Apple Silicon after the Metal feature fix
 
@@ -168,4 +168,16 @@ External results on `861fc7a`, Apple M2 Pro, 16 GB, macOS 26.6.2:
 - Qwen3 4B GGUF loaded and embedded on Metal without fallback at 2,560 dimensions. Indexing 12 records took 69 s including the approximately 2.5 GB download. Three warm queries took 114, 99 and 96 ms, with the intended record ranked first each time. This was a Metal-only check; GGUF was not run on Mac CPU, and this does not verify CPU/Metal equivalence or the full live case.
 - BGE stopped on pass 4, the unchanged Metal restart. The test read `ready` with 0 embedded, 260 pending and `reembedding=true` before the fingerprint decision was committed. In 10 separate CPU restarts, the operator observed no change in stored vector rows, chunks or fingerprint.
 
-The harness now waits for confirmed coverage on unchanged-backend restarts too, compares the stored fingerprint and vector rows and rejects rebuild log markers even after the queue drains. Task 5.2 remains open. Repeat the full BGE case on the commit containing this harness change.
+The harness was updated to wait for confirmed coverage on unchanged-backend restarts and reject rebuild log markers even after the queue drains.
+
+### Final Apple Silicon results
+
+On an Apple M2 Pro with 16 GB of RAM and macOS 26.6.2, the operator ran the full BGE, EmbeddingGemma 2 and Qwen3 0.6B live cases at commit `6eb40c2`. All three passed on CPU and actual Metal (exit 0 for each case); both `auto` and `gpu` used Metal without CPU fallback. All three kept the index across CPU -> Metal, the unchanged Metal -> Metal restart, and Metal -> CPU. The unchanged Metal restart compared stored vector bytes, rows, chunks and the index fingerprint.
+
+| Checkpoint | Cold ms Metal auto / gpu | Warm ms Metal auto / gpu | Warm ms CPU (last pass) | Min dot to the CPU index |
+| --- | ---: | ---: | ---: | ---: |
+| BGE | 544 / 538 | 27 / 29 | 32 | 0.99999997 |
+| EmbeddingGemma 2 | 5277 / 5249 | 48 / 44 | 95 | 0.99999998 |
+| Qwen3 0.6B | 4116 / 4065 | 42 / 45 | 237 | 0.99999994 |
+
+Task 5.2 closes with the [DEV-15 exception](deviations.md#dev-15-qwen3-4b-gguf-apple-cpu-exception): Qwen3 4B GGUF was not run on Apple CPU because it already took about 7.4 s for warm search on the faster Linux CPU, exceeding the 3 s default budget. The Metal-only evidence above does not establish CPU/Metal equivalence or a full live-case pass for GGUF. Intel Macs and Linux ARM were not tested.

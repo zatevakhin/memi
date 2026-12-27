@@ -16,7 +16,7 @@ An embedding is a list of numbers that stands for the meaning of a text. The ser
 | `cargo install memi --locked` | No local runtime. Use HTTP or leave embeddings off. This is also the default for the Nix package and Docker image. |
 | `cargo install memi --locked --features fastembed` | CPU inference with FastEmbed and Candle, no GPU runtime required. |
 | `cargo install memi --locked --features cuda` | NVIDIA CUDA plus CPU on Linux x86_64. |
-| `cargo install memi --locked --features metal` | Metal plus CPU on Apple Silicon. Qwen3 0.6B passed the full Metal test on an M2 Pro. BGE and Gemma 2 retained their indexes across CPU/Metal switches; full reruns are pending. 4B GGUF is unverified on Metal. |
+| `cargo install memi --locked --features metal` | Metal plus CPU on Apple Silicon. BGE Small, EmbeddingGemma 2 and Qwen3 0.6B passed the full CPU and Metal checks on an M2 Pro, keeping their indexes across device switches and an unchanged Metal restart. Qwen3 4B GGUF ran on Metal without fallback but was not tested on Apple CPU. |
 
 Install requirements include Rust 1.89 or newer and a native C toolchain. The CUDA build needs the CUDA toolkit (`nvcc`, `CUDA_PATH`, a supported host compiler and a compute capability for the GPU) and needs the matching CUDA libraries and a compatible NVIDIA driver at runtime. The Linux x86_64 checks used CUDA 12.9 with GCC 14.4; make the libraries visible to the dynamic loader if your installation does not do so. The `metal` build needs the native Xcode/Metal tooling. If an accelerator binary cannot start or the driver terminates the process, it cannot fall back; install the separate `fastembed` CPU build instead. The feature choice is independent of the UI, and applies to the server, not to clients connecting to it.
 
