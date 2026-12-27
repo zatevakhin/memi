@@ -358,6 +358,27 @@ mod checkpoints {
         result
     }
 
+    type VectorRow = (i64, i64, i64, i64, Vec<u8>);
+
+    struct StoredIndex {
+        fingerprint: String,
+        rows: Vec<VectorRow>,
+    }
+
+    async fn stored_index(home: &TestHome) -> StoredIndex {
+        let store = memi::store::Store::open(&home.path().join("memi.db")).unwrap();
+        let index = store.read(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let fingerprint = tx.query_row("SELECT value FROM meta WHERE key='embedding.fingerprint'", [], |r| r.get(0))?;
+            let mut query = tx.prepare("SELECT rowid, scope_id, memory_id, chunk, embedding FROM memory_vectors ORDER BY rowid")?;
+            let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            Ok(StoredIndex { fingerprint, rows })
+        }).await.unwrap();
+        store.close().await.unwrap();
+        index
+    }
+
     fn ram(pid: u32) -> (Option<u64>, Option<u64>) {
         if cfg!(target_os = "linux") {
             let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
@@ -508,6 +529,64 @@ mod checkpoints {
         assert_eq!(switch_reuse(&committed, failed, 260), Some(false));
     }
 
+    fn rebuild_logged(log: &str) -> bool {
+        log.contains("live memories queued") || log.contains("rebuilding index")
+    }
+
+    fn restart_reuse(state: &Value, log: &str, total: usize) -> Option<bool> {
+        if rebuild_logged(log) {
+            return Some(false);
+        }
+        // Readiness and configured dimensions can precede fingerprint confirmation.
+        (state["model_state"] == "ready"
+            && state["reembedding"] == false
+            && state["pending"] == 0
+            && state["embedded"] == total)
+            .then_some(true)
+    }
+
+    fn wait_for_restart_reuse(server: &TestServer, total: usize) {
+        until(server, Duration::from_secs(180), false, |state| {
+            let log = server.stderr();
+            match restart_reuse(state, &log, total) {
+                None => false,
+                Some(kept) => {
+                    assert!(
+                        kept,
+                        "an unchanged execution path rebuilt the index: {state}; server log: {log}"
+                    );
+                    true
+                }
+            }
+        });
+    }
+
+    fn assert_restart_reused(before: &StoredIndex, after: &StoredIndex, log: &str) {
+        assert!(!rebuild_logged(log), "restart logged a rebuild: {log}");
+        assert_eq!(
+            before.fingerprint, after.fingerprint,
+            "restart changed the fingerprint"
+        );
+        assert!(
+            before.rows == after.rows,
+            "restart changed stored vector rows or chunks"
+        );
+    }
+
+    #[test]
+    fn unchanged_restart_rejects_a_drained_rebuild() {
+        let committed = serde_json::json!({"model_state":"ready", "embedded":260, "pending":0, "reembedding":false});
+        for log in [
+            "embedding configuration changed; live memories queued",
+            "embedding backend comparison failed; rebuilding index",
+        ] {
+            assert_eq!(restart_reuse(&committed, log, 260), Some(false), "{log}");
+        }
+        let preparing = serde_json::json!({"model_state":"ready", "embedded":0, "pending":260, "reembedding":true});
+        assert_eq!(restart_reuse(&preparing, "", 260), None);
+        assert_eq!(restart_reuse(&committed, "", 260), Some(true));
+    }
+
     fn exercise(checkpoint: (&str, &str, &str, usize)) {
         let _exclusive = LIVE_DEVICE
             .lock()
@@ -598,8 +677,10 @@ mod checkpoints {
         let mut baseline = None;
         let mut previous_generation = None;
         let mut previous_backend = None;
+        let mut previous_index = None;
         let mut problems = Vec::new();
         for (index, (bin, device, expected)) in passes.into_iter().enumerate() {
+            let mut unchanged_backend = false;
             let start_load = Instant::now();
             config(&home, checkpoint, device, index == 0, 64);
             let mut server = start(bin);
@@ -650,10 +731,12 @@ mod checkpoints {
                         assert!(ready["fallback_reason"].is_null(), "{ready}");
                     }
                     let drained = |s: &Value| s["pending"] == 0 && s["embedded"] == names.len();
-                    let mut reused = drained(&ready) && index != 0;
+                    let mut reused = false;
                     if let Some(prior) = previous_backend.replace(actual.to_owned()) {
-                        if prior == actual {
-                            assert!(reused, "an unchanged execution path rebuilt the index");
+                        unchanged_backend = prior == actual;
+                        if unchanged_backend {
+                            wait_for_restart_reuse(&server, names.len());
+                            reused = true;
                         } else {
                             until(&server, Duration::from_secs(180), false, |s| {
                                 let Some(kept) = switch_reuse(s, &server.stderr(), names.len())
@@ -839,6 +922,11 @@ mod checkpoints {
                 problems.push(format!("pass {index}: CPU run allocated GPU memory"));
             }
             assert!(server.stop().success());
+            let stored = tokio.block_on(stored_index(&home));
+            if unchanged_backend {
+                assert_restart_reused(previous_index.as_ref().unwrap(), &stored, &server.stderr());
+            }
+            previous_index = Some(stored);
             if index == 0 {
                 report_assets(&home, checkpoint);
             }
@@ -873,10 +961,13 @@ mod checkpoints {
         );
         config(&home, checkpoint, "cpu", false, 64);
         let mut restored = start(&cpu);
-        until(&restored, Duration::from_secs(180), false, |s| {
-            s["model_state"] == "ready" && s["embedded"] == names.len()
-        });
+        wait_for_restart_reuse(&restored, names.len());
         assert!(restored.stop().success());
+        assert_restart_reused(
+            previous_index.as_ref().unwrap(),
+            &tokio.block_on(stored_index(&home)),
+            &restored.stderr(),
+        );
         assert_eq!(
             before,
             tokio.block_on(snapshot(&home)),

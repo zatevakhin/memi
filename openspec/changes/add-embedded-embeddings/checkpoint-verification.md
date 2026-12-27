@@ -158,4 +158,14 @@ External results on `7cfb694`, Apple M2 Pro, 16 GB, macOS 26.6.2:
 - Cold loads took 7,032 ms for the first `auto` run and 4,053 ms for `gpu`. Warm recall took 42 ms on Metal versus 240 ms on CPU. CPU reindexing reached 8.76 records/s. There is no Metal reindex rate because the index was reused. Warm process RSS on Metal was about 230 MiB, excluding Metal allocations.
 - BGE and Gemma 2 full cases failed on pass 3 with `missing switch-time comparison`. The test read readiness before the switch decision. Independent CPU → Metal → CPU runs for each model used 62 records including a long one. Comparisons passed in both directions, all 62 records were retained without new embedding, and recall found the intended record.
 
-Physical switch reuse is verified. The harness now waits for the comparison and committed coverage before counting reuse. Task 5.2 remains open only for external full BGE and Gemma 2 reruns and the 4B GGUF Metal case.
+These runs verified physical switch reuse. The harness waits for the comparison and committed coverage before counting reuse on a backend switch.
+
+### Apple Silicon operator follow-up
+
+External results on `861fc7a`, Apple M2 Pro, 16 GB, macOS 26.6.2:
+
+- EmbeddingGemma 2 passed the full live case (exit 0). The index was kept at both backend switches and on the unchanged Metal restart.
+- Qwen3 4B GGUF loaded and embedded on Metal without fallback at 2,560 dimensions. Indexing 12 records took 69 s including the approximately 2.5 GB download. Three warm queries took 114, 99 and 96 ms, with the intended record ranked first each time. This was a Metal-only check; GGUF was not run on Mac CPU, and this does not verify CPU/Metal equivalence or the full live case.
+- BGE stopped on pass 4, the unchanged Metal restart. The test read `ready` with 0 embedded, 260 pending and `reembedding=true` before the fingerprint decision was committed. In 10 separate CPU restarts, the operator observed no change in stored vector rows, chunks or fingerprint.
+
+The harness now waits for confirmed coverage on unchanged-backend restarts too, compares the stored fingerprint and vector rows and rejects rebuild log markers even after the queue drains. Task 5.2 remains open. Repeat the full BGE case on the commit containing this harness change.
