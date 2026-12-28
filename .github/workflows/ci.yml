@@ -37,7 +37,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Validate real OKF publications
+      - name: Validate and sync OKF bundles
+        shell: bash
         env:
           OKF_REV: dfef2d1572aba0f9a1b7d305f6cf02836b62cce1
         run: |
@@ -46,7 +47,7 @@ jobs:
           mkdir -p "$MEMI_OKF_TOOLS"
           curl -fsSL --retry 3 "https://codeload.github.com/open-knowledge-format/open-knowledge-format/tar.gz/$OKF_REV" |
             tar -xz --strip-components=1 -C "$MEMI_OKF_TOOLS"
-          cargo test --no-default-features --features test-hooks --test okf official_validator_accepts_real_markdown_exports -- --ignored --nocapture
+          cargo test --no-default-features --features test-hooks --test okf official_ -- --ignored --nocapture
 
   crate:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'

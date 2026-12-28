@@ -493,6 +493,12 @@ impl Catalog {
         Ok(catalog)
     }
 
+    pub(crate) fn has_core_reference(&self) -> bool {
+        self.vocabularies
+            .iter()
+            .any(|v| v.definition.name == CORE && v.definition.types.contains_key("reference"))
+    }
+
     pub(crate) fn reference_owners(&self) -> BTreeSet<&str> {
         self.vocabularies
             .iter()

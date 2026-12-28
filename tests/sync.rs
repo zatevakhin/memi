@@ -52,6 +52,316 @@ fn listed(server: &TestServer) -> Vec<Value> {
 }
 
 #[test]
+fn okf_sync_is_explicit_and_keeps_only_reference_data() {
+    let server = TestServer::new();
+    let root = docs(&server);
+    write(
+        &root,
+        "index.md",
+        "---\nokf_version: future\ntype: ignored\n---\n",
+    );
+    for path in [
+        "metrics/index.md",
+        "log.md",
+        "metrics/log.md",
+        ".hidden.md",
+        "asset.txt",
+    ] {
+        write(&root, path, "---\ntype: ignored\n---\n");
+    }
+    for i in 0..20 {
+        write(&root, &format!("plain-{i}.md"), "# NOT A TITLE");
+    }
+    write(
+        &root,
+        "metrics/Net sales.md",
+        "---\ntype: Metric\ntitle: Sales\ndescription: Sales less returns\ntags: sessions, storage\nverified: 2026-01-01\ngenerated: true\nstale_after: 3\nid: ignored\nenabled: false\npinned: true\nimportance: 0.25\ncontent: PRIVATE SETTINGS\n---\n# PRIVATE HEADING\nPRIVATE BODY",
+    );
+    write(
+        &root,
+        "Other.md",
+        "---\ntype: Service\n---\n# PRIVATE HEADING",
+    );
+    let ordinary = server.run(&[
+        "sources", "sync", "notes", "--source", "other", "--scope", "myapp",
+    ]);
+    assert_eq!(ordinary.status.code(), Some(1));
+    assert!(
+        value(&ordinary)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--format okf")
+    );
+    let preview = sync(&server, &["--format", "okf", "--dry-run"]);
+    assert_eq!(preview["created"], 2);
+    assert!(listed(&server).is_empty());
+    let result = sync(
+        &server,
+        &["--format", "okf", "--base-url", "https://example.org/docs/"],
+    );
+    assert_eq!(result["created"], 2);
+    assert_eq!(result["missing_type"], 20);
+    assert!(result["diagnostics"].to_string().contains("future"));
+    let rows = server.ok(&["query", "--scope", "myapp", "--topic", "okf:Metric"]);
+    let page = &rows["items"][0];
+    assert_eq!(page["type"], "reference");
+    assert_eq!(page["summary"], "Sales");
+    assert_eq!(page["topics"], json!(["sessions, storage", "okf:Metric"]));
+    assert_eq!(
+        page["fields"]["place"],
+        "https://example.org/docs/metrics/Net%20sales.md"
+    );
+    assert_eq!(page["fields"]["author_description"], "Sales less returns");
+    assert_eq!(page["pinned"], false);
+    assert_eq!(
+        page["metadata"],
+        json!({"okf":{"verified":"2026-01-01","generated":true,"stale_after":3}})
+    );
+    assert!(page["text"].is_null());
+    assert!(!page.to_string().contains("PRIVATE"));
+    let local = sync(&server, &["--format", "okf"]);
+    assert_eq!(local["updated"], 2);
+    let rows = listed(&server);
+    let other = rows.iter().find(|row| row["summary"] == "Other").unwrap();
+    assert_eq!(
+        other["fields"]["place"],
+        root.join("Other.md").to_str().unwrap()
+    );
+    assert!(other["fields"]["author_description"].is_null());
+    assert!(other["text"].is_null());
+    write(&root, "index.md", "---\nokf_version: null\n---\n");
+    let ordinary = server.run(&[
+        "sources", "sync", "notes", "--source", "other", "--scope", "myapp",
+    ]);
+    assert_eq!(ordinary.status.code(), Some(1));
+    assert_eq!(listed(&server), rows);
+}
+
+#[test]
+fn okf_sync_never_adopts_an_imported_reference() {
+    let from = TestServer::new();
+    let to = TestServer::new();
+    from.ok(&[
+        "write",
+        "--scope",
+        "myapp",
+        "--type",
+        "reference",
+        "--summary",
+        "Original",
+        "--fields",
+        r#"{"place":"https://example.org/page.md"}"#,
+        "Local summary",
+    ]);
+    let file = export_file(&from, &to, &[]);
+    to.ok(&["import", "--in", file.to_str().unwrap()]);
+    let imported = listed(&to).pop().unwrap();
+    let manual = to.ok(&[
+        "write",
+        "--scope",
+        "myapp",
+        "--type",
+        "reference",
+        "--fields",
+        r#"{"place":"https://example.org/adopt.md"}"#,
+        "Hand-written summary",
+        "--pin",
+    ]);
+    let id = manual["memory"]["id"].as_str().unwrap();
+    let before = listed(&to);
+    let root = docs(&to);
+    write(&root, "page.md", "---\ntype: Page\n---\n");
+    write(&root, "adopt.md", "---\ntype: Page\ntitle: Adopted\n---\n");
+    let args = [
+        "sources",
+        "sync",
+        "notes",
+        "--source",
+        "docs",
+        "--scope",
+        "myapp",
+        "--format",
+        "okf",
+        "--base-url",
+        "https://example.org/",
+    ];
+    let preview = to.run(&[args.as_slice(), &["--dry-run"]].concat());
+    assert_eq!(preview.status.code(), Some(3));
+    assert_eq!(listed(&to), before);
+    let applied = to.run(&args);
+    assert_eq!(applied.status.code(), Some(3));
+    for result in [value(&preview), value(&applied)] {
+        assert_eq!(result["adopted"], json!([id]));
+        assert_eq!(result["diagnostics"].as_array().unwrap().len(), 1);
+        assert_eq!(result["diagnostics"][0]["code"], "conflict");
+    }
+    let after = listed(&to);
+    assert_eq!(after.len(), 2);
+    assert!(after.contains(&imported));
+    let adopted = after.iter().find(|row| row["id"] == id).unwrap();
+    assert_eq!(adopted["summary"], "Adopted");
+    assert_eq!(adopted["text"], "Hand-written summary");
+    assert_eq!(adopted["pinned"], true);
+}
+
+#[test]
+fn okf_sync_resolves_path_before_place_and_never_merges() {
+    let server = TestServer::new();
+    let root = docs(&server);
+    let manual = server.ok(&[
+        "write",
+        "--scope",
+        "myapp",
+        "--type",
+        "reference",
+        "--summary",
+        "My title",
+        "--pin",
+        "--fields",
+        r#"{"place":"https://example.org/a/x.md"}"#,
+        "My local summary",
+    ]);
+    let id = manual["memory"]["id"].as_str().unwrap();
+    server.ok(&["write", "--id", id, "Reviewed local summary"]);
+    write(
+        &root,
+        "a/x.md",
+        "---\ntype: Metric\nid: same\ntitle: First\n---\n# initial",
+    );
+    write(
+        &root,
+        "x.md",
+        "---\ntype: Metric\nid: same\ntitle: Second\n---\n",
+    );
+    write(
+        &root,
+        "X.md",
+        "---\ntype: Metric\nid: same\ntitle: Third\n---\n",
+    );
+    let args = ["--format", "okf", "--base-url", "https://example.org/"];
+    assert_eq!(
+        sync(&server, &[args.as_slice(), &["--dry-run"]].concat())["adopted"],
+        json!([id])
+    );
+    assert_eq!(listed(&server).len(), 1);
+    let adopted = sync(&server, &args);
+    assert_eq!(adopted["adopted"], json!([id]));
+    assert_eq!(adopted["created"], 2);
+    let before = listed(&server);
+    let row = before.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(row["text"], "Reviewed local summary");
+    assert_eq!(row["summary"], "First");
+    assert_eq!(row["pinned"], true);
+    assert_eq!(row["version"], 3);
+    assert!(
+        server.ok(&["history", id])["versions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["snapshot"]["summary"] == "My title")
+    );
+    assert_eq!(sync(&server, &args)["unchanged"], 3);
+    assert_eq!(listed(&server), before);
+    let edit = "---\ntype: Metric\nid: same\ntitle: First\n---\n# changed";
+    write(&root, "a/x.md", edit);
+    assert_eq!(sync(&server, &args)["updated"], 1);
+    let edited = server.ok(&["--no-touch", "get", id]);
+    assert_eq!(edited["memories"][0]["fields"]["outdated"], true);
+    assert_eq!(edited["memories"][0]["version"], 4);
+    let other_source = server.run(&[
+        "sources",
+        "sync",
+        "notes",
+        "--source",
+        "other",
+        "--scope",
+        "myapp",
+        "--format",
+        "okf",
+        "--base-url",
+        "https://example.org/",
+    ]);
+    assert_eq!(other_source.status.code(), Some(3));
+    assert_eq!(value(&other_source)["skipped"], 3);
+    let moved = server.run(&[
+        "sources",
+        "sync",
+        "notes",
+        "--source",
+        "agentdocs",
+        "--scope",
+        "myapp",
+        "--format",
+        "okf",
+        "--base-url",
+        "https://example.org/a/",
+    ]);
+    assert_eq!(
+        moved.status.code(),
+        Some(3),
+        "an earlier move cannot free a place for a different key"
+    );
+    let result = value(&moved);
+    assert_eq!(result["updated"], 2);
+    assert_eq!(result["diagnostics"][0]["code"], "conflict");
+    assert_eq!(result["created"], 0);
+    let after = listed(&server);
+    let first = after.iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(first["fields"]["place"], "https://example.org/a/a/x.md");
+    assert_eq!(first["text"], "Reviewed local summary");
+    let second = after.iter().find(|r| r["summary"] == "Second").unwrap();
+    assert_eq!(second["fields"]["place"], "https://example.org/x.md");
+    assert_eq!(second["version"], 1);
+    assert_eq!(second["fields"]["outdated"], false);
+}
+
+#[test]
+fn okf_sync_reactivates_empty_references_and_keeps_layers_separate() {
+    let server = TestServer::new();
+    let root = docs(&server);
+    let page = "---\ntype: Metric\n---\n";
+    write(&root, "Page.md", page);
+    let work = ["--format", "okf"];
+    sync(&server, &work);
+    let id = listed(&server)[0]["id"].as_str().unwrap().to_owned();
+    let global = [
+        "--format",
+        "okf",
+        "--layer",
+        "global",
+        "--base-url",
+        "https://example.org/",
+    ];
+    assert_eq!(sync(&server, &global)["created"], 1);
+    assert_eq!(listed(&server).len(), 2);
+    fs::remove_file(root.join("Page.md")).unwrap();
+    write(&root, "broken.md", "---\ntype: [");
+    let incomplete = server.run(&[
+        "sources",
+        "sync",
+        "notes",
+        "--source",
+        "agentdocs",
+        "--scope",
+        "myapp",
+        "--format",
+        "okf",
+    ]);
+    assert_eq!(incomplete.status.code(), Some(3));
+    assert_eq!(listed(&server).len(), 2);
+    fs::remove_file(root.join("broken.md")).unwrap();
+    assert_eq!(
+        sync(&server, &work)["deactivated"],
+        json!([{"id":id,"reason":"removed"}])
+    );
+    assert_eq!(listed(&server).len(), 1);
+    write(&root, "Page.md", page);
+    assert_eq!(sync(&server, &work)["reactivated"], json!([id]));
+    let restored = listed(&server).into_iter().find(|r| r["id"] == id).unwrap();
+    assert_eq!(restored["fields"]["outdated"], false);
+}
+
+#[test]
 fn first_sync_creates_memories() {
     let server = TestServer::new();
     let root = docs(&server);

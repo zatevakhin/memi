@@ -34,7 +34,7 @@ use crate::{
         read::{Filters, GetRequest, Order, UsedRequest},
         records::{ConsolidateRequest, NamedWriteRequest, WriteItem, WriteRequest},
         retention::{ForgetRequest, PurgeRequest},
-        sources::{SourcesListRequest, SyncRequest},
+        sources::{SourcesListRequest, SyncFormat, SyncRequest},
         transfer::{
             ExportRequest,
             import::{BATCH_SIZE, Conflict, Header, ImportRequest, ImportResult, parse_record},
@@ -297,6 +297,12 @@ enum SourcesAction {
         source: String,
         #[arg(long)]
         layer: Option<String>,
+        /// Use OKF to sync references without importing page bodies.
+        #[arg(long, value_enum)]
+        format: Option<SyncFormat>,
+        /// Base URL for OKF places; defaults to absolute server paths.
+        #[arg(long)]
+        base_url: Option<String>,
         #[arg(long)]
         dry_run: bool,
     },
@@ -1426,6 +1432,8 @@ impl Cli {
                     path,
                     source,
                     layer,
+                    format,
+                    base_url,
                     dry_run,
                 } => {
                     let path = absolute(path.clone())?
@@ -1440,6 +1448,8 @@ impl Cli {
                                 source: source.clone(),
                                 layer: layer.clone(),
                                 scope: Some(config.default_scope.value.clone()),
+                                format: *format,
+                                base_url: base_url.clone(),
                                 dry_run: *dry_run,
                             },
                         )

@@ -32,7 +32,7 @@ Each command is a short request to a running server. `memi <command> --help` lis
 | `stats` | Counts records by scope, kind and state |
 | `similar` | Finds the records closest to a record or a text |
 | `maintenance` | `used`, `consolidate`, `invalidate`, `restore`, `forget`, `purge`, `describe-scope` |
-| `sources sync`, `list` | Keeps the notes of a Markdown folder in memi |
+| `sources sync`, `list` | Keeps Markdown notes or [OKF references](records.md#sync-and-review-okf-references) in memi |
 | `export`, `import` | Writes and reads [JSONL backups](export-format.md); export can also publish one scope as [OKF Markdown](export-format.md#publish-as-okf-markdown) |
 | `exec` | Runs many commands from a file ([Batches](records.md#batches)) |
 | `events` | Reads or follows the [change feed](events.md) |

@@ -440,6 +440,28 @@ async fn ui_probes_leave_usage_unchanged() {
 }
 
 #[tokio::test]
+async fn outdated_reference_appears_in_read_only_preview() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    let id = support::server::stale_okf_reference(&server, "reading");
+    let (status, preview) = post(
+        &http,
+        &server.ui_url(),
+        "context",
+        json!({"scopes":["reading"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert!(
+        preview["text"]
+            .as_str()
+            .unwrap()
+            .contains("Quarterly sales [outdated]")
+    );
+    assert_eq!(preview["items"][0]["id"], id);
+}
+
+#[tokio::test]
 async fn context_preview_is_the_actual_briefing() {
     let (home, _endpoint, http) = fixture("");
     let server = TestServer::start(home, &["--ui"], &[("MEMI_TEST_SCALE", "0.01")]);

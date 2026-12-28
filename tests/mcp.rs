@@ -2187,6 +2187,37 @@ async fn vocabulary_and_entity_changes_are_admin_tools() {
 }
 
 #[tokio::test]
+async fn okf_sync_uses_existing_mcp_action() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let folder = server.home.path().join("bundle");
+    fs::create_dir(&folder).unwrap();
+    fs::write(
+        folder.join("My page.md"),
+        "---\ntype: Metric\ndescription: Author words\n---\n# Hidden body",
+    )
+    .unwrap();
+    let reply = call(
+        &client,
+        "memory_sources",
+        json!({"action":"sync", "path":folder,
+        "scope":"reading", "source":"docs", "format":"okf", "base_url":"https://example.org/docs"}),
+    )
+    .await;
+    assert_ne!(reply.is_error, Some(true), "{reply:?}");
+    assert_eq!(reply.structured_content.unwrap()["created"], 1);
+    let rows = server.ok(&["query", "--scope", "reading"]);
+    let page = &rows["items"][0];
+    assert_eq!(
+        page["fields"]["place"],
+        "https://example.org/docs/My%20page.md"
+    );
+    assert_eq!(page["fields"]["author_description"], "Author words");
+    assert!(page["text"].is_null());
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn admin_tool_annotations() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp/admin").await;
@@ -2607,6 +2638,42 @@ async fn recall_answer_prompt() {
     .await;
     assert!(!text.contains("memory_used") && text.contains("Cite the memory IDs"));
     assert!(ids.iter().all(|id| text.contains(id)), "{text}");
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn outdated_reference_is_visible_in_mcp_rows_and_start_prompt() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let id = support::server::stale_okf_reference(&server, "reading");
+    let client = unix(&server.home, "/mcp").await;
+    for (name, args) in [
+        ("memory_query", json!({"scopes":["reading"]})),
+        (
+            "memory_recall",
+            json!({"scopes":["reading"], "query":"quarterly checklist", "mode":"keyword"}),
+        ),
+    ] {
+        let reply = call(&client, name, args).await;
+        assert_ne!(reply.is_error, Some(true), "{reply:?}");
+        let text = text_block(&reply);
+        assert!(
+            text.contains("Quarterly sales [outdated]") && text.contains(&id),
+            "{text}"
+        );
+    }
+    let text = prompt(&client, "session_start", json!({"scope":"reading"})).await;
+    assert!(text.contains("Quarterly sales [outdated]"), "{text}");
+    let reply = call(
+        &client,
+        "memory_write",
+        json!({"id":id,"text":"Use the quarterly checklist"}),
+    )
+    .await;
+    assert_ne!(reply.is_error, Some(true), "{reply:?}");
+    assert_eq!(
+        reply.structured_content.unwrap()["memory"]["fields"]["outdated"],
+        false
+    );
     cancel(client).await;
 }
 

@@ -205,4 +205,43 @@ memi exec --in batch.txt
 memi sources sync ./notes --source notes --scope myapp --dry-run
 ```
 
-Leave out `--dry-run` to apply it. `memi sources list` shows the sources. A synced record belongs to its document: change the document, not the record. A direct change is refused with `managed_by_source`, unless you use `--force`. [Back up and bring in notes](../guides/back-up-and-import.md) has an example.
+Leave out `--dry-run` to apply it. `memi sources list` shows the sources. A synced Markdown note belongs to its document: change the document, not the record. A direct change other than pinning is refused with `managed_by_source`, unless you use `--force`. [Back up and bring in notes](../guides/back-up-and-import.md) has an example.
+
+## Keep a reference
+
+A core `reference` stands on its own, unlike a `references` attachment on another record. `summary` is the title, `text` is your own optional summary, and `fields.place` can be a URL, a file path, a repository, or free text such as `Top shelf, second book`. The same exact place in the same scope patches the existing reference. Nothing is fetched.
+
+<!-- tested: keep-a-reference -->
+```sh
+memi write --scope reading --type reference --summary 'Field guide' --fields '{"place":"https://example.org/guide"}'
+memi write --id ID 'Use the checklist before leaving.'
+```
+
+Use the ID returned by the first command.
+
+### Sync and review OKF references
+
+Use `--format okf` explicitly for an OKF folder. The folder is read on the server without following symlinks inside it. An HTTP(S) `--base-url` with a host and no query or fragment makes places from that URL and each relative path; omit it for absolute server paths. No page body, links or settings are imported. Sync owns the title (filename if absent), place, tags and `okf:TYPE` topic. It saves the author's `description` separately as `fields.author_description`. Your `text` starts empty.
+
+For example, start with a page and attach your own summary:
+
+<!-- tested: review-okf-reference -->
+```sh
+mkdir -p bundle/metrics
+printf '%s\n' '---' 'type: Metric' 'title: Net sales' 'description: Sales less returns.' '---' > bundle/metrics/sales.md
+memi sources sync ./bundle --source handbook --scope reading --format okf --base-url https://example.org/docs/
+ID=$(memi query --scope reading --topic okf:Metric | jq -r '.items[0].id')
+memi write --id ID 'Use this when comparing quarters.'
+```
+
+If the page changes, resync. A changed or missing page with a local summary remains searchable and gets `[outdated]`. A missing page without a local summary goes inactive. Review the page and write your summary back, even if the wording has not changed. Use the version from the query to avoid confirming a concurrent edit. Pinning alone does not clear the mark.
+
+<!-- tested: review-okf-reference -->
+```sh
+printf '%s\n' 'Updated page body.' >> bundle/metrics/sales.md
+memi sources sync ./bundle --source handbook --scope reading --format okf --base-url https://example.org/docs/
+memi --text query --scope reading --managed-source handbook --topic okf:Metric
+memi write --id ID --expected-version 3 'Use this when comparing quarters.'
+```
+
+Preview (`--dry-run`) and sync both report adopted IDs. A place collision is reported for that page without blocking independent changes. Markdown files without a type are counted under `missing_type`, not as errors. Sync recognizes an existing page by its case-sensitive relative path within a source and layer; changing the base URL moves the reference, while a rename is a removal and a new page. `memi maintenance forget ID --force` hides a managed reference until explicit restore, even if the page reappears.

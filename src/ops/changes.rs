@@ -163,7 +163,9 @@ pub(crate) fn update_in(
     let typed_request = request.type_name.is_some()
         || request.typed_fields.is_some()
         || !request.evidence.is_empty();
-    if request.text.is_some() || has_non_pin_fields(&request.fields) || typed_request {
+    let non_summary_patch = has_non_pin_fields(&request.fields) || typed_request;
+    let review = request.text.is_some() && super::sources::okf::is_managed_reference(&memory);
+    if non_summary_patch || (request.text.is_some() && !review) {
         check_managed(&memory, request.force)?;
     }
     if let Some(expected) = request.expected_version
@@ -237,7 +239,10 @@ pub(crate) fn update_in(
     let old_rendered = memory.rendered_text.clone();
     let merged = match &target {
         Some(typed) => {
-            let input = request.typed_fields.take().unwrap_or_default();
+            let mut input = request.typed_fields.take().unwrap_or_default();
+            if review {
+                input.insert("outdated".into(), json!(false));
+            }
             Some(typed_write::merge(
                 tx,
                 &memory.scope,

@@ -1105,6 +1105,67 @@ fn connection_lost_after_sending() {
 }
 
 #[test]
+fn outdated_reference_is_marked_beside_its_title() {
+    let server = TestServer::new();
+    let id = support::server::stale_okf_reference(&server, "reading");
+    let manual = server.ok(&[
+        "write",
+        "--scope",
+        "reading",
+        "--type",
+        "reference",
+        "--summary",
+        "Manual guide",
+        "--fields",
+        r#"{"place":"Top shelf","outdated":true}"#,
+        "Another quarterly checklist",
+        "--pin",
+    ]);
+    let manual_id = manual["memory"]["id"].as_str().unwrap();
+    assert!(manual["memory"]["managed"].is_null());
+    for args in [
+        vec![
+            "--text",
+            "recall",
+            "quarterly checklist",
+            "--mode",
+            "keyword",
+            "--scope",
+            "reading",
+        ],
+        vec!["--text", "query", "--scope", "reading"],
+        vec!["--text", "context", "--scope", "reading"],
+    ] {
+        let output = server.run(&args);
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.contains("Quarterly sales [outdated]") && text.contains(&id),
+            "{text}"
+        );
+        assert!(
+            text.contains("Manual guide [outdated]") && text.contains(manual_id),
+            "{text}"
+        );
+    }
+    let rows = server.ok(&["query", "--scope", "reading"]);
+    for (id, title) in [
+        (id.as_str(), "Quarterly sales"),
+        (manual_id, "Manual guide"),
+    ] {
+        let row = rows["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        assert_eq!(row["summary"], title);
+        assert_eq!(row["fields"]["outdated"], true);
+        assert_eq!(row["outdated"], true);
+    }
+}
+
+#[test]
 fn text_rendering_of_a_recall() {
     let server = TestServer::new();
     let saved = server.ok(&["write", "Postgres 16", "--summary", "Database choice"]);

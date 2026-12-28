@@ -183,6 +183,12 @@ pub(crate) fn insert(
         key, now, memory.expires_at, memory.attribution.recorded_by, memory.attribution.origin.map(Origin::as_str),
         memory.attribution.observed_at, memory.change_reason.map(ChangeReason::as_str)])?;
     let rowid = tx.last_insert_rowid();
+    if memory.type_name.as_deref() == Some("reference") {
+        tx.execute(
+            "INSERT INTO local_references(memory_id) VALUES (?1)",
+            [rowid],
+        )?;
+    }
     update_typed(tx, rowid, memory)?;
     insert_references(tx, rowid, scope_id, &memory.references)?;
     write_index(tx, rowid, memory)?;

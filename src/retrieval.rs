@@ -22,6 +22,7 @@ use crate::{
     store::records::{SELECT_MEMORY, Stored, enum_column},
     text::{extract_keywords, normalize_entity, normalize_term, stem_keywords},
     usage::Signal,
+    vocab::Catalog,
 };
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
@@ -148,6 +149,9 @@ pub struct RecallMatch {
     pub score: f64,
     pub matched_by: Vec<String>,
     pub parts: Parts,
+    /// Present and true when this core reference's title needs a review marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outdated: Option<bool>,
     /// Visible relations in both directions (design D14).
     pub neighbours: crate::ops::graph::Neighbours,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -909,9 +913,13 @@ fn search_on(
                     .then_with(|| recency(&a.0, &b.0))
             });
         }
+        let has_core_reference = Catalog::load(tx)?.has_core_reference();
         if let SearchFor::Briefing(budget) = purpose {
-            let mut result =
-                ContextResult::from_ranked(ranked.into_iter().map(|item| item.0), budget);
+            let mut result = ContextResult::from_ranked(
+                ranked.into_iter().map(|item| item.0),
+                budget,
+                has_core_reference,
+            );
             let hits = result
                 .items
                 .iter()
@@ -924,7 +932,7 @@ fn search_on(
                 &scope_names,
                 &hits,
                 &mut warnings,
-                Some((&mut result, budget)),
+                Some((&mut result, budget, has_core_reference)),
             )?;
             return Ok((
                 SearchPage::Briefing(result),
@@ -1054,6 +1062,8 @@ fn search_on(
                     let neighbours = neighbours.remove(&memory.id).unwrap_or_default();
                     let (preview, truncated) = leads.remove(&memory.id).unwrap_or_default();
                     Ok(RecallMatch {
+                        outdated: model::reference_needs_review(&memory, has_core_reference)
+                            .then_some(true),
                         memory,
                         snippet,
                         score,
@@ -1180,7 +1190,7 @@ fn qualifications(
     scopes: &[String],
     hits: &[&str],
     warnings: &mut Vec<Warning>,
-    mut briefing: Option<(&mut ContextResult, usize)>,
+    mut briefing: Option<(&mut ContextResult, usize, bool)>,
 ) -> Result<()> {
     let mut seen = HashSet::new();
     let mut cited = hits
@@ -1213,7 +1223,7 @@ fn qualifications(
                 qualification: Some(qualification),
             });
         }
-        if let Some((result, budget)) = &mut briefing
+        if let Some((result, budget, has_core_reference)) = &mut briefing
             && cited.insert(id.clone())
         {
             result.append_item(
@@ -1223,6 +1233,7 @@ fn qualifications(
                     scope: row.get(2)?,
                     kind: enum_column(row, "kind")?.expect("memory kind is not null"),
                     summary: row.get("summary")?,
+                    outdated: *has_core_reference && row.get::<_, bool>("outdated")?,
                 },
                 *budget,
             );
@@ -1272,6 +1283,13 @@ fn visit_relationships(
     } else {
         "m.summary"
     };
+    let outdated = if include_mentions {
+        "0"
+    } else {
+        "COALESCE(m.type='reference' AND m.kind='reference'
+
+         AND json_type(m.fields_json,'$.outdated')='true',0)"
+    };
     // Stream candidates in preview order, leaving the ordinary neighbour summary untouched.
     let sql = format!(
         "WITH hits AS (
@@ -1282,7 +1300,8 @@ fn visit_relationships(
             {} UNION ALL {} {mentions}
         )
         SELECT p.hit, m.public_id, s.name, m.kind='insight', p.relation, p.direction, p.entity,
-            evidence.public_id, evidence.kind='insight', m.kind, {summary} AS summary, p.since, p.until
+            evidence.public_id, evidence.kind='insight', m.kind, {summary} AS summary, p.since, p.until,
+            {outdated} AS outdated
         FROM paths p JOIN memories m ON m.id=p.target JOIN scopes s ON s.id=m.scope_id
         LEFT JOIN memories evidence ON evidence.public_id=p.evidence
         WHERE p.hit<>m.public_id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?3)
@@ -1662,6 +1681,8 @@ pub struct ContextItem {
     pub scope: String,
     pub kind: Kind,
     pub summary: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outdated: bool,
 }
 
 impl Operation for ContextRequest {
@@ -1832,9 +1853,10 @@ pub(crate) fn standing_context_on(
             warnings,
         )
     };
+    let has_core_reference = Catalog::load(conn)?.has_core_reference();
     let mut result = ContextResult::new(searched_scopes, warnings, Vec::new());
     for (section, memory) in briefing {
-        result.append(section, memory, budget);
+        result.append(section, memory, budget, has_core_reference);
     }
     Ok(result)
 }
@@ -1852,24 +1874,35 @@ impl ContextResult {
         }
     }
 
-    fn from_ranked(memories: impl IntoIterator<Item = Memory>, budget: usize) -> Self {
+    fn from_ranked(
+        memories: impl IntoIterator<Item = Memory>,
+        budget: usize,
+        has_core_reference: bool,
+    ) -> Self {
         let mut result = Self::new(Vec::new(), Vec::new(), Vec::new());
         let mut represented = HashSet::new();
         let mut repeats = Vec::new();
         for memory in memories {
             if represented.contains(&memory.scope) {
                 repeats.push(memory);
-            } else if result.append("recall", memory, budget) {
+            } else if result.append("recall", memory, budget, has_core_reference) {
                 represented.insert(result.items.last().expect("appended item").scope.clone());
             }
         }
         for memory in repeats {
-            result.append("recall", memory, budget);
+            result.append("recall", memory, budget, has_core_reference);
         }
         result
     }
 
-    fn append(&mut self, section: &str, memory: Memory, budget: usize) -> bool {
+    fn append(
+        &mut self,
+        section: &str,
+        memory: Memory,
+        budget: usize,
+        has_core_reference: bool,
+    ) -> bool {
+        let outdated = model::reference_needs_review(&memory, has_core_reference);
         self.append_item(
             ContextItem {
                 section: section.into(),
@@ -1877,6 +1910,7 @@ impl ContextResult {
                 scope: memory.scope,
                 kind: memory.kind,
                 summary: memory.summary,
+                outdated,
             },
             budget,
         )
@@ -1888,7 +1922,12 @@ impl ContextResult {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        let line = format!("- [{}] {} ({})\n", item.kind.as_str(), summary, item.id);
+        let label = if item.outdated { " [outdated]" } else { "" };
+        let line = format!(
+            "- [{}] {summary}{label} ({})\n",
+            item.kind.as_str(),
+            item.id
+        );
         let len = line.chars().count();
         if len > budget - self.used_chars {
             self.truncated = true;

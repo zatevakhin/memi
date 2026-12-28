@@ -94,6 +94,12 @@ default_scope = "notes:inbox"
 
 See [Lua: Control and MCP](lua.md#control-and-mcp) for authoring, publishing and running Lua with MCP. Declarative views use `memory_saved` (`action: "add"`, `scope`, `view`) and do not require Lua.
 
+## Sync OKF references
+
+In the admin profile, call `memory_sources` with `action: "sync"`, `format: "okf"`, an absolute server `path`, a `source` name and a destination `scope`. `base_url` and `dry_run` are optional. This syncs reference titles, places and any author's description, not page bodies. `memory_export` and `memory_import` still use JSONL.
+
+`memory_query`, `memory_recall` and `memory_context` show `[outdated]` beside any flagged core reference title, including references that are not managed by a source. To confirm a managed summary, call `memory_write` with the record `id`, your `text`, and optionally `expected_version`. This keeps the source title and clears the mark. See [Sync and review OKF references](records.md#sync-and-review-okf-references).
+
 ## Tool results
 
 A call that succeeds returns `structuredContent` and a text for clients that show only text. `memi --text` prints the same text, and the prompts `consolidate` and `recall_answer` contain the same rows.

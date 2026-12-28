@@ -707,11 +707,18 @@ fn an_exception_is_not_full_supersession() {
         "Release procedure requires two reviewers",
         &["--scope", "demo"],
     );
-    let exception = remember(
-        &server,
+    let exception = server.ok(&[
+        "write",
+        "--scope",
+        "shared",
+        "--type",
+        "reference",
+        "--summary",
         "Weekend hotfixes need one approver",
-        &["--scope", "shared"],
-    );
+        "--fields",
+        r#"{"place":"Runbook appendix","outdated":true}"#,
+    ]);
+    let exception = exception["memory"]["id"].as_str().unwrap().to_owned();
     server.ok(&["link", "add", &exception, &rule, "--relation", "elaborates"]);
     let args = [
         "context",
@@ -727,7 +734,7 @@ fn an_exception_is_not_full_supersession() {
     assert_eq!(briefing["items"][1]["section"], "qualification");
     assert_eq!(briefing["truncated"], false);
     let text = briefing["text"].as_str().unwrap();
-    assert!(text.contains("Weekend hotfixes need one approver"));
+    assert!(text.contains("Weekend hotfixes need one approver [outdated]"));
     for id in [&rule, &exception] {
         assert_eq!(text.matches(id).count(), 1);
         assert_eq!(
@@ -1277,6 +1284,42 @@ fn pinned_memories_come_first() {
     assert_eq!(items[0]["section"], "pinned");
     assert_eq!(items[1]["section"], "insights");
     assert_eq!(items[2]["section"], "recent");
+}
+
+#[test]
+fn outdated_reference_citation_must_fit_the_budget_with_its_label() {
+    let server = TestServer::new();
+    let managed = support::server::stale_okf_reference(&server, "reading");
+    let manual = server.ok(&[
+        "write",
+        "--scope",
+        "manual",
+        "--type",
+        "reference",
+        "--summary",
+        "Quarterly sales",
+        "--fields",
+        r#"{"place":"Top shelf","outdated":true}"#,
+        "Use the quarterly checklist",
+        "--pin",
+    ]);
+    let manual = manual["memory"]["id"].as_str().unwrap();
+    for (scope, id) in [("reading", managed.as_str()), ("manual", manual)] {
+        for task in [&[][..], &["--query", "quarterly checklist"][..]] {
+            let expected = format!("- [reference] Quarterly sales [outdated] ({id})\n");
+            let budget = expected.chars().count();
+            let exact = budget.to_string();
+            let base = ["context", "--scope", scope, "--budget"];
+            let result = server.ok(&[base.as_slice(), &[exact.as_str()], task].concat());
+            assert_eq!(result["text"], expected);
+            assert_eq!(result["used_chars"], budget);
+            assert_eq!(result["items"][0]["summary"], "Quarterly sales");
+            let short = (budget - 1).to_string();
+            let result = server.ok(&[base.as_slice(), &[short.as_str()], task].concat());
+            assert_eq!(result["text"], "");
+            assert_eq!(result["truncated"], true);
+        }
+    }
 }
 
 #[test]

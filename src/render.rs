@@ -170,6 +170,9 @@ fn body(method: &str, result: &Value) -> String {
                 let memory = record.get("memory").unwrap_or(record);
                 let id = memory["id"].as_str()?;
                 let mut summary = one_line(memory["summary"].as_str()?);
+                if matches!(method, "recall" | "query") && record["outdated"] == true {
+                    summary.push_str(" [outdated]");
+                }
                 if method == "query"
                     && let Some(status @ ("needs_review" | "unsupported")) =
                         record["support"].as_str()

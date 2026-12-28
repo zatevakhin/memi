@@ -22,6 +22,8 @@ This adds them to the memory your terminal uses now. `memi server status --prett
 
 For an exact copy of the database, also with forgotten memories, see [Back up and restore](../reference/server.md#back-up-and-restore).
 
+An [OKF publication](../reference/export-format.md#publish-as-okf-markdown) is for sharing readable text, displayed fields, places and links. **Publish only what others may read.** Syncing it creates [references to the pages](../reference/records.md#sync-and-review-okf-references), not the original IDs, typed records, packages, relationships, history or operational state. Use JSONL to back up and restore a store.
+
 ## Bring in your notes
 
 Do you have notes as Markdown files? memi can read a folder:
