@@ -44,11 +44,14 @@ The package `core` is built in and applies to every scope. You cannot change, bi
 
 | Core has | |
 | --- | --- |
-| Kinds | `note`, `fact`, `preference`, `procedure`, `event`, and `insight` for consolidation |
+| Kinds | `note`, `fact`, `preference`, `procedure`, `event`, `reference`, and `insight` for consolidation |
+| Record types | `reference`, one per exact `place` in each scope |
 | Entity types with a simple lowercase key, such as `alex` | `person`, `org`, `host`, `device`, `project` |
 | `place` | May be nested, such as `de/berlin` |
 | `event` | A date and perhaps a name, such as `2026-12-06-launch` |
 | Relations | `about`, `part_of`, `related`, `contradicts`, `elaborates`, `depends_on`, `owned_by`, `member_of`, `happened_at`, `located_at`, and the reserved `supersedes` and `derived_from` |
+
+If the server warns that an installed package already owns the `reference` kind or type, both core entries stay disabled throughout that store, even if the package is unbound. The old definition and records stay in place. Check `memi catalog --package core` and `memi catalog --package OWNER` (the warning names the owner). Back up with JSONL before changing the package. If the name is unused, remove it from the definition and reapply the package. If records use it, add a differently named definition and plan a migration in an isolated store first; package apply refuses to remove definitions still in use. Unbinding alone does not resolve the collision. New packages cannot claim either name.
 
 ## Defining and binding
 

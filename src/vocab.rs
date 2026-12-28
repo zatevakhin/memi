@@ -484,7 +484,47 @@ impl Catalog {
                 bindings: bound,
             });
         }
-        Ok(Self { vocabularies })
+        let mut catalog = Self { vocabularies };
+        if !catalog.reference_owners().is_empty() {
+            let core = &mut catalog.vocabularies[0].definition;
+            core.kinds.remove("reference");
+            core.types.remove("reference");
+        }
+        Ok(catalog)
+    }
+
+    pub(crate) fn reference_owners(&self) -> BTreeSet<&str> {
+        self.vocabularies
+            .iter()
+            .filter_map(|stored| {
+                let def = &stored.definition;
+                (def.name != CORE
+                    && (def.kinds.contains_key("reference") || def.types.contains_key("reference")))
+                .then_some(def.name.as_str())
+            })
+            .collect()
+    }
+
+    /// Reserve both names even when a legacy owner has suppressed the core entries.
+    pub(crate) fn validate_install(&self, definition: &Definition) -> Result<()> {
+        let existing = self.get(&definition.name).map(|stored| &stored.definition);
+        for (part, defines, already_defined) in [
+            (
+                "kind",
+                definition.kinds.contains_key("reference"),
+                existing.is_some_and(|def| def.kinds.contains_key("reference")),
+            ),
+            (
+                "type",
+                definition.types.contains_key("reference"),
+                existing.is_some_and(|def| def.types.contains_key("reference")),
+            ),
+        ] {
+            if defines && !already_defined {
+                return Err(duplicate(part, "reference", CORE));
+            }
+        }
+        self.without(&definition.name).validate(definition)
     }
 
     /// Keeps only the bindings that can match a scope the policy allows (design D15): a
@@ -1292,12 +1332,13 @@ mod tests {
             vocabularies: Vec::new(),
         };
         let mut core = core();
-        // The embedded data file holds the six kinds, seven entity types and twelve relations.
+        // The embedded data file holds seven kinds, seven entity types and twelve relations.
         assert_eq!(core.name, CORE);
-        assert_eq!(core.kinds.len(), 6);
+        assert_eq!(core.kinds.len(), 7);
         assert_eq!(core.entities.len(), 7);
         assert_eq!(core.relations.len(), 12);
-        assert!(core.types.is_empty() && core.views.is_empty());
+        assert_eq!(core.types.len(), 1);
+        assert!(core.views.is_empty());
         core.name = "copy".into();
         // Reserved relations are core's own; every other part passes the user rules.
         core.relations

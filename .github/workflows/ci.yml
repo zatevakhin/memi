@@ -30,6 +30,24 @@ jobs:
       - run: nix build .#default
       - run: nix build .#lua
 
+  okf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate real OKF publications
+        env:
+          OKF_REV: dfef2d1572aba0f9a1b7d305f6cf02836b62cce1
+        run: |
+          python3 -m pip install PyYAML==6.0.3
+          export MEMI_OKF_TOOLS="$RUNNER_TEMP/okf-tools"
+          mkdir -p "$MEMI_OKF_TOOLS"
+          curl -fsSL --retry 3 "https://codeload.github.com/open-knowledge-format/open-knowledge-format/tar.gz/$OKF_REV" |
+            tar -xz --strip-components=1 -C "$MEMI_OKF_TOOLS"
+          cargo test --no-default-features --features test-hooks --test okf official_validator_accepts_real_markdown_exports -- --ignored --nocapture
+
   crate:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

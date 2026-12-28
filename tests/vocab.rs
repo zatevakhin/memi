@@ -459,6 +459,15 @@ fn core_works_in_an_unbound_scope() {
     let server = TestServer::new();
     let memory = server.ok(&["write", "--scope", "global", "--entity", "person:Alex", "x"]);
     assert_eq!(memory["memory"]["entities"], json!(["person:alex"]));
+    assert_eq!(memory["memory"]["kind"], "note");
+    let core = server.ok(&["catalog", "--package", "core"]);
+    let reference = core["types"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ty| ty["name"] == "reference")
+        .unwrap();
+    assert_eq!(reference["identity"], json!(["place"]));
 }
 
 #[test]

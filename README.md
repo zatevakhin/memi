@@ -78,6 +78,16 @@ Save reusable questions as JSON views, or use Lua for computed views and atomic 
 - [understand a word](docs/guides/words.md), or [solve a problem](docs/guides/troubleshooting.md)
 - [look up an exact detail](docs/README.md#reference), or [work on memi itself](docs/development.md)
 
+## Publish a scope
+
+**Publish only what others may read.** OKF export does not redact names, machines, places or authored text.
+
+```sh
+memi export --format okf --scope reading --out ./published
+```
+
+Open `published/index.md` to browse the Markdown. Use [JSONL](docs/reference/export-format.md) to back up and restore your store.
+
 ## Built this way on purpose
 
 memi is one long-term memory that you share with all your agents. It keeps and finds; the thinking is yours and theirs. These are decisions, not bugs:

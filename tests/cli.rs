@@ -8,6 +8,105 @@ use support::server::{TestHome, TestServer, fault, ok};
 mod fake_embedder;
 
 #[test]
+fn okf_requires_one_explicit_literal_scope_and_a_folder() {
+    let home = TestHome::new();
+    let out = home.path().join("publication");
+    let folder = out.to_str().unwrap();
+    for args in [
+        vec!["--out", folder],
+        vec!["--scope", "demo"],
+        vec!["--scope", "demo", "--out", "-"],
+        vec!["--scope", "demo", "--scope", "demo", "--out", folder],
+        vec!["--scope", "demo:*", "--out", folder],
+        vec!["--scope", "demo", "--out", folder, "--include-forgotten"],
+        vec!["--scope", "demo", "--out", folder, "--include-vectors"],
+    ] {
+        let output = home
+            .command(&["export", "--format", "okf"])
+            .env("MEMI_DEFAULT_SCOPE", "demo")
+            .args(&args)
+            .output()
+            .unwrap();
+        let error = fault(&output, 1, "invalid_argument");
+        assert!(
+            error["message"].as_str().unwrap().contains("OKF export"),
+            "{error}"
+        );
+        assert!(!out.exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn okf_interrupted_stream_leaves_destination_untouched() {
+    incomplete_export(false);
+    incomplete_export(true);
+}
+
+fn incomplete_export(early_success: bool) {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixListener,
+        time::Duration,
+    };
+    let home = TestHome::new().with_socket("export.sock");
+    let folder = home.path().join("publication");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("index.md"), "keep this").unwrap();
+    let listener = UnixListener::bind(home.socket()).unwrap();
+    let worker = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap()["method"],
+            "hello"
+        );
+        writeln!(
+            stream.get_mut(),
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2}}}}"#
+        )
+        .unwrap();
+        line.clear();
+        stream.read_line(&mut line).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap()["method"],
+            "export"
+        );
+        writeln!(stream.get_mut(), r#"{{"jsonrpc":"2.0","method":"stream","params":{{"id":2,"item":{{"type":"memory","scope":"demo","state":"live","kind":"note","id":"01940000-0000-7000-8000-000000000001","summary":"Incomplete"}}}}}}"#).unwrap();
+        if early_success {
+            writeln!(
+                stream.get_mut(),
+                r#"{{"jsonrpc":"2.0","id":2,"result":{{"memories":2}}}}"#
+            )
+            .unwrap();
+        }
+    });
+    let output = home.run(&[
+        "--deadline",
+        "2s",
+        "export",
+        "--format",
+        "okf",
+        "--scope",
+        "demo",
+        "--out",
+        folder.to_str().unwrap(),
+    ]);
+    worker.join().unwrap();
+    if early_success {
+        fault(&output, 2, "protocol_mismatch");
+    } else {
+        fault(&output, 2, "connection_lost");
+    }
+    assert_eq!(fs::read(folder.join("index.md")).unwrap(), b"keep this");
+    assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+}
+
+#[test]
 fn write_returns_before_background_work() {
     let home = TestHome::new();
     let fake = fake_embedder::FakeEmbedder::start();

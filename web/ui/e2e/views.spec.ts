@@ -70,9 +70,9 @@ test('A type counts its own records, not those of a kind with its name', async (
 const ready = 'https://github.com/zatevakhin/memi/tree/main/docs/packages';
 for (const [store, rows, below, fill] of [
   ['with packages', ['jabber', 'core'], 'Tables', async (memi) => { await memi.install('home'); await memi.write({ type: 'tove', fields: { gyre: 'vorpal:one' } }); }],
-  ['of plain memories', ['core'], 'Records', (memi) => memi.write({ text: 'A plain note' })],
-  ['with a view and no records', ['core'], undefined, async (memi) => { await memi.run('maintenance', 'forget', await memi.write({ text: 'Gone' })); await memi.view('local.notes', 'Every note', { kind: 'note' }); }],
-  ['with a package and nothing else', ['software', 'core'], undefined, (memi) => memi.run('package', 'apply', '--in', resolve(import.meta.dirname, '../../../docs/packages/software.toml'))],
+  ['of plain memories', ['core'], 'Tables', (memi) => memi.write({ text: 'A plain note' })],
+  ['with a view and no records', ['core'], 'Tables', async (memi) => { await memi.run('maintenance', 'forget', await memi.write({ text: 'Gone' })); await memi.view('local.notes', 'Every note', { kind: 'note' }); }],
+  ['with a package and nothing else', ['software', 'core'], 'Tables', (memi) => memi.run('package', 'apply', '--in', resolve(import.meta.dirname, '../../../docs/packages/software.toml'))],
 ] as [string, string[], string | undefined, (memi: Memi) => Promise<unknown>][]) {
   test(`Views lists the packages of a store ${store}`, async ({ page, memi }) => {
     await fill(memi);
@@ -111,10 +111,10 @@ for (const [store, rows, below, fill] of [
 
 test('Views leads to the packages from an empty store', async ({ page, memi }) => {
   await open(page, memi, 'views');
-  await expect(page.locator('main a')).toHaveText(['How to write the first record', 'Packages', 'Get ready-made packages']);
+  await expect(page.locator('.tables li')).toHaveText([/reference.*0$/]);
   await expect(page.getByRole('link', { name: 'Get ready-made packages' })).toHaveAttribute('href', ready);
-  await page.getByRole('link', { name: 'Packages', exact: true }).click();
-  await expect(page).toHaveURL(/#\/reference$/);
+  await page.getByRole('link', { name: /^core/ }).click();
+  await expect(page).toHaveURL(/#\/reference\/core$/);
   await expect(page.getByRole('region', { name: 'core' })).toBeVisible();
 });
 

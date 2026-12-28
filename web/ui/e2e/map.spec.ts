@@ -212,6 +212,6 @@ test('Invalid map settings fall back', async ({ page, memi }) => {
   await page.addInitScript(() => { for (const name of ['projection', 'color', 'labels', 'live']) localStorage.setItem(`memi.map.${name}`, 'sideways'); });
   await open(page, memi, 'map');
   await expect(plot(page)).toBeVisible();
-  for (const name of ['PCA', 'Kinds']) await expect(page.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
+  for (const name of ['PCA', 'Types']) await expect(page.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
   for (const name of ['Labels', 'Live']) await expect(page.getByRole('checkbox', { name })).toBeChecked();
 });

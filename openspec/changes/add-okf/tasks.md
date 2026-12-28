@@ -1,8 +1,8 @@
 ## 1. Core and publication (ship before sync)
-- [ ] 1.1 Add core `reference` and handle pre-existing owners. Cover Core works in an unbound scope, Core cannot be changed, An installed package already owns the name and Keep a web page or file in `tests/vocab.rs`, `tests/server.rs` and `tests/records.rs`. Add the collision check and safe resolution steps to `docs/reference/packages.md`.
-- [ ] 1.2 Render scoped JSONL on the client. Cover Explicit scope only, Browse by type, Prose and fields, Publish the reference, not the document and Follow a thing back to evidence in `tests/cli.rs` and `tests/sync.rs`.
-- [ ] 1.3 Protect user files. Cover Refresh a repository and No unsafe cleanup in `tests/sync.rs`. Put the privacy warning beside export in `README.md`, `docs/reference/cli.md` and `docs/reference/export-format.md`.
-- [ ] 1.4 Add Validate real Markdown exports in `tests/okf.rs` and `.github/workflows/ci.yml`. Download the pinned OKF archive in CI only; run its validator with Python and PyYAML.
+- [x] 1.1 Add core `reference` and handle pre-existing owners. Cover Core works in an unbound scope, Core cannot be changed, An installed package already owns the name and Keep a web page or file in `tests/vocab.rs`, `tests/server.rs` and `tests/records.rs`. Add the collision check and safe resolution steps to `docs/reference/packages.md`.
+- [x] 1.2 Render scoped JSONL on the client. Cover Explicit scope only, Browse by type, Prose and fields, Publish the reference, not the document and Follow a thing back to evidence in `tests/cli.rs` and `tests/sync.rs`.
+- [x] 1.3 Protect user files. Preflight the whole refresh; stop on conflicts and report obsolete paths only from a valid, matching manifest. Cover Refresh a repository and No unsafe cleanup in `tests/sync.rs`. Put the privacy warning beside export in `README.md`, `docs/reference/cli.md` and `docs/reference/export-format.md`.
+- [x] 1.4 Add Validate real Markdown exports in `tests/okf.rs` and `.github/workflows/ci.yml`. Download the pinned OKF archive in CI only; run its validator with Python and PyYAML.
 
 ## 2. Managed references
 - [ ] 2.1 Update sync and the existing MCP action. Check Best effort, not a document importer, First sync creates memories, Frontmatter ID is normalized, A page with a description and A page without a description in `tests/sync.rs`, `tests/mcp.rs` and `tests/embedding.rs` with a fake endpoint.

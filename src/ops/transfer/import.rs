@@ -1180,7 +1180,7 @@ impl Batch<'_, '_> {
                 return Ok(());
             }
             None => {
-                if let Err(error) = catalog.validate(&definition) {
+                if let Err(error) = catalog.validate_install(&definition) {
                     self.refuse("package", name, "vocabulary_invalid", Some(error.message));
                     return Ok(());
                 }

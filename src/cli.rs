@@ -48,6 +48,14 @@ use crate::{
     server,
 };
 
+mod okf;
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ExportFormat {
+    Jsonl,
+    Okf,
+}
+
 #[derive(Parser)]
 #[command(name = "memi", version = crate::VERSION_DISPLAY, about = "Local memory store")]
 struct Cli {
@@ -221,8 +229,14 @@ enum Cmd {
     },
     /// Page or follow the durable change feed.
     Events(EventsArgs),
-    /// Stream a portable JSONL export.
+    /// Export portable JSONL or publish one scope as OKF Markdown.
+    ///
+    /// OKF performs no redaction. Publish only what others may read, including names,
+    /// machines, places and authored text. Use JSONL for backups.
     Export {
+        #[arg(long, value_enum, default_value = "jsonl")]
+        format: ExportFormat,
+        /// JSONL output file, or required publication folder for OKF.
         #[arg(long)]
         out: Option<PathBuf>,
         #[arg(long)]
@@ -1367,10 +1381,34 @@ impl Cli {
                     .await;
             }
             Cmd::Export {
+                format,
                 out,
                 include_forgotten,
                 include_vectors,
             } => {
+                if matches!(format, ExportFormat::Okf) {
+                    let scope = match self.scope.as_slice() {
+                        [scope] if !self.inherited_scope && !scope.contains('*') => scope,
+                        _ => {
+                            return Err(Error::usage(
+                                "OKF export requires exactly one explicit literal --scope",
+                            ));
+                        }
+                    };
+                    crate::model::validate_scope(scope)?;
+                    let path = out
+                        .as_deref()
+                        .filter(|p| !p.as_os_str().is_empty() && *p != std::path::Path::new("-"))
+                        .ok_or_else(|| {
+                            Error::usage("OKF export requires --out FOLDER, not stdout")
+                        })?;
+                    if *include_forgotten || *include_vectors {
+                        return Err(Error::usage(
+                            "OKF export cannot include forgotten records or vectors",
+                        ));
+                    }
+                    return self.export_okf(&config, path, scope).await;
+                }
                 return self
                     .export(
                         &config,
@@ -2638,6 +2676,46 @@ impl Cli {
             return Ok(Outcome::DiagnosticFailure("import", result));
         }
         Ok(Outcome::Result("import", result))
+    }
+
+    async fn export_okf(
+        &self,
+        config: &Config,
+        path: &std::path::Path,
+        scope: &str,
+    ) -> Result<Outcome> {
+        let deadline = tokio::time::Instant::now() + config.deadline.value;
+        let mut params = ops::request(ExportRequest {
+            scope: Some(scope.to_owned()),
+            include_forgotten: false,
+            include_vectors: false,
+        })?;
+        params["_meta"] = json!({"timeout_ms":wait_millis(config.deadline.value)?});
+        let mut bundle = okf::Bundle::default();
+        let exchange = async {
+            let (mut client, mut shared);
+            let connection = if let Some(batch) = &self.batch {
+                shared = batch.lock().await;
+                &mut *shared
+            } else {
+                client = self.connect(config).await?;
+                &mut client
+            };
+            connection
+                .exchange("export", params, false, |item| {
+                    bundle.record(scope, item);
+                    Ok(())
+                })
+                .await
+        };
+        let result = tokio::select! {
+            biased;
+            _ = tokio::signal::ctrl_c() => return Err(Error::new("interrupted", "export interrupted")),
+            result = tokio::time::timeout_at(deadline, exchange) => result.map_err(|_| crate::protocol::deadline_error())??,
+        };
+        bundle.check(&result)?;
+        let report = okf::publish(path, scope, bundle)?;
+        Ok(Outcome::Result("export", report))
     }
 
     async fn export(

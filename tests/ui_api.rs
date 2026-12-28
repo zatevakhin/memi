@@ -660,15 +660,21 @@ fn commitments(server: &TestServer) {
 async fn ui_discovery_lists_packages_kinds_types_and_local_views() {
     let (home, _endpoint, http) = fixture("");
     let server = TestServer::start(home, &["--ui"], &[]);
-    // Only core: no types and no views, but its kinds are named by the same read.
+    // Only core: the reference type and its kind are visible, with no views.
     let (status, core) = post(&http, &server.ui_url(), "catalog", json!({"search":""})).await;
     assert_eq!(status, StatusCode::OK, "{core}");
     assert_eq!(core["packages"][0]["name"], "core");
+    assert!(core.get("views").is_none(), "{core}");
+    assert_eq!(core["types"].as_array().unwrap().len(), 1, "{core}");
+    assert_eq!(core["types"][0]["name"], "reference", "{core}");
     assert!(
-        core.get("views").is_none() && core.get("types").is_none(),
+        core["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|kind| kind["name"] == "reference"),
         "{core}"
     );
-    assert!(core["kinds"].as_array().unwrap().len() >= 6, "{core}");
     commitments(&server);
     let (_, catalog) = post(&http, &server.ui_url(), "catalog", json!({"search":""})).await;
     let names = |key: &str| -> Vec<String> {
@@ -683,7 +689,7 @@ async fn ui_discovery_lists_packages_kinds_types_and_local_views() {
         names("kinds").contains(&"commitment".to_owned()),
         "{catalog}"
     );
-    assert_eq!(names("types"), ["commitment"], "{catalog}");
+    assert_eq!(names("types"), ["reference", "commitment"], "{catalog}");
     assert_eq!(
         names("views"),
         [

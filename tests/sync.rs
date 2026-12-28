@@ -1011,6 +1011,314 @@ fn restricted_export_omits_hidden_programs() {
     );
 }
 
+fn okf_export(server: &TestServer, scope: &str, path: &Path) -> std::process::Output {
+    server.run(&[
+        "export",
+        "--format",
+        "okf",
+        "--scope",
+        scope,
+        "--out",
+        path.to_str().unwrap(),
+    ])
+}
+
+#[test]
+fn okf_publishes_live_prose_fields_and_shared_things() {
+    let server = TestServer::new();
+    let file = server.home.path().join("publication.json");
+    fs::write(&file, r#"{"name":"publication","description":"Publication fixtures","entities":[{"name":"decision","description":"A decision"},{"name":"service","description":"A service"}],"types":{"decision":{"kind":"note","description":"A published decision","behavior":"record","fields":{"threshold":{"type":"number"},"ratio":{"type":"number"}}}}}"#).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "publication", "release"]);
+    let prose = "First paragraph.\n\n- One\n- Two\n\n```sh\nprintf 'hi'\n```";
+    let a = server.ok(&[
+        "write",
+        "--scope",
+        "release",
+        "--summary",
+        "Publication notes",
+        "--entity",
+        "decision:ship",
+        "--entity",
+        "service:api",
+        "--entity",
+        "host:once",
+        "--topic",
+        "release, testing",
+        prose,
+    ]);
+    let b = server.ok(&[
+        "write",
+        "--scope",
+        "release",
+        "--type",
+        "decision",
+        "--entity",
+        "decision:ship",
+        "--entity",
+        "service:api",
+        "--fields",
+        r#"{"threshold":1.25,"ratio":2.5e-2}"#,
+    ]);
+    let first = a["memory"]["id"].as_str().unwrap();
+    let second = b["memory"]["id"].as_str().unwrap();
+    server.ok(&["link", "add", first, second, "--relation", "depends_on"]);
+    server.ok(&[
+        "link",
+        "add",
+        first,
+        second,
+        "--relation",
+        "contradicts",
+        "--until",
+        "2025-01-01",
+    ]);
+    server.ok(&[
+        "link",
+        "add",
+        first,
+        "org:relation-only",
+        "--relation",
+        "about",
+    ]);
+    for (name, place) in [
+        ("Web guide", "https://example.org/guide"),
+        ("Local guide", "/manual/guide.md"),
+        ("Shelf guide", "Top shelf"),
+    ] {
+        let fields =
+            json!({"place":place,"author_description":"Source words", "outdated":true}).to_string();
+        server.ok(&[
+            "write",
+            "--scope",
+            "release",
+            "--type",
+            "reference",
+            "--summary",
+            name,
+            "--fields",
+            &fields,
+            "Our words",
+        ]);
+    }
+    server.ok(&[
+        "write",
+        "--scope",
+        "release",
+        "--type",
+        "reference",
+        "--fields",
+        r#"{"place":"Bottom shelf"}"#,
+    ]);
+    let hidden = server.ok(&["write", "--scope", "release", "not published"]);
+    server.ok(&[
+        "maintenance",
+        "invalidate",
+        hidden["memory"]["id"].as_str().unwrap(),
+    ]);
+    server.ok(&["write", "--scope", "other", "out of scope"]);
+    let path = server.home.path().join("published");
+    let report = support::server::ok(&okf_export(&server, "release", &path));
+    assert_eq!(report["memories"], 6);
+    assert_eq!(report["things"], 2);
+    let read = |file: &str| fs::read_to_string(path.join(file)).unwrap();
+    let root = read("index.md");
+    for part in [
+        "okf_version: \"0.3\"",
+        "Memories (6)",
+        "Things (2)",
+        "memories/decision/index.md",
+        "things/decision/index.md",
+    ] {
+        assert!(root.contains(part), "{root}");
+    }
+    for index in ["memories/decision/index.md", "things/decision/index.md"] {
+        assert!(!read(index).starts_with("---"));
+    }
+    let note = read("memories/note/publication-notes.md");
+    for part in [
+        prose,
+        "release, testing",
+        "host\\:once",
+        "../../things/service/service-api.md",
+        "depends on:",
+    ] {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    assert!(!note.contains("contradicts"));
+    assert!(!note.contains("relation-only"));
+    let service = read("things/service/service-api.md");
+    assert!(service.contains("../../memories/note/publication-notes.md"));
+    assert!(service.contains("../../memories/decision/"));
+    assert!(!path.join("things/host").exists());
+    let step = read("memories/decision/ratio-2-5e-2-threshold-1-25.md");
+    assert_eq!(step.matches("- threshold: 1\\.25").count(), 1, "{step}");
+    assert_eq!(step.matches("- ratio: 2\\.5e\\-2").count(), 1, "{step}");
+    assert!(!read("memories/reference/index.md").contains("Bottom shelf"));
+    let web = read("memories/reference/web-guide.md");
+    assert!(web.contains("resource: \"https://example.org/guide\""));
+    assert!(web.contains("[outdated]"));
+    assert!(web.contains("Our words\n\nAuthor's description: Source words"));
+    for (page, place) in [("local-guide", "manual"), ("shelf-guide", "Top shelf")] {
+        let body = read(&format!("memories/reference/{page}.md"));
+        assert!(!body.contains("resource:"));
+        assert!(body.contains(place));
+    }
+}
+
+#[test]
+fn okf_refresh_keeps_paths_and_prunes_only_unchanged_owned_files() {
+    let server = TestServer::new();
+    let a = server.ok(&[
+        "write",
+        "--scope",
+        "release",
+        "--summary",
+        "Release plan",
+        "--entity",
+        "project:app",
+        "First",
+    ]);
+    let b = server.ok(&[
+        "write",
+        "--scope",
+        "release",
+        "--kind",
+        "fact",
+        "--entity",
+        "project:app",
+        "Second",
+    ]);
+    let path = server.home.path().join("published");
+    support::server::ok(&okf_export(&server, "release", &path));
+    write(&path, "README.md", "User readme");
+    write(&path, "LICENSE", "User license");
+    let frontmatter = "---\r\nokf_version: \"0.3\" # keep\r\nlicense: MIT\r\n---\r\n";
+    let root = fs::read_to_string(path.join("index.md")).unwrap();
+    write(
+        &path,
+        "index.md",
+        &format!("{frontmatter}{}", root.splitn(3, "---\n").nth(2).unwrap()),
+    );
+    server.ok(&[
+        "write",
+        "--id",
+        a["memory"]["id"].as_str().unwrap(),
+        "--summary",
+        "Changed plan",
+    ]);
+    server.ok(&[
+        "write",
+        "--scope",
+        "release",
+        "--summary",
+        "Release plan",
+        "Another note",
+    ]);
+    server.ok(&["maintenance", "forget", b["memory"]["id"].as_str().unwrap()]);
+    let report = support::server::ok(&okf_export(&server, "release", &path));
+    assert_eq!(report["removed"], 4);
+    assert_eq!(report["preserved"], json!(["LICENSE", "README.md"]));
+    assert!(!path.join("memories/fact/index.md").exists());
+    assert!(!path.join("things/project/project-app.md").exists());
+    let root = fs::read_to_string(path.join("index.md")).unwrap();
+    assert!(root.starts_with(frontmatter));
+    assert!(root.contains("Things (0)"));
+    let note = fs::read_to_string(path.join("memories/note/release-plan.md")).unwrap();
+    assert!(note.contains("Changed plan"));
+    assert!(!note.contains("../../things/"));
+    let index = fs::read_to_string(path.join("memories/note/index.md")).unwrap();
+    assert!(index.contains("Release plan](release-plan-"));
+    assert_eq!(
+        fs::read_to_string(path.join("README.md")).unwrap(),
+        "User readme"
+    );
+    assert_eq!(
+        support::server::ok(&okf_export(&server, "release", &path))["written"],
+        0
+    );
+}
+
+#[test]
+fn okf_conflicts_do_not_overwrite_or_prune() {
+    use std::os::unix::fs::symlink;
+    let server = TestServer::new();
+    let a = server.ok(&["write", "--scope", "release", "A page"]);
+    let path = server.home.path().join("published");
+    let manifest = path.join(".memi-pages.json");
+    let page = "memories/note/a-page.md";
+    support::server::ok(&okf_export(&server, "release", &path));
+    let original = fs::read(&manifest).unwrap();
+    let root = fs::read(path.join("index.md")).unwrap();
+    let bytes = fs::read(path.join(page)).unwrap();
+    fault(&okf_export(&server, "wrong-scope", &path), 3, "conflict");
+    let outside = server.home.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    write(&outside, "a-page.md", "keep outside");
+    let alias = server.home.path().join("alias");
+    symlink(&outside, &alias).unwrap();
+    assert_eq!(
+        okf_export(&server, "release", &alias).status.code(),
+        Some(3)
+    );
+    assert_eq!(
+        okf_export(&server, "release", &path.join("../outside"))
+            .status
+            .code(),
+        Some(1)
+    );
+    let escaped = String::from_utf8(original.clone())
+        .unwrap()
+        .replace(page, "../outside/a-page.md");
+    let copy = "memories/note/b-page.md";
+    fs::write(path.join(copy), &bytes).unwrap();
+    let redirected = String::from_utf8(original.clone())
+        .unwrap()
+        .replace(page, copy);
+    for bad in ["{broken", &escaped, &redirected] {
+        fs::write(&manifest, bad).unwrap();
+        fault(&okf_export(&server, "release", &path), 3, "conflict");
+        assert_eq!(fs::read(&manifest).unwrap(), bad.as_bytes());
+        assert_eq!(fs::read(path.join(page)).unwrap(), bytes);
+    }
+    fs::remove_file(&manifest).unwrap();
+    let error = fault(&okf_export(&server, "release", &path), 3, "conflict");
+    assert!(
+        error["details"]["preserved"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry == page)
+    );
+    fs::write(&manifest, &original).unwrap();
+    fs::remove_file(path.join(page)).unwrap();
+    symlink(outside.join("a-page.md"), path.join(page)).unwrap();
+    fault(&okf_export(&server, "release", &path), 3, "conflict");
+    fs::remove_file(path.join(page)).unwrap();
+    fs::rename(path.join("memories/note"), path.join("saved")).unwrap();
+    symlink(&outside, path.join("memories/note")).unwrap();
+    fault(&okf_export(&server, "release", &path), 3, "conflict");
+    fs::remove_file(path.join("memories/note")).unwrap();
+    fs::rename(path.join("saved"), path.join("memories/note")).unwrap();
+    write(&path, page, "User edited");
+    server.ok(&["maintenance", "forget", a["memory"]["id"].as_str().unwrap()]);
+    let error = fault(&okf_export(&server, "release", &path), 3, "conflict");
+    assert!(
+        error["details"]["obsolete"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry == page)
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), original);
+    assert_eq!(fs::read(path.join("index.md")).unwrap(), root);
+    assert_eq!(fs::read_to_string(path.join(page)).unwrap(), "User edited");
+    assert_eq!(
+        fs::read_to_string(outside.join("a-page.md")).unwrap(),
+        "keep outside"
+    );
+}
+
 #[test]
 fn export_to_standard_output_or_a_file() {
     let server = TestServer::new();

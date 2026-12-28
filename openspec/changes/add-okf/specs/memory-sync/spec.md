@@ -67,7 +67,7 @@ CI SHALL use `open-knowledge-format/open-knowledge-format` at `dfef2d1572aba0f9a
 
 #### Scenario: Validate real Markdown exports
 - **WHEN** `skills/okf-generate/scripts/validate.py --strict --json` checks the demo and larger public fixture exports
-- **THEN** 80 and 276 Markdown files respectively pass with zero errors, warnings or info
+- **THEN** 80 and 259 Markdown files respectively pass with zero errors, warnings or info. The frozen demo imports `docs/demo/memories.jsonl` without replaying `changes.txt`. The larger export contains one catalog note per non-index/log Markdown page and one fact per ATX heading in the four pinned public bundles.
 
 #### Scenario: Sync all four official bundles
 - **WHEN** CI compares each `bundles/` folder with `skills/okf-consume/scripts/scan.py --json`

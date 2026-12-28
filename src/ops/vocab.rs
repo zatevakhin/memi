@@ -730,7 +730,7 @@ pub(crate) async fn apply(
             let catalog = Catalog::load(tx)?;
             let name = definition.name.clone();
             let existing = catalog.get(&name).cloned();
-            catalog.without(&name).validate(&definition)?;
+            catalog.validate_install(&definition)?;
             if let Some(stored) = &existing
                 && stored.definition == definition
             {
