@@ -72,7 +72,7 @@ A profile decides which tools and scopes a client sees.
 | `default` | `/mcp` or `/mcp/default` | The seven everyday tools: `memory_context`, `memory_recall`, `memory_get`, `memory_write`, `memory_query`, `memory_catalog`, `memory_history` |
 | `reader` | `/mcp/reader` | The same without `memory_write`. Reading is not recorded, not even through resources and prompts. |
 | `contributor` | `/mcp/contributor` | The reader's tools and `memory_write`, and reading is recorded as usual |
-| `admin` | `/mcp/admin` | All tools, also `memory_package`, `memory_view`, `memory_entity`, `memory_purge` and the other maintenance |
+| `admin` | `/mcp/admin` | All tools, also `memory_package`, `memory_saved`, `memory_entity`, `memory_purge` and the other maintenance |
 
 On a read-only server, every profile shows only the tools that read. A package adds no tools, so the list stays the same when one is applied.
 
@@ -90,25 +90,9 @@ default_scope = "notes:inbox"
 - `scopes` can only narrow what the server allows. A profile cannot make a read-only server writable.
 - A profile is not a login. Whoever reaches the listener can choose any profile.
 
-## Luau tools
+## Lua tools
 
-When [Luau is enabled](cli.md#evaluate-luau), `admin` and other profiles that select the corresponding tools can run `memory_lua_eval` or `memory_lua_write`. Neither tool is in `default`, `reader` or `contributor`. Each `memi.*` binding requires permission for the corresponding data tool as well as an allowed scope. For example, an evaluation tool alone allows computation but not queries; add `memory_query` to allow `memi.query` and `memi.view`.
-
-```toml
-[mcp.profiles.analysis]
-toolset = ["memory_lua_eval", "memory_query"]
-read_only = true
-scopes = ["notes:*"]
-default_scope = "notes:inbox"
-```
-
-Call `memory_lua_eval` with `script`, `scopes` and optional object `parameters`. `memory_lua_write` additionally requires `mode: "preview"` or `mode: "commit"` and exactly one literal scope. Preview needs the same permissions as commit; neither is callable in a read-only session. Profiles are not authentication: anyone who can reach the listener can choose a profile, including `admin`. Keep the listener accessible only to trusted callers if you enable Luau.
-
-### Saved programs
-
-Discover definitions through `memory_catalog`; add `view` or `operation` and, for local definitions, a literal `scope` to inspect source. Run a view with `memory_query` (`view`, `scopes`, optional `parameters`), or run an operation with `memory_write` (`operation`, literal `scope`, optional `parameters`). Use `dry_run: true` to preview a named write; read-only callers can neither preview nor commit. These are ordinary tools, not new tools per definition. Calls obey the current profile's permissions and scopes, including inside the saved source.
-
-Publishing (`memory_view`, `memory_operation` and `memory_package`) and ad hoc evaluation are separate from each other and from ordinary invocation. Publish a local definition with `action: "save"`, an existing `scope`, `name`, `description` and inline `lua` (or `query` for a declarative view); use `action: "remove"` to remove it. Use `expected_version` to change or remove an existing definition. MCP never resolves `lua_file`.
+See [Lua: Control and MCP](lua.md#control-and-mcp) for authoring, publishing and running Lua with MCP. Declarative views use `memory_saved` (`action: "add"`, `scope`, `view`) and do not require Lua.
 
 ## Tool results
 
@@ -122,7 +106,7 @@ A call that succeeds returns `structuredContent` and a text for clients that sho
 | `memory_context` | The briefing |
 | `memory_lua_eval`, `memory_lua_write` | JSON matching `structuredContent`, including false and null values |
 
-**Saved programs.** Computed views return `value`, `view`, `searched_scopes` and `warnings`, without items or a cursor. Named writes return `value`, `operation`, `revision`, `changes` and `committed`. Both print parseable JSON in text mode, even for a null or false result. Opt-in output schemas distinguish these envelopes from record results.
+**Saved programs.** [Computed results](lua.md#save-a-program) print parseable JSON in text mode, even for a null or false result. Opt-in output schemas distinguish these envelopes from record results.
 
 **After the rows.** `memory_recall`, `memory_query` and `memory_context` end with `searched: <scopes>`, the scopes joined by `, `. Then comes one line `warning: <code>: <message>` for each warning. An example is `default_scopes_empty`: no scope was named, and the default scopes hold no live record.
 

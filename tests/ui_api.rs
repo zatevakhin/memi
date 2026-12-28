@@ -124,12 +124,12 @@ async fn ui_refuses_mutations() {
         ("maintenance.used", json!({"ids":[id]})),
         ("maintenance.purge", json!({"ids":[id]})),
         (
-            "view.save",
-            json!({"scope":"global","name":"local.sneaky","query":{}}),
+            "saved.add",
+            json!({"scope":"global","view":{"name":"sneaky","description":"Sneaky","query":{}}}),
         ),
         (
-            "view.remove",
-            json!({"scope":"global","name":"local.sneaky"}),
+            "saved.remove",
+            json!({"scope":"global","name":"local.sneaky","expected_version":1}),
         ),
         (
             "package.apply",
@@ -188,13 +188,13 @@ async fn lua_source_is_not_accepted_by_the_ui() {
         cfg!(feature = "lua")
     );
     let url = server.ui_url();
-    let eval = post(&http, &url, "lua.eval", json!({"script":"return 42"})).await;
+    let eval = post(&http, &url, "lua.eval", json!({"lua":"return 42"})).await;
     let write = post(
         &http,
         &url,
         "lua.write",
         json!({
-            "script":"return memi.write({text='must not run'})", "scopes":["global"],"mode":"commit"
+            "lua":"return memi.write({text='must not run'})", "scopes":["global"]
         }),
     )
     .await;
@@ -203,6 +203,26 @@ async fn lua_source_is_not_accepted_by_the_ui() {
         assert_eq!(body["error"]["code"], "method_not_found", "{method}");
     }
     assert_eq!(server.ok(&["query"])["items"], json!([]));
+}
+
+#[cfg(feature = "lua")]
+#[tokio::test]
+async fn ui_reads_the_whole_lua_answer() {
+    let (home, _endpoint, http) = fixture("[lua]\nenabled = true\n");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    server.ok(&["write", "seed"]);
+    let file = server.home.path().join("large.lua");
+    std::fs::write(&file, "return {type='view',name='large',description='Large',run=function() return string.rep('x', 204800) end}").unwrap();
+    server.ok(&["saved", "add", file.to_str().unwrap(), "--scope", "global"]);
+    let (status, body) = post(
+        &http,
+        &server.ui_url(),
+        "query",
+        json!({"view":"local.large","scopes":["global"],"max_answer_bytes":1048576}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["value"], "x".repeat(204800));
 }
 
 #[tokio::test]
@@ -218,10 +238,7 @@ async fn ui_honors_the_existing_scope_policy() {
     seed.ok(&["package", "apply", "--in", commitments]);
     seed.ok(&["package", "bind", "commitments", "global"]);
     seed.ok(&["package", "bind", "commitments", "work:alpha"]);
-    for (scope, name) in [
-        ("global", "local.hidden-plan"),
-        ("work:alpha", "local.shared-plan"),
-    ] {
+    for (scope, name) in [("global", "hidden-plan"), ("work:alpha", "shared-plan")] {
         let file = seed.home.path().join(format!("{name}.json"));
         std::fs::write(
             &file,
@@ -229,14 +246,7 @@ async fn ui_honors_the_existing_scope_policy() {
                 .to_string(),
         )
         .unwrap();
-        seed.ok(&[
-            "view",
-            "save",
-            "--scope",
-            scope,
-            "--in",
-            file.to_str().unwrap(),
-        ]);
+        seed.ok(&["saved", "add", file.to_str().unwrap(), "--scope", scope]);
     }
     drop(seed);
     let server = TestServer::start(home, &["--ui", "--allow-scope", "work:*"], &[]);
@@ -627,18 +637,17 @@ fn commitments(server: &TestServer) {
     let file = server.home.path().join("waiting.json");
     std::fs::write(
         &file,
-        json!({"name":"local.waiting","description":"Promises that wait",
+        json!({"name":"waiting","description":"Promises that wait",
             "query":{"type":"commitment","where":[{"field":"status","op":"eq","value":"waiting"}]}})
         .to_string(),
     )
     .unwrap();
     server.ok(&[
-        "view",
-        "save",
+        "saved",
+        "add",
+        file.to_str().unwrap(),
         "--scope",
         "promises:demo",
-        "--in",
-        file.to_str().unwrap(),
     ]);
 }
 
@@ -812,10 +821,10 @@ async fn a_view_changes_between_pages() {
     // A fresh query without the cursor works and reports the new revision.
     let (status, fresh) = post(&http, &url, "query", by_person).await;
     assert_eq!(status, StatusCode::OK, "{fresh}");
-    assert!(fresh["view"]["revision"].as_i64() > first["view"]["revision"].as_i64());
+    assert!(fresh["view"]["version"].as_i64() > first["view"]["version"].as_i64());
     // A local view that disappears is not found, not an unfiltered page.
     server.ok(&[
-        "view",
+        "saved",
         "remove",
         "--scope",
         "promises:demo",
@@ -838,6 +847,7 @@ async fn a_view_changes_between_pages() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
 }
 
+#[cfg(feature = "lua")]
 #[tokio::test]
 async fn a_saved_program_is_passive_ui_data() {
     let (home, _endpoint, http) = fixture("[lua]\nenabled = true\n");
@@ -847,36 +857,14 @@ async fn a_saved_program_is_passive_ui_data() {
     let usage = || server.ok(&["get", "--no-touch", id])["memories"][0]["usage"].clone();
     let before = usage();
     let source = format!(
-        "return {{data={{false, 0, memi.get('{id}').expires_at}}, markup='<b>plain text</b>'}}"
+        "return {{type='view',name='answer',description='Compute the answer',run=function() return {{data={{false, 0, memi.get('{id}').expires_at}}, markup='<b>plain text</b>'}} end}}"
     );
-    let path = server.home.path().join("view.json");
-    std::fs::write(
-        &path,
-        json!({"name":"local.answer","description":"Compute the answer","lua":source}).to_string(),
-    )
-    .unwrap();
-    server.ok(&[
-        "view",
-        "save",
-        "--scope",
-        "home",
-        "--in",
-        path.to_str().unwrap(),
-    ]);
-    let operation = "return memi.write({text='must not run'})";
-    std::fs::write(
-        &path,
-        json!({"name":"local.change","description":"Change records","lua":operation}).to_string(),
-    )
-    .unwrap();
-    server.ok(&[
-        "operation",
-        "save",
-        "--scope",
-        "home",
-        "--in",
-        path.to_str().unwrap(),
-    ]);
+    let path = server.home.path().join("view.lua");
+    std::fs::write(&path, &source).unwrap();
+    server.ok(&["saved", "add", path.to_str().unwrap(), "--scope", "home"]);
+    let operation = "return {type='operation',name='change',description='Change records',run=function() return memi.write({text='must not run'}) end}";
+    std::fs::write(&path, operation).unwrap();
+    server.ok(&["saved", "add", path.to_str().unwrap(), "--scope", "home"]);
     let url = server.ui_url();
     let enabled = cfg!(feature = "lua");
     for (field, name, key, body) in [

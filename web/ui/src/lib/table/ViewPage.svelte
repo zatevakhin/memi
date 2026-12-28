@@ -30,7 +30,7 @@
   const { values, missing } = $derived(parametersOf(view, asked.given));
   const computed = $derived(view.implementation === 'lua');
   const request = $derived({ view: view.name, scopes, ...(Object.keys(values).length ? { parameters: values } : {}) });
-  const about = $derived(JSON.stringify([request, view.revision, computed, view.available]));
+  const about = $derived(JSON.stringify([request, view.version, computed, view.available]));
   const question = $derived(JSON.stringify([about, missing.length, asked.shown, names.types.size]));
 
   type Answer = Page & { question: string; /** The question without how many rows. */ about: string; type?: string; called: [string, string | null][] };
@@ -51,7 +51,7 @@
   let runNumber = 0;
   const program = new Read(async () => {
     const forQuestion = about;
-    const result = await ask<ComputedResult>('query', request);
+    const result = await ask<ComputedResult>('query', { ...request, max_answer_bytes: 1048576 });
     if (!Object.hasOwn(result, 'value')) throw new Error('The computed view has changed.');
     return { forQuestion, result };
   });
@@ -96,14 +96,14 @@
   {#if said.rest}<p class="quiet rest">{said.rest}</p>{/if}
   <p class="small facts"><code class="quiet">{view.name}</code>{#if computed}<span class="quiet">Computed view</span>{/if}{#if view.package}<a href={to.reference(view.package, 'view', view.name)}>Definition</a>{:else if view.scope}<span class="quiet">{view.scope}</span>{/if}</p>
   {#if computed && view.scope}
-    {#key view.revision}<details ontoggle={(event) => { if (event.currentTarget.open) void source.again(); }}>
+    {#key view.version}<details ontoggle={(event) => { if (event.currentTarget.open) void source.again(); }}>
       <summary>Source</summary>
-      {#if source.value?.lua !== undefined && source.value.revision === view.revision && !source.error}<pre>{source.value.lua}</pre>{:else}<Trouble read={source} />{/if}
+      {#if source.value?.lua !== undefined && source.value.version === view.version && !source.error}<pre>{source.value.lua}</pre>{:else}<Trouble read={source} />{/if}
     </details>{/key}
   {/if}
 
   {#if view.available === false}
-    <p class="quiet status">Luau execution is unavailable.</p>
+    <p class="quiet status">Lua execution is unavailable.</p>
   {:else}
   <div class="form">
     {#each Object.entries(view.parameters) as [name, def] (name)}<Parameter {name} {def} given={asked.given[name]} scopes={view.scope ? scopes : undefined} onchange={(given) => set(name, given)} />{/each}

@@ -1,5 +1,4 @@
-//! Local views: named, data-only questions saved in one existing literal scope. Reading goes
-//! through `catalog`, running through `query`.
+//! Saved views and operations in one existing literal scope.
 
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
@@ -28,47 +27,118 @@ const fn admin_meta(
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct ViewSaveRequest {
-    /// The existing literal scope that owns the view.
+#[serde(deny_unknown_fields)]
+pub struct SavedAddRequest {
     pub scope: String,
-    /// `local.<name>`: lowercase letter, then lowercase letters, digits, `_` or `-`.
-    pub name: String,
-    /// Required to replace an existing view: its current revision. Omit to create.
     pub expected_version: Option<i64>,
-    #[serde(flatten)]
-    pub definition: ViewBody,
+    /// A self-describing Lua file as text.
+    pub lua: Option<String>,
+    /// A declarative JSON view.
+    pub view: Option<SavedJsonView>,
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SavedJsonView {
+    /// Unprefixed definition name.
+    pub name: String,
+    #[serde(flatten)]
+    pub definition: ViewDef,
+}
+
+pub(crate) fn decode_json_view(value: serde_json::Value) -> Result<SavedJsonView> {
+    if value.get("lua").is_some() || value.get("lua_file").is_some() {
+        return Err(Error::usage(
+            "JSON views cannot have `lua` or `lua_file`; use a self-describing Lua file",
+        ));
+    }
+    serde_json::from_value(value).map_err(|e| Error::usage(format!("invalid JSON view: {e}")))
+}
+
+impl Operation for SavedAddRequest {
+    type Output = ViewResult;
+    const META: Metadata = admin_meta("saved.add", &["saved", "add"], "memory_saved");
+}
+
+pub(crate) async fn add(
+    server: &Server,
+    request: SavedAddRequest,
+    _context: crate::protocol::RequestContext,
+) -> Result<ViewResult> {
+    let SavedAddRequest {
+        scope,
+        expected_version,
+        lua,
+        view,
+    } = request;
+    model::validate_scope(&scope)?;
+    if model::is_scope_pattern(&scope) {
+        return Err(Error::usage(
+            "a saved definition belongs to one literal scope",
+        ));
+    }
+    server.policy.check(&scope)?;
+    let (name, definition, operation) = match (lua, view) {
+        (None, Some(view)) => {
+            if view.name.contains('.') {
+                return Err(Error::usage("a JSON view name takes no prefix"));
+            }
+            (view.name, ViewBody::Query(Box::new(view.definition)), false)
+        }
+        (Some(source), None) => {
+            if !server.lua_enabled {
+                return Err(Error::lua_unavailable());
+            }
+            #[cfg(feature = "lua")]
+            {
+                let mut definitions =
+                    crate::lua::load_definitions(vec![source], _context, false).await?;
+                let parsed = definitions.pop().expect("one definition loaded");
+                (parsed.name, ViewBody::Lua(parsed.program), parsed.operation)
+            }
+            #[cfg(not(feature = "lua"))]
+            {
+                let _ = source;
+                unreachable!("uncompiled Lua cannot be enabled");
+            }
+        }
+        _ => return Err(Error::usage("provide exactly one of `lua` or `view`")),
+    };
+    save(
+        server,
+        ViewSaveRequest {
+            scope,
+            name: format!("local.{name}"),
+            expected_version,
+            definition,
+        },
+        operation,
+    )
+    .await
+}
+
+struct ViewSaveRequest {
+    scope: String,
+    name: String,
+    expected_version: Option<i64>,
+    definition: ViewBody,
+}
+
+#[derive(Serialize)]
 #[serde(untagged)]
-pub enum ViewBody {
+enum ViewBody {
     Query(Box<ViewDef>),
+    #[cfg(feature = "lua")]
     Lua(views::ProgramDef),
 }
 
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-pub struct OperationSaveRequest {
-    /// The existing literal scope that owns the operation.
-    pub scope: String,
-    /// `local.<name>`: lowercase letter, then lowercase letters, digits, `_` or `-`.
-    pub name: String,
-    /// The current revision when replacing the operation; omit to create.
-    pub expected_version: Option<i64>,
-    #[serde(flatten)]
-    pub definition: views::ProgramDef,
-}
-
-#[derive(Debug, Deserialize, Serialize, JsonSchema)]
-#[serde(transparent)]
-pub struct OperationRemoveRequest(pub ViewRemoveRequest);
-
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
-pub struct ViewRemoveRequest {
-    /// The scope that owns the view.
+#[serde(deny_unknown_fields)]
+pub struct SavedRemoveRequest {
+    /// The scope that owns the definition.
     pub scope: String,
     /// `local.<name>`.
     pub name: String,
-    /// The view's current revision.
+    /// The current version of the definition.
     pub expected_version: i64,
 }
 
@@ -76,20 +146,16 @@ pub struct ViewRemoveRequest {
 pub struct ViewResult {
     pub scope: String,
     pub name: String,
-    /// The revision after the change; the removed revision for a removal.
+    /// The version after the change; the removed version for a removal.
+    #[serde(rename = "version")]
     pub revision: i64,
     /// `saved`, `unchanged` or `removed`.
     pub result: String,
 }
 
-impl Operation for ViewSaveRequest {
+impl Operation for SavedRemoveRequest {
     type Output = ViewResult;
-    const META: Metadata = admin_meta("view.save", &["view", "save"], "memory_view");
-}
-
-impl Operation for ViewRemoveRequest {
-    type Output = ViewResult;
-    const META: Metadata = admin_meta("view.remove", &["view", "remove"], "memory_view");
+    const META: Metadata = admin_meta("saved.remove", &["saved", "remove"], "memory_saved");
 }
 
 fn short(name: &str) -> Result<&str> {
@@ -103,53 +169,16 @@ fn short(name: &str) -> Result<&str> {
     Ok(short)
 }
 
-impl Operation for OperationSaveRequest {
-    type Output = ViewResult;
-    const META: Metadata = admin_meta("operation.save", &["operation", "save"], "memory_operation");
-}
-
-impl Operation for OperationRemoveRequest {
-    type Output = ViewResult;
-    const META: Metadata = admin_meta(
-        "operation.remove",
-        &["operation", "remove"],
-        "memory_operation",
-    );
-}
-
-pub(crate) async fn save_operation(
-    server: &Server,
-    request: OperationSaveRequest,
-) -> Result<ViewResult> {
-    save(
-        server,
-        ViewSaveRequest {
-            scope: request.scope,
-            name: request.name,
-            expected_version: request.expected_version,
-            definition: ViewBody::Lua(request.definition),
-        },
-        true,
-    )
-    .await
-}
-
 fn conflict(current: i64) -> Error {
     Error::new(
         "conflict",
-        "the view changed; read the current revision and retry",
+        format!("the saved definition changed; read the current version and retry (current version: {current})"),
     )
-    .with_details(json!({"revision": current}))
+    .with_details(json!({"version": current}))
 }
 
-pub(crate) async fn save(
-    server: &Server,
-    request: ViewSaveRequest,
-    operation: bool,
-) -> Result<ViewResult> {
+async fn save(server: &Server, request: ViewSaveRequest, operation: bool) -> Result<ViewResult> {
     let category = if operation { views::OPERATION } else { "view" };
-    #[cfg(feature = "lua")]
-    let check_syntax = server.lua_enabled;
     model::validate_scope(&request.scope)?;
     if model::is_scope_pattern(&request.scope) {
         return Err(Error::usage("a view belongs to one literal scope"));
@@ -176,12 +205,9 @@ pub(crate) async fn save(
             let raw = super::encode(&definition)?;
             match &definition {
                 ViewBody::Query(query) => views::validate(&path, query, &lookup)?,
+                #[cfg(feature = "lua")]
                 ViewBody::Lua(_program) => {
                     views::validate_program(&path, &raw)?;
-                    #[cfg(feature = "lua")]
-                    if check_syntax {
-                        views::check_syntax(&path, &_program.lua)?;
-                    }
                 }
             }
             let raw = if operation { views::tagged_operation(raw) } else { raw };
@@ -209,7 +235,13 @@ pub(crate) async fn save(
                 (None, Some(_)) => {
                     return Err(Error::new("conflict", "the view does not exist; omit expected_version to create it"));
                 }
-                (Some((revision, _)), None) => return Err(conflict(revision)),
+                (Some((revision, _)), None) => {
+                    return Err(Error::new(
+                        "conflict",
+                        format!("saved definition `local.{name}` already exists (current version: {revision}); use --expected-version {revision} to replace it"),
+                    )
+                    .with_details(json!({"version": revision})));
+                }
                 (Some((revision, _)), Some(expected)) if expected != revision => {
                     return Err(conflict(revision));
                 }
@@ -242,7 +274,7 @@ pub(crate) async fn save(
                 &format!("{category}.changed"),
                 Some(scope_id),
                 vec![],
-                json!({"name": format!("local.{name}"), "revision": revision, "action": "save"}),
+                json!({"name": format!("local.{name}"), "version": revision, "action": "save"}),
             )?;
             Ok(ViewResult {
                 scope,
@@ -254,12 +286,7 @@ pub(crate) async fn save(
         .await
 }
 
-pub(crate) async fn remove(
-    server: &Server,
-    request: ViewRemoveRequest,
-    operation: bool,
-) -> Result<ViewResult> {
-    let category = if operation { views::OPERATION } else { "view" };
+pub(crate) async fn remove(server: &Server, request: SavedRemoveRequest) -> Result<ViewResult> {
     model::validate_scope(&request.scope)?;
     if model::is_scope_pattern(&request.scope) {
         return Err(Error::usage("a view belongs to one literal scope"));
@@ -280,10 +307,11 @@ pub(crate) async fn remove(
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?;
-            let (scope_id, revision, stored_operation) = found.ok_or_else(|| {
-                Error::new("not_found", format!("{category} `local.{name}` not found"))
+            let (scope_id, revision, operation) = found.ok_or_else(|| {
+                Error::new("not_found", format!("saved definition `local.{name}` not found"))
             })?;
-            if stored_operation != operation || revision != expected {
+            let category = if operation { views::OPERATION } else { "view" };
+            if revision != expected {
                 return Err(conflict(revision));
             }
             tx.execute(
@@ -296,7 +324,7 @@ pub(crate) async fn remove(
                 &format!("{category}.changed"),
                 Some(scope_id),
                 vec![],
-                json!({"name": format!("local.{name}"), "revision": revision, "action": "remove"}),
+                json!({"name": format!("local.{name}"), "version": revision, "action": "remove"}),
             )?;
             Ok(ViewResult {
                 scope,

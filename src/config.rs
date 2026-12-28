@@ -40,6 +40,8 @@ struct FileConfig {
 #[serde(default, deny_unknown_fields)]
 struct LuaConfig {
     enabled: Option<bool>,
+    max_rows: Option<u32>,
+    max_answer_bytes: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -150,6 +152,8 @@ pub struct Config {
     pub(crate) api: Setting<bool>,
     pub(crate) ui: Setting<bool>,
     pub(crate) lua_enabled: Setting<bool>,
+    pub(crate) lua_max_rows: Setting<u32>,
+    pub(crate) lua_max_answer_bytes: Setting<u32>,
     pub(crate) mcp_token: Setting<Option<String>>,
     pub(crate) api_token: Setting<Option<String>>,
     pub(crate) mcp_output_schema: Setting<bool>,
@@ -316,6 +320,16 @@ impl Config {
             file.server.api_token,
             Some(API_TOKEN_FROM_FLAG),
         )?;
+        crate::ops::lua::validate_max_answer_bytes(file.lua.max_answer_bytes)
+            .map_err(|error| Error::new("invalid_config", format!("[lua] {}", error.message)))?;
+        let lua_max_answer_bytes = choose(None, None, file.lua.max_answer_bytes, 16 * 1024);
+        let lua_max_rows = choose(None, None, file.lua.max_rows, 10_000);
+        if lua_max_rows.value == 0 {
+            return Err(Error::new(
+                "invalid_config",
+                "[lua] max_rows must be positive",
+            ));
+        }
         Ok(Self {
             paths,
             config_file_exists,
@@ -326,6 +340,8 @@ impl Config {
             api,
             ui,
             lua_enabled: choose(None, None, file.lua.enabled, false),
+            lua_max_rows,
+            lua_max_answer_bytes,
             mcp_token,
             api_token,
             url,
@@ -361,7 +377,7 @@ impl Config {
             "db":{"value":self.paths.db,"source":self.db_source}, "read_only":self.read_only, "max_text_bytes":self.max_text_bytes,
             "semantic_budget_ms":self.semantic_budget_ms, "near_duplicate_threshold":self.near_duplicate_threshold, "recall_counts_as_use": self.recall_counts_as_use, "weights":self.retrieval_weights, "allowed_scopes":self.allowed_scopes, "events":self.event_retention,
             "embedding":self.embedding_settings(), "http":self.http, "http_host":self.http_host, "http_port":self.http_port,
-            "mcp":self.mcp, "api":self.api, "ui":self.ui, "lua":{"enabled":self.lua_enabled},
+            "mcp":self.mcp, "api":self.api, "ui":self.ui, "lua":{"enabled":self.lua_enabled,"max_rows":self.lua_max_rows,"max_answer_bytes":self.lua_max_answer_bytes},
             "mcp_token":token_presence(&self.mcp_token), "api_token":token_presence(&self.api_token),
             "mcp_output_schema":self.mcp_output_schema})
     }

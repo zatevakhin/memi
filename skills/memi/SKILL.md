@@ -62,7 +62,7 @@ Save each of these at once, when it comes up, even if it is said in passing or a
 
 - If the catalog shows a saved computed view, run it with `memory_query` by name and read `value`, not `items`. Inspect `memory_catalog` with `view` or `operation` and the literal `scope` for a local definition.
 - A saved operation is a write: call `memory_write` with `operation`, one literal `scope` and its typed `parameters`. Use `dry_run: true` to preview. Inspect the source before trusting a package operation. Publishing and ad hoc evaluation are separate permissions; do not assume them.
-- Saved programs run only when called, with your permissions and without the author's files. To reuse a one-off read, save its source as a view if authorized. On a revision conflict, inspect the current definition before retrying.
+- Saved programs run with your permissions and without the author's files. If authorized, publish a self-describing [Lua file](../../docs/reference/lua.md) with `memory_saved` (`action: "add"`, `scope`, `lua`) or `memi saved add FILE --scope SCOPE`. On a version conflict, inspect the current definition before retrying.
 - `memory_write` with `type` and `fields` makes a typed memory. If its `validation.status` is `incomplete`, correct it with the same `id`.
 - `id` changes a memory in place, with `expected_version`. On `conflict`, read the memory that the answer names, merge, and write again.
 - `memi write` takes `--type`, `--fields JSON`, `--entity`, `--id`, `--expected-version` and `--supersede ID`. Commands answer in JSON, with the ID in `.memory.id` after a write, in `.results[].id` after a recall and in `.items[].id` after a query; `--text` is shorter. If no server runs, `memi server start` starts one.

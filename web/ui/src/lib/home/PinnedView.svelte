@@ -35,7 +35,7 @@
     <button class="btn plain icon" onclick={() => pins.toggle(pin)} aria-label="Unpin {title}" title="Unpin"><Icon name="close" size={14} /></button>
   </div>
   {#if !view}<p class="quiet">This view is no longer available.</p>
-  {:else if view.implementation === 'lua'}<p class="quiet">{view.available === false ? 'Luau execution is unavailable.' : 'Open the view to run it.'}</p>
+  {:else if view.implementation === 'lua'}<p class="quiet">{view.available === false ? 'Lua execution is unavailable.' : 'Open the view to run it.'}</p>
   {:else if asked?.missing.length}<p class="quiet"><a href={to.view(view)}>Choose {asked.missing.map(([name]) => name).join(' and ')}</a></p>
   {:else if !rows.value}<Trouble read={rows} />
   {:else if !list.rows.length}<p class="quiet">No records</p>

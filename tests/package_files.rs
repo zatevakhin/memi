@@ -232,36 +232,37 @@ fn core_toml_is_the_former_json() {
 
 #[test]
 fn package_lua_files_are_adjacent_bounded_and_unambiguous() {
+    use serde_json::json;
     use std::{fs, os::unix::fs::symlink};
-
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("package");
     fs::create_dir(&root).unwrap();
-    fs::write(root.join("answer.lua"), "return 42\n").unwrap();
+    let source =
+        "return {type='view',name='answer',description='Answer',run=function() return 42 end}\n";
+    fs::write(root.join("answer.lua"), source).unwrap();
     fs::write(root.join("binary.lua"), [0xff]).unwrap();
     fs::write(root.join("large.lua"), vec![b'x'; 65_537]).unwrap();
     fs::write(parent.path().join("outside.lua"), "return 0").unwrap();
     symlink("../outside.lua", root.join("escape.lua")).unwrap();
-    let expected = serde_json::json!({"name":"answers","description":"Answers","views":{
-        "answer":{"description":"An answer","lua":"return 42\n"}
-    }});
     for (name, text) in [
         (
             "package.json",
-            r#"{"name":"answers","description":"Answers","views":{"answer":{"description":"An answer","lua_file":"answer.lua"}}}"#,
+            r#"{"name":"answers","description":"Answers","lua_files":["answer.lua"]}"#,
         ),
         (
             "package.yaml",
-            "name: answers\ndescription: Answers\nviews:\n  answer: {description: An answer, lua_file: answer.lua}\n",
+            "name: answers\ndescription: Answers\nlua_files: [answer.lua]\n",
         ),
         (
             "package.toml",
-            "name = 'answers'\ndescription = 'Answers'\n[views.answer]\ndescription = 'An answer'\nlua_file = 'answer.lua'\n",
+            "name = 'answers'\ndescription = 'Answers'\nlua_files = ['answer.lua']\n",
         ),
     ] {
         let file = root.join(name);
         fs::write(&file, text).unwrap();
-        assert_eq!(memi::package_file::load(&file).unwrap(), expected);
+        let resolved = memi::package_file::load(&file).unwrap();
+        assert_eq!(resolved["lua"], json!([source]));
+        assert!(resolved.get("lua_files").is_none());
     }
     let file = root.join("package.json");
     for source in [
@@ -273,15 +274,12 @@ fn package_lua_files_are_adjacent_bounded_and_unambiguous() {
         ".",
         "/outside.lua",
     ] {
-        let mut input = expected.clone();
-        input["views"]["answer"] = serde_json::json!({"description":"An answer","lua_file":source});
-        fs::write(&file, input.to_string()).unwrap();
+        fs::write(
+            &file,
+            json!({"name":"answers","description":"Answers","lua_files":[source]}).to_string(),
+        )
+        .unwrap();
         let error = memi::package_file::load(&file).unwrap_err();
-        assert_eq!(error.details.unwrap()["path"], "views.answer.lua_file");
+        assert!(error.message.contains(source), "{error}");
     }
-    let mut both = expected;
-    both["views"]["answer"]["lua_file"] = serde_json::json!("answer.lua");
-    fs::write(&file, both.to_string()).unwrap();
-    let error = memi::package_file::load(&file).unwrap_err();
-    assert_eq!(error.details.unwrap()["path"], "views.answer.lua_file");
 }

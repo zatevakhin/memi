@@ -51,6 +51,10 @@ pub struct Shared {
     pub(crate) near_duplicate_threshold: f64,
     pub(crate) mcp: Option<crate::mcp::Engine>,
     pub(crate) lua_enabled: bool,
+    #[cfg(feature = "lua")]
+    pub(crate) lua_max_rows: u32,
+    #[cfg(feature = "lua")]
+    pub(crate) lua_max_answer_bytes: u32,
     http: crate::http::Status,
     pub(crate) usage: Accumulator,
     pub(crate) recall_counts_as_use: bool,
@@ -377,6 +381,10 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
             paths,
             mcp,
             lua_enabled: cfg!(feature = "lua") && config.lua_enabled.value,
+            #[cfg(feature = "lua")]
+            lua_max_rows: config.lua_max_rows.value,
+            #[cfg(feature = "lua")]
+            lua_max_answer_bytes: config.lua_max_answer_bytes.value,
             http,
             max_text_bytes,
             embed,

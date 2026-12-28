@@ -67,10 +67,10 @@ fn raised_values_reach_only_the_caller() {
     ] {
         let saved = request(
             &mut socket,
-            "view.save",
-            json!({"scope":"test","name":name,"description":"Diagnostic","lua":source}),
+            "saved.add",
+            json!({"scope":"test","lua": format!("return {{type='view',name='{}',description='Diagnostic',run=function(){source}\nend}}", name.strip_prefix("local.").unwrap())}),
         );
-        assert_eq!(saved["result"]["revision"], 1, "{saved}");
+        assert_eq!(saved["result"]["version"], 1, "{saved}");
     }
     let before = server.ok(&["events"]);
     for (script, expected) in [
@@ -82,7 +82,7 @@ fn raised_values_reach_only_the_caller() {
         let reply = request(
             &mut socket,
             "lua.eval",
-            json!({"scopes":["test"],"script":script}),
+            json!({"scopes":["test"],"lua":script}),
         );
         let error = &reply["error"];
         assert_eq!(error["data"]["code"], "lua_error", "{error}");
@@ -111,17 +111,15 @@ fn raised_values_reach_only_the_caller() {
 
 #[test]
 fn programmable_package_installation_is_not_invocation() {
+    if !cfg!(feature = "lua") {
+        return;
+    }
     let server = server(true);
     let mut socket = connect(&server);
-    let mut definition = json!({
-        "name":"programs", "description":"Example programs",
-        "views":{"answer":{"description":"An answer", "lua":"error('not at publication')"}},
-        "operations":{"add":{"description":"Add a note", "lua":"return memi.write({text='not at publication'})"}}
-    });
-    let apply = |socket: &mut BufReader<UnixStream>, definition: &Value| {
-        request(socket, "package.apply", json!({"definition":definition}))
-    };
-    let published = apply(&mut socket, &definition);
+    let view = "return {type='view',name='answer',description='An answer',run=function() error('only at invocation') end}";
+    let operation = "return {type='operation',name='add',description='Add a note',run=function() return memi.write({text='not at publication'}) end}";
+    let original = json!({"definition":{"name":"programs","description":"Example programs"}, "lua":[view, operation]});
+    let published = request(&mut socket, "package.apply", original.clone());
     assert_eq!(published["result"]["version"], 1, "{published}");
     let bound = request(
         &mut socket,
@@ -130,32 +128,39 @@ fn programmable_package_installation_is_not_invocation() {
     );
     assert_eq!(bound["result"]["changed"], true, "{bound}");
     assert_eq!(server.ok(&["query", "--scope", "test"])["items"], json!([]));
-
-    let original = definition.clone();
-    if cfg!(feature = "lua") {
-        definition["views"]["answer"]["lua"] = json!("return )");
-        let error = apply(&mut socket, &definition);
+    let ran = request(
+        &mut socket,
+        "query",
+        json!({"scopes":["test"],"view":"programs.answer"}),
+    );
+    assert!(ran.to_string().contains("only at invocation"), "{ran}");
+    let mut invalid = original.clone();
+    invalid["lua"][0] = json!("return )");
+    let error = request(&mut socket, "package.apply", invalid);
+    assert_eq!(error["error"]["data"]["details"]["line"], 1, "{error}");
+    assert!(error.to_string().contains("lua[0]"), "{error}");
+    for (field, input) in [
+        (
+            "views.answer",
+            json!({"definition":{"name":"programs","description":"Example","views":{"answer":{"description":"Answer","query":{},"lua_file":"answer.lua"}}}}),
+        ),
+        (
+            "duplicate",
+            json!({"definition":{"name":"programs","description":"Example"},"lua":[view, view]}),
+        ),
+        (
+            "lua_files",
+            json!({"definition":{"name":"programs","description":"Example"},"lua_files":["answer.lua"]}),
+        ),
+    ] {
+        let error = request(&mut socket, "package.apply", input);
         assert_eq!(
             error["error"]["data"]["code"], "invalid_argument",
             "{error}"
         );
-        assert_eq!(error["error"]["data"]["details"]["line"], 1, "{error}");
+        assert!(error.to_string().contains(field), "{error}");
     }
-    definition = original.clone();
-    definition["views"]["answer"]["query"] = json!({});
-    let error = apply(&mut socket, &definition);
-    assert_eq!(
-        error["error"]["data"]["code"], "invalid_argument",
-        "{error}"
-    );
-    definition = original.clone();
-    definition["operations"]["answer"] = definition["operations"]["add"].clone();
-    let error = apply(&mut socket, &definition);
-    assert_eq!(
-        error["error"]["data"]["code"], "invalid_argument",
-        "{error}"
-    );
-    let unchanged = apply(&mut socket, &original);
+    let unchanged = request(&mut socket, "package.apply", original);
     assert_eq!(
         unchanged["result"]["version"], bound["result"]["version"],
         "{unchanged}"
@@ -176,11 +181,9 @@ fn computed_view_is_not_a_page_and_stays_within_package_bindings() {
     let package = request(
         &mut socket,
         "package.apply",
-        json!({"definition":{
-            "name":"answers","description":"Answers","views":{
-                "flag":{"description":"Test result","lua":"local n = 0 for _ in memi.query({}) do n += 1 end return n ~= 1"}
-            }
-        }}),
+        json!({"definition":{"name":"answers","description":"Answers"},"lua":[
+            "return {type='view',name='flag',description='Test result',run=function() local n=0 for _ in memi.query({}) do n=n+1 end return n~=1 end}"
+        ]}),
     );
     assert_eq!(package["result"]["version"], 1, "{package}");
     server.ok(&["package", "bind", "answers", "test"]);
@@ -192,7 +195,7 @@ fn computed_view_is_not_a_page_and_stays_within_package_bindings() {
     let value = &result["result"];
     assert_eq!(value["value"], false, "{result}");
     assert_eq!(value["searched_scopes"], json!(["test"]));
-    assert_eq!(value["view"], json!({"name":"answers.flag","revision":1}));
+    assert_eq!(value["view"], json!({"name":"answers.flag","version":1}));
     assert!(value.get("items").is_none() && value.get("next_cursor").is_none());
     // A default scope is literal, even if its stored name ends in a star.
     server.ok(&["write", "--scope", "fleet:*", "literal"]);
@@ -248,22 +251,20 @@ fn nested_views_share_authority_without_sharing_globals() {
     let package = request(
         &mut socket,
         "package.apply",
-        json!({"definition":{
-            "name":"answers","description":"Answers","views":{
-                "rows":{"description":"Rows","query":{}},
-                "double":{"description":"Double","parameters":{"n":{"type":"integer"}},"lua":"assert(secret == nil and _G.secret == nil) return args.n * 2"},
-                "outer":{"description":"Outer","lua":"secret = true local n = 0 for _ in memi.view('answers.rows', {}) do n += 1 end return {n, memi.view('answers.double', {n=2}), memi.view('answers.double', {n=3})}"},
-                "cycle":{"description":"Cycle","lua":"pcall(function() return memi.view('answers.outer-cycle', {}) end) return true"},
-                "outer-cycle":{"description":"Outer cycle","lua":"return memi.view('answers.cycle', {})"},
-                "bad":{"description":"Bad","lua":"pcall(function() return memi.view('answers.absent', {}) end) return true"},
-                "self":{"description":"Self","lua":"return memi.view('answers.self', {})"},
-                "peek":{"description":"Count tentative writes","lua":"local n = 0 for _ in memi.query({text_contains='tentative'}) do n += 1 end return n"},
-                "write":{"description":"Disallowed write","lua":"pcall(memi.write, {text='forbidden'}) return true"},
-                "scope":{"description":"Disallowed scope","lua":"pcall(memi.query, {scopes={'other'}}) return true"},
-                "semantic":{"description":"Disallowed embedding","lua":"pcall(memi.recall, {query='tentative',mode='semantic'}) return true"},
-                "budget":{"description":"Many small calls","lua":"for _=1,1025 do pcall(memi.view, 'answers.double', {n=2}) end return true"}
-            }
-        }}),
+        json!({"definition":{"name":"answers","description":"Answers","views":{"rows":{"description":"Rows","query":{}}}},
+        "lua": [
+            "return {type='view',name='double',description='Double',parameters={n={type='integer'}},run=function(args) assert(secret == nil and _G.secret == nil) return args.n * 2 end}",
+            "return {type='view',name='outer',description='Outer',run=function() secret = true local n=0 for _ in memi.view('answers.rows', {}) do n=n+1 end return {n, memi.view('answers.double', {n=2}), memi.view('answers.double', {n=3})} end}",
+            "return {type='view',name='cycle',description='Cycle',run=function() pcall(function() return memi.view('answers.outer-cycle', {}) end) return true end}",
+            "return {type='view',name='outer-cycle',description='Outer cycle',run=function() return memi.view('answers.cycle', {}) end}",
+            "return {type='view',name='bad',description='Bad',run=function() pcall(function() return memi.view('answers.absent', {}) end) return true end}",
+            "return {type='view',name='self',description='Self',run=function() return memi.view('answers.self', {}) end}",
+            "return {type='view',name='peek',description='Count tentative writes',run=function() local n=0 for _ in memi.query({text_contains='tentative'}) do n=n+1 end return n end}",
+            "return {type='view',name='write',description='Disallowed write',run=function() pcall(memi.write, {text='forbidden'}) return true end}",
+            "return {type='view',name='scope',description='Disallowed scope',run=function() pcall(memi.query, {scopes={'other'}}) return true end}",
+            "return {type='view',name='semantic',description='Disallowed embedding',run=function() pcall(memi.recall, {query='tentative',mode='semantic'}) return true end}",
+            "return {type='view',name='budget',description='Many small calls',run=function() for _=1,1025 do pcall(memi.view, 'answers.double', {n=2}) end return true end}"
+        ]}),
     );
     assert_eq!(package["result"]["version"], 1, "{package}");
     server.ok(&["package", "bind", "answers", "test"]);
@@ -292,8 +293,8 @@ fn nested_views_share_authority_without_sharing_globals() {
             socket,
             "lua.write",
             json!({
-                "scopes":["test"], "mode":mode,
-                "script":format!("memi.write({{text='tentative'}}) return memi.view('{name}', {{}})")
+                "scopes":["test"], "dry_run":mode == "preview",
+                "lua":format!("memi.write({{text='tentative'}}) return memi.view('{name}', {{}})")
             }),
         )
     };
@@ -327,25 +328,22 @@ fn named_write_nested_limits_and_conversion_are_fatal() {
     let server = server(true);
     server.ok(&["write", "--scope", "test", "seed"]);
     let mut socket = connect(&server);
-    let mut views = json!({
-        "bad":{"description":"Invalid host argument", "lua":"pcall(memi.stats, {scope=function() end}); return true"},
-        "link":{"description":"Forbidden link", "lua":"pcall(memi.link, {}); return true"},
-        "last":{"description":"Leaf", "lua":"return {false, 0, {ok=true}}"}
-    });
+    let mut lua = vec![
+        "return {type='view',name='bad',description='Invalid host argument',run=function() pcall(memi.stats, {scope=function() end}); return true end}".to_owned(),
+        "return {type='view',name='link',description='Forbidden link',run=function() pcall(memi.link, {}); return true end}".to_owned(),
+        "return {type='view',name='last',description='Leaf',run=function() return {false, 0, {ok=true}} end}".to_owned(),
+        "return {type='operation',name='run',description='Stage and read',parameters={target={type='string'}},run=function(args) memi.write({text='staged'}); local _, v = pcall(memi.view,args.target,{}); return v end}".to_owned(),
+    ];
     let mut next = "last".to_owned();
     for i in 1..=64 {
         let name = format!("step{i}");
-        views[&name] = json!({"description":"Forward", "lua":format!("return memi.view('chain.{next}', {{}})")});
+        lua.push(format!("return {{type='view',name='{name}',description='Forward',run=function() return memi.view('chain.{next}', {{}}) end}}"));
         next = name;
     }
     let applied = request(
         &mut socket,
         "package.apply",
-        json!({"definition":{
-            "name":"chain", "description":"Nested calls", "views":views,
-            "operations":{"run":{"description":"Stage and read", "parameters":{"target":{"type":"string"}},
-                "lua":"memi.write({text='staged'}); local _, v = pcall(memi.view, args.target, {}); return v"}}
-        }}),
+        json!({"definition":{"name":"chain", "description":"Nested calls"},"lua":lua}),
     );
     assert_eq!(applied["result"]["version"], 1, "{applied}");
     server.ok(&["package", "bind", "chain", "test"]);
@@ -372,6 +370,12 @@ fn named_write_nested_limits_and_conversion_are_fatal() {
     ] {
         let failed = invoke(target);
         assert_eq!(failed["error"]["data"]["code"], code, "{failed}");
+        if code == "lua_limit" {
+            assert_eq!(
+                failed["error"]["message"],
+                "Lua view nesting limit of 16 exceeded; use fewer nested views (line 1)"
+            );
+        }
     }
     assert_eq!(
         server.ok(&["query", "--scope", "test"])["items"]
@@ -404,19 +408,16 @@ fn nested_view_cancellation_rolls_back_parent() {
     let mut socket = connect(&server);
     let saved = request(
         &mut socket,
-        "view.save",
-        json!({
-            "scope":"test", "name":"local.child", "description":"Open iterator",
-            "lua":"return memi.query({})() ~= nil"
-        }),
+        "saved.add",
+        json!({"scope":"test", "lua":"return {type='view',name='child',description='Open iterator',run=function() return memi.query({})() ~= nil end}"}),
     );
-    assert_eq!(saved["result"]["revision"], 1, "{saved}");
+    assert_eq!(saved["result"]["version"], 1, "{saved}");
     let events = server.ok(&["events"]);
     send(
         &mut socket,
         json!({"id":9,"method":"lua.write","params":{
-            "scopes":["test"],"mode":"commit",
-            "script":"memi.write({text='staged'}); pcall(memi.view, 'local.child', {}); return true"
+            "scopes":["test"],
+            "lua":"memi.write({text='staged'}); pcall(memi.view, 'local.child', {}); return true"
         }}),
     );
     let until = std::time::Instant::now() + Duration::from_secs(2);
@@ -453,17 +454,17 @@ fn named_operation_previews_commits_and_rolls_back_conflicts() {
     let second = seed("second");
     let mut socket = connect(&server);
     let definition = json!({
-        "scope":"test", "name":"local.correct", "description":"Correct two notes",
-        "parameters":{"first":{"type":"string"}, "second":{"type":"string"},
-                      "version":{"type":"integer"}},
-        "lua":r#"
-            memi.write({id=args.first, text='corrected first', expected_version=1})
-            memi.write({id=args.second, text='corrected second', expected_version=args.version})
-            return 2
-        "#
+        "scope":"test",
+        "lua":r#"return {type='operation',name='correct',description='Correct two notes',
+            parameters={first={type='string'},second={type='string'},version={type='integer'}},
+            run=function(args)
+                memi.write({id=args.first, text='corrected first', expected_version=1})
+                memi.write({id=args.second, text='corrected second', expected_version=args.version})
+                return 2
+            end}"#
     });
     assert_eq!(
-        request(&mut socket, "operation.save", definition)["result"]["revision"],
+        request(&mut socket, "saved.add", definition)["result"]["version"],
         1
     );
     let invoke = |socket: &mut BufReader<UnixStream>, version, dry_run| {
@@ -479,7 +480,7 @@ fn named_operation_previews_commits_and_rolls_back_conflicts() {
     let preview = invoke(&mut socket, 1, true);
     let preview = &preview["result"];
     assert_eq!(preview["operation"], "local.correct", "{preview}");
-    assert_eq!(preview["revision"], 1);
+    assert_eq!(preview["version"], 1);
     assert_eq!(preview["value"], 2);
     assert_eq!(preview["committed"], false);
     assert_eq!(preview["changes"][0]["ids"], json!([first]));
@@ -507,91 +508,80 @@ fn named_operation_previews_commits_and_rolls_back_conflicts() {
 
 #[test]
 fn saved_programs_keep_category_scope_and_source() {
-    let server = server(false);
+    let server = server(true);
     let seed = server.ok(&["write", "--scope", "test", "seed"]);
     let mut socket = connect(&server);
-    let source = "return memi.write({text='not at publication'})";
-    let mut definition = json!({
-        "scope":"test", "name":"local.example", "description":"Example", "lua":source
-    });
-    let file = server.home.path().join("op.json");
-    let source_file = server.home.path().join("example.lua");
-    fs::write(&source_file, source).unwrap();
-    fs::write(
-        &file,
-        json!({"name":"local.example","description":"Example","lua_file":"example.lua"})
-            .to_string(),
-    )
-    .unwrap();
-    let saved = server.ok(&[
-        "operation",
-        "save",
-        "--scope",
-        "test",
-        "--in",
-        file.to_str().unwrap(),
-    ]);
-    assert_eq!(saved["revision"], 1, "{saved}");
-    fs::remove_file(source_file).unwrap();
-    fs::remove_file(file).unwrap();
-    definition["expected_version"] = json!(1);
-    let collision = request(&mut socket, "view.save", definition);
-    assert_eq!(
-        collision["error"]["data"]["code"], "conflict",
-        "{collision}"
-    );
-    let stale = request(
-        &mut socket,
-        "operation.remove",
-        json!({
-            "scope":"test","name":"local.example","expected_version":2
-        }),
-    );
-    assert_eq!(stale["error"]["data"]["code"], "conflict", "{stale}");
-    let listed = server.ok(&["catalog", "--scope", "test"]);
-    assert_eq!(listed["operations"][0]["category"], "operation");
-    assert_eq!(listed["operations"][0]["available"], false);
-    assert!(listed["operations"][0].get("lua").is_none());
-    let saved_view = request(
-        &mut socket,
-        "view.save",
-        json!({
-            "scope":"test", "name":"local.example-read", "description":"Example read", "lua":"return false"
-        }),
-    );
-    assert_eq!(saved_view["result"]["revision"], 1, "{saved_view}");
+    let source = "return {type='operation',name='example',description='Example',run=function() return memi.write({text='not at publication'}) end}";
+    let notes = json!({"name":"notes", "description":"Notes", "query":{"kind":"note"}});
     let saved_query = request(
         &mut socket,
-        "view.save",
-        json!({
-            "scope":"test", "name":"local.notes", "description":"Notes", "query":{"kind":"note"}
-        }),
+        "saved.add",
+        json!({"scope":"test", "view":notes}),
     );
-    assert_eq!(saved_query["result"]["revision"], 1, "{saved_query}");
+    assert_eq!(saved_query["result"]["version"], 1, "{saved_query}");
+    if cfg!(feature = "lua") {
+        let file = server.home.path().join("op.lua");
+        fs::write(&file, source).unwrap();
+        let saved = server.ok(&["saved", "add", file.to_str().unwrap(), "--scope", "test"]);
+        assert_eq!(saved["version"], 1, "{saved}");
+        fs::remove_file(file).unwrap();
+        let collision = request(
+            &mut socket,
+            "saved.add",
+            json!({"scope":"test", "expected_version":1, "view":{"name":"example","description":"Example","query":{}}}),
+        );
+        assert_eq!(
+            collision["error"]["data"]["code"], "conflict",
+            "{collision}"
+        );
+        let stale = request(
+            &mut socket,
+            "saved.remove",
+            json!({"scope":"test","name":"local.example","expected_version":2}),
+        );
+        assert_eq!(stale["error"]["data"]["code"], "conflict", "{stale}");
+    }
     let home = server.home.clone();
     drop(socket);
     drop(server);
+    fs::write(home.path().join("config.toml"), "[lua]\nenabled = false\n").unwrap();
     let server = TestServer::start(home, &[], &[]);
     let mut socket = connect(&server);
-    let detail = server.ok(&["catalog", "--scope", "test", "--operation", "local.example"]);
-    assert_eq!(detail["operations"][0]["lua"], source);
-    let query = request(
+    if cfg!(feature = "lua") {
+        let detail = server.ok(&["catalog", "--scope", "test", "--operation", "local.example"]);
+        assert_eq!(detail["operations"][0]["lua"], source);
+        assert_eq!(detail["operations"][0]["available"], false);
+        let shown = server
+            .home
+            .run(&["saved", "show", "local.example", "--scope", "test"]);
+        assert!(shown.status.success(), "{shown:?}");
+        assert_eq!(shown.stdout, source.as_bytes());
+        let wrong_category = request(
+            &mut socket,
+            "query",
+            json!({"scopes":["test"],"view":"local.example"}),
+        );
+        assert_eq!(
+            wrong_category["error"]["data"]["code"], "not_found",
+            "{wrong_category}"
+        );
+    }
+    let unavailable = request(
         &mut socket,
-        "query",
-        json!({"scopes":["test"],"view":"local.example"}),
+        "saved.add",
+        json!({"scope":"test","lua":source}),
     );
-    assert_eq!(query["error"]["data"]["code"], "not_found", "{query}");
+    assert_eq!(
+        unavailable["error"]["data"]["code"], "lua_unavailable",
+        "{unavailable}"
+    );
     let rows = server.ok(&["query", "--scope", "test"]);
     assert_eq!(rows["items"].as_array().unwrap().len(), 1);
     assert_eq!(rows["items"][0]["id"], seed["memory"]["id"]);
-    let read = request(
-        &mut socket,
-        "query",
-        json!({"scopes":["test"],"view":"local.example-read"}),
+    assert_eq!(
+        server.ok(&["query", "--scope", "test", "--view", "local.notes"])["items"],
+        rows["items"]
     );
-    assert_eq!(read["error"]["data"]["code"], "lua_unavailable", "{read}");
-    let notes = server.ok(&["query", "--scope", "test", "--view", "local.notes"]);
-    assert_eq!(notes["items"], rows["items"]);
     let wildcard = request(
         &mut socket,
         "query",
@@ -603,12 +593,151 @@ fn saved_programs_keep_category_scope_and_source() {
     );
 }
 
+#[cfg(feature = "lua")]
+#[test]
+fn saved_add_only_reads_the_lua_definition_table() {
+    let server = server(true);
+    server.ok(&["write", "--scope", "test", "seed"]);
+    let mut socket = connect(&server);
+    let mut add = |source: &str| {
+        request(
+            &mut socket,
+            "saved.add",
+            json!({"scope":"test", "lua":source}),
+        )
+    };
+    for (source, key) in [
+        (
+            "return {type='view',name='x',description='X',paramters={},run=function() end}",
+            "paramters",
+        ),
+        ("return {type='view',name='x',description='X'}", "run"),
+        (
+            "return {type='other',name='x',description='X',run=function() end}",
+            "type",
+        ),
+        (
+            "return {type='view',name='local.x',description='X',run=function() end}",
+            "no prefix",
+        ),
+        ("return 123", "table"),
+    ] {
+        let error = add(source);
+        assert_eq!(
+            error["error"]["data"]["code"], "invalid_argument",
+            "{error}"
+        );
+        assert!(error.to_string().contains(key), "{error}");
+    }
+    let error = add("-- top level\npcall(memi.query, {})\nreturn {}");
+    assert!(error.to_string().contains("use memi inside run"), "{error}");
+    assert_eq!(error["error"]["data"]["details"]["line"], 2, "{error}");
+    for source in [
+        "while true do end",
+        "pcall(string.rep, 'x', 32 * 1024 * 1024) return {}",
+    ] {
+        let error = add(source);
+        assert_eq!(error["error"]["data"]["code"], "lua_limit", "{error}");
+    }
+    let source = "local write = memi.write\nreturn {type='operation',name='x',description='X',run=function() write({text='attempt'}) end}";
+    let saved = add(source);
+    assert_eq!(saved["result"]["name"], "local.x", "{saved}");
+    assert_eq!(
+        server.ok(&["query", "--scope", "test"])["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let detail = server.ok(&["catalog", "--scope", "test", "--operation", "local.x"]);
+    assert_eq!(detail["operations"][0]["lua"], source);
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn try_the_file_you_are_going_to_save() {
+    let server = server(true);
+    server.ok(&["write", "--scope", "test", "seed"]);
+    let mut socket = connect(&server);
+    let view = "local query = memi.query\n local calls = 0\n return {type='view',name='x',description='X',parameters={n={type='integer'}},run=function(a) local n=0 for _ in query({}) do n=n+1 end calls=calls+1 return a.n+n+calls end}";
+    let operation = "local write = memi.write\n return {type='operation',name='y',description='Y',run=function() write({text='changed'}) return true end}";
+    let result = request(
+        &mut socket,
+        "lua.eval",
+        json!({"lua":view,"scopes":["test"],"parameters":{"n":40}}),
+    );
+    assert_eq!(result["result"]["value"], 42, "{result}");
+    for source in [view, operation] {
+        let saved = request(
+            &mut socket,
+            "saved.add",
+            json!({"scope":"test","lua":source}),
+        );
+        assert!(saved["result"].is_object(), "{saved}");
+    }
+    for _ in 0..2 {
+        let result = request(
+            &mut socket,
+            "query",
+            json!({"view":"local.x","scopes":["test"],"parameters":{"n":40}}),
+        );
+        assert_eq!(result["result"]["value"], 42, "{result}");
+    }
+    let nested = request(
+        &mut socket,
+        "lua.eval",
+        json!({"lua":"return memi.view('local.x',{n=40})","scopes":["test"]}),
+    );
+    assert_eq!(nested["result"]["value"], 42, "{nested}");
+    let refused = request(
+        &mut socket,
+        "lua.eval",
+        json!({"lua":operation,"scopes":["test"]}),
+    );
+    assert!(refused.to_string().contains("operation"), "{refused}");
+    let preview = request(
+        &mut socket,
+        "lua.write",
+        json!({"lua":operation,"scopes":["test"],"dry_run":true}),
+    );
+    assert_eq!(preview["result"]["committed"], false, "{preview}");
+    let bad = format!("memi.write({{text='must roll back'}})\n{operation}");
+    let refused = request(
+        &mut socket,
+        "lua.write",
+        json!({"lua":bad,"scopes":["test"]}),
+    );
+    assert!(
+        refused.to_string().contains("use memi inside run"),
+        "{refused}"
+    );
+    assert_eq!(
+        server.ok(&["query", "--scope", "test"])["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let commit = request(
+        &mut socket,
+        "lua.write",
+        json!({"lua":operation,"scopes":["test"]}),
+    );
+    assert_eq!(commit["result"]["committed"], true, "{commit}");
+    let named = request(
+        &mut socket,
+        "write",
+        json!({"scope":"test","operation":"local.y"}),
+    );
+    assert_eq!(named["result"]["value"], true, "{named}");
+}
+
 #[test]
 fn build_matrix_and_runtime_switch() {
     for enabled in [false, true] {
         let server = server(enabled);
         let mut socket = connect(&server);
-        let result = request(&mut socket, "lua.eval", json!({"script":"return 6 * 7"}));
+        let result = request(&mut socket, "lua.eval", json!({"lua":"return 6 * 7"}));
         if enabled && cfg!(feature = "lua") {
             assert_eq!(result["result"]["value"], 42, "{result}");
         } else {
@@ -623,7 +752,7 @@ fn build_matrix_and_runtime_switch() {
 
 #[cfg(feature = "lua")]
 fn eval(socket: &mut BufReader<UnixStream>, script: &str) -> Value {
-    request(socket, "lua.eval", json!({"script":script}))
+    request(socket, "lua.eval", json!({"lua":script}))
 }
 
 #[cfg(feature = "lua")]
@@ -690,7 +819,7 @@ fn lua_protected_call_exposes_readable_host_errors() {
         &mut connect(&server),
         r#"
         local ok, missing = pcall(memi.get, "mem_missing")
-        local xok, invalid = xpcall(function() return memi.query({limit = 1}) end, tostring)
+        local xok, invalid = xpcall(function() return memi.query({limit = 0}) end, tostring)
         local rethrown, same = pcall(error, missing)
         return not ok and string.find(tostring(missing), "not_found", 1, true) ~= nil
             and not xok and string.find(invalid, "invalid_argument", 1, true) ~= nil
@@ -728,7 +857,7 @@ fn preserve_computed_data() {
     let result = request(
         &mut connect(&server),
         "lua.eval",
-        json!({"script":"return args.n", "parameters":{"n":fraction}}),
+        json!({"lua":"return args.n", "parameters":{"n":fraction}}),
     );
     assert_eq!(result["result"]["value"].as_f64(), Some(fraction));
     let zero = eval(&mut connect(&server), "return -0.0");
@@ -740,7 +869,7 @@ fn preserve_computed_data() {
         &mut connect(&server),
         "lua.eval",
         json!({
-            "script":"return {sum = args.a + args.b, nested = {false, 0, 'text', args.null, args.empty}, empty = {}}",
+            "lua":"return {sum = args.a + args.b, nested = {false, 0, 'text', args.null, args.empty}, empty = {}}",
             "parameters":{"a":20,"b":22,"null":null,"empty":[]}
         }),
     );
@@ -763,7 +892,7 @@ fn graph_is_not_an_unrestricted_search() {
         "lua.eval",
         json!({
             "scopes":["visible"], "parameters":args,
-            "script":r#"
+            "lua":r#"
             local graph = memi.graph({node=args.node, depth=2})
             local visible = memi.get(args.node)
             local hidden = pcall(memi.get, args.hidden)
@@ -831,7 +960,7 @@ fn lua_iterates_one_passive_snapshot_during_a_concurrent_write() {
     send(
         &mut reader,
         json!({"id":9,"method":"lua.eval","params":{
-            "scopes":["test"],"script":r#"
+            "scopes":["test"],"lua":r#"
             local query, view = {}, {}
             for row in memi.query({type='expense', order_by={field='amount', direction='asc'}}) do
                 table.insert(query, row.id)
@@ -872,8 +1001,198 @@ fn lua_iterates_one_passive_snapshot_during_a_concurrent_write() {
 }
 
 #[cfg(feature = "lua")]
-fn row_budget(extra: bool) {
+#[test]
+fn lua_answer_has_a_size_limit() {
     let server = server(true);
+    server.ok(&["write", "--scope", "test", "seed"]);
+    let mut socket = connect(&server);
+    let view = "return {type='view',name='large',description='Large',run=function() return string.rep('x',40960) end}";
+    for source in [
+        view,
+        "return {type='operation',name='large-write',description='Large write',run=function() memi.write({text='must not persist'}) return memi.view('local.large') end}",
+        "return {type='view',name='small',description='Small',run=function() return #memi.view('local.large') end}",
+    ] {
+        let saved = request(
+            &mut socket,
+            "saved.add",
+            json!({"scope":"test","lua":source}),
+        );
+        assert!(saved["result"].is_object(), "{saved}");
+    }
+    let large = json!({"view":"local.large","scopes":["test"]});
+    let error = request(&mut socket, "query", large.clone());
+    assert_eq!(error["error"]["data"]["code"], "lua_limit", "{error}");
+    for hint in ["40962", "16384", "max_answer_bytes", "1048576"] {
+        assert!(
+            error["error"]["message"].as_str().unwrap().contains(hint),
+            "{error}"
+        );
+    }
+    let mut allowed = large;
+    allowed["max_answer_bytes"] = json!(65536);
+    let answer = request(&mut socket, "query", allowed);
+    assert_eq!(answer["result"]["value"].as_str().unwrap().len(), 40960);
+    let nested = request(
+        &mut socket,
+        "query",
+        json!({"view":"local.small","scopes":["test"]}),
+    );
+    assert_eq!(nested["result"]["value"], 40960, "{nested}");
+    // A compact Lua value can encode over 64 GiB. Measure shared strings once.
+    let excessive = request(
+        &mut socket,
+        "lua.write",
+        json!({"scopes":["test"],"lua":r#"
+            assert(pcall(memi.write, {text='must not persist'}))
+            return table.create(65536, string.rep('x', 1048576))
+        "#}),
+    );
+    assert_eq!(
+        excessive["error"]["data"]["code"], "lua_limit",
+        "{excessive}"
+    );
+    assert!(excessive.to_string().contains("68719673345"), "{excessive}");
+    for dry_run in [true, false] {
+        let failed = request(
+            &mut socket,
+            "write",
+            json!({"operation":"local.large-write","scope":"test","dry_run":dry_run}),
+        );
+        assert_eq!(failed["error"], error["error"], "{failed}");
+    }
+    assert_eq!(
+        server.ok(&["query", "--scope", "test"])["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    for (method, params) in [
+        ("query", json!({"max_answer_bytes":20000})),
+        ("write", json!({"text":"no","max_answer_bytes":20000})),
+        (
+            "lua.eval",
+            json!({"lua":"error('must not run')","max_answer_bytes":1048577}),
+        ),
+    ] {
+        let invalid = request(&mut socket, method, params);
+        assert_eq!(
+            invalid["error"]["data"]["code"], "invalid_argument",
+            "{invalid}"
+        );
+    }
+}
+
+#[cfg(feature = "lua")]
+fn server_with_rows(max_rows: usize) -> TestServer {
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        format!("[lua]\nenabled = true\nmax_rows = {max_rows}\n"),
+    )
+    .unwrap();
+    TestServer::start(home, &[], &[])
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_query_latest_ten_of_many() {
+    let server = server_with_rows(20);
+    let mut socket = connect(&server);
+    install_expenses(&server);
+    let ids = seed_rows(&mut socket, 30);
+    let result = request(
+        &mut socket,
+        "lua.eval",
+        json!({"scopes":["test"],"lua":r#"
+        local result = {}
+        for row in memi.query({type='expense',limit=10}) do table.insert(result,row.id) end
+        for _ in memi.query({type='expense',limit=10}) do end
+        return result
+    "#}),
+    );
+    let expected: Vec<_> = ids.iter().rev().take(10).collect();
+    assert_eq!(result["result"]["value"], json!(expected), "{result}");
+    for limit in [0, 21] {
+        let error = eval(
+            &mut socket,
+            &format!("return memi.query({{limit={limit}}})"),
+        );
+        assert_eq!(
+            error["error"]["data"]["code"], "invalid_argument",
+            "{error}"
+        );
+    }
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_count_a_whole_store() {
+    let connect_for_count = |server: &TestServer| {
+        let socket = connect(server);
+        // Debug builds can exceed the usual fixture timeout without exceeding the server deadline.
+        socket
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(35)))
+            .unwrap();
+        socket
+    };
+    let mut server = server(true);
+    let mut socket = connect_for_count(&server);
+    let seed = |socket: &mut BufReader<UnixStream>, i: usize| {
+        let text = format!("{i:05} {}", "x".repeat(2042));
+        let response = request(socket, "write", json!({"scope":"test","text":text}));
+        assert!(response["result"]["memory"]["id"].is_string(), "{response}");
+    };
+    for i in 0..10_000 {
+        seed(&mut socket, i);
+    }
+    let count = |socket: &mut BufReader<UnixStream>| {
+        request(
+            socket,
+            "lua.eval",
+            json!({"scopes":["test"],"lua":"local n=0 for _ in memi.query({}) do n=n+1 end return n"}),
+        )
+    };
+    let started = std::time::Instant::now();
+    let result = count(&mut socket);
+    #[cfg(target_os = "linux")]
+    {
+        let status = fs::read_to_string(format!("/proc/{}/status", server.pid())).unwrap();
+        let peak = status
+            .lines()
+            .find(|line| line.starts_with("VmHWM:"))
+            .unwrap();
+        eprintln!(
+            "10,000 rows evaluated in {:.3}s; server {peak}",
+            started.elapsed().as_secs_f64()
+        );
+    }
+    assert_eq!(result["result"]["value"], 10_000, "{result}");
+    seed(&mut socket, 10_000);
+    let failed = count(&mut socket);
+    assert_eq!(failed["error"]["data"]["code"], "lua_limit", "{failed}");
+    let message = failed["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("limit") && message.contains("[lua] max_rows"),
+        "{failed}"
+    );
+    let home = server.home.clone();
+    drop(socket);
+    drop(server);
+    fs::write(
+        home.path().join("config.toml"),
+        "[lua]\nenabled = true\nmax_rows = 10001\n",
+    )
+    .unwrap();
+    server = TestServer::start(home, &[], &[]);
+    let result = count(&mut connect_for_count(&server));
+    assert_eq!(result["result"]["value"], 10_001, "{result}");
+}
+
+#[cfg(feature = "lua")]
+fn row_budget(extra: bool) {
+    let server = server_with_rows(1024);
     let mut socket = connect(&server);
     install_expenses(&server);
     seed_rows(&mut socket, 128);
@@ -881,7 +1200,7 @@ fn row_budget(extra: bool) {
         &mut socket,
         "lua.write",
         json!({
-            "scopes":["test"], "mode":"commit", "parameters":{"extra":extra}, "script":r#"
+            "scopes":["test"],  "parameters":{"extra":extra}, "lua":r#"
             for i=1,8 do
                 local rows = memi.query({type='expense'})
                 assert(rows().id ~= nil)
@@ -934,8 +1253,8 @@ fn lua_writer_allows_local_retrieval_only() {
         let response = request(
             &mut socket,
             "lua.write",
-            json!({"script":format!("memi.write({{id=args.id,text='staged'}})\n{script}"),
-                "scopes":["test"],"mode":"commit","parameters":{"id":id}}),
+            json!({"lua":format!("memi.write({{id=args.id,text='staged'}})\n{script}"),
+                "scopes":["test"],"parameters":{"id":id}}),
         );
         assert_eq!(
             response["error"]["data"]["code"], "invalid_argument",
@@ -947,7 +1266,7 @@ fn lua_writer_allows_local_retrieval_only() {
     let response = request(
         &mut socket,
         "lua.write",
-        json!({"scopes":["test"],"mode":"commit","parameters":{"id":id},"script":r#"
+        json!({"scopes":["test"],"parameters":{"id":id},"lua":r#"
         local results=memi.recall({query='postgres',mode='keyword'})
         assert(memi.context({}).items ~= nil)
         local worked=pcall(memi.similar, {id=args.id})
@@ -976,7 +1295,7 @@ fn lua_mutation_is_explicit_and_never_grants_write_access() {
         let response = request(
             &mut socket,
             "lua.write",
-            json!({"script":script,"scopes":["test"]}),
+            json!({"lua":script,"scopes":["test","other"]}),
         );
         assert_eq!(
             response["error"]["data"]["code"], "invalid_argument",
@@ -1003,7 +1322,7 @@ fn lua_mutation_is_explicit_and_never_grants_write_access() {
         let response = request(
             &mut socket,
             "lua.write",
-            json!({"script":script,"scopes":["test"],"mode":mode}),
+            json!({"lua":script,"scopes":["test"],"dry_run":mode == "preview"}),
         );
         assert_eq!(response["error"]["data"]["code"], "read_only", "{response}");
     }
@@ -1032,7 +1351,7 @@ fn lua_previews_then_commits_a_create_patch_and_link() {
         request(
             socket,
             "lua.write",
-            json!({"script":script,"scopes":["test"],"mode":mode,"parameters":{"id":id}}),
+            json!({"lua":script,"scopes":["test"],"dry_run":mode == "preview","parameters":{"id":id}}),
         )
     };
     let preview = run(&mut socket, "preview");
@@ -1086,7 +1405,7 @@ fn lua_open_iterator_keeps_its_order_when_the_sort_key_changes() {
     let response = request(
         &mut socket,
         "lua.write",
-        json!({"scopes":["test"], "mode":"commit", "script":r#"
+        json!({"scopes":["test"],  "lua":r#"
         local result = {}
         local rows = memi.view('expenses.ordered', {})
         local first = rows()
@@ -1115,7 +1434,7 @@ fn check_write_rolled_back(script: &str, code: &str, phase: Option<&str>) {
     let response = request(
         &mut socket,
         "lua.write",
-        json!({"scopes":["test"], "mode":"commit", "script":format!(
+        json!({"scopes":["test"],  "lua":format!(
             "memi.write({{text='staged',idempotency_key='stage'}})\n{script}"
         )}),
     );
@@ -1173,7 +1492,7 @@ fn lua_exact_mutation_budget_succeeds() {
     let response = request(
         &mut connect(&server),
         "lua.write",
-        json!({"scopes":["test"], "mode":"commit", "script":r#"
+        json!({"scopes":["test"],  "lua":r#"
         local batch={}; for i=1,128 do table.insert(batch,{text='record '..i}) end
         return #memi.write({writes=batch}).items
     "#}),
@@ -1205,8 +1524,8 @@ fn check_protected_write_interruption(timeout_ms: Option<u64>, code: &str) {
         &[("MEMI_TEST_LUA_MUTATION_BARRIER", barrier.to_str().unwrap())],
     );
     let mut socket = connect(&server);
-    let mut frame = json!({"id":9,"method":"lua.write","params":{"scopes":["test"],"mode":"commit",
-        "script":"xpcall(memi.write, function() return 'caught' end, {text='staged',idempotency_key='stage'}); return true"}});
+    let mut frame = json!({"id":9,"method":"lua.write","params":{"scopes":["test"],
+        "lua":"xpcall(memi.write, function() return 'caught' end, {text='staged',idempotency_key='stage'}); return true"}});
     if let Some(timeout_ms) = timeout_ms {
         frame["params"]["_meta"] = json!({"timeout_ms":timeout_ms});
     }
@@ -1244,8 +1563,8 @@ fn lua_literal_json_keys_survive_control_and_committed_records() {
     let result = request(
         &mut socket,
         "lua.write",
-        json!({"scopes":["test"], "mode":"commit", "parameters":{"x":value},
-            "script":"local w = memi.write({text='literal', metadata=args.x}); return {id=w.memory.id, x=args.x}"}),
+        json!({"scopes":["test"],  "parameters":{"x":value},
+            "lua":"local w = memi.write({text='literal', metadata=args.x}); return {id=w.memory.id, x=args.x}"}),
     );
     assert_eq!(result["result"]["value"]["x"], value, "{result}");
     assert_eq!(result["result"]["committed"], true);
@@ -1256,15 +1575,15 @@ fn lua_literal_json_keys_survive_control_and_committed_records() {
         &mut socket,
         "lua.eval",
         json!({"scopes":["test"], "parameters":{"id":id},
-            "script":"return memi.get(args.id).metadata"}),
+            "lua":"return memi.get(args.id).metadata"}),
     );
     assert_eq!(reread["result"]["value"], value, "{reread}");
 
     let updated = request(
         &mut socket,
         "lua.write",
-        json!({"scopes":["test"], "mode":"commit", "parameters":{"id":id},
-            "script":"memi.write({id=args.id, text='updated'}); return memi.history(args.id).versions[1].snapshot.metadata"}),
+        json!({"scopes":["test"],  "parameters":{"id":id},
+            "lua":"memi.write({id=args.id, text='updated'}); return memi.history(args.id).versions[1].snapshot.metadata"}),
     );
     assert_eq!(updated["result"]["value"], value, "{updated}");
     assert_eq!(updated["result"]["committed"], true);
@@ -1279,7 +1598,7 @@ fn lua_integer_overflow_cannot_commit_rounded_parameters() {
         // Send the original digits rather than rounding them in the test client.
         writeln!(
             socket.get_mut(),
-            r#"{{"jsonrpc":"2.0","id":1,"method":"lua.write","params":{{"scopes":["test"],"mode":"commit","script":"memi.write({{text=tostring(args.n)}}); return args.n","parameters":{{"n":{number}}}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":1,"method":"lua.write","params":{{"scopes":["test"],"lua":"memi.write({{text=tostring(args.n)}}); return args.n","parameters":{{"n":{number}}}}}}}"#
         )
         .unwrap();
         let response = receive(&mut socket);
@@ -1305,7 +1624,7 @@ fn lua_number_parameters_distinguish_large_floats_and_exact_integers() {
     ] {
         writeln!(
             socket.get_mut(),
-            r#"{{"jsonrpc":"2.0","id":1,"method":"lua.eval","params":{{"script":"return args.n[1]","parameters":{{"n":[{number}]}}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":1,"method":"lua.eval","params":{{"lua":"return args.n[1]","parameters":{{"n":[{number}]}}}}}}"#
         )
         .unwrap();
         let response = receive(&mut socket);
@@ -1342,7 +1661,7 @@ fn lua_number_host_result_accepts_large_floats() {
     let response = request(
         &mut socket,
         "lua.eval",
-        json!({"scopes":["test"], "script":"return memi.get(args.id).metadata.amount", "parameters":{"id":id}}),
+        json!({"scopes":["test"], "lua":"return memi.get(args.id).metadata.amount", "parameters":{"id":id}}),
     );
     assert_eq!(
         response["result"]["value"].as_f64(),
@@ -1360,8 +1679,8 @@ fn lua_number_lossy_host_result_rolls_back_even_when_protected() {
     let response = request(
         &mut socket,
         "lua.write",
-        json!({"scopes":["test"], "mode":"commit", "parameters":{"id":id},
-            "script":"memi.write({text='staged'}); return pcall(memi.get, args.id) and true or false"}),
+        json!({"scopes":["test"],  "parameters":{"id":id},
+            "lua":"memi.write({text='staged'}); return pcall(memi.get, args.id) and true or false"}),
     );
     assert_eq!(
         response["error"]["data"]["code"], "invalid_argument",
@@ -1395,7 +1714,7 @@ fn unrepresentable_data_is_not_a_successful_write() {
         let result = request(
             &mut socket,
             "lua.write",
-            json!({"scopes":["test"],"mode":"commit","script":script,"parameters":parameters}),
+            json!({"scopes":["test"],"lua":script,"parameters":parameters}),
         );
         assert_eq!(
             result["error"]["data"]["details"]["phase"], "conversion",
@@ -1406,26 +1725,83 @@ fn unrepresentable_data_is_not_a_successful_write() {
 
 #[cfg(feature = "lua")]
 #[test]
+fn lua_source_and_host_data_limits_name_the_budget() {
+    let server = server_with_rows(1);
+    let mut socket = connect(&server);
+    let overlong = format!("--{}", "x".repeat(65_535));
+    let source = eval(&mut socket, &overlong);
+    assert_eq!(source["error"]["data"]["code"], "lua_limit", "{source}");
+    assert_eq!(
+        source["error"]["message"],
+        "Lua source bytes limit of 65536 exceeded; shorten the program"
+    );
+
+    let written = request(
+        &mut socket,
+        "write",
+        json!({"scope":"test","text":"x".repeat(200_000)}),
+    );
+    let id = written["result"]["memory"]["id"].as_str().unwrap();
+    let script = format!("for _ = 1, 64 do memi.get('{id}') end");
+    let data = request(
+        &mut socket,
+        "lua.eval",
+        json!({"scopes":["test"],"lua":script}),
+    );
+    assert_eq!(data["error"]["data"]["code"], "lua_limit", "{data}");
+    assert_eq!(
+        data["error"]["message"],
+        "Lua host data (bytes) limit of 8388608 exceeded; select fewer rows (line 1)"
+    );
+}
+
+#[cfg(feature = "lua")]
+#[test]
 fn bounded_failure_releases_the_writer() {
     let server = server(true);
     let mut socket = connect(&server);
-    for script in [
-        "while true do pcall(function() while true do end end) end",
-        "local ok = pcall(function() return string.rep('x', 32 * 1024 * 1024) end); return ok",
-        "local ok = xpcall(function() return string.rep('x', 32 * 1024 * 1024) end, function() return 'caught' end); return ok",
-        "return string.rep('x', 1024 * 1024 + 1)",
+    for (script, hint) in [
+        (
+            "for _ = 1, 1025 do memi.stats() end",
+            "Lua host calls limit of 1024 exceeded; make fewer memi calls",
+        ),
+        (
+            "local batch={}; for i=1,129 do batch[i]={text='item '..i} end; pcall(memi.write,{writes=batch})",
+            "Lua host mutations limit of 128 exceeded; make fewer changes per run",
+        ),
+        (
+            "while true do pcall(function() while true do end end) end",
+            "Lua execution interrupts limit of 1000000 exceeded; do less work per run",
+        ),
+        (
+            "local ok = pcall(function() return string.rep('x', 32 * 1024 * 1024) end); return ok",
+            "Lua VM memory (bytes) limit of 16777216 exceeded; stream rows instead of keeping them, or use smaller tables",
+        ),
+        (
+            "local ok = xpcall(function() return string.rep('x', 32 * 1024 * 1024) end, function() return 'caught' end); return ok",
+            "Lua VM memory (bytes) limit of 16777216 exceeded; stream rows instead of keeping them, or use smaller tables",
+        ),
+        ("return string.rep('x', 1024 * 1024 + 1)", "1048579"),
+        (
+            "local t = {}; for i = 1, 21 do t = {t,t} end; return t",
+            "10485757",
+        ),
     ] {
         let result = request(
             &mut socket,
             "lua.write",
-            json!({"scopes":["test"],"mode":"commit","script":script}),
+            json!({"scopes":["test"],"lua":script}),
         );
         assert_eq!(result["error"]["data"]["code"], "lua_limit", "{result}");
+        assert!(
+            result["error"]["message"].as_str().unwrap().contains(hint),
+            "{result}"
+        );
         assert!(server.ok(&["write", "writer released"])["memory"]["id"].is_string());
     }
     send(
         &mut socket,
-        json!({"id":2,"method":"lua.write","params":{"scopes":["test"],"mode":"commit","script":"while true do end"}}),
+        json!({"id":2,"method":"lua.write","params":{"scopes":["test"],"lua":"while true do end"}}),
     );
     send(&mut socket, json!({"method":"cancel","params":{"id":2}}));
     assert_eq!(receive(&mut socket)["error"]["data"]["code"], "interrupted");

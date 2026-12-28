@@ -126,7 +126,7 @@ fn definition_entry(
         "name": name,
         "package": owner,
         "scope": scope,
-        "revision": revision,
+        "version": revision,
         "category": category,
         "implementation": if computed { "lua" } else { "query" },
         "available": !computed || lua_enabled,

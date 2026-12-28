@@ -789,6 +789,78 @@ fn sync_result_inline() {
 }
 
 #[test]
+fn saved_add_content_decides_and_show_round_trips() {
+    for enabled in [false, true] {
+        let home = TestHome::new();
+        fs::write(
+            home.path().join("config.toml"),
+            format!("[lua]\nenabled = {enabled}\n"),
+        )
+        .unwrap();
+        let server = TestServer::start(home, &[], &[]);
+        server.ok(&["write", "--scope", "test", "seed"]);
+        let output = server.home.run_script(r#"printf '%s' '{"name":"rows","description":"Rows","query":{}}' | "$MEMI_BIN" saved add - --scope test"#);
+        assert_eq!(ok(&output)["name"], "local.rows");
+        let output = server.home.run_script(r#""$MEMI_BIN" saved show local.rows --scope test | "$MEMI_BIN" saved add - --scope test --expected-version 1"#);
+        assert_eq!(ok(&output)["result"], "unchanged");
+        let lua = b"-- comment\r\n\r\nreturn {type='operation',name='x',description='X',run=function() return true end}";
+        let file = server.home.path().join("x.txt");
+        fs::write(&file, lua).unwrap();
+        let output = server
+            .home
+            .run(&["saved", "add", file.to_str().unwrap(), "--scope", "test"]);
+        if enabled && cfg!(feature = "lua") {
+            assert_eq!(ok(&output)["name"], "local.x");
+            let shown = server
+                .home
+                .run(&["saved", "show", "local.x", "--scope", "test"]);
+            assert!(shown.status.success(), "{:?}", shown);
+            assert_eq!(shown.stdout, lua);
+            let round_trip = server.home.run_script(r#""$MEMI_BIN" saved show local.x --scope test | "$MEMI_BIN" saved add - --scope test --expected-version 1"#);
+            assert_eq!(ok(&round_trip)["result"], "unchanged");
+            assert_eq!(
+                server.ok(&[
+                    "saved",
+                    "remove",
+                    "local.x",
+                    "--scope",
+                    "test",
+                    "--expected-version",
+                    "1"
+                ])["result"],
+                "removed"
+            );
+        } else {
+            fault(&output, 2, "lua_unavailable");
+        }
+        let missing = server
+            .home
+            .run(&["saved", "show", "local.missing", "--scope", "test"]);
+        fault(&missing, 3, "not_found");
+        assert!(missing.stdout.is_empty());
+        for old in ["view", "operation"] {
+            fault(&server.home.run(&[old, "save"]), 1, "invalid_argument");
+        }
+        fs::write(
+            &file,
+            r#"{"name":"bad","description":"Bad","query":{},"lua":"return 42"}"#,
+        )
+        .unwrap();
+        let error = fault(
+            &server
+                .home
+                .run(&["saved", "add", file.to_str().unwrap(), "--scope", "test"]),
+            1,
+            "invalid_argument",
+        );
+        assert!(
+            error.to_string().contains("self-describing Lua file"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn lua_disabled_server_is_usable() {
     let server = TestServer::new();
     let output = server
@@ -813,6 +885,21 @@ fn lua_expression_is_not_an_installation() {
     assert_eq!(server.ok(&["--scope", "demo", "stats"]), stats);
     assert_eq!(server.ok(&["--scope", "demo", "catalog"]), catalog);
     assert_eq!(server.ok(&["events"])["events"], serde_json::json!([]));
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn cli_lua_answer_size_override() {
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let file = server.home.path().join("large.lua");
+    fs::write(&file, "return string.rep('x', 20000)").unwrap();
+    let args = ["lua", "eval", "--in", file.to_str().unwrap()];
+    fault(&server.run(&args), 3, "lua_limit");
+    let mut args = args.to_vec();
+    args.extend(["--max-answer-bytes", "20002"]);
+    assert_eq!(server.ok(&args)["value"], "x".repeat(20000));
 }
 
 #[cfg(feature = "lua")]
@@ -1135,7 +1222,7 @@ fn help_groups_the_primary_commands() {
             "{name} is primary"
         );
     }
-    for name in ["stats", "embeddings", "maintenance", "package", "view"] {
+    for name in ["stats", "embeddings", "maintenance", "package", "saved"] {
         assert!(
             others
                 .lines()
@@ -1262,28 +1349,47 @@ fn flags_and_json_agree() {
     assert_eq!(by_flags["memory"]["recorded_by"], "agent:a");
 }
 
+#[cfg(feature = "lua")]
 #[test]
 fn equivalent_package_lua_sources_keep_one_revision() {
-    let server = TestServer::new();
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
     let directory = server.home.path().join("answers");
     fs::create_dir(&directory).unwrap();
     let source = directory.join("answer.lua");
     let definition = directory.join("package.json");
     let apply = || server.ok(&["package", "apply", "--in", definition.to_str().unwrap()]);
-    let mut package = serde_json::json!({"name":"answers","description":"Answers","views":{
-        "answer":{"description":"An answer","lua":"return 42\n"}
-    }});
+    let package =
+        serde_json::json!({"name":"answers","description":"Answers","lua_files":["answer.lua"]});
+    let script =
+        "return {type='view',name='answer',description='Answer',run=function() return 42 end}\n";
+    fs::write(&source, script).unwrap();
     fs::write(&definition, package.to_string()).unwrap();
     assert_eq!(apply()["version"], 1);
-    fs::write(&source, "return 42\n").unwrap();
-    package["views"]["answer"] =
-        serde_json::json!({"description":"An answer","lua_file":"answer.lua"});
-    fs::write(&definition, package.to_string()).unwrap();
-    let unchanged = apply();
+    let yaml = directory.join("vocab.yaml");
+    fs::write(
+        &yaml,
+        "name: answers\ndescription: Answers\nlua_files: [answer.lua]\n",
+    )
+    .unwrap();
+    let unchanged = server.ok(&["package", "apply", "--in", yaml.to_str().unwrap()]);
     assert_eq!(unchanged["version"], 1);
     assert_eq!(unchanged["changed"], false);
-    fs::write(&source, "return 43\n").unwrap();
+    fs::write(&source, script.replace("42", "43")).unwrap();
     assert_eq!(apply()["version"], 2);
+
+    fs::write(directory.join("broken.lua"), "-- bad syntax\nlocal =\n").unwrap();
+    let mut invalid = package;
+    invalid["lua_files"] = serde_json::json!(["answer.lua", "./broken.lua"]);
+    fs::write(&definition, invalid.to_string()).unwrap();
+    let output = server.run(&["package", "apply", "--in", definition.to_str().unwrap()]);
+    let error = fault(&output, 1, "invalid_argument");
+    assert!(
+        error["message"].as_str().unwrap().contains("./broken.lua"),
+        "{error}"
+    );
+    assert_eq!(error["details"]["line"], 2, "{error}");
 }
 
 #[cfg(feature = "lua")]
@@ -1295,24 +1401,14 @@ fn named_write_flags_and_json_agree() {
     let server = TestServer::start(home, &[], &[]);
     let seeded = server.ok(&["write", "--scope", "work", "before"]);
     let id = &seeded["memory"]["id"];
-    let definition = server.home.path().join("operation.json");
-    fs::write(
-        &definition,
-        json!({
-            "name":"local.correct", "description":"Correct a note",
-            "parameters":{"id":{"type":"string"}, "text":{"type":"string"}},
-            "lua":"memi.write({id=args.id,text=args.text,expected_version=1}); return args.text"
-        })
-        .to_string(),
-    )
-    .unwrap();
+    let definition = server.home.path().join("operation.lua");
+    fs::write(&definition, "return {type='operation',name='correct',description='Correct a note',parameters={id={type='string'},text={type='string'}},run=function(args) memi.write({id=args.id,text=args.text,expected_version=1}); return args.text end}").unwrap();
     server.ok(&[
-        "operation",
-        "save",
+        "saved",
+        "add",
+        definition.to_str().unwrap(),
         "--scope",
         "work",
-        "--in",
-        definition.to_str().unwrap(),
     ]);
     let params = json!({"id":id,"text":"after"});
     let file = server.home.path().join("write.json");

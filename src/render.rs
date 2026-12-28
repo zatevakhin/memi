@@ -77,9 +77,9 @@ pub fn text(method: &str, result: &Value) -> String {
     if method == "query" {
         if let Some(view) = result["view"]["name"].as_str() {
             lines.push(format!(
-                "view: {} (revision {})",
+                "view: {} (version {})",
                 one_line(view),
-                result["view"]["revision"].as_i64().unwrap_or_default()
+                result["view"]["version"].as_i64().unwrap_or_default()
             ));
         }
         if let Some(cursor) = result["next_cursor"].as_str() {

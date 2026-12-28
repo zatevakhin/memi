@@ -1242,6 +1242,8 @@ fn lua_graph_preserves_bounds_in_a_narrower_scope() {
         source.to_str().unwrap(),
         "--parameters",
         &json!({"hidden":hidden["id"]}).to_string(),
+        "--max-answer-bytes",
+        "65536",
     ]);
     let graph = &result["value"];
     assert_eq!(graph["nodes"].as_array().unwrap().len(), 100);

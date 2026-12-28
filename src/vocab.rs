@@ -220,10 +220,10 @@ pub struct Definition {
     /// Memory types by name.
     #[serde(default, deserialize_with = "unique_keys")]
     pub types: BTreeMap<String, MemoryType>,
-    /// Named query or Luau read definitions.
+    /// Named query or Lua read definitions.
     #[serde(default, deserialize_with = "unique_keys")]
     pub views: BTreeMap<String, Value>,
-    /// Named Luau mutation definitions.
+    /// Named Lua mutation definitions.
     #[serde(
         default,
         deserialize_with = "unique_keys",

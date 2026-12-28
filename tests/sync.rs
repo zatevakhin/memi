@@ -985,12 +985,16 @@ fn skip_replay_restores_versions_and_vectors() {
 
 #[test]
 fn restricted_export_omits_hidden_programs() {
-    let server = TestServer::new();
+    if !cfg!(feature = "lua") {
+        return;
+    }
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
     let file = server.home.path().join("package.json");
     for (name, scope) in [("hidden", "secret"), ("visible", "work")] {
-        let definition = json!({"name":name,"description":"Programs","operations":{
-            "run":{"description":"Script","lua":format!("return '{scope}'")}
-        }});
+        fs::write(server.home.path().join("run.lua"), format!("return {{type='operation',name='run',description='Script',run=function() return '{scope}' end}}")).unwrap();
+        let definition = json!({"name":name,"description":"Programs","lua_files":["run.lua"]});
         fs::write(&file, definition.to_string()).unwrap();
         server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
         server.ok(&["package", "bind", name, scope]);
@@ -1741,6 +1745,29 @@ fn a_synced_document_remains_authoritative_for_typed_writes() {
 }
 
 #[test]
+fn a_saved_view_exported_by_0_3_0_still_runs() {
+    // Exported by the 0.3.0 binary built from b82b7d7, not synthesized by this test.
+    let export = include_str!("fixtures/saved-view-0.3.0.jsonl");
+    let server = TestServer::new();
+    let file = server.home.path().join("release.jsonl");
+    std::fs::write(&file, export).unwrap();
+    let imported = server.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(imported["rejected"], json!([]), "{imported}");
+    let result = server.ok(&["query", "--scope", "legacy", "--view", "local.compat"]);
+    assert_eq!(result["view"], json!({"name":"local.compat","version":1}));
+    assert_eq!(
+        result["items"][0]["summary"],
+        "Historical saved view marker"
+    );
+    let original = export
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|record| record["type"] == "saved_view")
+        .unwrap();
+    assert!(export_all(&server, &["--scope", "legacy"]).contains(&original));
+}
+
+#[test]
 fn saved_views_round_trip_with_their_scope() {
     let to = TestServer::new();
     let view = json!({"type":"saved_view","scope":"inv","name":"open","definition":{"description":"Open items","query":{"state":"live"}},
@@ -1831,52 +1858,44 @@ fn typed_import_checks_entity_fields_and_explicit_mentions() {
 
 #[test]
 fn programmable_definitions_round_trip_in_schema_four() {
+    if !cfg!(feature = "lua") {
+        return;
+    }
     let home = TestHome::new();
     let config = home.path().join("config.toml");
-    if cfg!(feature = "lua") {
-        fs::write(&config, "[lua]\nenabled = true\n").unwrap();
-    }
+    fs::write(&config, "[lua]\nenabled = true\n").unwrap();
     let mut from = TestServer::start(home, &[], &[]);
     from.ok(&["write", "--scope", "work", "Seed"]);
     let file = from.home.path().join("definition.json");
-    let view = json!({"description":"Read", "lua":"return false"});
-    let operation =
-        json!({"description":"Write", "lua":"return memi.write({text='only when invoked'})"});
-    let package_operation = json!({"description":"Write", "lua":"memi.write({text='only when package invoked'}); return 42"});
-    fs::write(&file, json!({"name":"programs", "description":"Programs", "views":{"read":view}, "operations":{"write":package_operation}}).to_string()).unwrap();
+    let view =
+        "return {type='view',name='read',description='Read',run=function() return false end}";
+    let operation = "return {type='operation',name='write',description='Write',run=function() return memi.write({text='only when invoked'}) end}";
+    let package_operation = "return {type='operation',name='write',description='Write',run=function() memi.write({text='only when package invoked'}); return 42 end}";
+    let read = from.home.path().join("read.lua");
+    let write = from.home.path().join("write.lua");
+    fs::write(&read, view).unwrap();
+    fs::write(&write, package_operation).unwrap();
+    fs::write(
+        &file,
+        json!({"name":"programs", "description":"Programs", "lua_files":["read.lua","write.lua"]})
+            .to_string(),
+    )
+    .unwrap();
     from.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
     from.ok(&["package", "bind", "programs", "work"]);
-    for (command, name, raw) in [
-        ("view", "local.read", view),
-        ("operation", "local.write", operation),
-    ] {
-        let mut raw = raw;
-        raw["name"] = json!(name);
-        fs::write(&file, raw.to_string()).unwrap();
-        from.ok(&[
-            command,
-            "save",
-            "--scope",
-            "work",
-            "--in",
-            file.to_str().unwrap(),
-        ]);
-        raw["expected_version"] = json!(1);
-        raw["description"] = json!("New revision");
-        fs::write(&file, raw.to_string()).unwrap();
+    for (path, source) in [(&read, view), (&write, operation)] {
+        fs::write(path, source).unwrap();
+        let add = ["saved", "add", path.to_str().unwrap(), "--scope", "work"];
+        from.ok(&add);
+        fs::write(path, format!("-- New version\n{source}")).unwrap();
         assert_eq!(
-            from.ok(&[
-                command,
-                "save",
-                "--scope",
-                "work",
-                "--in",
-                file.to_str().unwrap()
-            ])["revision"],
+            from.ok(&[add.as_slice(), &["--expected-version", "1"]].concat())["version"],
             2
         );
     }
-    fs::remove_file(file).unwrap();
+    for path in [file, read, write] {
+        fs::remove_file(path).unwrap();
+    }
     let original = export_all(&from, &[]);
     // In the feature matrix, reopen this same database with the non-Lua build.
     if cfg!(feature = "lua")
@@ -1905,14 +1924,16 @@ fn programmable_definitions_round_trip_in_schema_four() {
     let file_records = lines(&fs::read_to_string(exported).unwrap());
     assert_eq!(&file_records[1..], &scope_records[1..]);
     let home = TestHome::new();
-    if cfg!(feature = "lua") {
-        fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
-    }
+    let mut disabled = TestServer::start(home.clone(), &[], &[]);
+    let file = write_jsonl(&disabled, "programs.jsonl", &records);
+    disabled.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(&export_all(&disabled, &[])[1..], &records[1..]);
+    let shown = disabled.run(&["saved", "show", "programs.write", "--scope", "work"]);
+    assert!(shown.status.success(), "{shown:?}");
+    assert_eq!(shown.stdout, package_operation.as_bytes());
+    assert!(disabled.stop().success());
+    fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
     let to = TestServer::start(home, &[], &[]);
-    let file = write_jsonl(&to, "programs.jsonl", &records);
-    to.ok(&["import", "--in", file.to_str().unwrap()]);
-    let again = export_all(&to, &[]);
-    assert_eq!(&again[1..], &records[1..]);
     let query = || {
         to.ok(&["query", "--scope", "work"])["items"]
             .as_array()
@@ -1928,11 +1949,11 @@ fn programmable_definitions_round_trip_in_schema_four() {
         }
         let local = support::server::ok(&invoke("local.write"));
         assert_eq!(local["committed"], true);
-        assert_eq!(local["revision"], 2);
+        assert_eq!(local["version"], 2);
         assert_eq!(local["value"]["memory"]["text"], "only when invoked");
         let package = support::server::ok(&invoke("programs.write"));
         assert_eq!(package["committed"], true);
-        assert_eq!(package["revision"], 1);
+        assert_eq!(package["version"], 1);
         assert_eq!(package["value"], 42);
         let items = query();
         assert!(items.iter().any(|item| item["text"] == "only when invoked"));
@@ -1962,16 +1983,15 @@ fn a_local_view_travels_with_its_scope() {
     let definition = from.home.path().join("view.json");
     fs::write(
         &definition,
-        json!({"name":"local.follow-up","description":"Facts","query":{"kind":"fact"}}).to_string(),
+        json!({"name":"follow-up","description":"Facts","query":{"kind":"fact"}}).to_string(),
     )
     .unwrap();
     from.ok(&[
-        "view",
-        "save",
+        "saved",
+        "add",
+        definition.to_str().unwrap(),
         "--scope",
         "work",
-        "--in",
-        definition.to_str().unwrap(),
     ]);
     let records = export_all(&from, &[]);
     let exported = records.iter().find(|r| r["type"] == "saved_view").unwrap();
@@ -1985,11 +2005,11 @@ fn a_local_view_travels_with_its_scope() {
     to.ok(&["import", "--in", file.to_str().unwrap()]);
     let ran = to.ok(&["query", "--scope", "work", "--view", "local.follow-up"]);
     assert_eq!(ran["view"]["name"], "local.follow-up");
-    assert_eq!(ran["view"]["revision"], 1);
+    assert_eq!(ran["view"]["version"], 1);
     assert_eq!(ran["items"].as_array().unwrap().len(), 1);
     // Removing it with the current revision succeeds once; the view is then gone.
     to.ok(&[
-        "view",
+        "saved",
         "remove",
         "--scope",
         "work",
@@ -1999,7 +2019,7 @@ fn a_local_view_travels_with_its_scope() {
     ]);
     fault(
         &to.run(&[
-            "view",
+            "saved",
             "remove",
             "--scope",
             "work",

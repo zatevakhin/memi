@@ -118,6 +118,9 @@ pub(crate) struct NamedWriteRequest {
     /// Preview the named transaction without committing.
     #[serde(default)]
     pub dry_run: bool,
+    /// Maximum JSON bytes in a Lua answer, from 1 to 1048576.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_answer_bytes: Option<u32>,
 }
 
 impl NamedWriteRequest {
@@ -149,6 +152,9 @@ impl Operation for NamedWriteRequest {
 }
 
 pub(crate) fn decode_write(mut params: Value) -> Result<WriteRequest> {
+    if params.get("max_answer_bytes").is_some() {
+        return Err(Error::usage("max_answer_bytes requires a named operation"));
+    }
     if params.get("operation").is_some() {
         return Err(Error::usage(
             "a record write cannot invoke a named operation",

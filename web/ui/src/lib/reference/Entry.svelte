@@ -15,7 +15,7 @@
   const thing = $derived(sort === 'entity' ? ['entity', 'entities'] : ['record', 'records']);
   const unused = $derived(use?.count === 0 && !use.typed);
 
-  let body = $state<{ revision?: number; text: string }>();
+  let body = $state<{ version?: number; text: string }>();
   let failure = $state<string>();
   async function inspect() {
     if (definition.sort !== 'view' && definition.sort !== 'operation') return;
@@ -25,7 +25,7 @@
       const answer = await ask<CatalogResult>('catalog', { [sort]: name, ...(def.scope ? { scope: def.scope } : {}) });
       const detail = (sort === 'operation' ? answer.operations : answer.views)?.[0];
       const text = detail?.lua ?? JSON.stringify(detail?.query, null, 2);
-      if (text !== undefined) body = { revision: detail?.revision, text };
+      if (text !== undefined) body = { version: detail?.version, text };
     } catch (error) { failure = (error as Error).message; }
   }
 </script>
@@ -68,12 +68,12 @@
         </dl>
       {:else if definition.sort === 'view' || definition.sort === 'operation'}
         {#if definition.def.implementation === 'lua'}
-          <dl><dt>{definition.sort === 'operation' ? 'Operation' : 'Computed view'}</dt><dd>{definition.def.available === false ? 'Unavailable (Luau execution disabled)' : 'Available'}</dd></dl>
+          <dl><dt>{definition.sort === 'operation' ? 'Operation' : 'Computed view'}</dt><dd>{definition.def.available === false ? 'Unavailable (Lua execution disabled)' : 'Available'}</dd></dl>
         {/if}
         {#if definition.def.columns?.length}<dl><dt>Columns</dt><dd class="wrap">{definition.def.columns.join(', ')}</dd></dl>{/if}
         {#if Object.keys(definition.def.parameters).length}<h4>Parameters</h4><Fields fields={definition.def.parameters} />{/if}
         {#if failure}<p class="quiet" role="alert">{failure}</p>{/if}
-        {#if body && body.revision === definition.def.revision}<pre>{body.text}</pre>{:else}<button class="btn link small query" onclick={inspect}>{definition.def.implementation === 'lua' ? 'Source' : 'Query'}</button>{/if}
+        {#if body && body.version === definition.def.version}<pre>{body.text}</pre>{:else}<button class="btn link small query" onclick={inspect}>{definition.def.implementation === 'lua' ? 'Source' : 'Query'}</button>{/if}
       {/if}
     </div>
   {/if}

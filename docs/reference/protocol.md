@@ -45,13 +45,9 @@ The socket needs no token. memi has no TLS.
 - An error of memi has the code `-32000`. Its `error.data` has a stable `code`, `retryable`, and sometimes `details` and `recovery`. An unknown method has `-32601`.
 - `_meta.timeout_ms` limits a request, counted from its arrival; the command line sets 30 seconds. `_meta.no_touch` records no use.
 
-## Evaluate Luau
+## Lua and saved definitions
 
-The socket and `/api` accept the same [opt-in Luau](cli.md#evaluate-luau) requests. Call `lua.eval` with `script`, `scopes` and optional object `parameters`. For example, `{"script":"return args.n * 2","scopes":["demo"],"parameters":{"n":21}}` returns `{"value":42}`.
-
-`lua.write` additionally requires `mode` (`preview` or `commit`) and exactly one literal scope. Its result has `value`, `committed` and `changes`. The UI has no ad hoc evaluation routes.
-
-[Saved programs](cli.md#save-luau-programs) use `view.save`, `view.remove`, `operation.save` and `operation.remove` for local definitions, and inline source on the wire. Inspect with `catalog` and run a named view with `query`. Invoke an operation with `write` and `scope`, `operation`, optional `parameters` and `dry_run`; no single-record fields or `writes` batch belong to this request. The named result includes the operation name and revision along with the ordinary Luau write envelope.
+See [Lua: Control and MCP](lua.md#control-and-mcp) for `lua.eval`, `lua.write`, `saved.add`, `saved.remove` and invoking saved definitions. The socket and `/api` use the same request shapes.
 
 ## Cancel and retry
 

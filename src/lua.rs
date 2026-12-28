@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io::{self, Write},
     rc::Rc,
     sync::{
@@ -25,6 +25,7 @@ use crate::{
     protocol::{RequestContext, deadline_error},
     retrieval::ScopeSelection,
     server::Server,
+    views::{self, ProgramDef},
 };
 
 const JSON_BYTES: usize = 1024 * 1024;
@@ -34,14 +35,15 @@ const INTERRUPTS: usize = 1_000_000;
 const HOST_CALLS: usize = 1024;
 // Each computed child re-enters Rust on the reader or writer thread's native stack.
 const VIEW_DEPTH: usize = 16;
-const HOST_BYTES: usize = 8 * JSON_BYTES;
-const HOST_ROWS: usize = 1024;
+const MIN_HOST_BYTES: usize = 8 * JSON_BYTES;
+const HOST_BYTES_PER_ROW: usize = 4096;
 const HOST_MUTATIONS: usize = 128;
 
 struct Request {
     script: String,
     scopes: Vec<String>,
     parameters: Map<String, Value>,
+    max_answer_bytes: Option<u32>,
     mode: Option<Mode>,
 }
 
@@ -67,7 +69,7 @@ impl Control {
             return Err(deadline_error());
         }
         if self.cancelled.load(Ordering::Relaxed) || *self.stopping.borrow() {
-            return Err(Error::new("interrupted", "Luau execution interrupted"));
+            return Err(Error::new("interrupted", "Lua execution interrupted"));
         }
         Ok(())
     }
@@ -97,12 +99,15 @@ pub(crate) async fn dispatch(
             script,
             scopes,
             parameters,
-            mode,
+            max_answer_bytes,
+            dry_run,
         } = ops::decode_preserving_numbers(&params)?;
+        let mode = if dry_run { Mode::Preview } else { Mode::Commit };
         Request {
             script,
             scopes,
             parameters,
+            max_answer_bytes,
             mode: Some(mode),
         }
     } else {
@@ -110,14 +115,17 @@ pub(crate) async fn dispatch(
             script,
             scopes,
             parameters,
+            max_answer_bytes,
         } = ops::decode_preserving_numbers(&params)?;
         Request {
             script,
             scopes,
             parameters,
+            max_answer_bytes,
             mode: None,
         }
     };
+    ops::lua::validate_max_answer_bytes(request.max_answer_bytes)?;
     if request.mode.is_some() {
         let [scope] = request.scopes.as_slice() else {
             return Err(Error::usage("lua.write requires one literal scope"));
@@ -128,13 +136,17 @@ pub(crate) async fn dispatch(
     }
     if request.script.as_bytes().contains(&0) {
         return Err(diagnostic(
-            Error::usage("Luau source must be text"),
+            Error::usage("Lua source must be text"),
             "compile",
             None,
         ));
     }
     if request.script.len() > SOURCE_BYTES {
-        return Err(diagnostic(limit("source bytes"), "compile", None));
+        return Err(diagnostic(
+            limit("source bytes", SOURCE_BYTES, "shorten the program"),
+            "compile",
+            None,
+        ));
     }
     if request.scopes.is_empty() {
         request.scopes.push(server.default_scope.clone());
@@ -187,6 +199,7 @@ pub(crate) async fn write_named(
             script: program.lua,
             scopes,
             parameters: crate::views::bind_parameters(&program.parameters, &named.parameters)?,
+            max_answer_bytes: named.max_answer_bytes,
             mode: Some(mode),
         };
         let value = evaluate(
@@ -325,6 +338,7 @@ pub(crate) fn read_view_on(
     let request = Request {
         script: plan.source.clone(),
         parameters: plan.parameters.clone(),
+        max_answer_bytes: plan.max_answer_bytes,
         scopes: scopes.to_vec(),
         mode: None,
     };
@@ -345,8 +359,25 @@ fn one_scope(scopes: &[String]) -> Option<&str> {
     }
 }
 
-fn limit(resource: &str) -> Error {
-    Error::new("lua_limit", format!("Luau {resource} limit exceeded"))
+fn host_bytes(max_rows: u32) -> usize {
+    (max_rows as usize)
+        .saturating_mul(HOST_BYTES_PER_ROW)
+        .max(MIN_HOST_BYTES)
+}
+
+fn limit(resource: &str, value: usize, advice: &str) -> Error {
+    Error::new(
+        "lua_limit",
+        format!("Lua {resource} limit of {value} exceeded; {advice}"),
+    )
+}
+
+fn memory_limit() -> Error {
+    limit(
+        "VM memory (bytes)",
+        VM_BYTES,
+        "stream rows instead of keeping them, or use smaller tables",
+    )
 }
 
 fn diagnostic(mut error: Error, phase: &str, line: Option<usize>) -> Error {
@@ -366,19 +397,6 @@ fn diagnostic(mut error: Error, phase: &str, line: Option<usize>) -> Error {
     error.with_details(details)
 }
 
-pub(crate) fn check_syntax(source: &str) -> Result<()> {
-    let lua = Lua::new_with(StdLib::NONE, LuaOptions::default())
-        .map_err(|error| vm_error(error, "setup"))?;
-    lua.set_memory_limit(VM_BYTES)
-        .map_err(|error| vm_error(error, "setup"))?;
-    lua.load(source.as_bytes())
-        .set_name("=script")
-        .set_mode(ChunkMode::Text)
-        .into_function()
-        .map_err(|error| vm_error(error, "compile"))?;
-    Ok(())
-}
-
 fn source_line(message: &str) -> Option<usize> {
     message.lines().find_map(|line| {
         let (_, after) = line.split_once("script:")?;
@@ -395,13 +413,13 @@ fn vm_error(error: mlua::Error, phase: &str) -> Error {
     }
     let line = source_line(&error.to_string());
     let error = match error {
-        mlua::Error::MemoryError(_) => limit("memory"),
+        mlua::Error::MemoryError(_) => memory_limit(),
         mlua::Error::SyntaxError { message, .. } => {
             let hint = syntax_hint(&message)
                 .unwrap_or_else(|| "compiler detail omitted because it may quote source".into());
-            Error::usage(format!("invalid Luau syntax: {hint}"))
+            Error::usage(format!("invalid Lua syntax: {hint}"))
         }
-        _ => Error::new("lua_error", "Luau execution failed"),
+        _ => Error::new("lua_error", "Lua execution failed"),
     };
     diagnostic(error, phase, line)
 }
@@ -478,9 +496,13 @@ fn syntax_hint(message: &str) -> Option<String> {
 fn install_protected_calls(lua: &Lua, fatal: &Rc<RefCell<Option<Error>>>) -> mlua::Result<()> {
     use mlua::ffi;
 
+    // The safe wrapper failed lua_rollback_protected_memory,
+    // lua_rollback_protected_handler_memory and bounded_failure_releases_the_writer.
+    // Native pcall returns the same false/string pair for LUA_ERRMEM and for
+    // error("not enough memory", 0). Only the raw status can distinguish them.
     let failure = mlua::LightUserData(Rc::as_ptr(fatal).cast_mut().cast());
-    // Ask mlua to inspect a copy of wrapped callback errors. Its value conversion
-    // also resumes wrapped Rust panics, which must not become catchable failures.
+    // Inspect only a copy of wrapped callback errors. mlua also resumes wrapped
+    // Rust panics during value conversion rather than returning them to scripts.
     let wrapped_memory_error = lua.create_function(|_, value: LuaValue| {
         let LuaValue::Error(error) = value else {
             return Ok(false);
@@ -492,8 +514,14 @@ fn install_protected_calls(lua: &Lua, fatal: &Rc<RefCell<Option<Error>>>) -> mlu
             )
         }))
     })?;
-    // SAFETY: evaluate keeps the latch alive until the VM is dropped. It passes
-    // the pointer as a private closure upvalue, never as a script value.
+    // SAFETY: exec_raw supplies a locked, protected mlua frame with these three
+    // arguments at indices 1..=3 and room for the two temporary copies. Each
+    // closure consumes its upvalues in the order required by protected_call,
+    // leaving exactly two functions for mlua to read. The debug library is not
+    // loaded, so scripts cannot read or replace the private upvalues. The VM's
+    // interrupt callback owns a clone of fatal, and both callers of sandbox
+    // keep the original Rc until after VM teardown. Vendored Luau uses C++
+    // exceptions; allocation failures unwind through C-unwind to exec_raw.
     let (pcall, xpcall): (mlua::Function, mlua::Function) = unsafe {
         lua.exec_raw(
             (failure, wrapped_memory_error, "error in error handling"),
@@ -511,14 +539,83 @@ fn install_protected_calls(lua: &Lua, fatal: &Rc<RefCell<Option<Error>>>) -> mlu
 }
 
 // Keep the results and error objects on the VM stack to preserve their identity.
+/// # Safety
+/// Only Luau may call this, in an active C frame of a live mlua-owned state,
+/// with C++ exception unwinding (not longjmp) and the private upvalues from
+/// `install_protected_calls`: a live, same-thread latch pointer, the mlua error
+/// classifier and, for `HANDLER`, the fallback string.
 unsafe extern "C-unwind" fn protected_call<const HANDLER: bool>(
     state: *mut mlua::ffi::lua_State,
 ) -> std::ffi::c_int {
     use mlua::ffi;
 
-    // SAFETY: Lua invokes this with a live state, arguments on its stack and the
-    // upvalues installed above. The C-unwind boundary permits VM errors to unwind.
-    unsafe {
+    // SAFETY: Upvalue 1 is Rc::as_ptr from the live latch allocation. Use a
+    // shared reference only; reentrant calls use the same RefCell and no borrow
+    // guard is held across a VM call or error.
+    let fatal = unsafe {
+        let ptr = ffi::lua_tolightuserdata(state, ffi::lua_upvalueindex(1));
+        &*ptr.cast::<RefCell<Option<Error>>>()
+    };
+    let check_fatal = |status| {
+        let error = if status == ffi::LUA_ERRMEM {
+            Some(memory_limit())
+        } else if status != ffi::LUA_OK
+            && fatal.borrow().is_none()
+            // SAFETY: A failed lua_pcall leaves an error object at the top.
+            && unsafe { ffi::lua_type(state, -1) } == ffi::LUA_TUSERDATA
+        {
+            // SAFETY: Reserve two slots for the classifier and a copy of the
+            // error. The call consumes both, leaving the original below its
+            // single result or failure (including a rewrapped Rust panic).
+            let classified = unsafe {
+                ffi::lua_rawcheckstack(state, 2);
+                ffi::lua_pushvalue(state, ffi::lua_upvalueindex(2));
+                ffi::lua_pushvalue(state, -2);
+                ffi::lua_pcall(state, 1, 1, 0)
+            };
+            match classified {
+                ffi::LUA_OK => {
+                    // SAFETY: Pop only the classifier's one boolean result.
+                    let memory = unsafe {
+                        let memory = ffi::lua_toboolean(state, -1) != 0;
+                        ffi::lua_pop(state, 1);
+                        memory
+                    };
+                    memory.then(memory_limit)
+                }
+                ffi::LUA_ERRMEM => Some(memory_limit()),
+                _ => Some(Error::new("internal_error", "Lua callback failed")),
+            }
+        } else {
+            None
+        };
+        if let Some(error) = error
+            && fatal.borrow().is_none()
+        {
+            // SAFETY: This state was initialized by mlua. The returned Lua
+            // reference is used only for stack inspection in this call frame.
+            let lua = unsafe { Lua::get_or_init_from_ptr(state) };
+            let error = diagnostic(error, "execute", stack_line(lua));
+            fatal.replace(Some(error));
+        }
+        if fatal.borrow().is_some() {
+            // SAFETY: No RefCell borrow is live. lua_error needs a stack value;
+            // an empty frame has room for a nil and no allocation is needed.
+            // The original failure is already latched outside the VM. Luau's
+            // exception unwinds through C-unwind to the enclosing protected call.
+            unsafe {
+                if ffi::lua_gettop(state) == 0 {
+                    ffi::lua_pushnil(state);
+                }
+                ffi::lua_error(state);
+            }
+        }
+    };
+
+    // SAFETY: The active C frame has Luau's minimum push space. Validation
+    // ensures there is a callable slot (checked by lua_pcall) and, for xpcall,
+    // a handler. Moving it below f leaves exactly nargs arguments above f.
+    let status = unsafe {
         if HANDLER {
             ffi::luaL_checktype(state, 2, ffi::LUA_TFUNCTION);
             // f, handler, args -> handler, f, args
@@ -528,59 +625,34 @@ unsafe extern "C-unwind" fn protected_call<const HANDLER: bool>(
         } else {
             ffi::luaL_checkany(state, 1);
         }
-        let check_fatal = |status| {
-            let ptr = ffi::lua_tolightuserdata(state, ffi::lua_upvalueindex(1));
-            let fatal = &*ptr.cast::<RefCell<Option<Error>>>();
-            let error = if status == ffi::LUA_ERRMEM {
-                Some(limit("memory"))
-            } else if status != ffi::LUA_OK
-                && fatal.borrow().is_none()
-                && ffi::lua_type(state, -1) == ffi::LUA_TUSERDATA
-            {
-                ffi::lua_rawcheckstack(state, 2);
-                ffi::lua_pushvalue(state, ffi::lua_upvalueindex(2));
-                ffi::lua_pushvalue(state, -2);
-                match ffi::lua_pcall(state, 1, 1, 0) {
-                    ffi::LUA_OK => {
-                        let memory = ffi::lua_toboolean(state, -1) != 0;
-                        ffi::lua_pop(state, 1);
-                        memory.then(|| limit("memory"))
-                    }
-                    ffi::LUA_ERRMEM => Some(limit("memory")),
-                    _ => Some(Error::new("internal_error", "Luau callback failed")),
-                }
-            } else {
-                None
-            };
-            if let Some(error) = error {
-                let lua = Lua::get_or_init_from_ptr(state);
-                fatal
-                    .borrow_mut()
-                    .get_or_insert_with(|| diagnostic(error, "execute", stack_line(lua)));
-            }
-            if fatal.borrow().is_some() {
-                // The original failure is already latched outside the VM.
-                if ffi::lua_gettop(state) == 0 {
-                    ffi::lua_pushnil(state);
-                }
-                ffi::lua_error(state);
-            }
-        };
         let nargs = ffi::lua_gettop(state) - 1 - i32::from(HANDLER);
-        let status = ffi::lua_pcall(state, nargs, ffi::LUA_MULTRET, 0);
+        ffi::lua_pcall(state, nargs, ffi::LUA_MULTRET, 0)
+    };
+    check_fatal(status);
+    let ok = status == ffi::LUA_OK;
+    let handled = if HANDLER && !ok {
+        // Check each status separately: an error handler can mask allocator failure.
+        // SAFETY: After the failed call the stack is exactly [handler, error].
+        let status = unsafe { ffi::lua_pcall(state, 1, 1, 0) };
         check_fatal(status);
-        let ok = status == ffi::LUA_OK;
-        if HANDLER && !ok {
-            // Check each status separately: an error handler can mask allocator failure.
-            let handled = ffi::lua_pcall(state, 1, 1, 0);
-            check_fatal(handled);
-            if handled != ffi::LUA_OK {
-                ffi::lua_pop(state, 1);
-                ffi::lua_pushvalue(state, ffi::lua_upvalueindex(3));
-            }
-        } else if HANDLER {
-            ffi::lua_remove(state, 1);
+        Some(status)
+    } else {
+        None
+    };
+
+    if handled.is_some_and(|status| status != ffi::LUA_OK) {
+        // SAFETY: Replace the handler's single error with xpcall's fallback.
+        unsafe {
+            ffi::lua_pop(state, 1);
+            ffi::lua_pushvalue(state, ffi::lua_upvalueindex(3));
         }
+    } else if HANDLER && ok {
+        // SAFETY: On xpcall success the saved handler is still at index 1.
+        unsafe { ffi::lua_remove(state, 1) };
+    }
+    // SAFETY: Reserve room even if results filled the frame. After the push,
+    // index 1 exists even for zero results. Return the entire reordered frame.
+    unsafe {
         ffi::lua_rawcheckstack(state, 1);
         ffi::lua_pushboolean(state, i32::from(ok));
         ffi::lua_insert(state, 1);
@@ -598,6 +670,49 @@ fn evaluate(
 ) -> Result<Value> {
     control.check()?;
     let fatal = Rc::new(RefCell::new(None));
+    let lua = sandbox(control, &fatal)?;
+    let budget = Budget {
+        calls: Cell::new(HOST_CALLS),
+        bytes: Cell::new(host_bytes(server.lua_max_rows)),
+        rows: Cell::new(server.lua_max_rows as usize),
+        #[cfg(feature = "test-hooks")]
+        iterator_opened: Cell::new(false),
+    };
+    let active = RefCell::new(
+        name.into_iter()
+            .map(|name| identity(name, &request.scopes))
+            .collect(),
+    );
+    let host = Host {
+        server,
+        conn,
+        control,
+        scopes: &request.scopes,
+        writer,
+        mutation: writer.is_some(),
+        depth: 0,
+        budget: &budget,
+        active: &active,
+        fatal: &fatal,
+    };
+    let answer_limit = request
+        .max_answer_bytes
+        .unwrap_or(server.lua_max_answer_bytes);
+    let result = execute(
+        &lua,
+        &host,
+        &request.script,
+        &request.parameters,
+        name.is_some(),
+        Some(answer_limit),
+    );
+    if let Some(error) = fatal.borrow_mut().take() {
+        return Err(error);
+    }
+    result
+}
+
+fn sandbox(control: &Arc<Control>, fatal: &Rc<RefCell<Option<Error>>>) -> Result<Lua> {
     let lua = Lua::new_with(
         StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8 | StdLib::BIT,
         LuaOptions::default(),
@@ -616,7 +731,11 @@ fn evaluate(
         count.set(next);
         let check = control_for_vm.check().and_then(|_| {
             if next > INTERRUPTS {
-                Err(limit("execution"))
+                Err(limit(
+                    "execution interrupts",
+                    INTERRUPTS,
+                    "do less work per run",
+                ))
             } else {
                 Ok(())
             }
@@ -655,39 +774,155 @@ fn evaluate(
             )
             .eval()?;
         globals.raw_set("error", raise)?;
-        install_protected_calls(&lua, &fatal)?;
+        install_protected_calls(&lua, fatal)?;
         lua.sandbox(true)
     };
     prepare().map_err(|e| vm_error(e, "setup"))?;
-    let budget = Budget {
-        calls: Cell::new(HOST_CALLS),
-        bytes: Cell::new(HOST_BYTES),
-        rows: Cell::new(HOST_ROWS),
-        #[cfg(feature = "test-hooks")]
-        iterator_opened: Cell::new(false),
-    };
-    let active = RefCell::new(
-        name.into_iter()
-            .map(|name| identity(name, &request.scopes))
-            .collect(),
-    );
-    let host = Host {
-        server,
-        conn,
-        control,
-        scopes: &request.scopes,
-        writer,
-        mutation: writer.is_some(),
-        depth: 0,
-        budget: &budget,
-        active: &active,
-        fatal: &fatal,
-    };
-    let result = execute(&lua, &host, &request.script, &request.parameters);
+    Ok(lua)
+}
+
+pub(crate) struct Definition {
+    pub name: String,
+    pub operation: bool,
+    pub program: ProgramDef,
+}
+
+pub(crate) async fn load_definitions(
+    sources: Vec<String>,
+    context: RequestContext,
+    package: bool,
+) -> Result<Vec<Definition>> {
+    let (_cancel, control) = control(Some(context));
+    tokio::task::spawn_blocking(move || {
+        sources
+            .into_iter()
+            .enumerate()
+            .map(|(index, source)| {
+                load_definition(source, &control).map_err(|mut error| {
+                    if package {
+                        error.message = format!("lua[{index}]: {}", error.message);
+                    }
+                    error
+                })
+            })
+            .collect()
+    })
+    .await
+    .map_err(|_| Error::new("internal_error", "Lua definition reader failed"))?
+}
+
+fn load_definition(source: String, control: &Arc<Control>) -> Result<Definition> {
+    control.check()?;
+    if source.as_bytes().contains(&0) {
+        return Err(diagnostic(
+            Error::usage("Lua source must be text"),
+            "compile",
+            None,
+        ));
+    }
+    if source.len() > SOURCE_BYTES {
+        return Err(diagnostic(
+            limit("source bytes", SOURCE_BYTES, "shorten the program"),
+            "compile",
+            None,
+        ));
+    }
+    let fatal = Rc::new(RefCell::new(None));
+    let lua = sandbox(control, &fatal)?;
+    let gate = BindingGate::new(BindingStage::Blocked);
+    let value = lua.scope(|scope| {
+        let memi = bindings(&lua, scope, None, &gate, &fatal)?;
+        let chunk = chunk(&lua, &source, memi, LuaValue::Nil)?;
+        protected(&lua, chunk, ())
+    });
     if let Some(error) = fatal.borrow_mut().take() {
         return Err(error);
     }
-    result
+    control.check()?;
+    let value = value.map_err(|e| vm_error(e, "execute"))?;
+    definition(&lua, &definition_table(value)?, &source)
+}
+
+fn definition_table(value: LuaValue) -> Result<mlua::Table> {
+    match value {
+        LuaValue::Table(table) => Ok(table),
+        _ => Err(Error::usage("a Lua definition must return a table")),
+    }
+}
+
+fn definition(lua: &Lua, table: &mlua::Table, source: &str) -> Result<Definition> {
+    for key in table.pairs::<LuaValue, LuaValue>() {
+        let (key, _) = key.map_err(|e| vm_error(e, "conversion"))?;
+        let LuaValue::String(key) = key else {
+            return Err(Error::usage("Lua definition keys must be strings"));
+        };
+        let key = key
+            .to_str()
+            .map_err(|_| Error::usage("Lua definition keys must be UTF-8"))?;
+        if !matches!(
+            &*key,
+            "type" | "name" | "description" | "parameters" | "run"
+        ) {
+            return Err(Error::usage(format!(
+                "unknown Lua definition key `{key}`; allowed keys are `type`, `name`, `description`, `parameters`, and `run`"
+            )));
+        }
+    }
+    let string = |key| {
+        let invalid = || Error::usage(format!("Lua definition `{key}` must be a UTF-8 string"));
+        let value = table
+            .raw_get::<LuaValue>(key)
+            .map_err(|e| vm_error(e, "conversion"))?;
+        let LuaValue::String(value) = value else {
+            return Err(invalid());
+        };
+        value.to_str().map(|s| s.to_owned()).map_err(|_| invalid())
+    };
+    let operation = match string("type")?.as_str() {
+        "view" => false,
+        "operation" => true,
+        _ => {
+            return Err(Error::usage(
+                "Lua definition `type` must be `view` or `operation`",
+            ));
+        }
+    };
+    let name = string("name")?;
+    if name.contains('.') {
+        return Err(Error::usage("Lua definition `name` takes no prefix"));
+    }
+    views::name(&name, "Lua definition")?;
+    table
+        .raw_get::<mlua::Function>("run")
+        .map_err(|_| Error::usage("Lua definition `run` must be a function"))?;
+    let value = table
+        .raw_get::<LuaValue>("parameters")
+        .map_err(|e| vm_error(e, "conversion"))?;
+    let parameters = if value.is_nil() {
+        BTreeMap::new()
+    } else {
+        let invalid =
+            || Error::usage("Lua definition `parameters` must be an object of typed parameters");
+        let mut remaining = JSON_BYTES;
+        let value = from_lua(lua, value, &mut remaining, &mut HashSet::new(), 0)
+            .map_err(|e| if e.code == "lua_limit" { e } else { invalid() })?;
+        if !value.is_object() {
+            return Err(invalid());
+        }
+        serde_json::from_value(value)
+            .map_err(|e| Error::usage(format!("Lua definition `parameters`: {e}")))?
+    };
+    let description = string("description")?;
+    views::validate_header("Lua definition", &description, &parameters)?;
+    Ok(Definition {
+        name,
+        operation,
+        program: ProgramDef {
+            description,
+            parameters,
+            lua: source.to_owned(),
+        },
+    })
 }
 
 fn execute(
@@ -695,36 +930,128 @@ fn execute(
     host: &Host<'_, '_, '_>,
     source: &str,
     parameters: &Map<String, Value>,
+    saved: bool,
+    answer_limit: Option<u32>,
 ) -> Result<Value> {
-    let params = Value::Object(parameters.clone());
-    check_bytes(&params).map_err(|e| diagnostic(e, "conversion", None))?;
-    let args = into_lua(lua, &params, 0).map_err(|e| diagnostic(e, "conversion", None))?;
-    let mut values = lua
+    // Only the return value identifies an ad hoc definition. Its outer calls may
+    // already have read data when we reject it, but a rejected write rolls back.
+    // Installation and named execution block outer calls before any host access.
+    let gate = BindingGate::new(if saved {
+        BindingStage::Blocked
+    } else {
+        BindingStage::Detect
+    });
+    let to_args = |parameters: &Map<String, Value>| {
+        let params = Value::Object(parameters.clone());
+        check_bytes(&params)
+            .and_then(|()| into_lua(lua, &params, 0))
+            .map_err(|e| mlua::Error::external(diagnostic(e, "conversion", None)))
+    };
+    let value = lua
         .scope(|scope| {
-            // Each chunk gets fresh globals. The only shared environment is the sandboxed standard library.
-            let env = lua.create_table()?;
-            let fallback = lua.create_table()?;
-            fallback.raw_set("__index", lua.globals())?;
-            fallback.raw_set("__metatable", false)?;
-            env.set_metatable(Some(fallback))?;
-            env.raw_set("_G", env.clone())?;
-            env.raw_set("args", args)?;
-            env.raw_set("memi", host.bindings(lua, scope)?)?;
-            let chunk = lua
-                .load(source.as_bytes())
-                .set_name("=script")
-                .set_mode(ChunkMode::Text)
-                .set_environment(env)
-                .into_function()
-                .map_err(|e| mlua::Error::external(vm_error(e, "compile")))?;
+            let memi = bindings(lua, scope, Some(host), &gate, host.fatal)?;
+            let args = if saved { LuaValue::Nil } else { to_args(parameters)? };
+            let chunk = chunk(lua, source, memi, args)?;
             host.control.check().map_err(mlua::Error::external)?;
-            // Capture the raised value before mlua converts it into a traceback.
-            let protected: mlua::Function = lua.globals().get("pcall")?;
-            protected.call::<MultiValue>(chunk)
+            let value = protected(lua, chunk, ())?;
+            if !saved && !matches!(&value, LuaValue::Table(table) if matches!(table.raw_get::<LuaValue>("run")?, LuaValue::Function(_))) {
+                return Ok(value);
+            }
+            if gate.called.get() {
+                return Err(mlua::Error::external(outer_call_error(gate.line.get())));
+            }
+            let table = definition_table(value).map_err(mlua::Error::external)?;
+            let run = table.raw_get::<mlua::Function>("run").map_err(|_| {
+                mlua::Error::external(Error::usage("Lua definition `run` must be a function"))
+            })?;
+            let args = if saved {
+                to_args(parameters)?
+            } else {
+                let parsed = definition(lua, &table, source).map_err(mlua::Error::external)?;
+                if parsed.operation && !host.mutation {
+                    return Err(mlua::Error::external(Error::usage("a Lua operation requires --write or --dry-run (MCP: memory_lua_write)")));
+                }
+                if !parsed.operation {
+                    gate.stage.set(BindingStage::ReadOnly);
+                }
+                let bound = views::bind_parameters(&parsed.program.parameters, parameters)
+                    .map_err(mlua::Error::external)?;
+                to_args(&bound)?
+            };
+            if !matches!(gate.stage.get(), BindingStage::ReadOnly) {
+                gate.stage.set(BindingStage::Open);
+            }
+            protected(lua, run, args)
         })
         .map_err(|e| vm_error(e, "execute"))?;
+    let convert = || {
+        let mut remaining = JSON_BYTES;
+        let converted = from_lua(lua, value.clone(), &mut remaining, &mut HashSet::new(), 0);
+        if let Some(limit) = answer_limit {
+            match &converted {
+                Ok(value) => check_answer_size(serialized_size(value)? as u128, limit)?,
+                Err(error) if remaining == 0 && error.code == "lua_limit" => {
+                    // Measure without expanding repeated tables into an unbounded JSON tree.
+                    let mut measure = AnswerMeasure {
+                        lua,
+                        control: host.control,
+                        tables: HashMap::new(),
+                        strings: HashMap::new(),
+                        active: HashSet::new(),
+                    };
+                    let (size, _) = measure.size(value, 0)?;
+                    check_answer_size(size, limit)?;
+                }
+                Err(_) => {}
+            }
+        } else if let Ok(value) = &converted {
+            check_bytes(value)?;
+        }
+        converted
+    };
+    let value = convert().map_err(|e| diagnostic(e, "conversion", None))?;
     host.control.check()?;
-    if !matches!(values.pop_front(), Some(LuaValue::Boolean(true))) {
+    Ok(value)
+}
+
+fn chunk(
+    lua: &Lua,
+    source: &str,
+    memi: mlua::Table,
+    args: LuaValue,
+) -> mlua::Result<mlua::Function> {
+    // Each chunk gets fresh globals; only the sandboxed standard library is shared.
+    let env = lua.create_table()?;
+    let fallback = lua.create_table()?;
+    fallback.raw_set("__index", lua.globals())?;
+    fallback.raw_set("__metatable", false)?;
+    env.set_metatable(Some(fallback))?;
+    env.raw_set("_G", env.clone())?;
+    env.raw_set("args", args)?;
+    env.raw_set("memi", memi)?;
+    lua.load(source.as_bytes())
+        .set_name("=script")
+        .set_mode(ChunkMode::Text)
+        .set_environment(env)
+        .into_function()
+        .map_err(|e| mlua::Error::external(vm_error(e, "compile")))
+}
+
+fn protected(
+    lua: &Lua,
+    function: mlua::Function,
+    args: impl mlua::IntoLuaMulti,
+) -> mlua::Result<LuaValue> {
+    // Capture the raised value before mlua converts it into a traceback.
+    let protected: mlua::Function = lua.globals().get("pcall")?;
+    let mut args = args.into_lua_multi(lua)?;
+    args.push_front(LuaValue::Function(function));
+    let mut values = protected.call::<MultiValue>(args)?;
+    unpack(values.pop_front(), values).map_err(mlua::Error::external)
+}
+
+fn unpack(status: Option<LuaValue>, mut values: MultiValue) -> Result<LuaValue> {
+    if !matches!(status, Some(LuaValue::Boolean(true))) {
         let raised = values.pop_front().unwrap_or(LuaValue::Nil);
         let reason = match raised {
             LuaValue::Error(error) => return Err(vm_error(*error, "execute")),
@@ -744,22 +1071,13 @@ fn execute(
             .and_then(|s| s.split_once(": "))
             .and_then(|(line, text)| Some((Some(line.parse().ok()?), text)))
             .unwrap_or((None, reason.as_str()));
-        let error = Error::new("lua_error", format!("Luau execution failed: {reason}"));
+        let error = Error::new("lua_error", format!("Lua execution failed: {reason}"));
         return Err(diagnostic(error, "execute", line));
     }
     if values.len() > 1 {
         return Err(diagnostic(invalid_value(), "conversion", None));
     }
-    let value = values.pop_front().unwrap_or(LuaValue::Nil);
-    let mut remaining = JSON_BYTES;
-    let value = from_lua(lua, value, &mut remaining, &mut HashSet::new(), 0)
-        .and_then(|value| {
-            check_bytes(&value)?;
-            Ok(value)
-        })
-        .map_err(|e| diagnostic(e, "conversion", None))?;
-    host.control.check()?;
-    Ok(value)
+    Ok(values.pop_front().unwrap_or(LuaValue::Nil))
 }
 
 type DefinitionId = (String, Option<String>);
@@ -801,96 +1119,143 @@ struct Budget {
     iterator_opened: Cell<bool>,
 }
 
-impl Host<'_, '_, '_> {
-    fn bindings<'scope, 'env: 'scope>(
-        &'env self,
-        lua: &Lua,
-        scope: &'scope mlua::Scope<'scope, 'env>,
-    ) -> mlua::Result<mlua::Table> {
-        let bindings = lua.create_table()?;
-        let bind = |name, operation, action: fn(&Self, Value) -> Result<Value>| {
-            bindings.raw_set(
-                name,
-                scope.create_function(move |lua, argument: LuaValue| {
-                    self.call(lua, argument, operation, action)
-                })?,
-            )
-        };
-        bind("get", ops::read::GetRequest::META, Self::get)?;
-        bind("history", ops::changes::HistoryRequest::META, Self::history)?;
-        bind("graph", ops::graph::GraphRequest::META, Self::graph)?;
-        bind("stats", ops::StatsRequest::META, Self::stats)?;
-        bind("catalog", ops::catalog::CatalogRequest::META, Self::catalog)?;
-        bind(
-            "recall",
-            crate::retrieval::RecallRequest::META,
-            Self::recall,
-        )?;
-        bind(
-            "context",
-            crate::retrieval::ContextRequest::META,
-            Self::context,
-        )?;
-        bind(
-            "similar",
-            crate::retrieval::similar::SimilarRequest::META,
-            Self::similar,
-        )?;
-        for (name, operation, action) in [
-            (
-                "write",
-                ops::records::WriteRequest::META,
-                Self::write as fn(&Self, Value) -> Result<Value>,
-            ),
-            ("link", ops::changes::LinkAddRequest::META, Self::link),
-        ] {
-            bindings.raw_set(
-                name,
-                scope.create_function(move |lua, argument: LuaValue| {
-                    self.checked(lua, || {
-                        if !self.mutation {
-                            self.charge_call()?;
-                            return Err(if self.depth > 0 {
-                                Error::new("permission_denied", "nested views are read-only")
-                            } else if !self.active.borrow().is_empty() {
-                                Error::new("lua_error", "saved views are read-only")
-                            } else {
-                                Error::new(
-                                    "lua_error",
-                                    "writing requires --write or --dry-run (MCP: memory_lua_write)",
-                                )
-                            });
-                        }
-                        let applied = (|| {
-                            self.charge_call()?;
-                            self.authorize(operation)?;
-                            let argument = self.argument(lua, argument)?;
-                            self.result(lua, action(self, argument)?)
-                        })();
-                        if let Err(error) = &applied {
-                            self.fatal.replace(Some(error.clone()));
-                        }
-                        applied
-                    })
-                })?,
-            )?;
-        }
-        bindings.raw_set(
-            "query",
-            scope.create_function(move |lua, argument: LuaValue| {
-                self.open_iterator(lua, scope, argument)
-            })?,
-        )?;
-        bindings.raw_set(
-            "view",
-            scope.create_function(move |lua, (name, parameters): (LuaValue, LuaValue)| {
-                self.nested_view(lua, scope, name, parameters)
-            })?,
-        )?;
-        bindings.set_readonly(true);
-        Ok(bindings)
-    }
+#[derive(Clone, Copy)]
+enum BindingStage {
+    Blocked,
+    Detect,
+    Open,
+    ReadOnly,
+}
 
+struct BindingGate {
+    stage: Cell<BindingStage>,
+    called: Cell<bool>,
+    line: Cell<Option<usize>>,
+}
+
+impl BindingGate {
+    fn new(stage: BindingStage) -> Self {
+        Self {
+            stage: Cell::new(stage),
+            called: Cell::new(false),
+            line: Cell::new(None),
+        }
+    }
+}
+
+fn outer_call_error(line: Option<usize>) -> Error {
+    diagnostic(Error::usage("use memi inside run"), "host", line)
+}
+
+type HostAction<'a, 'tx, 'conn> = fn(&Host<'a, 'tx, 'conn>, Value) -> Result<Value>;
+
+fn bindings<'scope, 'env: 'scope, 'a, 'tx, 'conn>(
+    lua: &Lua,
+    scope: &'scope mlua::Scope<'scope, 'env>,
+    host: Option<&'env Host<'a, 'tx, 'conn>>,
+    gate: &'env BindingGate,
+    fatal: &'env RefCell<Option<Error>>,
+) -> mlua::Result<mlua::Table> {
+    let allowed_host = move |lua: &Lua| {
+        match gate.stage.get() {
+            BindingStage::Blocked => {
+                let error = outer_call_error(stack_line(lua));
+                fatal.replace(Some(error.clone()));
+                return Err(mlua::Error::external(error));
+            }
+            BindingStage::Detect if !gate.called.replace(true) => gate.line.set(stack_line(lua)),
+            _ => {}
+        }
+        Ok(host.expect("open bindings have a host"))
+    };
+    let bindings = lua.create_table()?;
+    let bind = |name, operation, action: HostAction<'a, 'tx, 'conn>| {
+        bindings.raw_set(
+            name,
+            scope.create_function(move |lua, argument: LuaValue| {
+                allowed_host(lua)?.call(lua, argument, operation, action)
+            })?,
+        )
+    };
+    bind("get", ops::read::GetRequest::META, Host::get)?;
+    bind("history", ops::changes::HistoryRequest::META, Host::history)?;
+    bind("graph", ops::graph::GraphRequest::META, Host::graph)?;
+    bind("stats", ops::StatsRequest::META, Host::stats)?;
+    bind("catalog", ops::catalog::CatalogRequest::META, Host::catalog)?;
+    bind(
+        "recall",
+        crate::retrieval::RecallRequest::META,
+        Host::recall,
+    )?;
+    bind(
+        "context",
+        crate::retrieval::ContextRequest::META,
+        Host::context,
+    )?;
+    bind(
+        "similar",
+        crate::retrieval::similar::SimilarRequest::META,
+        Host::similar,
+    )?;
+    for (name, operation, action) in [
+        (
+            "write",
+            ops::records::WriteRequest::META,
+            Host::write as HostAction<'a, 'tx, 'conn>,
+        ),
+        ("link", ops::changes::LinkAddRequest::META, Host::link),
+    ] {
+        bindings.raw_set(
+            name,
+            scope.create_function(move |lua, argument: LuaValue| {
+                let host = allowed_host(lua)?;
+                host.checked(lua, || {
+                    if !host.mutation || matches!(gate.stage.get(), BindingStage::ReadOnly) {
+                        host.charge_call()?;
+                        return Err(if host.depth > 0 {
+                            Error::new("permission_denied", "nested views are read-only")
+                        } else if !host.active.borrow().is_empty()
+                            || matches!(gate.stage.get(), BindingStage::ReadOnly)
+                        {
+                            Error::new("lua_error", "saved views are read-only")
+                        } else {
+                            Error::new(
+                                "lua_error",
+                                "writing requires --write or --dry-run (MCP: memory_lua_write)",
+                            )
+                        });
+                    }
+                    let applied = (|| {
+                        host.charge_call()?;
+                        host.authorize(operation)?;
+                        let argument = host.argument(lua, argument)?;
+                        host.result(lua, action(host, argument)?)
+                    })();
+                    if let Err(error) = &applied {
+                        host.fatal.replace(Some(error.clone()));
+                    }
+                    applied
+                })
+            })?,
+        )?;
+    }
+    bindings.raw_set(
+        "query",
+        scope.create_function(move |lua, argument: LuaValue| {
+            allowed_host(lua)?.open_iterator(lua, scope, argument)
+        })?,
+    )?;
+    bindings.raw_set(
+        "view",
+        scope.create_function(move |lua, (name, parameters): (LuaValue, LuaValue)| {
+            allowed_host(lua)?.nested_view(lua, scope, name, parameters)
+        })?,
+    )?;
+    bindings.set_readonly(true);
+    Ok(bindings)
+}
+
+impl Host<'_, '_, '_> {
     fn call(
         &self,
         lua: &Lua,
@@ -947,7 +1312,7 @@ impl Host<'_, '_, '_> {
             if fatal || self.fatal.borrow().is_some() {
                 self.fatal.replace(Some(error.clone()));
             }
-            // Keep the typed error for uncaught host failures. Luau can read the
+            // Keep the typed error for uncaught host failures. Lua can read the
             // code and message of a caught host error with tostring.
             mlua::Error::external(error)
         })
@@ -959,7 +1324,7 @@ impl Host<'_, '_, '_> {
                 .calls
                 .get()
                 .checked_sub(1)
-                .ok_or_else(|| limit("host calls"))?,
+                .ok_or_else(|| limit("host calls", HOST_CALLS, "make fewer memi calls"))?,
         );
         Ok(())
     }
@@ -985,7 +1350,10 @@ impl Host<'_, '_, '_> {
                 .rows
                 .get()
                 .checked_sub(1)
-                .ok_or_else(|| limit("host rows"))?,
+                .ok_or_else(|| Error::new("lua_limit", format!(
+                    "Lua row limit of {} exceeded; narrow the filter, give memi.query a limit, or raise [lua] max_rows",
+                    self.server.lua_max_rows,
+                )))?,
         );
         Ok(())
     }
@@ -1001,15 +1369,22 @@ impl Host<'_, '_, '_> {
             self.authorize(ops::query::QueryRequest::META)?;
             let input = empty_request(self.argument(lua, argument)?);
             if input.as_object().is_some_and(|fields| {
-                ["cursor", "limit", "view"]
+                ["cursor", "view"]
                     .iter()
                     .any(|key| fields.contains_key(*key))
             }) {
-                return Err(Error::usage(
-                    "query iterators do not take a cursor, limit or view",
-                ));
+                return Err(Error::usage("query iterators do not take a cursor or view"));
             }
             let mut request: ops::query::QueryRequest = decode(input)?;
+            if request
+                .limit
+                .is_some_and(|limit| !(1..=self.server.lua_max_rows).contains(&limit))
+            {
+                return Err(Error::usage(format!(
+                    "memi.query limit must be from 1 to {} ([lua] max_rows)",
+                    self.server.lua_max_rows
+                )));
+            }
             if request.scopes.is_empty() && request.default_scope.is_none() {
                 request.scopes = self.scopes.to_vec();
             }
@@ -1067,7 +1442,11 @@ impl Host<'_, '_, '_> {
                             return Err(Error::new("lua_cycle", "recursive view call"));
                         }
                         if self.depth >= VIEW_DEPTH {
-                            return Err(limit("view nesting"));
+                            return Err(limit(
+                                "view nesting",
+                                VIEW_DEPTH,
+                                "use fewer nested views",
+                            ));
                         }
                         let server = self.server.view_reader(scopes, one_scope(scopes));
                         let child = Host {
@@ -1083,7 +1462,8 @@ impl Host<'_, '_, '_> {
                             fatal: self.fatal,
                         };
                         self.active.borrow_mut().push(id);
-                        let result = execute(lua, &child, &plan.source, &plan.parameters);
+                        let result =
+                            execute(lua, &child, &plan.source, &plan.parameters, true, None);
                         self.active.borrow_mut().pop();
                         self.result(lua, result?)
                     }
@@ -1169,25 +1549,29 @@ impl Host<'_, '_, '_> {
 
     fn charge_bytes(&self, value: &Value) -> Result<()> {
         let bytes = serialized_bytes(value)?;
-        self.budget.bytes.set(
-            self.budget
-                .bytes
-                .get()
-                .checked_sub(bytes)
-                .ok_or_else(|| limit("host bytes"))?,
-        );
+        self.budget
+            .bytes
+            .set(self.budget.bytes.get().checked_sub(bytes).ok_or_else(|| {
+                limit(
+                    "host data (bytes)",
+                    host_bytes(self.server.lua_max_rows),
+                    "select fewer rows",
+                )
+            })?);
         Ok(())
     }
 
     fn charge_mutation(&self, writer: &Writer<'_, '_>) -> Result<()> {
         self.control.check()?;
-        writer.remaining.set(
-            writer
-                .remaining
-                .get()
-                .checked_sub(1)
-                .ok_or_else(|| limit("host mutations"))?,
-        );
+        writer
+            .remaining
+            .set(writer.remaining.get().checked_sub(1).ok_or_else(|| {
+                limit(
+                    "host mutations",
+                    HOST_MUTATIONS,
+                    "make fewer changes per run",
+                )
+            })?);
         Ok(())
     }
 
@@ -1519,12 +1903,16 @@ fn stack_line(lua: &Lua) -> Option<usize> {
 }
 
 fn invalid_value() -> Error {
-    Error::usage("value cannot be represented losslessly as JSON in Luau")
+    Error::usage("value cannot be represented losslessly as JSON in Lua")
 }
 
 fn into_lua(lua: &Lua, value: &Value, depth: usize) -> Result<LuaValue> {
     if depth > JSON_DEPTH {
-        return Err(limit("JSON depth"));
+        return Err(limit(
+            "JSON depth",
+            JSON_DEPTH,
+            "use a less deeply nested value",
+        ));
     }
     let vm = |error| vm_error(error, "conversion");
     Ok(match value {
@@ -1586,9 +1974,15 @@ fn into_lua(lua: &Lua, value: &Value, depth: usize) -> Result<LuaValue> {
 }
 
 fn consume(remaining: &mut usize, bytes: usize) -> Result<()> {
-    *remaining = remaining
-        .checked_sub(bytes)
-        .ok_or_else(|| limit("serialized bytes"))?;
+    if bytes > *remaining {
+        *remaining = 0;
+        return Err(limit(
+            "serialized bytes",
+            JSON_BYTES,
+            "use fewer fields or smaller values",
+        ));
+    }
+    *remaining -= bytes;
     Ok(())
 }
 
@@ -1600,7 +1994,11 @@ fn from_lua(
     depth: usize,
 ) -> Result<Value> {
     if depth > JSON_DEPTH {
-        return Err(limit("JSON depth"));
+        return Err(limit(
+            "JSON depth",
+            JSON_DEPTH,
+            "use a less deeply nested value",
+        ));
     }
     consume(remaining, 1)?;
     Ok(match value {
@@ -1663,25 +2061,139 @@ fn from_lua(
     })
 }
 
+fn check_answer_size(bytes: u128, limit: u32) -> Result<()> {
+    if bytes <= u128::from(limit) {
+        return Ok(());
+    }
+    let bound = if bytes == u128::MAX { "at least " } else { "" };
+    Err(Error::new(
+        "lua_limit",
+        format!(
+            "Lua answer is {bound}{bytes} JSON bytes; limit is {limit}. Return totals, fewer fields or fewer rows, or raise max_answer_bytes (--max-answer-bytes or [lua] max_answer_bytes; maximum {}).",
+            ops::lua::MAX_ANSWER_BYTES,
+        ),
+    ))
+}
+
+struct AnswerMeasure<'a> {
+    lua: &'a Lua,
+    control: &'a Control,
+    // Table identity maps to encoded bytes and height. Height still counts on reuse.
+    tables: HashMap<usize, (u128, usize)>,
+    strings: HashMap<usize, usize>,
+    active: HashSet<usize>,
+}
+
+impl AnswerMeasure<'_> {
+    fn string_size(&mut self, text: mlua::String) -> Result<u128> {
+        // Repeated values and keys can share one immutable string in the VM.
+        let pointer = text.to_pointer() as usize;
+        if let Some(&size) = self.strings.get(&pointer) {
+            return Ok(size as u128);
+        }
+        let size = serialized_size(text.to_str().map_err(|_| invalid_value())?.as_ref())?;
+        self.strings.insert(pointer, size);
+        Ok(size as u128)
+    }
+
+    fn size(&mut self, value: LuaValue, depth: usize) -> Result<(u128, usize)> {
+        let check_depth = |height| {
+            if depth + height > JSON_DEPTH {
+                return Err(limit(
+                    "JSON depth",
+                    JSON_DEPTH,
+                    "use a less deeply nested value",
+                ));
+            }
+            Ok(())
+        };
+        check_depth(0)?;
+        self.control.check()?;
+        let table = match value {
+            LuaValue::Table(table) => table,
+            LuaValue::String(text) => return Ok((self.string_size(text)?, 0)),
+            value => {
+                let value = from_lua(self.lua, value, &mut 1, &mut HashSet::new(), depth)?;
+                return Ok((serialized_size(&value)? as u128, 0));
+            }
+        };
+        let pointer = table.to_pointer() as usize;
+        if let Some(&(bytes, height)) = self.tables.get(&pointer) {
+            check_depth(height)?;
+            return Ok((bytes, height));
+        }
+        if !self.active.insert(pointer) {
+            return Err(invalid_value());
+        }
+        let array = table
+            .metatable()
+            .is_some_and(|m| m == self.lua.array_metatable());
+        let mut bytes = 2_u128;
+        let (mut count, mut max_index, mut height) = (0, 0, 0);
+        for pair in table.pairs::<LuaValue, LuaValue>() {
+            let (key, value) = pair.map_err(|e| vm_error(e, "conversion"))?;
+            match key {
+                LuaValue::Integer(i) if i > 0 && (count == 0 || max_index > 0) => {
+                    max_index = max_index.max(i)
+                }
+                LuaValue::String(key) if !array && max_index == 0 => {
+                    bytes = bytes.saturating_add(1 + self.string_size(key)?);
+                }
+                _ => return Err(invalid_value()),
+            }
+            let (child_bytes, child_height) = self.size(value, depth + 1)?;
+            bytes = bytes
+                .saturating_add(child_bytes)
+                .saturating_add(u128::from(count > 0));
+            height = height.max(child_height + 1);
+            count += 1;
+        }
+        if (array || max_index > 0) && count != max_index {
+            return Err(invalid_value());
+        }
+        self.active.remove(&pointer);
+        self.tables.insert(pointer, (bytes, height));
+        Ok((bytes, height))
+    }
+}
+
 fn check_bytes(value: &Value) -> Result<()> {
     serialized_bytes(value).map(|_| ())
 }
 
 fn serialized_bytes(value: &Value) -> Result<usize> {
+    let size = serialized_size(value)?;
+    if size > JSON_BYTES {
+        return Err(limit(
+            "serialized bytes",
+            JSON_BYTES,
+            "use fewer fields or smaller values",
+        ));
+    }
+    Ok(size)
+}
+
+fn serialized_size(value: &(impl serde::Serialize + ?Sized)) -> Result<usize> {
     struct Counter(usize);
     impl Write for Counter {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             self.0 = self
                 .0
-                .checked_sub(buf.len())
-                .ok_or_else(|| io::Error::other("byte limit"))?;
+                .checked_add(buf.len())
+                .ok_or_else(|| io::Error::other("byte count overflow"))?;
             Ok(buf.len())
         }
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
     }
-    let mut counter = Counter(JSON_BYTES);
-    serde_json::to_writer(&mut counter, value).map_err(|_| limit("serialized bytes"))?;
-    Ok(JSON_BYTES - counter.0)
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value).map_err(|_| {
+        limit(
+            "serialized bytes",
+            JSON_BYTES,
+            "use fewer fields or smaller values",
+        )
+    })?;
+    Ok(counter.0)
 }

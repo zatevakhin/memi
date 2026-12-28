@@ -118,7 +118,7 @@ pub struct ProgramDef {
     /// Required typed arguments by name, if any.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, FieldDef>,
-    /// Inline Luau source, not a path or bytecode.
+    /// Inline Lua source, not a path or bytecode.
     pub lua: String,
 }
 
@@ -152,24 +152,9 @@ pub(crate) fn validate_program(path: &str, raw: &Value) -> Result<ProgramDef> {
         return Err(invalid(&path, "expected nonempty text source"));
     }
     if body.lua.len() > crate::ops::lua::SOURCE_BYTES {
-        return Err(invalid(&path, "source exceeds 64 KiB"));
+        return Err(invalid(&path, crate::ops::lua::source_limit_message()));
     }
     Ok(body)
-}
-
-#[cfg(feature = "lua")]
-pub(crate) fn check_syntax(path: &str, source: &str) -> Result<()> {
-    crate::lua::check_syntax(source).map_err(|error| {
-        let mut result = invalid(&format!("{path}.lua"), error.message);
-        if let Some(line) = error
-            .details
-            .as_ref()
-            .and_then(|details| details.get("line"))
-        {
-            result.details.as_mut().expect("validation details")["line"] = line.clone();
-        }
-        result
-    })
 }
 
 fn invalid(path: &str, reason: impl Into<String>) -> Error {
@@ -356,7 +341,7 @@ pub fn validate<'a>(
     validate_query(path, view, lookup)
 }
 
-fn validate_header(
+pub(crate) fn validate_header(
     path: &str,
     description: &str,
     parameters: &BTreeMap<String, FieldDef>,

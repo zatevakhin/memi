@@ -14,7 +14,7 @@ export type RelationDef = { name: string; package: string; description: string; 
 export type ViewDef = {
   name: string; package: string | null; scope: string | null; description: string;
   parameters: Record<string, FieldDef>; columns: string[];
-  revision?: number; implementation?: 'query' | 'lua'; available?: boolean;
+  version?: number; implementation?: 'query' | 'lua'; available?: boolean;
   lua?: string; query?: { type?: string };
 };
 export type PackageDef = { name: string; description: string; version: number; bindings?: string[] };
@@ -88,7 +88,7 @@ export type MemoryDetails = Memory & {
 };
 export type GetResult = { memories: MemoryDetails[]; missing: string[] };
 export type QueryResult = { items: Memory[]; next_cursor?: string; view?: { name: string; columns?: string[] } };
-export type ComputedResult = { value: unknown; view: { name: string; revision: number }; warnings: { code: string; message: string }[] };
+export type ComputedResult = { value: unknown; view: { name: string; version: number }; warnings: { code: string; message: string }[] };
 export type Lead = { id: string; scope: string } & ({ via: 'relation'; relation: string; direction: string } | { via: 'entity'; entity: string });
 export type Parts = { keyword: number; semantic: number; structured: number; importance: number; activation: number; pinned: number };
 /** A signal that did not find the record has no rank, which is not the same as a contribution of 0. */

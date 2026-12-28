@@ -708,7 +708,7 @@ impl ServerHandler for Session {
         let tools = tools()
             .iter()
             .filter(|(name, _)| self.has_tool(&server, name))
-            .map(|(name, variants)| describe(name, variants, output_schema))
+            .map(|(name, variants)| describe(name, variants, output_schema, server.lua_enabled))
             .collect();
         Ok(ListToolsResult {
             tools,
@@ -736,12 +736,17 @@ impl ServerHandler for Session {
                 "session is read-only",
             ))));
         }
-        let work = execute(
-            &server,
-            variants,
-            restore_keys(request.arguments.unwrap_or_default()),
-            self,
-        );
+        let args = restore_keys(request.arguments.unwrap_or_default());
+        if !server.lua_enabled
+            && lua_inputs(name)
+                .iter()
+                .any(|field| args.contains_key(*field))
+        {
+            return Ok(CallToolResponse::Complete(tool_error(
+                &Error::lua_unavailable(),
+            )));
+        }
+        let work = execute(&server, variants, args, self);
         let result = tokio::select! {
             biased;
             _ = context.ct.cancelled() => Err(Error::new("interrupted", "request cancelled")),
@@ -820,7 +825,21 @@ fn read_only(variants: &[&Metadata]) -> bool {
     variants.iter().all(|entry| entry.read_only)
 }
 
-fn tool_description(name: &str) -> &'static str {
+fn lua_inputs(name: &str) -> &'static [&'static str] {
+    match name {
+        "memory_write" => &["operation", "parameters", "dry_run", "max_answer_bytes"],
+        "memory_query" => &["max_answer_bytes"],
+        "memory_saved" | "memory_package" => &["lua"],
+        _ => &[],
+    }
+}
+
+fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
+    macro_rules! describe_write {
+        ($tail:literal) => {
+            concat!("Save lasting facts, decisions with reasons, pitfalls, pinned rules and preferences, and unfinished work without being asked. Use a fitting type from memory_catalog. No target creates, id patches, supersede replaces, and writes creates a batch atomically. A stale expected_version conflicts.", $tail)
+        };
+    }
     match name {
         "memory_consolidate" => {
             "Combine live memories from one scope into a new insight linked to them. The originals are kept."
@@ -857,26 +876,30 @@ fn tool_description(name: &str) -> &'static str {
         "memory_link" => {
             "Add or remove a typed, directed relation between memories or entities (type:key), with an optional role, since/until and evidence memory. Relations and ends follow the scope's vocabulary (memory_catalog)."
         }
-        "memory_lua_eval" => "Evaluate Luau source in a passive snapshot and return a JSON value.",
+        "memory_lua_eval" => "Evaluate Lua source in a passive snapshot and return a JSON value.",
         "memory_lua_write" => {
-            "Evaluate Luau source in one literal scope. Mode preview rolls changes back; mode commit applies them atomically."
+            "Evaluate Lua source in one literal scope. dry_run rolls changes back; otherwise the transaction commits atomically."
         }
-        "memory_query" => {
+        "memory_query" if lua_enabled => {
             "Find memories by value, not relevance: filters, typed conditions, or a named view. Record rows are cursor-paged and carry id and version. Computed views return a JSON value, without paging."
         }
-        "memory_view" => {
-            "Save or remove a local declarative or Luau view in one existing scope (local.NAME). Run it with memory_query; read it with memory_catalog."
+        "memory_query" => {
+            "Find memories by value, not relevance: filters, typed conditions, or a named view. Record rows are cursor-paged and carry id and version."
         }
-        "memory_operation" => {
-            "Save or remove a local Luau operation in one existing scope (local.NAME). Inspect it with memory_catalog."
+        "memory_saved" if lua_enabled => {
+            "Add a declarative view or Lua file, or remove a saved definition (local.NAME) from one existing scope. Inspect it with memory_catalog."
+        }
+        "memory_saved" => {
+            "Add a declarative view or remove a saved definition (local.NAME) from one existing scope. Inspect it with memory_catalog."
         }
         "memory_purge" => {
             "Permanently delete forgotten memories. Requires confirm: true; cannot be undone."
         }
         "memory_recall" => "Search memories by keyword or meaning, ranked by relevance.",
-        "memory_write" => {
-            "Save lasting facts, decisions with reasons, pitfalls, pinned rules and preferences, and unfinished work without being asked. Use a fitting type from memory_catalog. No target creates, id patches, supersede replaces, and writes creates a batch atomically. A stale expected_version conflicts. To run a saved operation, give its name, literal scope and parameters instead; dry_run previews."
-        }
+        "memory_write" if lua_enabled => describe_write!(
+            " To run a saved operation, give its name, literal scope and parameters instead; dry_run previews."
+        ),
+        "memory_write" => describe_write!(""),
         "memory_restore" => "Undo memory_forget or memory_invalidate.",
         "memory_similar" => {
             "Find memories similar to a memory or text by embedding. Requires embeddings."
@@ -899,7 +922,12 @@ fn tool_description(name: &str) -> &'static str {
     }
 }
 
-fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> Tool {
+fn describe(
+    name: &'static str,
+    variants: &[&Metadata],
+    output_schema: bool,
+    lua_enabled: bool,
+) -> Tool {
     let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
     for entry in variants {
         let (input, output) = ops::operation_schemas(entry.method);
@@ -934,18 +962,23 @@ fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> 
                 .remove("timeout_ms");
             input["properties"]["timeout"] = json!({"type":"string","default":"30s","description":"Positive duration with a unit, up to 300 seconds"});
         }
+        if !lua_enabled && let Some(properties) = input["properties"].as_object_mut() {
+            for field in lua_inputs(name) {
+                properties.remove(*field);
+            }
+        }
         inputs.push(input);
-        if entry.method == "write" {
+        if entry.method == "write" && lua_enabled {
             inputs.push(schemars::schema_for!(ops::records::NamedWriteRequest).to_value());
         }
         if output_schema {
             let branches = match entry.method {
                 "export" => vec![schemars::schema_for!(ops::transfer::InlineExport).to_value()],
-                "query" => vec![
+                "query" if lua_enabled => vec![
                     schemars::schema_for!(ops::query::QueryResult).to_value(),
                     schemars::schema_for!(ops::query::ComputedResult).to_value(),
                 ],
-                "write" => vec![
+                "write" if lua_enabled => vec![
                     output.to_value(),
                     schemars::schema_for!(ops::lua::NamedWriteResult).to_value(),
                 ],
@@ -992,7 +1025,7 @@ fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> 
     // Providers reject a top-level `anyOf`/`oneOf`/`allOf` in a tool's input schema, so a
     // multi-action tool must stay one flat object (see `flatten_input`).
     let input = flatten_input(inputs);
-    let mut tool = Tool::new(name, tool_description(name), Arc::new(input));
+    let mut tool = Tool::new(name, tool_description(name, lua_enabled), Arc::new(input));
     tool.output_schema = output_schema.then(|| Arc::new(schema(outputs)));
     tool.annotations = Some(ToolAnnotations::from_raw(
         None,

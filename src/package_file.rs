@@ -251,6 +251,10 @@ impl<'de, const PACKAGE: bool> serde::Deserialize<'de> for JsonValue<PACKAGE> {
 
 /// Reads a package definition file as a JSON value, naming the file and format in errors.
 pub fn load(path: &Path) -> Result<Value> {
+    load_with_paths(path).map(|(value, _)| value)
+}
+
+pub(crate) fn load_with_paths(path: &Path) -> Result<(Value, Vec<String>)> {
     let format = Format::of(path)?;
     let text = std::fs::read_to_string(path).map_err(|error| {
         Error::usage(format!(
@@ -265,45 +269,51 @@ pub fn load(path: &Path) -> Result<Value> {
             format.name()
         ))
     })?;
-    for category in ["views", "operations"] {
-        if let Some(definitions) = definition.get_mut(category).and_then(Value::as_object_mut) {
-            for (name, value) in definitions {
-                if let Some(body) = value.as_object_mut() {
-                    resolve_lua_file(Some(path), body, &format!("{category}.{name}.lua_file"))?;
-                }
-            }
-        }
+    let body = definition
+        .as_object_mut()
+        .ok_or_else(|| Error::usage("expected a package object"))?;
+    // Empty operation maps disappear when the storage definition is serialized.
+    if body.contains_key("operations") {
+        return Err(Error::usage(
+            "package `operations` is not accepted; use `lua_files`",
+        ));
     }
-    Ok(definition)
+    if body.contains_key("lua") {
+        return Err(Error::usage("use `lua_files` in a package file, not `lua`"));
+    }
+    let mut lua_paths = Vec::new();
+    if let Some(files) = body.remove("lua_files") {
+        let files = files
+            .as_array()
+            .ok_or_else(|| Error::usage("`lua_files` must list relative Lua file paths"))?;
+        let sources = files
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                let source = source.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
+                    Error::usage(format!("lua_files[{index}] must be a relative file path"))
+                })?;
+                lua_paths.push(source.to_owned());
+                read_program(path, source)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        body.insert("lua".into(), serde_json::json!(sources));
+    }
+    Ok((definition, lua_paths))
 }
 
 /// Resolve a source reference only at the CLI boundary. No server path calls this helper.
-pub(crate) fn resolve_lua_file(
-    definition: Option<&Path>,
-    body: &mut serde_json::Map<String, Value>,
-    field: &str,
-) -> Result<()> {
+fn read_program(definition: &Path, source: &str) -> Result<String> {
     use cap_std::{
         ambient_authority,
         fs::{Dir, OpenOptions, OpenOptionsExt},
     };
     use std::{io::Read, path::Component};
 
-    let Some(source) = body.get("lua_file") else {
-        return Ok(());
-    };
     let invalid = |reason: &str| {
-        Error::usage(format!("{field}: {reason}"))
-            .with_details(serde_json::json!({"path":field,"reason":reason}))
+        Error::usage(format!("lua_files: {source}: {reason}"))
+            .with_details(serde_json::json!({"path":source,"reason":reason}))
     };
-    if body.contains_key("lua") || body.contains_key("query") {
-        return Err(invalid("specify just one of lua_file, lua or query"));
-    }
-    let definition = definition.ok_or_else(|| invalid("requires a named definition file"))?;
-    let source = source
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| invalid("expected a relative file path"))?;
     let source = Path::new(source);
     if source
         .components()
@@ -333,12 +343,9 @@ pub(crate) fn resolve_lua_file(
         .read_to_end(&mut bytes)
         .map_err(|_| invalid("cannot read source"))?;
     if bytes.len() > max {
-        return Err(invalid("source exceeds 64 KiB"));
+        return Err(invalid(&crate::ops::lua::source_limit_message()));
     }
-    let source = String::from_utf8(bytes).map_err(|_| invalid("source must be UTF-8 text"))?;
-    body.remove("lua_file");
-    body.insert("lua".into(), Value::String(source));
-    Ok(())
+    String::from_utf8(bytes).map_err(|_| invalid("source must be UTF-8 text"))
 }
 
 /// 1-based line and column (in characters) of a byte offset.

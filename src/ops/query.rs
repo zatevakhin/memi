@@ -87,6 +87,9 @@ pub struct QueryRequest {
     /// Values of the view's parameters by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<Map<String, Value>>,
+    /// Maximum JSON bytes in a computed view answer, from 1 to 1048576.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_answer_bytes: Option<u32>,
     /// Newest change first instead of `order`. Only the UI's `records` sets it; no request can.
     #[serde(skip)]
     pub(crate) by_change: bool,
@@ -96,6 +99,7 @@ pub struct QueryRequest {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ViewRef {
     pub name: String,
+    #[serde(rename = "version")]
     pub revision: i64,
     /// The view's display columns, if it declares any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -446,6 +450,8 @@ pub(crate) struct Computed {
     pub(crate) source: String,
     #[cfg_attr(not(feature = "lua"), allow(dead_code))]
     pub(crate) parameters: Map<String, Value>,
+    #[cfg_attr(not(feature = "lua"), allow(dead_code))]
+    pub(crate) max_answer_bytes: Option<u32>,
     pub(crate) result: ComputedResult,
 }
 
@@ -595,8 +601,12 @@ fn select_on(
         .with_details(json!({"field":"scopes"})));
     }
     let limit = request.limit.unwrap_or(20);
-    if !(1..=100).contains(&limit) {
+    if !matches!(target, Target::Ids(_)) && !(1..=100).contains(&limit) {
         return Err(Error::usage("limit must be from 1 to 100"));
+    }
+    super::lua::validate_max_answer_bytes(request.max_answer_bytes)?;
+    if request.view.is_none() && request.max_answer_bytes.is_some() {
+        return Err(Error::usage("max_answer_bytes requires a computed view"));
     }
     if request.view.is_none() && request.parameters.is_some() {
         return Err(Error::usage("`parameters` belong to a `view`"));
@@ -624,6 +634,7 @@ fn select_on(
                     "cursor",
                     "view",
                     "parameters",
+                    "max_answer_bytes",
                 ] {
                     map.remove(key);
                 }
@@ -632,7 +643,7 @@ fn select_on(
         };
         if probe(&request) != probe(&QueryRequest::default()) {
             return Err(Error::usage(
-                "a view fixes its own filters, order and type; only `scopes`, `limit`, `cursor` and `parameters` may accompany `view`",
+                "a view fixes its own filters, order and type; only `scopes`, `limit`, `cursor`, `parameters` and `max_answer_bytes` may accompany `view`",
             ));
         }
     }
@@ -679,7 +690,12 @@ fn select_on(
             ));
         }
         let q = match located.body {
-            ViewBody::Query(query) => *query,
+            ViewBody::Query(query) => {
+                if request.max_answer_bytes.is_some() {
+                    return Err(Error::usage("max_answer_bytes requires a computed view"));
+                }
+                *query
+            }
             ViewBody::Computed { source, parameters } => {
                 if request.cursor.is_some() || request.limit.is_some() {
                     return Err(Error::usage(
@@ -687,10 +703,7 @@ fn select_on(
                     ));
                 }
                 if !server.lua_enabled {
-                    return Err(Error::new(
-                        "lua_unavailable",
-                        "Luau execution is unavailable",
-                    ));
+                    return Err(Error::lua_unavailable());
                 }
                 if searched_scopes.is_empty() {
                     warnings.push(Warning {
@@ -702,6 +715,7 @@ fn select_on(
                 return Ok(Selection::Computed(Computed {
                     source,
                     parameters,
+                    max_answer_bytes: request.max_answer_bytes,
                     result: ComputedResult {
                         value: Value::Null,
                         view: located.reference,
@@ -932,10 +946,14 @@ fn select_on(
     // An iterator freezes only the ordered IDs. Validation and review filters
     // need the ordinary row checks before an ID can enter the selection.
     if !post_filter && let Target::Ids(charge) = &mut target {
-        let sql = format!(
+        let mut sql = format!(
             "SELECT m.public_id FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE {} ORDER BY {order_sql}",
             conditions.where_sql()
         );
+        if let Some(limit) = request.limit {
+            sql.push_str(" LIMIT ?");
+            conditions.values.push(i64::from(limit).into());
+        }
         let mut statement = conn.prepare(&sql)?;
         let mut rows = statement.query(params_from_iter(conditions.values))?;
         let mut ids = Vec::new();
@@ -959,7 +977,9 @@ fn select_on(
     let mut ids = Vec::new();
     let mut rows = statement.query(params_from_iter(conditions.values))?;
     while let Some(row) = rows.next()? {
-        if let Target::Ids(charge) = &mut target {
+        if request.limit.is_none()
+            && let Target::Ids(charge) = &mut target
+        {
             charge()?;
         }
         let mut memory = Stored::from_row(row, &now)?.memory;
@@ -973,8 +993,17 @@ fn select_on(
         if request.needs_review && !insight.as_ref().is_some_and(|s| s.support.affected()) {
             continue;
         }
-        if matches!(target, Target::Ids(_)) {
+        if let Target::Ids(charge) = &mut target {
+            if request.limit.is_some() {
+                charge()?;
+            }
             ids.push(memory.id);
+            if request
+                .limit
+                .is_some_and(|limit| ids.len() == limit as usize)
+            {
+                break;
+            }
             continue;
         }
         memories.push((memory, insight));

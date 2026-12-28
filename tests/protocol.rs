@@ -255,34 +255,24 @@ fn catalog_protocol_and_cli_parity() {
                 vec!["catalog", "--scope", "parity"],
                 serde_json::json!({"scope":"parity"}),
             ),
-            method @ ("view.save" | "operation.save") => {
-                let (command, _) = method.split_once('.').unwrap();
+            "saved.add" => {
                 server.ok(&["write", "--scope", "parity", "definition owner"]);
-                let mut definition = if command == "view" {
-                    serde_json::json!({"name":"local.read","description":"d","query":{}})
-                } else {
-                    serde_json::json!({"name":"local.change","description":"d","lua":"return 1"})
-                };
+                let definition = serde_json::json!({"name":"read","description":"d","query":{}});
                 std::fs::write(
                     server.home.path().join("parity-view.json"),
                     definition.to_string(),
                 )
                 .unwrap();
-                let args = vec![
-                    command,
-                    "save",
-                    "--in",
-                    "parity-view.json",
-                    "--scope",
-                    "parity",
-                ];
+                let args = vec!["saved", "add", "parity-view.json", "--scope", "parity"];
                 server.ok(&args); // Seed it; the repeat without a version is a conflict.
-                definition["scope"] = serde_json::json!("parity");
-                (args, definition)
+                (
+                    args,
+                    serde_json::json!({"scope":"parity","view":definition}),
+                )
             }
-            method @ ("view.remove" | "operation.remove") => (
+            "saved.remove" => (
                 vec![
-                    method.split_once('.').unwrap().0,
+                    "saved",
                     "remove",
                     "local.missing",
                     "--expected-version",
@@ -353,7 +343,7 @@ fn catalog_protocol_and_cli_parity() {
             ),
             "lua.eval" => (
                 vec!["lua", "eval", "--in", "parity.lua"],
-                serde_json::json!({"script":lua_source}),
+                serde_json::json!({"lua":lua_source}),
             ),
             "lua.write" => (
                 vec![
@@ -365,7 +355,7 @@ fn catalog_protocol_and_cli_parity() {
                     "global",
                     "--dry-run",
                 ],
-                serde_json::json!({"script":lua_source,"scopes":["global"],"mode":"preview"}),
+                serde_json::json!({"lua":lua_source,"scopes":["global"],"dry_run":true}),
             ),
             _ => panic!("missing parity fixture for {}", operation.method),
         };
@@ -378,10 +368,9 @@ fn catalog_protocol_and_cli_parity() {
             | "maintenance.purge"
             | "link.add"
             | "link.remove"
-            | "view.remove"
-            | "operation.remove"
+            | "saved.remove"
             | "entity.remove" => Some((3, "not_found")),
-            "view.save" | "operation.save" => Some((3, "conflict")),
+            "saved.add" => Some((3, "conflict")),
             "embeddings.retry" | "embeddings.reindex" => Some((2, "embedding_unavailable")),
             "similar" => Some((3, "embedding_pending")),
             "lua.eval" | "lua.write" if !cfg!(feature = "lua") => Some((2, "lua_unavailable")),
@@ -493,7 +482,7 @@ fn assert_lua_control_source_error(params: Value, line: Option<usize>) {
 #[test]
 fn lua_control_reports_syntax_line_without_source() {
     assert_lua_control_source_error(
-        serde_json::json!({"script":"-- private script marker\nlocal ="}),
+        serde_json::json!({"lua":"-- private script marker\nlocal ="}),
         Some(2),
     );
 }
@@ -502,7 +491,7 @@ fn lua_control_reports_syntax_line_without_source() {
 #[test]
 fn lua_control_rejects_malformed_parameters() {
     assert_lua_control_source_error(
-        serde_json::json!({"script":"return 42","parameters":["private parameter marker"]}),
+        serde_json::json!({"lua":"return 42","parameters":["private parameter marker"]}),
         None,
     );
 }
@@ -512,7 +501,7 @@ fn lua_control_rejects_malformed_parameters() {
 fn lua_control_rejects_bytecode() {
     let bytecode = mlua::Compiler::new().compile("return 42").unwrap();
     assert_lua_control_source_error(
-        serde_json::json!({"script":String::from_utf8_lossy(&bytecode)}),
+        serde_json::json!({"lua":String::from_utf8_lossy(&bytecode)}),
         None,
     );
 }
@@ -525,7 +514,7 @@ fn lua_control_rejects_server_paths() {
 
 #[cfg(feature = "lua")]
 #[test]
-fn lua_control_write_requires_mode() {
+fn lua_control_write_uses_dry_run_and_rejects_mode() {
     let home = TestHome::new();
     std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
     let server = TestServer::start(home, &[], &[]);
@@ -544,27 +533,57 @@ fn lua_control_write_requires_mode() {
         "{}",
         serde_json::json!({
             "jsonrpc":"2.0","id":2,"method":"lua.write","params":{
-                "scopes":["demo"],"script":"return memi.write({text='mode is missing'})"
+                "scopes":["demo"],"lua":"return memi.write({text='preview'})","dry_run":true
             }
         })
     )
     .unwrap();
     let reply = read(&mut stream);
-    assert_eq!(
-        reply["error"]["data"]["code"], "invalid_argument",
-        "{reply}"
-    );
+    assert_eq!(reply["result"]["committed"], false, "{reply}");
     assert_eq!(
         server.ok(&["query", "--scope", "demo"])["items"],
         serde_json::json!([])
     );
+    for (id, params, expected) in [
+        (
+            3,
+            serde_json::json!({"scopes":["demo"],"lua":"return memi.write({text='committed'})"}),
+            true,
+        ),
+        (
+            4,
+            serde_json::json!({"scopes":["demo"],"lua":"return true","mode":"preview"}),
+            false,
+        ),
+        (
+            5,
+            serde_json::json!({"scopes":["demo"],"script":"return true"}),
+            false,
+        ),
+    ] {
+        writeln!(
+            stream.get_mut(),
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"lua.write","params":params})
+        )
+        .unwrap();
+        let reply = read(&mut stream);
+        if expected {
+            assert_eq!(reply["result"]["committed"], true, "{reply}");
+        } else {
+            assert_eq!(
+                reply["error"]["data"]["code"], "invalid_argument",
+                "{reply}"
+            );
+        }
+    }
 }
 
 #[cfg(feature = "lua")]
 #[test]
 fn lua_control_rejects_explicit_null_parameters() {
     assert_lua_control_source_error(
-        serde_json::json!({"script":"return args","parameters":null}),
+        serde_json::json!({"lua":"return args","parameters":null}),
         None,
     );
 }
@@ -751,10 +770,9 @@ fn named_operation_control_rejects_ambiguous_intent_and_unbound_names() {
         "package.apply",
         json!({"definition":{
             "name":"corrections", "description":"Corrections",
-            "views":{"read":{"description":"Read", "query":{}}},
-            "operations":{"add":{"description":"Add a note", "parameters":{"n":{"type":"integer"}},
-                "lua":"memi.write({text='added'}); return args.n"}}
-        }}),
+            "views":{"read":{"description":"Read", "query":{}}}},
+            "lua":["return {type='operation',name='add',description='Add a note',parameters={n={type='integer'}},run=function(args) memi.write({text='added'}); return args.n end}"]
+        }),
     );
     assert_eq!(package["result"]["version"], 1, "{package}");
     server.ok(&["package", "bind", "corrections", "work"]);
@@ -787,7 +805,7 @@ fn named_operation_control_rejects_ambiguous_intent_and_unbound_names() {
     assert_eq!(server.ok(&["stats"])["total"], before);
     let commit = call("write", valid);
     assert_eq!(commit["result"]["operation"], name, "{commit}");
-    assert_eq!(commit["result"]["revision"], 1);
+    assert_eq!(commit["result"]["version"], 1);
     assert_eq!(commit["result"]["value"], 7);
     assert_eq!(commit["result"]["committed"], true);
     let added = server.ok(&["query", "--scope", "work", "--text-contains", "added"]);

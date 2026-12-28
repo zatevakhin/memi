@@ -555,6 +555,7 @@ fn lua_only_publishes_events_after_commit() {
 #[test]
 fn local_view_events_are_content_free_and_follow_scope_policy() {
     let home = support::server::TestHome::new();
+    fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
     let server = TestServer::start(home.clone(), &[], &[]);
     for scope in ["work", "secret"] {
         server.ok(&["write", "--scope", scope, "--kind", "fact", "A fact"]);
@@ -564,22 +565,15 @@ fn local_view_events_are_content_free_and_follow_scope_policy() {
         let file = server.home.path().join(format!("{scope}.json"));
         fs::write(
             &file,
-            json!({"name":"local.hidden-plan","description":"Sensitive wording about Alex",
+            json!({"name":"hidden-plan","description":"Sensitive wording about Alex",
                 "query":{"kind":"fact","topics":["merger"]}})
             .to_string(),
         )
         .unwrap();
-        server.ok(&[
-            "view",
-            "save",
-            "--scope",
-            scope,
-            "--in",
-            file.to_str().unwrap(),
-        ]);
+        server.ok(&["saved", "add", file.to_str().unwrap(), "--scope", scope]);
     }
     server.ok(&[
-        "view",
+        "saved",
         "remove",
         "--scope",
         "work",
@@ -587,23 +581,12 @@ fn local_view_events_are_content_free_and_follow_scope_policy() {
         "--expected-version",
         "1",
     ]);
-    let file = server.home.path().join("op.json");
-    fs::write(server.home.path().join("op.lua"), "return 'private source'").unwrap();
-    fs::write(
-        &file,
-        json!({"name":"local.check","description":"Sensitive operation","lua_file":"op.lua"})
-            .to_string(),
-    )
-    .unwrap();
-    for scope in ["work", "secret"] {
-        server.ok(&[
-            "operation",
-            "save",
-            "--scope",
-            scope,
-            "--in",
-            file.to_str().unwrap(),
-        ]);
+    if cfg!(feature = "lua") {
+        let file = server.home.path().join("op.lua");
+        fs::write(&file, "return {type='operation',name='check',description='Sensitive operation',run=function() return 'private source' end}").unwrap();
+        for scope in ["work", "secret"] {
+            server.ok(&["saved", "add", file.to_str().unwrap(), "--scope", scope]);
+        }
     }
     let events = server.ok(&["events", "--since", &since])["events"].clone();
     for event in events
@@ -614,7 +597,7 @@ fn local_view_events_are_content_free_and_follow_scope_policy() {
     {
         assert_eq!(
             event["data"],
-            json!({"name":"local.check","revision":1,"action":"save"})
+            json!({"name":"local.check","version":1,"action":"save"})
         );
     }
     assert_eq!(
@@ -624,7 +607,7 @@ fn local_view_events_are_content_free_and_follow_scope_policy() {
             .iter()
             .filter(|e| e["kind"] == "operation.changed")
             .count(),
-        2
+        if cfg!(feature = "lua") { 2 } else { 0 }
     );
     let views: Vec<&Value> = events
         .as_array()
@@ -634,7 +617,7 @@ fn local_view_events_are_content_free_and_follow_scope_policy() {
         .collect();
     assert_eq!(views.len(), 3, "{events}");
     assert_eq!(views[0]["data"]["name"], "local.hidden-plan");
-    assert_eq!(views[0]["data"]["revision"], 1);
+    assert_eq!(views[0]["data"]["version"], 1);
     assert_eq!(views[0]["data"]["action"], "save");
     assert_eq!(views[2]["data"]["action"], "remove");
     let text = serde_json::to_string(&events).unwrap();
@@ -645,9 +628,7 @@ fn local_view_events_are_content_free_and_follow_scope_policy() {
     drop(server);
     let restricted = TestServer::start(home, &["--allow-scope", "work"], &[]);
     let seen = restricted.ok(&["events", "--since", &since])["events"].to_string();
-    assert!(
-        seen.contains("view.changed") && seen.contains("operation.changed"),
-        "{seen}"
-    );
+    assert!(seen.contains("view.changed"), "{seen}");
+    assert_eq!(seen.contains("operation.changed"), cfg!(feature = "lua"));
     assert!(!seen.contains("secret"), "{seen}");
 }

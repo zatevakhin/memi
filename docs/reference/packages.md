@@ -30,10 +30,8 @@ A file has a `name`, a `description` and any of these sections:
 | `types` | Records with fields | See [Types and fields](#types-and-fields) |
 | `entities` | Types of things | `name`, `description`, `pattern`, `case`, up to five `examples` that fit |
 | `relations` | How things and records are connected | `name`, `description`, `from`, `to`, and perhaps `inverse` and `roles` |
-| `views` | Saved questions | A `query`, or a read-only `lua` program; see [Views](query.md#views) |
-| `operations` | Explicitly invoked transactions | A `lua` program, description and optional typed parameters |
-
-Views and operations share names within a package. A program definition takes inline `lua`, or `lua_file` relative to the package file when submitted through the CLI. Review executable package source before enabling Luau in a trusted deployment. Applying, binding or importing a package installs its definitions without running them.
+| `views` | Declarative saved questions | A `query`; see [Views](query.md#views) |
+| `lua_files` | Computed views and operations | [Self-describing Lua files](lua.md#save-a-program) |
 
 - **An entity** is written `type:key`, such as `person:alex` or `mr:webapp!61`. `pattern` is a regular expression for the key, from `^` to `$`, in the syntax of Rust's `regex`. `case` is `lower` (the key becomes lowercase) or `exact`.
 - **A relation** allows certain ends: `memory`, `entity` for any thing, or names of entity types. `inverse` is its name when read from the other end. `roles` is a closed list.

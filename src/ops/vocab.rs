@@ -416,6 +416,9 @@ fn narrowing(tx: &Transaction<'_>, before: &Catalog, after: &Catalog) -> Result<
 pub struct PackageApplyRequest {
     /// The package definition; it replaces the stored one (a missing type is a removal).
     pub definition: Definition,
+    /// Self-describing Lua file contents, not paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lua: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -692,13 +695,32 @@ fn narrowing_parts(tx: &Transaction<'_>, before: &Definition, after: &Definition
 pub(crate) async fn apply(
     server: &Server,
     request: PackageApplyRequest,
+    _context: crate::protocol::RequestContext,
 ) -> Result<PackageChangeResult> {
     unrestricted(server)?;
     let definition = request.definition.normalized();
     #[cfg(feature = "lua")]
-    let check_syntax = server.lua_enabled;
+    let mut definition = definition;
     if definition.name == CORE {
         return Err(vocab::core_is_built_in());
+    }
+    if !request.lua.is_empty() {
+        if !server.lua_enabled {
+            return Err(Error::lua_unavailable());
+        }
+        #[cfg(feature = "lua")]
+        for program in crate::lua::load_definitions(request.lua, _context, true).await? {
+            let name = program.name;
+            if definition.views.contains_key(&name) || definition.operations.contains_key(&name) {
+                return Err(Error::usage(format!("duplicate saved definition `{name}`")));
+            }
+            let definitions = if program.operation {
+                &mut definition.operations
+            } else {
+                &mut definition.views
+            };
+            definitions.insert(name, super::encode(&program.program)?);
+        }
     }
     let now = model::timestamp(model::now());
     server
@@ -708,16 +730,6 @@ pub(crate) async fn apply(
             let name = definition.name.clone();
             let existing = catalog.get(&name).cloned();
             catalog.without(&name).validate(&definition)?;
-            #[cfg(feature = "lua")]
-            if check_syntax {
-                for (category, definitions) in [("views", &definition.views), ("operations", &definition.operations)] {
-                    for (short, raw) in definitions {
-                        if let Some(source) = raw.get("lua").and_then(Value::as_str) {
-                            crate::views::check_syntax(&format!("{category}.{short}"), source)?;
-                        }
-                    }
-                }
-            }
             if let Some(stored) = &existing
                 && stored.definition == definition
             {

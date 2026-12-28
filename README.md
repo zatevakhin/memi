@@ -66,7 +66,7 @@ No agent yet? Run `memi write 'I like small commits.'`, or [look around with mad
 
 ## Save a question or a change
 
-Use Luau to save reusable questions as views and atomic changes as operations. Luau is optional and off by default. See the [Luau reference](docs/reference/cli.md#evaluate-luau).
+Save reusable questions as JSON views, or use Lua for computed views and atomic operations. Lua execution is off by default, including in Docker. See the [Lua reference](docs/reference/lua.md).
 
 ## I want to ...
 

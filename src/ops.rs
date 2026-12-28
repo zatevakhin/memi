@@ -31,7 +31,6 @@ use query::QueryRequest;
 use read::{GetRequest, UsedRequest};
 use records::{ConsolidateRequest, WriteRequest};
 use retention::{ForgetRequest, PurgeRequest};
-use view::{ViewRemoveRequest, ViewSaveRequest};
 
 use crate::{
     error::{Error, Result},
@@ -141,10 +140,8 @@ catalog!(
     sources::SourcesListRequest,
     transfer::ExportRequest,
     transfer::import::ImportRequest,
-    view::ViewSaveRequest,
-    view::ViewRemoveRequest,
-    view::OperationSaveRequest,
-    view::OperationRemoveRequest,
+    view::SavedAddRequest,
+    view::SavedRemoveRequest,
     vocab::PackageApplyRequest,
     vocab::PackageBindRequest,
     vocab::PackageUnbindRequest,
@@ -191,10 +188,7 @@ pub async fn dispatch(
         .find(|entry| entry.method == method)
         .ok_or_else(|| Error::new("method_not_found", "unknown method"))?;
     if matches!(method, "lua.eval" | "lua.write") && !server.lua_enabled {
-        return Err(Error::new(
-            "lua_unavailable",
-            "Luau execution is unavailable",
-        ));
+        return Err(Error::lua_unavailable());
     }
     if server.read_only && !metadata.read_only {
         return Err(Error::new("read_only", "server is read-only"));
@@ -236,19 +230,13 @@ pub async fn dispatch(
         method if method == CatalogRequest::META.method => {
             encode(catalog::catalog(server, decode(params)?).await?)
         }
-        method if method == ViewSaveRequest::META.method => {
-            encode(view::save(server, decode_preserving_numbers(&params)?, false).await?)
+        "saved.add" => {
+            if let Some(view) = params.get("view").filter(|view| !view.is_null()) {
+                view::decode_json_view(view.clone())?;
+            }
+            encode(view::add(server, decode_preserving_numbers(&params)?, context).await?)
         }
-        method if method == ViewRemoveRequest::META.method => {
-            encode(view::remove(server, decode(params)?, false).await?)
-        }
-        "operation.save" => {
-            encode(view::save_operation(server, decode_preserving_numbers(&params)?).await?)
-        }
-        "operation.remove" => {
-            let view::OperationRemoveRequest(request) = decode(params)?;
-            encode(view::remove(server, request, true).await?)
-        }
+        "saved.remove" => encode(view::remove(server, decode(params)?).await?),
         method if method == DescribeScopeRequest::META.method => {
             encode(changes::describe_scope(server, decode(params)?).await?)
         }
@@ -256,17 +244,15 @@ pub async fn dispatch(
             if params.get("operation").is_some() {
                 let request = records::NamedWriteRequest::parse(&params.to_string())?;
                 request.validate_scope()?;
+                lua::validate_max_answer_bytes(request.max_answer_bytes)?;
                 server.policy.check(&request.scope)?;
                 if !server.lua_enabled {
-                    return Err(Error::new(
-                        "lua_unavailable",
-                        "Luau execution is unavailable",
-                    ));
+                    return Err(Error::lua_unavailable());
                 }
                 #[cfg(feature = "lua")]
                 return crate::lua::write_named(server, request, context).await;
                 #[cfg(not(feature = "lua"))]
-                unreachable!("uncompiled Luau cannot be enabled");
+                unreachable!("uncompiled Lua cannot be enabled");
             }
             let result = records::write(server, records::decode_write(params)?).await?;
             #[cfg(feature = "test-hooks")]
@@ -340,7 +326,26 @@ pub async fn dispatch(
             encode(feed::follow(server, decode(params)?, context).await?)
         }
         method if method == vocab::PackageApplyRequest::META.method => {
-            encode(vocab::apply(server, decode(params)?).await?)
+            if params.get("lua_files").is_some() {
+                return Err(Error::usage(
+                    "`lua_files` is only for the CLI; send Lua file text as `lua`",
+                ));
+            }
+            if params["definition"].get("operations").is_some() {
+                return Err(Error::usage(
+                    "package `operations` is not accepted; send Lua files as `lua`",
+                ));
+            }
+            if let Some(views) = params["definition"]["views"].as_object() {
+                for (name, view) in views {
+                    if view.get("lua").is_some() || view.get("lua_file").is_some() {
+                        return Err(Error::usage(format!(
+                            "views.{name}: use a self-describing Lua file instead of `lua` or `lua_file`"
+                        )));
+                    }
+                }
+            }
+            encode(vocab::apply(server, decode_preserving_numbers(&params)?, context).await?)
         }
         method if method == vocab::PackageBindRequest::META.method => {
             encode(vocab::bind(server, decode(params)?, true).await?)
@@ -388,7 +393,7 @@ pub async fn dispatch(
                 crate::lua::dispatch(server, method, params, context).await
             }
             #[cfg(not(feature = "lua"))]
-            unreachable!("uncompiled Luau cannot be enabled");
+            unreachable!("uncompiled Lua cannot be enabled");
         }
         _ => unreachable!("catalog entry without a handler"),
     }

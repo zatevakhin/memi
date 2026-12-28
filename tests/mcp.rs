@@ -407,14 +407,49 @@ async fn lua_disabled_is_hidden_and_not_callable() {
     let client = unix(&server.home, "/mcp/admin").await;
     let listed = tools(&client).await;
     for (name, args) in [
-        ("memory_lua_eval", json!({"script":"return true"})),
+        ("memory_lua_eval", json!({"lua":"return true"})),
         (
             "memory_lua_write",
-            json!({"script":"return true","scopes":["test"],"mode":"preview"}),
+            json!({"lua":"return true","scopes":["test"],"dry_run":true}),
         ),
     ] {
         assert!(!listed.iter().any(|tool| tool.name == name));
         unknown_lua_tool(&client, name, args).await;
+    }
+    for (name, args) in [
+        (
+            "memory_write",
+            json!({"scope":"test","operation":"local.write","parameters":{},"dry_run":true,"max_answer_bytes":20000}),
+        ),
+        (
+            "memory_query",
+            json!({"view":"local.read","max_answer_bytes":20000}),
+        ),
+        (
+            "memory_saved",
+            json!({"action":"add","scope":"test","lua":"return {}"}),
+        ),
+        (
+            "memory_package",
+            json!({"action":"apply","lua":["return {}"]}),
+        ),
+    ] {
+        let tool = listed.iter().find(|tool| tool.name == name).unwrap();
+        for field in [
+            "operation",
+            "parameters",
+            "dry_run",
+            "lua",
+            "max_answer_bytes",
+        ] {
+            if args.get(field).is_some() {
+                assert!(
+                    tool.input_schema["properties"].get(field).is_none(),
+                    "{name}: {field}"
+                );
+            }
+        }
+        tool_fault(&client, name, args, "lua_unavailable").await;
     }
     cancel(client).await;
 }
@@ -433,7 +468,7 @@ async fn lua_execution_is_separately_selected() {
                 .iter()
                 .any(|tool| tool.name.starts_with("memory_lua_"))
         );
-        unknown_lua_tool(&client, "memory_lua_eval", json!({"script":"return true"})).await;
+        unknown_lua_tool(&client, "memory_lua_eval", json!({"lua":"return true"})).await;
         cancel(client).await;
     }
     let admin = unix(&server.home, "/mcp/admin").await;
@@ -459,7 +494,7 @@ async fn lua_execution_is_separately_selected() {
             .any(|tool| tool.name == "memory_lua_write")
     );
     assert_eq!(
-        call(&eval, "memory_lua_eval", json!({"script":"return 42"}))
+        call(&eval, "memory_lua_eval", json!({"lua":"return 42"}))
             .await
             .structured_content
             .unwrap()["value"],
@@ -468,7 +503,7 @@ async fn lua_execution_is_separately_selected() {
     unknown_lua_tool(
         &eval,
         "memory_lua_write",
-        json!({"script":"return true","scopes":["test"],"mode":"preview"}),
+        json!({"lua":"return true","scopes":["test"],"dry_run":true}),
     )
     .await;
     cancel(eval).await;
@@ -479,7 +514,7 @@ async fn lua_execution_is_separately_selected() {
 async fn saved_programs_use_the_same_tools_over_stdio_and_http() {
     let server = with_config(
         "[lua]\nenabled = true\n[mcp]\noutput_schema = true\n\
-         [mcp.profiles.publisher]\ntoolset = ['memory_view']\nscopes = ['work']\n\
+         [mcp.profiles.publisher]\ntoolset = ['memory_saved']\nscopes = ['work']\n\
          [mcp.profiles.eval]\ntoolset = ['memory_lua_eval']\nscopes = ['work']\n",
     );
     let seed = server.ok(&["write", "--scope", "work", "Seed record"]);
@@ -495,24 +530,45 @@ async fn saved_programs_use_the_same_tools_over_stdio_and_http() {
     let before_contributor = tools(&contributor).await;
     let query = "memory_query";
     let write = "memory_write";
-    let source = "return nil";
-    let save = json!({"action":"save","scope":"work","name":"local.empty","description":"Null answer","lua":source});
+    let source =
+        "return {type='view',name='empty',description='Null answer',run=function() return nil end}";
+    let save = json!({"action":"add","scope":"work","lua":source});
     assert_eq!(
-        call(&publisher, "memory_view", save.clone())
+        call(&publisher, "memory_saved", save.clone())
             .await
             .structured_content
-            .unwrap()["revision"],
+            .unwrap()["version"],
         1
     );
-    unknown_lua_tool(&publisher, "memory_lua_eval", json!({"script":source})).await;
-    unknown_lua_tool(&evaluator, "memory_view", save).await;
-    let disallowed = call(&publisher, "memory_view", json!({"action":"save","scope":"private","name":"local.hidden","description":"Private","lua":source})).await;
+    unknown_lua_tool(&publisher, "memory_lua_eval", json!({"lua":source})).await;
+    unknown_lua_tool(&evaluator, "memory_saved", save).await;
+    let disallowed = call(
+        &publisher,
+        "memory_saved",
+        json!({"action":"add","scope":"private","lua":source}),
+    )
+    .await;
+    let view = json!({"name":"rows","description":"Records","query":{}});
+    let declarative = call(
+        &admin,
+        "memory_saved",
+        json!({"action":"add","scope":"work","view":view}),
+    )
+    .await;
+    assert_eq!(declarative.is_error, Some(false), "{declarative:?}");
+    for input in [
+        json!({"action":"add","scope":"work","lua":source,"view":view}),
+        json!({"action":"add","scope":"work","lua_file":"answer.lua"}),
+    ] {
+        let error = call(&admin, "memory_saved", input).await;
+        assert_eq!(error.is_error, Some(true), "{error:?}");
+    }
     assert_eq!(disallowed.is_error, Some(true));
     assert_eq!(
         call(
             &evaluator,
             "memory_lua_eval",
-            json!({"script":"return 42","scopes":["work"]})
+            json!({"lua":"return 42","scopes":["work"]})
         )
         .await
         .structured_content
@@ -520,10 +576,10 @@ async fn saved_programs_use_the_same_tools_over_stdio_and_http() {
         42
     );
     let applied = call(&admin, "memory_package", json!({"action":"apply","definition":{
-        "name":"demo_programs","description":"Saved programs",
-        "views":{"answer":{"description":"Nested answer","lua":"return {{false, 0}, {1, 2}}"},"rows":{"description":"Record rows","query":{}}},
-        "operations":{"count":{"description":"Count the requested number","parameters":{"n":{"type":"integer"}},"lua":"return args.n"}}
-    }})).await;
+        "name":"demo_programs","description":"Saved programs","views":{"rows":{"description":"Record rows","query":{}}}},
+        "lua":["return {type='view',name='answer',description='Nested answer',run=function() return {{false, 0}, {1, 2}} end}",
+        "return {type='operation',name='count',description='Count the requested number',parameters={n={type='integer'}},run=function(args) return args.n end}"]
+    })).await;
     assert_eq!(applied.is_error, Some(false), "{applied:?}");
     let bound = call(
         &admin,
@@ -572,7 +628,7 @@ async fn saved_programs_use_the_same_tools_over_stdio_and_http() {
             ("local.empty", Value::Null),
             ("demo_programs.answer", json!([[false, 0], [1, 2]])),
         ] {
-            let expected = json!({"ok":true,"value":value,"view":{"name":name,"revision":1},"searched_scopes":["work"],"warnings":[]});
+            let expected = json!({"ok":true,"value":value,"view":{"name":name,"version":1},"searched_scopes":["work"],"warnings":[]});
             let result = call(client, query, json!({"view":name,"scopes":["work"]})).await;
             assert_eq!(
                 serde_json::from_str::<Value>(&text_block(&result)).unwrap(),
@@ -593,7 +649,7 @@ async fn saved_programs_use_the_same_tools_over_stdio_and_http() {
         );
         assert!(text.contains("searched: work"), "{text}");
         let result = call(client, write, named.clone()).await;
-        let expected = json!({"ok":true,"operation":"demo_programs.count","revision":1,"value":3,"changes":[],"committed":false});
+        let expected = json!({"ok":true,"operation":"demo_programs.count","version":1,"value":3,"changes":[],"committed":false});
         assert_eq!(
             serde_json::from_str::<Value>(&text_block(&result)).unwrap(),
             expected
@@ -607,7 +663,7 @@ async fn saved_programs_use_the_same_tools_over_stdio_and_http() {
                 &[
                     "ok",
                     "operation",
-                    "revision",
+                    "version",
                     "value",
                     "committed",
                     "changes",
@@ -681,7 +737,7 @@ toolset = ['memory_lua_write', 'memory_write']
         call(
             &narrow,
             "memory_lua_eval",
-            json!({"script":script,"scopes":["*"]})
+            json!({"lua":script,"scopes":["*"]})
         )
         .await
         .structured_content
@@ -691,14 +747,14 @@ toolset = ['memory_lua_write', 'memory_write']
     tool_fault(
         &narrow,
         "memory_lua_eval",
-        json!({"script":script,"scopes":["hidden"]}),
+        json!({"lua":script,"scopes":["hidden"]}),
         "permission_denied",
     )
     .await;
     tool_fault(
         &narrow,
         "memory_lua_eval",
-        json!({"script":
+        json!({"lua":
         "local function read(id) return memi.graph({node=id}) end; return read(args.id)",
         "scopes":["visible"],"parameters":{"id":visible}}),
         "permission_denied",
@@ -714,7 +770,7 @@ toolset = ['memory_lua_write', 'memory_write']
         tool_fault(
             &author,
             "memory_lua_write",
-            json!({"script":script,"scopes":["visible"],"mode":"preview"}),
+            json!({"lua":script,"scopes":["visible"],"dry_run":true}),
             "permission_denied",
         )
         .await;
@@ -727,8 +783,8 @@ toolset = ['memory_lua_write', 'memory_write']
     tool_fault(
         &author,
         "memory_lua_write",
-        json!({"script":script,"scopes":["visible"],
-        "mode":"commit","parameters":{"id":visible}}),
+        json!({"lua":script,"scopes":["visible"],
+        "parameters":{"id":visible}}),
         "permission_denied",
     )
     .await;
@@ -750,7 +806,7 @@ async fn lua_read_only_profile_can_evaluate_but_cannot_write() {
     assert!(listed.iter().any(|tool| tool.name == "memory_lua_eval"));
     assert!(!listed.iter().any(|tool| tool.name == "memory_lua_write"));
     assert_eq!(
-        call(&client, "memory_lua_eval", json!({"script":"return true"}))
+        call(&client, "memory_lua_eval", json!({"lua":"return true"}))
             .await
             .structured_content
             .unwrap()["value"],
@@ -761,7 +817,7 @@ async fn lua_read_only_profile_can_evaluate_but_cannot_write() {
             &client,
             "memory_lua_write",
             json!({
-                "script":"return memi.write({text='not permitted'})","scopes":["test"],"mode":mode
+                "lua":"return memi.write({text='not permitted'})","scopes":["test"],"dry_run":mode == "preview"
             }),
             "read_only",
         )
@@ -795,10 +851,10 @@ async fn lua_results_and_errors_match_across_clients() {
                 "--scope",
                 "demo",
             ];
-            let mut params = json!({"script":script,"scopes":["demo"]});
-            let expected = if let Some(mode) = mode {
+            let mut params = json!({"lua":script,"scopes":["demo"]});
+            let expected = if mode.is_some() {
                 args.push("--dry-run");
-                params["mode"] = json!(mode);
+                params["dry_run"] = json!(true);
                 json!({"ok":true,"value":expected,"committed":false,"changes":[]})
             } else {
                 envelope.clone()
@@ -849,13 +905,13 @@ async fn lua_results_and_errors_match_across_clients() {
         fault
     );
     for client in [&http, &stdio] {
-        let result = call(client, eval, json!({"script":script})).await;
+        let result = call(client, eval, json!({"lua":script})).await;
         assert_eq!(result.is_error, Some(true));
         assert_eq!(result.structured_content.unwrap()["error"], fault);
         tool_fault(
             client,
             write,
-            json!({"script":"return true","scopes":["demo"]}),
+            json!({"lua":"return true","scopes":["demo"],"dry_run":"preview"}),
             "invalid_argument",
         )
         .await;
@@ -869,6 +925,19 @@ async fn lua_results_and_errors_match_across_clients() {
             .unwrap()
             .success()
     );
+}
+
+#[cfg(feature = "lua")]
+#[tokio::test]
+async fn mcp_lua_answer_size_override() {
+    let server = with_config("[lua]\nenabled = true\nmax_answer_bytes = 16\n");
+    let client = tcp(&address(&server), "/mcp/admin", None).await;
+    let mut params = json!({"lua":"return string.rep('x', 32)"});
+    tool_fault(&client, "memory_lua_eval", params.clone(), "lua_limit").await;
+    params["max_answer_bytes"] = json!(34);
+    let result = call(&client, "memory_lua_eval", params).await;
+    assert_eq!(result.structured_content.unwrap()["value"], "x".repeat(32));
+    cancel(client).await;
 }
 
 #[cfg(feature = "lua")]
@@ -905,7 +974,7 @@ async fn lua_literal_json_keys_survive_cli_and_mcp() {
     }});
     let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
     let call = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
-        "name":"memory_lua_eval","arguments":{"script":script,"parameters":params}
+        "name":"memory_lua_eval","arguments":{"lua":script,"parameters":params}
     }});
     let client = http();
     let post = |frame: &Value| {
@@ -1037,7 +1106,7 @@ async fn lua_number_parameters_keep_their_kind_through_cli_api_and_mcp() {
                 client,
                 "memory_lua_write",
                 json!({
-                    "script":script, "scopes":["demo"], "mode":mode, "parameters":params
+                    "lua":script, "scopes":["demo"], "dry_run":mode == "preview", "parameters":params
                 }),
             )
             .await;
@@ -1681,7 +1750,7 @@ async fn vocabulary_and_entity_changes_are_admin_tools() {
         let has = |name: &str| listed.iter().any(|tool| tool.name == name);
         assert!(has("memory_catalog"), "{path}");
         assert_eq!(has("memory_package"), admin, "{path}");
-        assert_eq!(has("memory_view"), admin, "{path}");
+        assert_eq!(has("memory_saved"), admin, "{path}");
         assert_eq!(has("memory_entity"), admin, "{path}");
         cancel(client).await;
     }
@@ -1695,7 +1764,7 @@ async fn admin_tool_annotations() {
     for (name, destructive, idempotent) in [
         ("memory_package", true, true),
         ("memory_entity", true, true),
-        ("memory_view", true, false),
+        ("memory_saved", true, false),
     ] {
         let tool = listed.iter().find(|tool| tool.name == name).unwrap();
         let annotation = tool.annotations.as_ref().unwrap();
@@ -3389,8 +3458,8 @@ async fn split_groups_map_to_two_tools() {
     server.ok(&["write", "--scope", "work", "x"]);
     let saved = call(
         &client,
-        "memory_view",
-        json!({"action":"save","scope":"work","name":"local.open","description":"d","query":{}}),
+        "memory_saved",
+        json!({"action":"add","scope":"work","view":{"name":"open","description":"d","query":{}}}),
     )
     .await
     .structured_content
@@ -3637,23 +3706,26 @@ async fn a_second_agent_reuses_a_local_question() {
         .into_iter()
         .map(|t| t.name.to_string())
         .collect();
-    assert!(!names.iter().any(|name| name == "memory_view"), "{names:?}");
+    assert!(
+        !names.iter().any(|name| name == "memory_saved"),
+        "{names:?}"
+    );
     let save = |expected: Option<i64>| {
         let mut request = json!({
-            "action": "save", "scope": "work", "name": "local.follow-up",
-            "description": "Facts to follow up", "query": {"kind": "fact"},
+            "action": "add", "scope": "work", "view": {"name": "follow-up",
+            "description": "Facts to follow up", "query": {"kind": "fact"}},
         });
         if let Some(version) = expected {
             request["expected_version"] = version.into();
         }
         request
     };
-    let saved = call(&admin, "memory_view", save(None))
+    let saved = call(&admin, "memory_saved", save(None))
         .await
         .structured_content
         .unwrap();
     assert_eq!(
-        (saved["result"].as_str(), saved["revision"].as_i64()),
+        (saved["result"].as_str(), saved["version"].as_i64()),
         (Some("saved"), Some(1))
     );
     // The reader finds the definition and runs it without rebuilding the query.
@@ -3675,32 +3747,30 @@ async fn a_second_agent_reuses_a_local_question() {
     .structured_content
     .unwrap();
     assert_eq!(ran["view"]["name"], "local.follow-up");
-    assert_eq!(ran["view"]["revision"], 1);
+    assert_eq!(ran["view"]["version"], 1);
     assert_eq!(ran["searched_scopes"], json!(["work"]));
     let rows = ran["items"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{ran}");
     assert!(rows[0]["summary"].as_str().unwrap().contains("Call Sam"));
-    // A stale editor is refused with the current revision; the edit does not land.
-    let fresh = call(&admin, "memory_view", save(Some(1)))
+    // A stale editor is refused with the current version; the edit does not land.
+    let fresh = call(&admin, "memory_saved", save(Some(1)))
         .await
         .structured_content
         .unwrap();
     assert_eq!(
-        fresh["revision"], 1,
+        fresh["version"], 1,
         "an identical save changes nothing: {fresh}"
     );
     let mut changed = save(Some(1));
-    changed["query"] = json!({"kind": "note"});
-    let revised = call(&admin, "memory_view", changed.clone())
+    changed["view"]["query"] = json!({"kind": "note"});
+    let revised = call(&admin, "memory_saved", changed.clone())
         .await
         .structured_content
         .unwrap();
-    assert_eq!(revised["revision"], 2);
-    let stale = error_text(&call(&admin, "memory_view", changed).await);
-    assert_eq!(
-        stale,
-        r#"conflict: the view changed; read the current revision and retry {"revision":2}"#
-    );
+    assert_eq!(revised["version"], 2);
+    let stale = error_text(&call(&admin, "memory_saved", changed).await);
+    assert!(stale.starts_with("conflict: "), "{stale}");
+    assert!(stale.ends_with(r#" {"version":2}"#), "{stale}");
     // Nothing outside `work` supplies results, and the other scope has no such view.
     let elsewhere = call(
         &reader,
@@ -3734,10 +3804,10 @@ async fn local_names_do_not_join_unrelated_scopes() {
     for scope in ["work:a", "work:b"] {
         let saved = call(
             &admin,
-            "memory_view",
+            "memory_saved",
             json!({
-                "action": "save", "scope": scope, "name": "local.follow-up",
-                "description": "Facts", "query": {"kind": "fact"},
+                "action": "add", "scope": scope, "view": {"name": "follow-up",
+                "description": "Facts", "query": {"kind": "fact"}},
             }),
         )
         .await;

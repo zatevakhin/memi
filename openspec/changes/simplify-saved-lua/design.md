@@ -89,7 +89,8 @@ Examples in help and documentation use only syntax that ordinary Lua has too, su
 | Rows selected in one run | 10,000 | `[lua] max_rows` | Narrow the filter or give the query a `limit`; the setting's name |
 | Size of the answer | 16 KiB | `max_answer_bytes`, `--max-answer-bytes`, `[lua] max_answer_bytes` | The real size, the limit, "return totals, fewer fields or fewer rows", how to ask for more and the maximum |
 | Data read in one run | 4 KiB for each allowed row, at least 8 MiB | Follows `max_rows` | Select fewer rows |
-| Source, VM memory, host calls, changes, nesting, time | As before | | Which limit, and its value |
+| Source, VM memory, host calls, changes, nesting | As before | | Which limit, and its value |
+| Time | As before | | The ordinary timeout error for all requests: `request deadline elapsed` |
 
 ## Integration
 

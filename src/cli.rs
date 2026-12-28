@@ -39,7 +39,7 @@ use crate::{
             ExportRequest,
             import::{BATCH_SIZE, Conflict, Header, ImportRequest, ImportResult, parse_record},
         },
-        view::{OperationRemoveRequest, OperationSaveRequest, ViewRemoveRequest, ViewSaveRequest},
+        view::{SavedAddRequest, SavedRemoveRequest},
         wait::{self, WaitRequest},
     },
     paths::{Paths, absolute},
@@ -180,17 +180,12 @@ enum Cmd {
         #[command(subcommand)]
         action: MaintenanceAction,
     },
-    /// Save and remove local views: named questions kept in one scope.
-    View {
+    /// Add, show or remove saved views and operations.
+    Saved {
         #[command(subcommand)]
-        action: ViewAction,
+        action: SavedAction,
     },
-    /// Save and remove local transactional operations.
-    Operation {
-        #[command(subcommand)]
-        action: OperationAction,
-    },
-    /// Evaluate Luau source without installing it. Requires server opt-in.
+    /// Evaluate Lua source without installing it. Requires server opt-in.
     Lua {
         #[command(subcommand)]
         action: LuaAction,
@@ -424,6 +419,9 @@ enum LuaAction {
         /// JSON object available as `args`.
         #[arg(long)]
         parameters: Option<String>,
+        /// Maximum JSON bytes in the Lua answer (up to 1048576).
+        #[arg(long)]
+        max_answer_bytes: Option<u32>,
         /// Run mutations and roll them back.
         #[arg(long, conflicts_with = "write")]
         dry_run: bool,
@@ -434,30 +432,23 @@ enum LuaAction {
 }
 
 #[derive(Subcommand)]
-enum ViewAction {
-    /// Save a local view from a JSON file or `-` in the scope given by --scope. To replace an
-    /// existing view, include its current `expected_version`.
-    Save {
-        #[arg(long = "in", value_name = "FILE")]
+enum SavedAction {
+    /// Add a JSON view or self-describing Lua file (`-` reads stdin).
+    #[command(after_help = r#"Example Lua file (answer.lua):
+  return {
+      type = "view", name = "answer", description = "The answer",
+      run = function(args) return 42 end,
+  }"#)]
+    Add {
+        #[arg(value_name = "FILE")]
         input: String,
-    },
-    /// Remove a local view (`local.NAME`) from the scope given by --scope.
-    Remove {
-        name: String,
+        /// Replace the saved definition at this current version.
         #[arg(long)]
-        expected_version: i64,
+        expected_version: Option<i64>,
     },
-}
-
-#[derive(Subcommand)]
-enum OperationAction {
-    /// Save a local operation from a JSON file or `-` in the scope given by --scope. To replace an
-    /// existing operation, include its current `expected_version`.
-    Save {
-        #[arg(long = "in", value_name = "FILE")]
-        input: String,
-    },
-    /// Remove a local operation (`local.NAME`) from the scope given by --scope.
+    /// Print a saved definition as a file, without a JSON envelope.
+    Show { name: String },
+    /// Remove a local definition (`local.NAME`).
     Remove {
         name: String,
         #[arg(long)]
@@ -697,6 +688,9 @@ struct QueryArgs {
     /// The view's parameters as a JSON object.
     #[arg(long, value_parser = parse_object)]
     parameters: Option<serde_json::Map<String, Value>>,
+    /// Maximum JSON bytes in a computed view answer (up to 1048576).
+    #[arg(long)]
+    max_answer_bytes: Option<u32>,
     /// Read the whole query as JSON from a file or `-`.
     #[arg(long = "in", value_name = "FILE")]
     input: Option<String>,
@@ -749,6 +743,9 @@ struct WriteArgs {
     /// The operation's typed parameters as a JSON object.
     #[arg(long, value_parser = parse_object)]
     parameters: Option<serde_json::Map<String, Value>>,
+    /// Maximum JSON bytes in a named operation answer (up to 1048576).
+    #[arg(long)]
+    max_answer_bytes: Option<u32>,
     /// Preview a named operation and roll back all changes.
     #[arg(long)]
     dry_run: bool,
@@ -844,16 +841,16 @@ fn read_lua_source(path: &std::path::Path) -> Result<String> {
     let reader: Box<dyn Read> = if path == std::path::Path::new("-") {
         Box::new(io::stdin().lock())
     } else {
-        Box::new(std::fs::File::open(path).map_err(|_| Error::usage("cannot open Luau source"))?)
+        Box::new(std::fs::File::open(path).map_err(|_| Error::usage("cannot open Lua source"))?)
     };
     reader
         .take((lua::SOURCE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|_| Error::usage("cannot read Luau source"))?;
+        .map_err(|_| Error::usage("cannot read Lua source"))?;
     if bytes.len() > lua::SOURCE_BYTES {
-        return Err(Error::new("lua_limit", "Luau source bytes limit exceeded"));
+        return Err(Error::new("lua_limit", lua::source_limit_message()));
     }
-    String::from_utf8(bytes).map_err(|_| Error::usage("Luau source must be UTF-8 text"))
+    String::from_utf8(bytes).map_err(|_| Error::usage("Lua source must be UTF-8 text"))
 }
 
 #[test]
@@ -1523,27 +1520,13 @@ impl Cli {
                 )
                 .await?,
             ),
-            Cmd::View { action } => self.view(&config, action, false).await?,
-            Cmd::Operation { action } => {
-                let shared = match action {
-                    OperationAction::Save { input } => ViewAction::Save {
-                        input: input.clone(),
-                    },
-                    OperationAction::Remove {
-                        name,
-                        expected_version,
-                    } => ViewAction::Remove {
-                        name: name.clone(),
-                        expected_version: *expected_version,
-                    },
-                };
-                self.view(&config, &shared, true).await?
-            }
+            Cmd::Saved { action } => return self.saved(&config, action).await,
             Cmd::Lua {
                 action:
                     LuaAction::Eval {
                         input,
                         parameters,
+                        max_answer_bytes,
                         dry_run,
                         write,
                     },
@@ -1581,7 +1564,8 @@ impl Cli {
                                 script,
                                 scopes,
                                 parameters,
-                                mode,
+                                max_answer_bytes: *max_answer_bytes,
+                                dry_run: mode == lua::Mode::Preview,
                             },
                         )
                         .await?,
@@ -1594,6 +1578,7 @@ impl Cli {
                                 script,
                                 scopes,
                                 parameters,
+                                max_answer_bytes: *max_answer_bytes,
                             },
                         )
                         .await?,
@@ -1907,6 +1892,7 @@ impl Cli {
                 || args.operation.is_some()
                 || args.parameters.is_some()
                 || args.dry_run
+                || args.max_answer_bytes.is_some()
             {
                 return Err(Error::usage(
                     "--in supplies the whole request and cannot be combined with TEXT or other write options",
@@ -1969,11 +1955,12 @@ impl Cli {
                 operation: operation.clone(),
                 parameters: args.parameters.clone().unwrap_or_default(),
                 dry_run: args.dry_run,
+                max_answer_bytes: args.max_answer_bytes,
             });
         }
-        if args.parameters.is_some() || args.dry_run {
+        if args.parameters.is_some() || args.dry_run || args.max_answer_bytes.is_some() {
             return Err(Error::usage(
-                "--parameters and --dry-run require --operation",
+                "--parameters, --dry-run and --max-answer-bytes require --operation",
             ));
         }
         if args.id.is_some() {
@@ -2055,6 +2042,7 @@ impl Cli {
             order_by,
             view: args.view.clone(),
             parameters: args.parameters.clone(),
+            max_answer_bytes: args.max_answer_bytes,
             ..QueryRequest::default()
         };
         // Each --scope may be a pattern; the resolved default stays literal (D3).
@@ -2096,89 +2084,112 @@ impl Cli {
         Ok(request)
     }
 
-    fn read_json_input(input: &str) -> Result<serde_json::Map<String, Value>> {
-        let text = if input == "-" {
-            let mut text = String::new();
-            io::stdin()
-                .read_to_string(&mut text)
-                .map_err(|_| Error::usage("cannot read UTF-8 input from stdin"))?;
-            text
-        } else {
-            std::fs::read_to_string(input)
-                .map_err(|error| Error::usage(format!("cannot read {input}: {error}")))?
-        };
-        match serde_json::from_str(&text) {
-            Ok(Value::Object(map)) => Ok(map),
-            _ => Err(Error::usage("expected one JSON object")),
-        }
-    }
-
-    async fn view(
-        &self,
-        config: &Config,
-        action: &ViewAction,
-        operation: bool,
-    ) -> Result<(&'static str, Value)> {
+    async fn saved(&self, config: &Config, action: &SavedAction) -> Result<Outcome> {
         let [scope] = self.scope.as_slice() else {
             return Err(Error::usage(
                 "name one literal definition scope with --scope",
             ));
         };
-        let scope = scope.clone();
-        Ok(match action {
-            ViewAction::Save { input } => {
-                let mut object = Self::read_json_input(input)?;
-                crate::package_file::resolve_lua_file(
-                    (input != "-").then(|| std::path::Path::new(input)),
-                    &mut object,
-                    "lua_file",
-                )?;
-                if object
-                    .get("scope")
-                    .is_some_and(|s| s.as_str() != Some(&scope))
-                {
-                    return Err(Error::usage("the input scope must match --scope"));
+        crate::model::validate_scope(scope)?;
+        if crate::model::is_scope_pattern(scope) {
+            return Err(Error::usage(
+                "name one literal definition scope with --scope",
+            ));
+        }
+        match action {
+            SavedAction::Add {
+                input,
+                expected_version,
+            } => {
+                let mut text = String::new();
+                if input == "-" {
+                    io::stdin()
+                        .read_to_string(&mut text)
+                        .map_err(|_| Error::usage("cannot read UTF-8 input from stdin"))?;
+                } else {
+                    text = std::fs::read_to_string(input)
+                        .map_err(|e| Error::usage(format!("cannot read {input}: {e}")))?;
                 }
-                object.insert("scope".into(), json!(scope));
-                if operation {
-                    let request: OperationSaveRequest =
-                        serde_json::from_value(Value::Object(object))
-                            .map_err(|error| Error::usage(format!("invalid operation: {error}")))?;
-                    return Ok((
-                        OperationSaveRequest::META.method,
-                        self.operation(config, request).await?,
-                    ));
-                }
-                let request: ViewSaveRequest = serde_json::from_value(Value::Object(object))
-                    .map_err(|error| Error::usage(format!("invalid view: {error}")))?;
-                (
-                    ViewSaveRequest::META.method,
+                let (lua, view) = if text.trim_start().starts_with('{') {
+                    let raw: Value = serde_json::from_str::<crate::package_file::JsonValue>(&text)
+                        .map_err(|e| Error::usage(format!("invalid JSON view: {e}")))?
+                        .0;
+                    let view = crate::ops::view::decode_json_view(raw)?;
+                    (None, Some(view))
+                } else {
+                    if text.len() > lua::SOURCE_BYTES {
+                        return Err(Error::new("lua_limit", lua::source_limit_message()));
+                    }
+                    (Some(text), None)
+                };
+                let request = SavedAddRequest {
+                    scope: scope.clone(),
+                    expected_version: *expected_version,
+                    lua,
+                    view,
+                };
+                Ok(Outcome::Result(
+                    SavedAddRequest::META.method,
                     self.operation(config, request).await?,
-                )
+                ))
             }
-            ViewAction::Remove {
+            SavedAction::Show { name } => {
+                let (_, short) = crate::views::split(name)?;
+                let detail = |operation: bool| CatalogRequest {
+                    scope: Some(scope.clone()),
+                    view: (!operation).then(|| name.clone()),
+                    operation: operation.then(|| name.clone()),
+                    ..CatalogRequest::default()
+                };
+                let entry = match self.operation(config, detail(false)).await {
+                    Ok(result) => result["views"][0].clone(),
+                    Err(error) if error.code == "not_found" => self
+                        .operation(config, detail(true))
+                        .await
+                        .map_err(|error| {
+                            if error.code == "not_found" {
+                                Error::new(
+                                    "not_found",
+                                    format!("saved definition `{name}` not found"),
+                                )
+                            } else {
+                                error
+                            }
+                        })?["operations"][0]
+                        .clone(),
+                    Err(error) => return Err(error),
+                };
+                let mut out = io::stdout().lock();
+                if let Some(lua) = entry["lua"].as_str() {
+                    out.write_all(lua.as_bytes())
+                        .map_err(|e| Error::usage(format!("cannot write saved file: {e}")))?;
+                } else {
+                    let view = json!({"name":short, "description":entry["description"], "query":entry["query"],
+                        "parameters":entry["parameters"], "columns":entry["columns"]});
+                    serde_json::to_writer_pretty(&mut out, &view)
+                        .map_err(|e| Error::usage(format!("cannot write saved file: {e}")))?;
+                    writeln!(out)
+                        .map_err(|e| Error::usage(format!("cannot write saved file: {e}")))?;
+                }
+                out.flush()
+                    .map_err(|e| Error::usage(format!("cannot write saved file: {e}")))?;
+                Ok(Outcome::Silent)
+            }
+            SavedAction::Remove {
                 name,
                 expected_version,
             } => {
-                let request = ViewRemoveRequest {
-                    scope,
+                let request = SavedRemoveRequest {
+                    scope: scope.clone(),
                     name: name.clone(),
                     expected_version: *expected_version,
                 };
-                if operation {
-                    (
-                        OperationRemoveRequest::META.method,
-                        self.operation(config, OperationRemoveRequest(request))
-                            .await?,
-                    )
-                } else {
-                    (
-                        ViewRemoveRequest::META.method,
-                        self.operation(config, request).await?,
-                    )
-                }
+                Ok(Outcome::Result(
+                    SavedRemoveRequest::META.method,
+                    self.operation(config, request).await?,
+                ))
             }
-        })
+        }
     }
 
     async fn maintenance(
@@ -2303,14 +2314,35 @@ impl Cli {
             PackageAction::Apply { input } => {
                 // memory-cli: the CLI reads the package file itself (JSON, YAML or TOML by
                 // extension) and sends the definition as a JSON object.
-                let value = crate::package_file::load(input)?;
+                let (mut value, lua_paths) = crate::package_file::load_with_paths(input)?;
+                let lua = value
+                    .as_object_mut()
+                    .expect("package object")
+                    .remove("lua")
+                    .map(serde_json::from_value)
+                    .transpose()
+                    .map_err(|e| Error::usage(format!("invalid Lua sources: {e}")))?
+                    .unwrap_or_default();
                 let definition = serde_json::from_value(value).map_err(|error| {
                     Error::usage(format!("invalid package file {}: {error}", input.display()))
                 })?;
                 (
                     PackageApplyRequest::META.method,
-                    self.operation(config, PackageApplyRequest { definition })
-                        .await?,
+                    self.operation(config, PackageApplyRequest { definition, lua })
+                        .await
+                        .map_err(|mut error| {
+                            // Only the CLI has the original paths; the server reports source indices.
+                            if let Some((index, message)) = error
+                                .message
+                                .strip_prefix("lua[")
+                                .and_then(|message| message.split_once("]: "))
+                                && let Ok(index) = index.parse::<usize>()
+                                && let Some(path) = lua_paths.get(index)
+                            {
+                                error.message = format!("{path}: {message}");
+                            }
+                            error
+                        })?,
                 )
             }
             PackageAction::Bind { package, pattern } => {
@@ -3081,7 +3113,15 @@ pub async fn main() -> ExitCode {
             return ExitCode::from(code as u8);
         }
         Err(error) => {
-            return fail(&Error::usage(error.to_string()), false, false);
+            // Keep redirected files clean even when `saved show` fails before dispatch.
+            let show = Cli::command()
+                .ignore_errors(true)
+                .try_get_matches()
+                .is_ok_and(|args| {
+                    args.subcommand_matches("saved")
+                        .is_some_and(|saved| saved.subcommand_name() == Some("show"))
+                });
+            return fail(&Error::usage(error.to_string()), false, show);
         }
     };
     // Load logging only after clap has handled help/version; enable no logging on quiet clients.
@@ -3117,7 +3157,14 @@ pub async fn main() -> ExitCode {
         Err(error) => fail(
             &error,
             cli.pretty,
-            serving || matches!(cli.command, Cmd::Mcp { .. }),
+            serving
+                || matches!(
+                    cli.command,
+                    Cmd::Mcp { .. }
+                        | Cmd::Saved {
+                            action: SavedAction::Show { .. }
+                        }
+                ),
         ),
     }
 }
