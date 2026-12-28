@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Fix decimal importance in JSON writes without rounding integers in Lua or raw JSON data.
+
 ## 0.4.0
 
 - Optional, sandboxed [Lua](docs/reference/lua.md) runs ad hoc scripts, computed views and transactional operations. Docker includes it; execution still defaults to off.

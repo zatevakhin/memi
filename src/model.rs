@@ -80,6 +80,27 @@ pub enum Importance {
     Level(String),
 }
 
+fn deserialize_write_importance<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Importance>, D::Error> {
+    // A JSON decimal buffered by `flatten` is a serde_json number token, not
+    // an f64. The write parser escapes user keys before this token is decoded.
+    #[derive(Deserialize)]
+    #[serde(untagged, rename = "Importance")]
+    enum Input {
+        Score(serde_json::Number),
+        Level(String),
+    }
+
+    Ok(match Option::<Input>::deserialize(deserializer)? {
+        Some(Input::Score(n)) => Some(Importance::Score(n.as_f64().ok_or_else(|| {
+            serde::de::Error::custom("data did not match any variant of untagged enum Importance")
+        })?)),
+        Some(Input::Level(level)) => Some(Importance::Level(level)),
+        None => None,
+    })
+}
+
 impl Importance {
     // Named levels adapted from the upstream agent memory normalization.
     pub fn score(&self) -> Result<f64> {
@@ -229,6 +250,7 @@ pub struct Fields {
     /// Free-form notes about related facts.
     pub connections: Option<Vec<String>>,
     /// Score from 0 to 1, or trivial, low, normal, high, or critical.
+    #[serde(default, deserialize_with = "deserialize_write_importance")]
     pub importance: Option<Importance>,
     /// Prioritize this memory in context briefings.
     pub pinned: Option<bool>,

@@ -338,14 +338,27 @@ fn decode_record(mut value: Value) -> Result<Record> {
         }
     }
     // Keep arbitrary metadata out of the tagged enum's Serde content buffer.
-    let data = match value["type"].as_str() {
+    let record_type = value["type"].as_str();
+    let has_importance = matches!(record_type, Some("memory" | "version"));
+    let data = match record_type {
         Some("memory" | "entity") => Some(&mut value),
         Some("version") => value.get_mut("snapshot"),
+        Some("vectors") => {
+            if let Some(chunks) = value.get_mut("chunks").and_then(Value::as_array_mut) {
+                for coordinate in chunks.iter_mut().filter_map(Value::as_array_mut).flatten() {
+                    crate::ops::normalize_buffered_float(coordinate);
+                }
+            }
+            None
+        }
         _ => None,
     };
-    let metadata = data
-        .and_then(|data| data.get_mut("metadata"))
-        .map(Value::take);
+    let metadata = data.and_then(|data| {
+        if has_importance && let Some(importance) = data.get_mut("importance") {
+            crate::ops::normalize_buffered_float(importance);
+        }
+        data.get_mut("metadata").map(Value::take)
+    });
     let mut record: Record =
         serde_json::from_value(value).map_err(|_| Error::usage("invalid import record"))?;
     if let Some(metadata) = metadata {

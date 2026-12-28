@@ -1919,20 +1919,8 @@ impl Cli {
                 return ops::request(NamedWriteRequest::parse(&text)?);
             }
             // Validate the original field stream before duplicate targets can collapse.
-            let protected = crate::mcp::protect_keys(text.as_bytes());
-            let mut request: WriteRequest =
-                serde_json::from_slice(protected.as_deref().unwrap_or(text.as_bytes()))
-                    .map_err(|error| Error::usage(format!("invalid write input: {error}")))?;
-            if protected.is_some() {
-                for item in
-                    std::iter::once(&mut request.item).chain(request.writes.iter_mut().flatten())
-                {
-                    if let Some(Value::Object(map)) = &mut item.fields.metadata {
-                        *map = crate::mcp::restore_keys(std::mem::take(map));
-                    }
-                    item.typed_fields = item.typed_fields.take().map(crate::mcp::restore_keys);
-                }
-            }
+            let mut request = WriteRequest::parse_json(&text)
+                .map_err(|error| Error::usage(format!("invalid write input: {error}")))?;
             if request.id.is_some() {
                 scoped_patch()?;
             }

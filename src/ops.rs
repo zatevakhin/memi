@@ -167,6 +167,19 @@ pub(crate) fn decode_preserving_numbers<T: Operation>(params: &Value) -> Result<
     serde_json::from_str(&params.to_string()).map_err(|_| invalid_parameters::<T>())
 }
 
+// In a Value-based decode, buffered typed floats need a spelling that
+// serde_json can present to Serde's buffer as an f64 rather than a number map.
+// Apply this only to known float slots; never normalize arbitrary JSON data.
+fn normalize_buffered_float(value: &mut Value) {
+    if let Value::Number(number) = value
+        && !number.is_i64()
+        && !number.is_u64()
+        && let Some(number) = number.as_f64()
+    {
+        *value = Value::from(number);
+    }
+}
+
 fn invalid_parameters<T: Operation>() -> Error {
     // Serde's full error can quote user-provided data. Report the operation instead.
     Error::usage(format!("invalid {} parameters", T::META.method))
@@ -302,6 +315,10 @@ pub async fn dispatch(
             encode(changes::change_link(server, request.link, false).await?)
         }
         method if method == ConsolidateRequest::META.method => {
+            let mut params = params;
+            if let Some(importance) = params.get_mut("importance") {
+                normalize_buffered_float(importance);
+            }
             encode(records::consolidate(server, decode(params)?).await?)
         }
         method if method == retrieval::similar::SimilarRequest::META.method => {
