@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- breaking: embedding configuration uses `model` instead of `preset`. HTTP vectors from 0.4.0 and earlier are re-embedded because their fingerprint cannot verify compatibility. See [Migrating from presets](docs/reference/embeddings.md#migrating-from-presets).
+- breaking: embedding configuration uses `model` instead of `preset`. HTTP vectors from 0.4.1 and earlier are re-embedded because their fingerprint cannot verify compatibility. See [Migrating from presets](docs/reference/embeddings.md#migrating-from-presets).
 - opt-in [local embeddings](docs/reference/embeddings.md#local-inference) with FastEmbed: a separate embedding service is no longer required. Default builds and keyword-only setup are unchanged. Status reports local loading, device, CPU fallback and indexing progress.
 - a failed replacement embedding probe no longer discards the previous vector index; switching local backends keeps the index only if a compatibility check passes on that server
 - JSONL vector imports now verify both the embedding space and the record input with the existing fingerprint field; unverifiable vectors are re-embedded

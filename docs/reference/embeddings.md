@@ -141,7 +141,7 @@ query_template = "task: search result | query: {text}"
 document_template = "title: {title} | text: {text}"
 ```
 
-On upgrade from 0.4.0 or earlier, existing HTTP vectors are re-embedded, even if you keep the same alias, URL, dimensions and templates. The old fingerprint did not record the endpoint or chunk size, so memi cannot verify the old vectors belong to the migrated configuration. The old index stays on disk until the configured endpoint passes a probe; records and history are retained. If the preset used to shorten a service's vectors for an unrecognized alias, configure the service to return the chosen `dims`, or expose a recognized model name that supports that dimension.
+On upgrade from 0.4.1 or earlier, existing HTTP vectors are re-embedded, even if you keep the same alias, URL, dimensions and templates. The old fingerprint did not record the endpoint or chunk size, so memi cannot verify the old vectors belong to the migrated configuration. The old index stays on disk until the configured endpoint passes a probe; records and history are retained. If the preset used to shorten a service's vectors for an unrecognized alias, configure the service to return the chosen `dims`, or expose a recognized model name that supports that dimension.
 
 ## Changing the model
 

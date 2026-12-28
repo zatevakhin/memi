@@ -673,7 +673,7 @@ fn model_change_re_embeds_in_place() {
 
 #[tokio::test]
 async fn released_http_preset_alias_reindexes_only_after_a_valid_probe() {
-    // The fingerprint through 0.4.0 for preset='embeddinggemma-2', model='my-embedder', dims=768.
+    // The fingerprint through 0.4.1 for preset='embeddinggemma-2', model='my-embedder', dims=768.
     // The released fingerprint was the ordered length-prefixed model, dims, templates and 'l2'.
     const RELEASED: &str = "d1df1ee833a5ad0b2f55c76c272e1398c0346c333ffca302556903eb3fb5c3ec";
     let home = TestHome::new();
