@@ -1677,6 +1677,211 @@ async fn same_result_as_the_cli() {
 }
 
 #[tokio::test]
+async fn demo_memories_round_trip_over_mcp() {
+    let demo = include_str!("../docs/demo/memories.jsonl");
+    let mut setup = String::new();
+    let mut records = Vec::new();
+    for (index, line) in demo.lines().enumerate() {
+        let mut row: Value = serde_json::from_str(line).unwrap();
+        match row["type"].as_str().unwrap() {
+            "memory" => {
+                records.push((index + 1, row.clone()));
+                // Insights cannot be created by memory_write. Seed them for the patch path.
+                if row["kind"] == "insight" {
+                    row.as_object_mut().unwrap().remove("importance");
+                    setup.push_str(&format!("{row}\n"));
+                }
+            }
+            "header" | "scope" | "package" | "binding" | "entity" => {
+                setup.push_str(line);
+                setup.push('\n');
+            }
+            "relation" | "version" => {}
+            other => panic!("unexpected demo row type: {other}"),
+        }
+    }
+    let scores: Vec<_> = records
+        .iter()
+        .filter_map(|(_, row)| row.get("importance").cloned())
+        .collect();
+    assert!(scores.iter().any(|score| score.as_f64() == Some(0.8)));
+    assert!(scores.iter().any(|score| score.as_f64() == Some(1.0)));
+    let insights = records
+        .iter()
+        .filter(|(_, row)| row["kind"] == "insight")
+        .count();
+    assert!(insights > 0);
+
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let imported = call(&client, "memory_import", json!({"jsonl":setup}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(imported["ok"], true, "demo setup: {imported}");
+    assert_eq!(imported["imported"], insights);
+
+    for (line, row) in records {
+        let mut args = row.as_object().unwrap().clone();
+        // Backup bookkeeping and lifecycle state are not writable attributes.
+        let change_reason = args.remove("change_reason");
+        for field in [
+            "type",
+            "id",
+            "version",
+            "created_at",
+            "updated_at",
+            "usage",
+            "state",
+            "status_reason",
+            "invalidated_at",
+            "consolidated_at",
+        ] {
+            args.remove(field);
+        }
+        if let Some(ty) = args.remove("memory_type") {
+            args.insert("type".into(), ty);
+        }
+        let create = call(&client, "memory_write", json!(args)).await;
+        let insight = row["kind"] == "insight";
+        let (id, mut version) = if insight {
+            assert!(error_text(&create).contains("insight is reserved for consolidation"));
+            (row["id"].clone(), row["version"].as_i64().unwrap_or(1))
+        } else {
+            assert_ne!(
+                create.is_error,
+                Some(true),
+                "demo line {line} create: {create:?}"
+            );
+            let created = create.structured_content.unwrap();
+            assert_eq!(created["created"], true, "demo line {line}");
+            let id = created["memory"]["id"].clone();
+            assert_demo_memory(&client, line, "create", &id, 1, &args).await;
+            (id, 1)
+        };
+        if let Some(score) = args.get("importance").and_then(Value::as_f64) {
+            if !insight {
+                // Change the persisted score first so a patch that ignores importance fails.
+                let other = scores
+                    .iter()
+                    .find(|value| value.as_f64() != Some(score))
+                    .unwrap();
+                let seed = call(
+                    &client,
+                    "memory_write",
+                    json!({"id":id,"expected_version":version,"importance":other}),
+                )
+                .await;
+                assert_ne!(
+                    seed.is_error,
+                    Some(true),
+                    "demo line {line} score seed: {seed:?}"
+                );
+                version += 1;
+                assert_demo_memory(
+                    &client,
+                    line,
+                    "score seed",
+                    &id,
+                    version,
+                    json!({"importance":other}).as_object().unwrap(),
+                )
+                .await;
+            }
+            // Same fixture value, but an exponent token on the buffered patch path.
+            args.insert(
+                "importance".into(),
+                serde_json::from_str(&format!("{score:e}")).unwrap(),
+            );
+        }
+        // Only a replacement can carry the fixture's change_reason.
+        if let Some(reason) = change_reason {
+            args.insert("change_reason".into(), reason);
+        }
+        let expected = args.clone();
+        let replacing = args.contains_key("change_reason");
+        let operation = if replacing {
+            args.insert("supersede".into(), id.clone());
+            "supersede"
+        } else {
+            args.remove("scope");
+            args.insert("id".into(), id.clone());
+            "patch"
+        };
+        args.insert("expected_version".into(), json!(version));
+        let change = call(&client, "memory_write", json!(args)).await;
+        assert_ne!(
+            change.is_error,
+            Some(true),
+            "demo line {line} {operation}: {change:?}"
+        );
+        let (stored_id, stored_version) = if replacing {
+            let reply = change.structured_content.unwrap();
+            assert_eq!(reply["previous"]["id"], id, "demo line {line}");
+            assert_ne!(reply["memory"]["id"], id, "demo line {line}");
+            (reply["memory"]["id"].clone(), 1)
+        } else {
+            (id, version + 1)
+        };
+        assert_demo_memory(
+            &client,
+            line,
+            operation,
+            &stored_id,
+            stored_version,
+            &expected,
+        )
+        .await;
+    }
+    cancel(client).await;
+}
+
+async fn assert_demo_memory(
+    client: &Client,
+    line: usize,
+    operation: &str,
+    id: &Value,
+    version: i64,
+    expected: &serde_json::Map<String, Value>,
+) {
+    let stored = call(client, "memory_get", json!({"ids":[id],"no_touch":true}))
+        .await
+        .structured_content
+        .unwrap();
+    let memory = &stored["memories"][0];
+    let context = format!("demo line {line} after {operation}");
+    assert_eq!(&memory["id"], id, "{context}");
+    assert_eq!(memory["version"], version, "{context}");
+    for (field, value) in expected {
+        let actual = &memory[field];
+        match field.as_str() {
+            // memory_get omits empty authored text on typed records.
+            "text" if value == "" => assert!(actual.is_null(), "{context}: {field}"),
+            "importance" => {
+                assert!(actual.is_number(), "{context}: importance is not numeric");
+                assert_eq!(actual.as_f64(), value.as_f64(), "{context}: {field}");
+            }
+            "expires_at" => {
+                let timestamp =
+                    |v: &Value| chrono::DateTime::parse_from_rfc3339(v.as_str().unwrap()).unwrap();
+                assert_eq!(timestamp(actual), timestamp(value), "{context}: {field}");
+            }
+            "entities" if expected.contains_key("type") => {
+                // Typed reads append mentions projected from the separately checked fields.
+                assert!(
+                    actual
+                        .as_array()
+                        .unwrap()
+                        .starts_with(value.as_array().unwrap()),
+                    "{context}: {field}"
+                );
+            }
+            _ => assert_eq!(actual, value, "{context}: {field}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn json_write_importance() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp").await;

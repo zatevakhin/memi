@@ -19,3 +19,14 @@ None at drafting. Choices made explicit for implementation:
 - Task 4 withholds ambiguous addresses when URL recovery could display a path or malformed credentials as the host.
 - Task 4 Rust checks use prebuilt UI assets via `MEMI_UI_DIST`.
 - Task 5 prints the hint only in the explicit CLI `server start` branch, based on the returned `status.ui.url`. Its Rust checks use the existing prebuilt UI assets via `MEMI_UI_DIST` to avoid installing npm dependencies.
+- Point 6 uses patches for ordinary changes and replacements where the demo supplies `change_reason`. Score changes use only fixture numbers, with an equivalent exponent spelling for the final change. The Rust checks use prebuilt `MEMI_UI_DIST`; package builds are deferred to clean-branch review.
+
+## DEV-1: Demo writes respect the write API
+- Ref: Point 6, demo MCP round trip
+- Planned: Send every demo memory as a new record and as a change with all its values.
+- Implemented: Attempt creation for every memory and verify the two reserved insight creations are refused. Import those insights as patch targets without their scores. Compare every supplied writable field via `memory_get`; backup-only IDs, versions, timestamps, usage and lifecycle state are not write inputs.
+- Why: `memory_write` cannot create insights or set backup bookkeeping. Changing the API is outside this CI and regression-test point.
+- Decision: arbiter
+- Status: accepted
+- Decided by: arbiter
+- Ruling: “(Accept implementation) Every demo memory is sent to `memory_write` for both creation and change (`tests/mcp.rs:1745`, `tests/mcp.rs:1812`). Expected insight creation refusals, imported insight patch targets and writable-only comparisons satisfy the coverage requirement without changing the reserved insight API (`src/ops/records.rs:696`).”
