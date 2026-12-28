@@ -673,7 +673,7 @@ fn model_change_re_embeds_in_place() {
 
 #[tokio::test]
 async fn released_http_preset_alias_reindexes_only_after_a_valid_probe() {
-    // 0.3.0's fingerprint for preset='embeddinggemma-2', model='my-embedder', dims=768.
+    // The fingerprint through 0.4.0 for preset='embeddinggemma-2', model='my-embedder', dims=768.
     // The released fingerprint was the ordered length-prefixed model, dims, templates and 'l2'.
     const RELEASED: &str = "d1df1ee833a5ad0b2f55c76c272e1398c0346c333ffca302556903eb3fb5c3ec";
     let home = TestHome::new();
@@ -1493,6 +1493,7 @@ mod local {
         }
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn automatic_fallback_reports_an_unavailable_accelerator() {
         let repo = "fixtures/encoder";
@@ -1521,6 +1522,7 @@ mod local {
         assert_fallback_warning(&server);
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn automatic_fallback_reports_initialization_failure() {
         let repo = "fixtures/encoder";
@@ -1601,6 +1603,7 @@ mod local {
         assert_eq!(endpoint.requests().len(), calls);
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn compatible_runtime_gpu_fallback_keeps_the_index() {
         let repo = "fixtures/encoder";
@@ -1653,6 +1656,7 @@ mod local {
         assert_eq!(server.stderr().matches("live memories queued").count(), 1);
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn backend_switch_rebuilds_when_the_longest_input_disagrees() {
         let repo = "fixtures/encoder";
@@ -1723,6 +1727,7 @@ mod local {
         assert!(server.stderr().contains("live memories queued"));
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn runtime_gpu_and_cpu_failure_degrades_without_retrying() {
         let repo = "fixtures/encoder";
@@ -1762,6 +1767,7 @@ mod local {
         assert_eq!(preparations(&server), 2);
     }
 
+    #[cfg(feature = "test-hooks")]
     fn assert_fallback_warning(server: &TestServer) {
         let log = server.stderr();
         let warnings: Vec<_> = log
@@ -1772,6 +1778,7 @@ mod local {
         assert!(warnings[0].contains("WARN"), "{log}");
     }
 
+    #[cfg(feature = "test-hooks")]
     fn preparations(server: &TestServer) -> usize {
         server
             .stderr()
@@ -1779,6 +1786,7 @@ mod local {
             .count()
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn unload_and_wake_on_demand() {
         let repo = "fixtures/encoder";
@@ -1894,6 +1902,7 @@ mod local {
         );
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn local_cold_start_falls_back_and_discards_late_results() {
         let repo = "fixtures/encoder";
@@ -1939,12 +1948,14 @@ mod local {
         );
     }
 
+    #[cfg(feature = "test-hooks")]
     fn set_idle_clock(clock: &Path, millis: u64) {
         let next = clock.with_extension("next");
         fs::write(&next, millis.to_string()).unwrap();
         fs::rename(next, clock).unwrap();
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn cpu_threads_limit_native_pools() {
         let repo = "fixtures/encoder";
@@ -1980,6 +1991,7 @@ mod local {
         assert_eq!(server.ok(&["embeddings", "status"])["model_state"], "ready");
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn busy_at_the_idle_boundary() {
         let repo = "fixtures/encoder";
@@ -2015,6 +2027,7 @@ mod local {
         assert_eq!(preparations(&server), 1);
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn stop_during_long_inference() {
         let repo = "fixtures/encoder";
@@ -2042,6 +2055,7 @@ mod local {
         );
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn late_local_batch_cannot_embed_an_edited_record() {
         let repo = "fixtures/encoder";
@@ -2064,11 +2078,13 @@ mod local {
         assert_eq!(current["memories"][0]["embedding"]["attempts"], 1);
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn adaptive_local_batch_sizing() {
         assert_local_batches("", &[4, 4, 4, 1]);
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn local_batch_size_override() {
         let high = assert_local_batches("batch_size = 16\n", &[13]);
@@ -2080,12 +2096,14 @@ mod local {
         );
     }
 
+    #[cfg(feature = "test-hooks")]
     fn assert_local_batches(config: &str, expected: &[usize]) -> Vec<usize> {
         let counts = local_batches(config);
         assert_eq!(counts, expected);
         counts
     }
 
+    #[cfg(feature = "test-hooks")]
     fn local_batches(config: &str) -> Vec<usize> {
         let repo = "fixtures/encoder";
         let home = TestHome::embedding_home();
@@ -2112,6 +2130,7 @@ mod local {
             .collect()
     }
 
+    #[cfg(feature = "test-hooks")]
     #[test]
     fn interactive_demand_during_reindex() {
         let repo = "fixtures/encoder";
@@ -2180,10 +2199,12 @@ mod local {
         );
     }
 
+    #[cfg(feature = "test-hooks")]
     fn wait_for_held_inference(server: &TestServer) {
         wait_for_log(server, "test local inference held");
     }
 
+    #[cfg(feature = "test-hooks")]
     fn wait_for_log(server: &TestServer, message: &str) {
         let until = Instant::now() + Duration::from_secs(2);
         while !server.stderr().contains(message) {

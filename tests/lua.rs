@@ -1277,7 +1277,7 @@ fn lua_writer_allows_local_retrieval_only() {
     assert_eq!(&response["result"]["value"], id, "{response}");
 }
 
-#[cfg(all(feature = "lua", feature = "fastembed", feature = "test-hooks"))]
+#[cfg(all(feature = "lua", feature = "fastembed"))]
 #[test]
 fn local_embeddings_failed_replacement_in_scripts_and_saved_views() {
     let home = TestHome::new();

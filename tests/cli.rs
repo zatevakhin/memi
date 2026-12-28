@@ -462,6 +462,7 @@ fn init_with_the_embeddinggemma_2_model() {
     let path = home.path().join("config.toml");
     assert_eq!(response["path"], path.to_str().unwrap());
     let original = fs::read_to_string(&path).unwrap();
+    assert!(original.lines().any(|line| line.starts_with('#')));
     let shown = ok(&home.run(&["config", "show"]));
     assert_eq!(shown["embedding"]["model"]["value"], "embeddinggemma-2");
     assert_eq!(shown["embedding"]["url"]["value"], url);

@@ -29,3 +29,13 @@ See [archived entries](deviations-archive.md) and [checkpoint verification](chec
 - Status: resolved
 - Decided by: user
   > User explicitly requires new Lua names and wording everywhere, memi saved, memory_saved, version, lua, dry_run, max_answer_bytes, self-describing files instead of retired API, Lua docs in docs/reference/lua.md.
+
+## DEV-19: Gate embedding tests that require test hooks
+- Ref: `tasks.md`, tasks 2.3 and 3.1–3.4; `tests/embedding.rs`, local fixtures.
+- Planned: Exercise fault injection, a controlled clock, and batch instrumentation with synthetic inputs.
+- Implemented: Compile the hook-dependent cases only with `test-hooks`; keep CPU and HTTP cases that need no hooks in release-feature test runs. All gated cases still run in the full hook-enabled Cargo suite.
+- Why: The CPU Nix build and check phases intentionally enable only `fastembed`. Without this gate, tests wait for clocks, faults, and traces that the release binary does not implement.
+- Decision: user
+- Status: resolved
+- Decided by: user
+  > Verify only genuinely injected hook tests are gated.
