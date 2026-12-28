@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
 
-- Fix decimal importance in JSON writes without rounding integers in Lua or raw JSON data.
+- Fix a regression in 0.4.0 that refused writes with decimal `importance` in JSON or over MCP.
 
 ## 0.4.0
 
