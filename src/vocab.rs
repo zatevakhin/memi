@@ -220,9 +220,17 @@ pub struct Definition {
     /// Memory types by name.
     #[serde(default, deserialize_with = "unique_keys")]
     pub types: BTreeMap<String, MemoryType>,
-    /// Named query definitions by name (validated and executed by the access layer).
-    #[serde(default)]
+    /// Named declarative queries.
+    #[serde(default, deserialize_with = "unique_keys")]
     pub views: BTreeMap<String, Value>,
+    // Stored and exported, but never supplied inline to package.apply.
+    #[schemars(skip)]
+    #[serde(
+        default,
+        deserialize_with = "unique_keys",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub operations: BTreeMap<String, Value>,
 }
 
 impl Definition {
@@ -452,6 +460,13 @@ impl Catalog {
                     })?
                     .collect::<rusqlite::Result<BTreeMap<_, _>>>()?
             };
+            let (operations, views): (BTreeMap<_, _>, BTreeMap<_, _>) = views
+                .into_iter()
+                .partition(|(_, raw)| crate::views::is_operation(raw));
+            let operations = operations
+                .into_iter()
+                .map(|(name, raw)| (name, crate::views::untag_operation(raw)))
+                .collect();
             vocabularies.push(Stored {
                 definition: Definition {
                     name,
@@ -461,6 +476,7 @@ impl Catalog {
                     kinds,
                     types: memory_types,
                     views,
+                    operations,
                 },
                 version,
                 created_at: Some(created_at),
@@ -771,14 +787,22 @@ impl Catalog {
         };
         for (name, view) in &definition.views {
             crate::views::name(name, "view")?;
-            let parsed: crate::views::ViewDef =
-                serde_json::from_value(view.clone()).map_err(|error| {
-                    at(
-                        format!("views.{name}"),
-                        format!("a view needs a description, a query and optional parameters and columns: {error}"),
-                    )
-                })?;
-            crate::views::validate(&format!("views.{name}"), &parsed, &lookup)?;
+            let path = format!("views.{name}");
+            if view.get("lua").is_some() {
+                crate::views::validate_program(&path, view)?;
+            } else {
+                let parsed = serde_json::from_value(view.clone())
+                    .map_err(|error| at(path.clone(), format!("{error}")))?;
+                crate::views::validate(&path, &parsed, &lookup)?;
+            }
+        }
+        for (name, operation) in &definition.operations {
+            crate::views::name(name, "operation")?;
+            let path = format!("operations.{name}");
+            if definition.views.contains_key(name) {
+                return Err(at(path, "name already used by a view".into()));
+            }
+            crate::views::validate_program(&path, operation)?;
         }
         Ok(())
     }

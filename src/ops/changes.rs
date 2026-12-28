@@ -132,27 +132,6 @@ pub(crate) async fn describe_scope(
         .await
 }
 
-pub(crate) async fn update(server: &Server, request: UpdateRequest) -> Result<MemoryResult> {
-    let policy = server.policy.clone();
-    let embed = server.embed.clone();
-    let max_text = server.max_text_bytes;
-    let instant = model::now();
-    server
-        .store
-        .write(move |tx, outbox| {
-            update_in(
-                tx,
-                outbox,
-                &policy,
-                embed.as_deref(),
-                max_text,
-                request,
-                instant,
-            )
-        })
-        .await
-}
-
 pub(crate) fn update_in(
     tx: &Transaction<'_>,
     outbox: &mut Outbox,
@@ -492,31 +471,37 @@ pub(crate) async fn history(server: &Server, request: HistoryRequest) -> Result<
     let policy = server.policy.clone();
     server
         .store
-        .read(move |conn| {
-            get_required(conn, &request.id, &model::timestamp(model::now()), &policy)?;
-            let mut stmt = conn.prepare_cached(
-                "SELECT v.version, v.replaced_at, v.snapshot_json FROM memory_versions v
-            JOIN memories m ON m.id=v.memory_id WHERE m.public_id=?1 ORDER BY v.version DESC",
-            )?;
-            let mut versions = Vec::new();
-            for row in stmt.query_map([&request.id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))
-            })? {
-                let (version, replaced_at, data) = row?;
-                let snapshot = serde_json::from_str(&data)
-                    .map_err(|_| Error::new("store_unavailable", "invalid version snapshot"))?;
-                versions.push(PreviousVersion {
-                    version,
-                    replaced_at,
-                    snapshot,
-                });
-            }
-            Ok(HistoryResult {
-                id: request.id,
-                versions,
-            })
-        })
+        .read(move |conn| history_on(conn, &policy, request))
         .await
+}
+
+pub(crate) fn history_on(
+    conn: &Connection,
+    policy: &ScopePolicy,
+    request: HistoryRequest,
+) -> Result<HistoryResult> {
+    get_required(conn, &request.id, &model::timestamp(model::now()), policy)?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT v.version, v.replaced_at, v.snapshot_json FROM memory_versions v
+            JOIN memories m ON m.id=v.memory_id WHERE m.public_id=?1 ORDER BY v.version DESC",
+    )?;
+    let mut versions = Vec::new();
+    for row in stmt.query_map([&request.id], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))
+    })? {
+        let (version, replaced_at, data) = row?;
+        let snapshot = Memory::from_snapshot(&data)
+            .map_err(|_| Error::new("store_unavailable", "invalid version snapshot"))?;
+        versions.push(PreviousVersion {
+            version,
+            replaced_at,
+            snapshot,
+        });
+    }
+    Ok(HistoryResult {
+        id: request.id,
+        versions,
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -554,189 +539,165 @@ pub struct SupersedeResult {
     pub memory: Memory,
 }
 
-pub(crate) async fn supersede(
-    server: &Server,
+pub(crate) fn supersede_in(
+    tx: &Transaction<'_>,
+    outbox: &mut Outbox,
     request: SupersedeRequest,
+    ctx: &super::records::Ctx<'_>,
 ) -> Result<SupersedeResult> {
-    if let Some(scope) = &request.scope {
-        model::validate_scope(scope)?;
-        server.policy.check(scope)?;
-    }
-    let max_text_bytes = server.max_text_bytes;
-    let instant = model::now();
+    let &super::records::Ctx {
+        policy,
+        embed,
+        max_text: max_text_bytes,
+        instant,
+    } = ctx;
     let now = model::timestamp(instant);
-    let policy = server.policy.clone();
-    let embed = server.embed.clone();
-    server
-        .store
-        .write(move |tx, outbox| {
-            let mut previous = get_required(tx, &request.id, &now, &policy)?;
-            check_managed(&previous, request.force)?;
-            if let Some(expected) = request.expected_version
-                && expected != previous.version
-            {
-                return Err(Error::new("conflict", "memory version changed").with_details(
+    let mut previous = get_required(tx, &request.id, &now, policy)?;
+    check_managed(&previous, request.force)?;
+    if let Some(expected) = request.expected_version
+        && expected != previous.version
+    {
+        return Err(Error::new("conflict", "memory version changed").with_details(
                     json!({"expected_version": expected, "version": previous.version, "fields": previous.fields}),
                 ));
+    }
+    if previous.state != "live" {
+        let mut error = Error::new("invalid_state", "only a live memory can be superseded");
+        if previous.state == "superseded" {
+            let links = super::read::links(tx, &request.id, policy)?;
+            if let Some(link) = links
+                .incoming
+                .into_iter()
+                .find(|link| link.relation == "supersedes")
+            {
+                error.message = format!("memory already superseded by {}", link.from);
+                error.details = Some(json!({"superseded_by":link.from}));
             }
-            if previous.state != "live" {
-                let mut error = Error::new("invalid_state", "only a live memory can be superseded");
-                if previous.state == "superseded" {
-                    let links = super::read::links(tx, &request.id, &policy)?;
-                    if let Some(link) = links
-                        .incoming
-                        .into_iter()
-                        .find(|link| link.relation == "supersedes")
-                    {
-                        error.message = format!("memory already superseded by {}", link.from);
-                        error.details = Some(json!({"superseded_by":link.from}));
-                    }
-                }
-                return Err(error);
-            }
-            let text = request
-                .text
-                .ok_or_else(|| Error::usage("replacement text is required"))?;
-            if request.fields.kind == Some(Kind::insight()) {
-                return Err(Error::usage("kind insight is reserved for consolidation"));
-            }
-            let scope = request.scope.unwrap_or_else(|| previous.scope.clone());
-            if request.type_name.is_some() || request.typed_fields.is_some() {
-                // A typed replacement: the superseded record releases its identity first, so
-                // a same-key replacement takes the key over in this one transaction. Any other
-                // owner of the key still refuses with `conflict` and nothing changes.
-                // As on an untyped replacement, unset legacy fields are inherited except kind
-                // (the type supplies it), expiry and summary; inherited mentions are the
-                // explicit ones, since field mentions follow the new fields.
-                let mut fields = request.fields;
-                fields.source.get_or_insert_with(|| previous.source.clone());
-                if fields.entities.is_none() {
-                    let stored: Option<String> = tx.query_row(
-                        "SELECT explicit_entities_json FROM memories WHERE public_id=?1",
-                        [&previous.id],
-                        |r| r.get(0),
-                    )?;
-                    fields.entities = Some(
-                        stored
-                            .and_then(|text| serde_json::from_str(&text).ok())
-                            .unwrap_or_else(|| previous.entities.clone()),
-                    );
-                }
-                fields.topics.get_or_insert_with(|| previous.topics.clone());
-                fields
-                    .connections
-                    .get_or_insert_with(|| previous.connections.clone());
-                fields
-                    .importance
-                    .get_or_insert(model::Importance::Score(previous.importance));
-                fields.pinned.get_or_insert(previous.pinned);
-                fields
-                    .metadata
-                    .get_or_insert_with(|| previous.metadata.clone());
-                let scope_id = set_state(tx, &previous.id, &now, "superseded", None, None)?;
-                let item = super::records::WriteItem {
-                    text: Some(text),
-                    type_name: request.type_name,
-                    typed_fields: request.typed_fields,
-                    evidence: request.evidence,
-                    fields,
-                    ..Default::default()
-                };
-                let ctx = super::records::Ctx {
-                    policy: &policy,
-                    embed: embed.as_deref(),
-                    max_text: max_text_bytes,
-                    instant,
-                };
-                let written = super::records::write_item(tx, outbox, &ctx, &scope, item)?;
-                if !written.created {
-                    return Err(Error::new(
-                        "conflict",
-                        "another live record already owns this identity",
-                    )
-                    .with_details(json!({"id": written.memory.id})));
-                }
-                let mut memory = written.memory;
-                memory.change_reason = request.change_reason;
-                if let Some(reason) = request.change_reason {
-                    tx.execute(
-                        "UPDATE memories SET change_reason=?2 WHERE public_id=?1",
-                        params![memory.id, reason.as_str()],
-                    )?;
-                }
-                let new_scope: i64 = tx.query_row(
-                    "SELECT scope_id FROM memories WHERE public_id=?1",
-                    [&memory.id],
-                    |r| r.get(0),
-                )?;
-                records::add_link(tx, &memory.id, &previous.id, "supersedes", new_scope, &now)?;
-                outbox.append(
-                    tx,
-                    &now,
-                    "memory.superseded",
-                    Some(scope_id),
-                    vec![previous.id.clone(), memory.id.clone()],
-                    json!({}),
-                )?;
-                previous.state = "superseded".into();
-                previous.updated_at = now;
-                return Ok(SupersedeResult { previous, memory });
-            }
-            let mut fields = request.fields;
-            // D8: only entities the call sets are checked; inherited ones are not set by it.
-            if let Some(values) = &fields.entities {
-                fields.entities = Some(entities::enforce(tx, &policy, &scope, "entities", values)?);
-            }
-            // Unset legacy fields are inherited except expiry and summary. Attribution belongs
-            // to the replacement assertion and is never inherited.
-            fields.source.get_or_insert_with(|| previous.source.clone());
-            fields
-                .entities
-                .get_or_insert_with(|| previous.entities.clone());
-            fields.topics.get_or_insert_with(|| previous.topics.clone());
-            fields
-                .connections
-                .get_or_insert_with(|| previous.connections.clone());
-            fields
-                .importance
-                .get_or_insert(model::Importance::Score(previous.importance));
-            fields.pinned.get_or_insert(previous.pinned);
-            fields
-                .metadata
-                .get_or_insert_with(|| previous.metadata.clone());
-            let kind = fields.kind.get_or_insert(previous.kind.clone()).clone();
-            typed_write::check_kind(tx, &scope, kind.as_str())?;
-            let mut memory = super::records::prepare_memory(
-                text,
-                &fields,
-                scope,
-                kind,
-                instant,
-                max_text_bytes,
+        }
+        return Err(error);
+    }
+    let text = request
+        .text
+        .ok_or_else(|| Error::usage("replacement text is required"))?;
+    if request.fields.kind == Some(Kind::insight()) {
+        return Err(Error::usage("kind insight is reserved for consolidation"));
+    }
+    let scope = request.scope.unwrap_or_else(|| previous.scope.clone());
+    if request.type_name.is_some() || request.typed_fields.is_some() {
+        // A typed replacement: the superseded record releases its identity first, so
+        // a same-key replacement takes the key over in this one transaction. Any other
+        // owner of the key still refuses with `conflict` and nothing changes.
+        // As on an untyped replacement, unset legacy fields are inherited except kind
+        // (the type supplies it), expiry and summary; inherited mentions are the
+        // explicit ones, since field mentions follow the new fields.
+        let mut fields = request.fields;
+        fields.source.get_or_insert_with(|| previous.source.clone());
+        if fields.entities.is_none() {
+            let stored: Option<String> = tx.query_row(
+                "SELECT explicit_entities_json FROM memories WHERE public_id=?1",
+                [&previous.id],
+                |r| r.get(0),
             )?;
-            memory.change_reason = request.change_reason;
-            let new_scope = records::insert(
-                tx,
-                &mut memory,
-                fields.summary.is_none(),
-                None,
-                embed.as_deref(),
+            fields.entities = Some(
+                stored
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_else(|| previous.entities.clone()),
+            );
+        }
+        fields.topics.get_or_insert_with(|| previous.topics.clone());
+        fields
+            .connections
+            .get_or_insert_with(|| previous.connections.clone());
+        fields
+            .importance
+            .get_or_insert(model::Importance::Score(previous.importance));
+        fields.pinned.get_or_insert(previous.pinned);
+        fields
+            .metadata
+            .get_or_insert_with(|| previous.metadata.clone());
+        let scope_id = set_state(tx, &previous.id, &now, "superseded", None, None)?;
+        let item = super::records::WriteItem {
+            text: Some(text),
+            type_name: request.type_name,
+            typed_fields: request.typed_fields,
+            evidence: request.evidence,
+            fields,
+            ..Default::default()
+        };
+        let written = super::records::write_item(tx, outbox, ctx, &scope, item)?;
+        if !written.created {
+            return Err(
+                Error::new("conflict", "another live record already owns this identity")
+                    .with_details(json!({"id": written.memory.id})),
+            );
+        }
+        let mut memory = written.memory;
+        memory.change_reason = request.change_reason;
+        if let Some(reason) = request.change_reason {
+            tx.execute(
+                "UPDATE memories SET change_reason=?2 WHERE public_id=?1",
+                params![memory.id, reason.as_str()],
             )?;
-            let scope_id = set_state(tx, &previous.id, &now, "superseded", None, None)?;
-            records::add_link(tx, &memory.id, &previous.id, "supersedes", new_scope, &now)?;
-            outbox.append(
-                tx,
-                &now,
-                "memory.superseded",
-                Some(scope_id),
-                vec![previous.id.clone(), memory.id.clone()],
-                json!({}),
-            )?;
-            previous.state = "superseded".into();
-            previous.updated_at = now;
-            Ok(SupersedeResult { previous, memory })
-        })
-        .await
+        }
+        let new_scope: i64 = tx.query_row(
+            "SELECT scope_id FROM memories WHERE public_id=?1",
+            [&memory.id],
+            |r| r.get(0),
+        )?;
+        records::add_link(tx, &memory.id, &previous.id, "supersedes", new_scope, &now)?;
+        outbox.append(
+            tx,
+            &now,
+            "memory.superseded",
+            Some(scope_id),
+            vec![previous.id.clone(), memory.id.clone()],
+            json!({}),
+        )?;
+        previous.state = "superseded".into();
+        previous.updated_at = now;
+        return Ok(SupersedeResult { previous, memory });
+    }
+    let mut fields = request.fields;
+    // D8: only entities the call sets are checked; inherited ones are not set by it.
+    if let Some(values) = &fields.entities {
+        fields.entities = Some(entities::enforce(tx, policy, &scope, "entities", values)?);
+    }
+    // Unset legacy fields are inherited except expiry and summary. Attribution belongs
+    // to the replacement assertion and is never inherited.
+    fields.source.get_or_insert_with(|| previous.source.clone());
+    fields
+        .entities
+        .get_or_insert_with(|| previous.entities.clone());
+    fields.topics.get_or_insert_with(|| previous.topics.clone());
+    fields
+        .connections
+        .get_or_insert_with(|| previous.connections.clone());
+    fields
+        .importance
+        .get_or_insert(model::Importance::Score(previous.importance));
+    fields.pinned.get_or_insert(previous.pinned);
+    fields
+        .metadata
+        .get_or_insert_with(|| previous.metadata.clone());
+    let kind = fields.kind.get_or_insert(previous.kind.clone()).clone();
+    typed_write::check_kind(tx, &scope, kind.as_str())?;
+    let mut memory =
+        super::records::prepare_memory(text, &fields, scope, kind, instant, max_text_bytes)?;
+    memory.change_reason = request.change_reason;
+    let new_scope = records::insert(tx, &mut memory, fields.summary.is_none(), None, embed)?;
+    let scope_id = set_state(tx, &previous.id, &now, "superseded", None, None)?;
+    records::add_link(tx, &memory.id, &previous.id, "supersedes", new_scope, &now)?;
+    outbox.append(
+        tx,
+        &now,
+        "memory.superseded",
+        Some(scope_id),
+        vec![previous.id.clone(), memory.id.clone()],
+        json!({}),
+    )?;
+    previous.state = "superseded".into();
+    previous.updated_at = now;
+    Ok(SupersedeResult { previous, memory })
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

@@ -1,7 +1,7 @@
 //! A throwaway server for the browser tests, started by web/ui/e2e/fixture.ts. It prints its address, then
 //! answers each request line on stdin with one line, and ends with stdin:
 //! `{"run": [ARG...]}` runs the CLI, `{"write": REQUEST}` writes records (`memi write --in`),
-//! `{"view": VIEW}` saves a view in the scope `home` (`memi view save --in`),
+//! `{"view": VIEW}` and `{"program": SOURCE}` add saved definitions in `home`.
 //! `{"embedder": "up" | "down"}` and `{"server": "stop" | "start"}` do what they say.
 #[path = "support/fake_embedder.rs"]
 mod fake_embedder;
@@ -39,12 +39,71 @@ fn main() {
                 let file = file.to_str().unwrap();
                 server.as_ref().unwrap().ok(&["write", "--in", file])
             }
-            ("view", view) => {
+            ("view", definition) => {
                 let file = home.path().join("view.json");
-                fs::write(&file, view.to_string()).unwrap();
-                let file = file.to_str().unwrap();
-                let args = ["view", "save", "--scope", "home", "--in", file];
-                server.as_ref().unwrap().ok(&args)
+                fs::write(&file, definition.to_string()).unwrap();
+                server.as_ref().unwrap().ok(&[
+                    "saved",
+                    "add",
+                    file.to_str().unwrap(),
+                    "--scope",
+                    "home",
+                ])
+            }
+            ("program", Value::String(source)) => {
+                let file = home.path().join("program.lua");
+                fs::write(&file, source).unwrap();
+                server.as_ref().unwrap().ok(&[
+                    "saved",
+                    "add",
+                    file.to_str().unwrap(),
+                    "--scope",
+                    "home",
+                ])
+            }
+            ("package", package) => {
+                let mut definition = package["definition"].clone();
+                let mut files = Vec::new();
+                for (i, program) in package["programs"].as_array().unwrap().iter().enumerate() {
+                    let name = format!("program_{i}.lua");
+                    fs::write(home.path().join(&name), program.as_str().unwrap()).unwrap();
+                    files.push(name);
+                }
+                definition["lua_files"] = json!(files);
+                let file = home.path().join("definition.json");
+                fs::write(&file, definition.to_string()).unwrap();
+                server
+                    .as_ref()
+                    .unwrap()
+                    .ok(&["package", "apply", "--in", file.to_str().unwrap()])
+            }
+            ("importDefinitions", Value::Array(records)) => {
+                let header = json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2026-01-01T00:00:00Z"});
+                let mut contents = String::new();
+                for record in std::iter::once(&header).chain(records) {
+                    contents.push_str(&record.to_string());
+                    contents.push('\n');
+                }
+                let file = home.path().join("definitions.jsonl");
+                fs::write(&file, contents).unwrap();
+                let result =
+                    server
+                        .as_ref()
+                        .unwrap()
+                        .ok(&["import", "--in", file.to_str().unwrap()]);
+                assert_eq!(result["rejected"], json!([]), "{result}");
+                result
+            }
+            ("lua", enabled) => {
+                drop(server.take());
+                let enabled = enabled.as_bool().unwrap();
+                home.embedding_config(&fake.url, &format!("\n[lua]\nenabled = {enabled}\n"));
+                server = Some(TestServer::start(
+                    home.clone(),
+                    &["--ui", "--http-port", &port],
+                    &[],
+                ));
+                json!(cfg!(feature = "lua") && enabled)
             }
             ("embedder", state) => {
                 let down = state == "down";

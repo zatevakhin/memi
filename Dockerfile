@@ -17,7 +17,7 @@ COPY --from=ui /src/web/ui/dist /ui-dist
 ENV MEMI_UI_DIST=/ui-dist MEMI_BUILD_SHA=${MEMI_BUILD_SHA}
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked \
+    cargo build --release --locked --features lua \
     && install -Dm755 target/release/memi /out/memi
 
 # Debian slim rather than distroless: the health check needs a shell to read `server status`

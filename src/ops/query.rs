@@ -14,6 +14,7 @@ use super::{
 use crate::{
     error::{Error, Result},
     model::{self, Memory},
+    protocol::RequestContext,
     retrieval::{InsightSupport, ScopeSelection, SupportReader, add_scopes},
     server::Server,
     store::records::{SELECT_MEMORY, Stored},
@@ -86,6 +87,9 @@ pub struct QueryRequest {
     /// Values of the view's parameters by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<Map<String, Value>>,
+    /// Maximum JSON bytes in a computed view answer, from 1 to 1048576.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_answer_bytes: Option<u32>,
     /// Newest change first instead of `order`. Only the UI's `records` sets it; no request can.
     #[serde(skip)]
     pub(crate) by_change: bool,
@@ -95,6 +99,7 @@ pub struct QueryRequest {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ViewRef {
     pub name: String,
+    #[serde(rename = "version")]
     pub revision: i64,
     /// The view's display columns, if it declares any.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -124,7 +129,7 @@ pub struct ListItem {
 }
 
 impl Operation for QueryRequest {
-    type Output = QueryResult;
+    type Output = QueryAnswer;
     const META: Metadata = Metadata {
         toolset: Toolset::Agent,
         ..read_meta("query", &["query"], "memory_query")
@@ -281,8 +286,16 @@ impl Narrow {
     }
 }
 
+enum ViewBody {
+    Query(Box<ViewQuery>),
+    Computed {
+        source: String,
+        parameters: Map<String, Value>,
+    },
+}
+
 struct Located {
-    query: ViewQuery,
+    body: ViewBody,
     reference: ViewRef,
     /// For a package view: the package whose bindings limit the scopes.
     package: Option<String>,
@@ -369,7 +382,29 @@ fn locate(
         let view = stored.definition.views.get(short).ok_or_else(not_found)?;
         (view.to_string(), stored.version, Some(owner.to_owned()))
     };
-    let definition: ViewDef = serde_json::from_str(&definition)
+    let raw = serde_json::from_str::<crate::package_file::JsonValue>(&definition)
+        .map_err(|_| Error::new("store_unavailable", "invalid stored view"))?
+        .0;
+    if views::is_operation(&raw) {
+        return Err(not_found());
+    }
+    if raw.get("lua").is_some() {
+        let program = views::validate_program(&format!("view `{name}`"), &raw)?;
+        let parameters = views::bind_parameters(&program.parameters, parameters)?;
+        return Ok(Located {
+            body: ViewBody::Computed {
+                source: program.lua,
+                parameters,
+            },
+            reference: ViewRef {
+                name: name.into(),
+                revision,
+                columns: Vec::new(),
+            },
+            package,
+        });
+    }
+    let definition: ViewDef = serde_json::from_value(raw)
         .map_err(|_| Error::new("store_unavailable", "invalid stored view"))?;
     // The active definitions may have changed since the view was saved.
     // A package view reads the types of its own package; a local view those in effect in its scope.
@@ -385,7 +420,7 @@ fn locate(
     views::validate(&format!("view `{name}`"), &definition, &lookup)?;
     let query = views::bind(&definition, parameters)?;
     Ok(Located {
-        query,
+        body: ViewBody::Query(Box::new(query)),
         reference: ViewRef {
             name: name.to_owned(),
             revision,
@@ -395,7 +430,170 @@ fn locate(
     })
 }
 
-pub(crate) async fn query(server: &Server, mut request: QueryRequest) -> Result<QueryResult> {
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum QueryAnswer {
+    Page(QueryResult),
+    Computed(ComputedResult),
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ComputedResult {
+    pub value: Value,
+    pub view: ViewRef,
+    pub searched_scopes: Vec<String>,
+    pub warnings: Vec<Warning>,
+}
+
+pub(crate) struct Computed {
+    #[cfg_attr(not(feature = "lua"), allow(dead_code))]
+    pub(crate) source: String,
+    #[cfg_attr(not(feature = "lua"), allow(dead_code))]
+    pub(crate) parameters: Map<String, Value>,
+    #[cfg_attr(not(feature = "lua"), allow(dead_code))]
+    pub(crate) max_answer_bytes: Option<u32>,
+    pub(crate) result: ComputedResult,
+}
+
+pub(crate) fn decode_request(mut raw: Value) -> Result<QueryRequest> {
+    // Typed invocation arguments must not pass through the flattened filter decoder.
+    let parameters = raw
+        .as_object_mut()
+        .and_then(|object| object.remove("parameters"));
+    let mut request: QueryRequest = super::decode(raw)?;
+    request.parameters = match parameters {
+        Some(Value::Object(parameters)) => Some(parameters),
+        None | Some(Value::Null) => None,
+        _ => return Err(Error::usage("view parameters must be an object")),
+    };
+    Ok(request)
+}
+
+#[cfg(feature = "ui")]
+pub(crate) async fn query(server: &Server, request: QueryRequest) -> Result<QueryResult> {
+    let scoped = server.scoped(false, None, None);
+    server
+        .store
+        .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            match select_on(&scoped, &tx, request, Target::Page)? {
+                Selection::Page(page) => Ok(page),
+                Selection::Computed(_) => {
+                    Err(Error::usage("select a declarative view for record results"))
+                }
+                Selection::Ids(..) => unreachable!("page target must not return IDs"),
+            }
+        })
+        .await
+}
+
+pub(crate) async fn answer(
+    server: &Server,
+    request: QueryRequest,
+    context: Option<RequestContext>,
+) -> Result<QueryAnswer> {
+    #[cfg(feature = "lua")]
+    let (_cancel, control) = crate::lua::control(context);
+    #[cfg(not(feature = "lua"))]
+    let _ = context;
+    let scoped = server.scoped(false, None, None);
+    server
+        .store
+        .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            match select_on(&scoped, &tx, request, Target::Page)? {
+                Selection::Page(result) => Ok(QueryAnswer::Page(result)),
+                Selection::Computed(mut plan) => {
+                    #[cfg(feature = "lua")]
+                    if !plan.result.searched_scopes.is_empty() {
+                        plan.result.value =
+                            crate::lua::read_view_on(&scoped, &tx, &control, &plan)?;
+                    }
+                    #[cfg(not(feature = "lua"))]
+                    let _ = &mut plan;
+                    Ok(QueryAnswer::Computed(plan.result))
+                }
+                Selection::Ids(..) => unreachable!("page target must not return IDs"),
+            }
+        })
+        .await
+}
+
+enum Target<'a> {
+    Page,
+    #[cfg_attr(not(feature = "lua"), allow(dead_code))]
+    Ids(&'a mut dyn FnMut() -> Result<()>),
+}
+
+enum Selection {
+    Page(QueryResult),
+    Computed(Computed),
+    Ids(
+        #[cfg_attr(not(feature = "lua"), allow(dead_code))] Vec<String>,
+        #[cfg_attr(not(feature = "lua"), allow(dead_code))] Vec<String>,
+    ),
+}
+
+#[cfg(feature = "lua")]
+pub(crate) fn ids_on(
+    server: &Server,
+    conn: &Connection,
+    request: QueryRequest,
+    charge: &mut dyn FnMut() -> Result<()>,
+) -> Result<Vec<String>> {
+    match select_on(server, conn, request, Target::Ids(charge))? {
+        Selection::Ids(ids, _) => Ok(ids),
+        Selection::Page(_) => unreachable!("ID target must return IDs"),
+        Selection::Computed(_) => unreachable!("query iterators cannot name a view"),
+    }
+}
+
+#[cfg(feature = "lua")]
+pub(crate) enum NestedView {
+    Rows(Vec<String>, Vec<String>),
+    Computed(Computed),
+}
+
+#[cfg(feature = "lua")]
+pub(crate) fn view_on(
+    server: &Server,
+    conn: &Connection,
+    request: QueryRequest,
+    charge: &mut dyn FnMut() -> Result<()>,
+) -> Result<NestedView> {
+    match select_on(server, conn, request, Target::Ids(charge))? {
+        Selection::Ids(ids, scopes) => Ok(NestedView::Rows(ids, scopes)),
+        Selection::Computed(plan) => Ok(NestedView::Computed(plan)),
+        Selection::Page(_) => unreachable!("view iterators cannot produce a page"),
+    }
+}
+
+#[cfg(feature = "lua")]
+pub(crate) fn item_on(server: &Server, conn: &Connection, id: &str) -> Result<ListItem> {
+    let now = model::timestamp(model::now());
+    let policy = &server.policy;
+    let mut memory = crate::store::records::by_id(conn, id, &now)?
+        .filter(|stored| policy.allows(&stored.memory.scope))
+        .ok_or_else(|| Error::new("not_found", "memory not found"))?
+        .memory;
+    super::typed_write::revalidate(conn, &mut memory)?;
+    let insight = SupportReader::new(conn, policy, &now).read(&memory)?;
+    let neighbours = super::graph::neighbours(conn, policy, &now, &[id])?
+        .remove(id)
+        .unwrap_or_default();
+    Ok(ListItem {
+        memory,
+        insight,
+        neighbours,
+    })
+}
+
+fn select_on(
+    server: &Server,
+    conn: &Connection,
+    mut request: QueryRequest,
+    mut target: Target<'_>,
+) -> Result<Selection> {
     if request.scope.is_some() {
         return Err(Error::usage(
             "query takes `scopes`, a list of scopes or patterns, not `scope`",
@@ -403,8 +601,12 @@ pub(crate) async fn query(server: &Server, mut request: QueryRequest) -> Result<
         .with_details(json!({"field":"scopes"})));
     }
     let limit = request.limit.unwrap_or(20);
-    if !(1..=100).contains(&limit) {
+    if !matches!(target, Target::Ids(_)) && !(1..=100).contains(&limit) {
         return Err(Error::usage("limit must be from 1 to 100"));
+    }
+    super::lua::validate_max_answer_bytes(request.max_answer_bytes)?;
+    if request.view.is_none() && request.max_answer_bytes.is_some() {
+        return Err(Error::usage("max_answer_bytes requires a computed view"));
     }
     if request.view.is_none() && request.parameters.is_some() {
         return Err(Error::usage("`parameters` belong to a `view`"));
@@ -432,6 +634,7 @@ pub(crate) async fn query(server: &Server, mut request: QueryRequest) -> Result<
                     "cursor",
                     "view",
                     "parameters",
+                    "max_answer_bytes",
                 ] {
                     map.remove(key);
                 }
@@ -440,7 +643,7 @@ pub(crate) async fn query(server: &Server, mut request: QueryRequest) -> Result<
         };
         if probe(&request) != probe(&QueryRequest::default()) {
             return Err(Error::usage(
-                "a view fixes its own filters, order and type; only `scopes`, `limit`, `cursor` and `parameters` may accompany `view`",
+                "a view fixes its own filters, order and type; only `scopes`, `limit`, `cursor`, `parameters` and `max_answer_bytes` may accompany `view`",
             ));
         }
     }
@@ -463,340 +666,413 @@ pub(crate) async fn query(server: &Server, mut request: QueryRequest) -> Result<
         map.remove("cursor");
         map.remove("limit");
     }
-    server
-        .store
-        .read(move |conn| {
-            let tx = conn.unchecked_transaction()?;
-            let conn = &*tx;
-            let catalog = Catalog::load(conn)?.discoverable(&policy);
-            let mut searched_scopes = selection.resolve(conn)?;
-            let mut warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
-            let mut shown = None;
-            let mut bound = Value::Null;
-            if let Some(name) = request.view.take() {
-                let parameters = request.parameters.take().unwrap_or_default();
-                let located = locate(conn, &catalog, &name, &parameters, literal_scope.as_deref())?;
-                if let Some(package) = &located.package {
-                    // Only scopes where the package is bound take part.
-                    searched_scopes.retain(|scope| {
-                        catalog
-                            .in_effect(scope, None)
-                            .iter()
-                            .any(|stored| stored.definition.name == *package)
+    let catalog = Catalog::load(conn)?.discoverable(&policy);
+    let mut searched_scopes = selection.resolve(conn)?;
+    let mut warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
+    let mut shown = None;
+    let mut bound = Value::Null;
+    if let Some(name) = request.view.take() {
+        let parameters = request.parameters.take().unwrap_or_default();
+        let located = locate(conn, &catalog, &name, &parameters, literal_scope.as_deref())?;
+        if let Some(package) = &located.package {
+            // Only scopes where the package is bound take part.
+            searched_scopes.retain(|scope| {
+                catalog
+                    .in_effect(scope, None)
+                    .iter()
+                    .any(|stored| stored.definition.name == *package)
+            });
+        }
+        if searched_scopes.is_empty() && matches!(target, Target::Ids(_)) {
+            return Err(Error::new(
+                "not_found",
+                format!("view `{name}` not available in the selected scopes"),
+            ));
+        }
+        let q = match located.body {
+            ViewBody::Query(query) => {
+                if request.max_answer_bytes.is_some() {
+                    return Err(Error::usage("max_answer_bytes requires a computed view"));
+                }
+                *query
+            }
+            ViewBody::Computed { source, parameters } => {
+                if request.cursor.is_some() || request.limit.is_some() {
+                    return Err(Error::usage(
+                        "a computed view does not take limit or cursor",
+                    ));
+                }
+                if !server.lua_enabled {
+                    return Err(Error::lua_unavailable());
+                }
+                if searched_scopes.is_empty() {
+                    warnings.push(Warning {
+                        code: "view_scopes_empty".into(),
+                        message: "no selected scope is available to this view".into(),
+                        qualification: None,
                     });
                 }
-                let q = located.query.clone();
-                bound = json!(q);
-                request.type_name = q.type_name;
-                request.validation = q.validation;
-                request.conditions = q.conditions;
-                request.order_by = q.order_by;
-                request.filters.kind = q.kind.map(model::Kind::new);
-                request.filters.topics = q.topics;
-                request.filters.entities = q.entities;
-                request.filters.pinned = q.pinned;
-                request.unconsolidated = q.unconsolidated;
-                request.state = q.state;
-                shown = Some(located.reference);
+                return Ok(Selection::Computed(Computed {
+                    source,
+                    parameters,
+                    max_answer_bytes: request.max_answer_bytes,
+                    result: ComputedResult {
+                        value: Value::Null,
+                        view: located.reference,
+                        searched_scopes,
+                        warnings,
+                    },
+                }));
             }
-            // The type and its revision, from what this caller may discover.
-            let typed = match &request.type_name {
-                Some(name) => Some(active_type(&catalog, &searched_scopes, name)?),
-                None => None,
-            };
-            let type_revision = typed.map(|(_, revision)| revision);
-            if typed.is_none() && (!request.conditions.is_empty() || request.order_by.is_some()) {
-                return Err(Error::usage(
-                    "`where` and `order_by` compare declared fields: name a `type`",
-                ));
-            }
-            if let Some((ty, _)) = typed {
-                let check = ViewQuery {
-                    validation: request.validation.clone(),
-                    order_by: request.order_by.clone(),
-                    conditions: Vec::new(),
-                    ..ViewQuery::default()
-                };
-                views::check_query("query", &check, Some(ty), None)?;
-            }
-            if let Some(validation) = &request.validation
-                && !["untyped", "complete", "incomplete"].contains(&validation.as_str())
-            {
-                return Err(Error::usage(
-                    "validation must be untyped, complete or incomplete",
-                ));
-            }
-            if request.type_name.is_some() && request.validation.as_deref() == Some("untyped") {
-                return Err(Error::usage("a typed query cannot ask for `untyped` records"));
-            }
-            let mut binding = json!({
-                "request": summary,
-                "scopes": searched_scopes,
-                "policy": policy.fingerprint(),
-                "view": shown.as_ref().map(|v| json!([v.name, v.revision])),
-                "bound": bound,
-                "type_revision": type_revision,
-            });
-            if request.by_change {
-                binding["by_change"] = true.into();
-            }
-            let digest = Sha256::digest(binding.to_string().as_bytes());
-            let hash = digest[..8]
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
-            let entity_matches = if request.filters.entities.is_empty() {
-                Vec::new()
-            } else {
-                crate::store::entities::filter_matches(conn, &request.filters.entities)?
-            };
-            let mut conditions = Conditions::default();
-            conditions.filters(std::mem::take(&mut request.filters), &entity_matches)?;
-            match request.state.as_deref().unwrap_or("live") {
-                "live" => conditions.add(
-                    "m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)",
-                    [now.clone().into()],
-                ),
-                "expired" => {
-                    conditions.add("m.status='live' AND m.expires_at<=?", [now.clone().into()])
-                }
-                state @ ("superseded" | "invalidated" | "inactive" | "forgotten") => {
-                    conditions.add("m.status=?", [state.to_owned().into()])
-                }
-                _ => return Err(Error::usage("unknown memory state")),
-            }
-            if let Some(name) = &request.type_name {
-                conditions.add("m.type=?", [name.clone().into()]);
-            }
-            match request.validation.as_deref() {
-                Some("untyped") => conditions.add("m.type IS NULL", []),
-                Some(_) => conditions.add("m.type IS NOT NULL", []),
-                None => {}
-            }
-            if let Some((ty, _)) = typed {
-                for (index, c) in request.conditions.iter().enumerate() {
-                    condition(conn, &mut conditions, ty, index, c)?;
-                }
-            }
-            if let Some(source) = request.source.take() {
-                conditions.add("m.source=?", [source.into()]);
-            }
-            if let Some(source) = request.managed_source.take() {
-                conditions.add("m.managed_source=?", [source.into()]);
-            }
-            if let Some(text) = request.text_contains.take() {
-                // SQLite's built-in lower() folds ASCII only; instr() treats '%' and '_' literally.
-                let needle = text.to_ascii_lowercase();
-                conditions.add(
+        };
+        bound = json!(q);
+        request.type_name = q.type_name;
+        request.validation = q.validation;
+        request.conditions = q.conditions;
+        request.order_by = q.order_by;
+        request.filters.kind = q.kind.map(model::Kind::new);
+        request.filters.topics = q.topics;
+        request.filters.entities = q.entities;
+        request.filters.pinned = q.pinned;
+        request.unconsolidated = q.unconsolidated;
+        request.state = q.state;
+        shown = Some(located.reference);
+    }
+    // The type and its revision, from what this caller may discover.
+    let typed = match &request.type_name {
+        Some(name) => Some(active_type(&catalog, &searched_scopes, name)?),
+        None => None,
+    };
+    let type_revision = typed.map(|(_, revision)| revision);
+    if typed.is_none() && (!request.conditions.is_empty() || request.order_by.is_some()) {
+        return Err(Error::usage(
+            "`where` and `order_by` compare declared fields: name a `type`",
+        ));
+    }
+    if let Some((ty, _)) = typed {
+        let check = ViewQuery {
+            validation: request.validation.clone(),
+            order_by: request.order_by.clone(),
+            conditions: Vec::new(),
+            ..ViewQuery::default()
+        };
+        views::check_query("query", &check, Some(ty), None)?;
+    }
+    if let Some(validation) = &request.validation
+        && !["untyped", "complete", "incomplete"].contains(&validation.as_str())
+    {
+        return Err(Error::usage(
+            "validation must be untyped, complete or incomplete",
+        ));
+    }
+    if request.type_name.is_some() && request.validation.as_deref() == Some("untyped") {
+        return Err(Error::usage(
+            "a typed query cannot ask for `untyped` records",
+        ));
+    }
+    let mut binding = json!({
+        "request": summary,
+        "scopes": searched_scopes,
+        "policy": policy.fingerprint(),
+        "view": shown.as_ref().map(|v| json!([v.name, v.revision])),
+        "bound": bound,
+        "type_revision": type_revision,
+    });
+    if request.by_change {
+        binding["by_change"] = true.into();
+    }
+    let digest = Sha256::digest(binding.to_string().as_bytes());
+    let hash = digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let entity_matches = if request.filters.entities.is_empty() {
+        Vec::new()
+    } else {
+        crate::store::entities::filter_matches(conn, &request.filters.entities)?
+    };
+    let mut conditions = Conditions::default();
+    conditions.filters(std::mem::take(&mut request.filters), &entity_matches)?;
+    match request.state.as_deref().unwrap_or("live") {
+        "live" => conditions.add(
+            "m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)",
+            [now.clone().into()],
+        ),
+        "expired" => conditions.add("m.status='live' AND m.expires_at<=?", [now.clone().into()]),
+        state @ ("superseded" | "invalidated" | "inactive" | "forgotten") => {
+            conditions.add("m.status=?", [state.to_owned().into()])
+        }
+        _ => return Err(Error::usage("unknown memory state")),
+    }
+    if let Some(name) = &request.type_name {
+        conditions.add("m.type=?", [name.clone().into()]);
+    }
+    match request.validation.as_deref() {
+        Some("untyped") => conditions.add("m.type IS NULL", []),
+        Some(_) => conditions.add("m.type IS NOT NULL", []),
+        None => {}
+    }
+    if let Some((ty, _)) = typed {
+        for (index, c) in request.conditions.iter().enumerate() {
+            condition(conn, &mut conditions, ty, index, c)?;
+        }
+    }
+    if let Some(source) = request.source.take() {
+        conditions.add("m.source=?", [source.into()]);
+    }
+    if let Some(source) = request.managed_source.take() {
+        conditions.add("m.managed_source=?", [source.into()]);
+    }
+    if let Some(text) = request.text_contains.take() {
+        // SQLite's built-in lower() folds ASCII only; instr() treats '%' and '_' literally.
+        let needle = text.to_ascii_lowercase();
+        conditions.add(
                     "(instr(lower(m.summary), ?) > 0 OR instr(lower(COALESCE(m.rendered_text,m.text)), ?) > 0)",
                     [needle.clone().into(), needle.into()],
                 );
-            }
-            if let Some(locator) = request.reference.take() {
-                conditions.add(
+    }
+    if let Some(locator) = request.reference.take() {
+        conditions.add(
                     "EXISTS(SELECT 1 FROM scope_references r JOIN memory_attachments a ON a.reference_id=r.id
                      WHERE r.scope_id=m.scope_id AND r.locator=? AND a.memory_id=m.id)",
                     [locator.into()],
                 );
-            }
-            if request.needs_review {
-                conditions.add("(m.kind='insight' OR m.type IS NOT NULL)", []);
-            }
-            if request.has_near_duplicates {
-                conditions.add(
-                    "EXISTS(SELECT 1 FROM near_duplicates d JOIN memories other
+    }
+    if request.needs_review {
+        conditions.add("(m.kind='insight' OR m.type IS NOT NULL)", []);
+    }
+    if request.has_near_duplicates {
+        conditions.add(
+            "EXISTS(SELECT 1 FROM near_duplicates d JOIN memories other
                   ON other.public_id=CASE WHEN d.a_id=m.public_id THEN d.b_id ELSE d.a_id END
                   WHERE (d.a_id=m.public_id OR d.b_id=m.public_id) AND other.status='live'
                   AND (other.expires_at IS NULL OR other.expires_at>?))",
-                    [now.clone().into()],
-                );
-            }
-            if let Some(unconsolidated) = request.unconsolidated {
-                conditions.add(
-                    if unconsolidated {
-                        "m.consolidated_at IS NULL AND m.kind<>'insight'"
-                    } else {
-                        "m.consolidated_at IS NOT NULL"
-                    },
-                    [],
-                );
-            }
-            let appearances = if server_recall {
-                ",coalesce(m.last_recalled_at,'')"
+            [now.clone().into()],
+        );
+    }
+    if let Some(unconsolidated) = request.unconsolidated {
+        conditions.add(
+            if unconsolidated {
+                "m.consolidated_at IS NULL AND m.kind<>'insight'"
             } else {
-                ""
-            };
-            let last_use = format!(
-                "max(m.created_at,m.updated_at,coalesce(m.last_accessed_at,''),coalesce(m.last_used_at,''){appearances})"
-            );
-            if let Some(stale) = &request.stale {
-                let duration = chrono::Duration::from_std(crate::config::parse_duration(stale)?)
-                    .map_err(|_| Error::usage("stale duration is out of range"))?;
-                let cutoff = instant
-                    .checked_sub_signed(duration)
-                    .ok_or_else(|| Error::usage("stale duration is out of range"))?;
-                conditions.add(
-                    &format!("{last_use} < ?"),
-                    [model::timestamp(cutoff).into()],
-                );
+                "m.consolidated_at IS NOT NULL"
+            },
+            [],
+        );
+    }
+    let appearances = if server_recall {
+        ",coalesce(m.last_recalled_at,'')"
+    } else {
+        ""
+    };
+    let last_use = format!(
+        "max(m.created_at,m.updated_at,coalesce(m.last_accessed_at,''),coalesce(m.last_used_at,''){appearances})"
+    );
+    if let Some(stale) = &request.stale {
+        let duration = chrono::Duration::from_std(crate::config::parse_duration(stale)?)
+            .map_err(|_| Error::usage("stale duration is out of range"))?;
+        let cutoff = instant
+            .checked_sub_signed(duration)
+            .ok_or_else(|| Error::usage("stale duration is out of range"))?;
+        conditions.add(
+            &format!("{last_use} < ?"),
+            [model::timestamp(cutoff).into()],
+        );
+    }
+    // Ordering: a typed field, or one of the creation/usage orders.
+    let typed_order = match &request.order_by {
+        Some(order) => Some((
+            order.field.clone(),
+            field_sql(&order.field)?,
+            order.direction == "desc",
+        )),
+        None => None,
+    };
+    let order = request.order.unwrap_or_default();
+    let (direction, operator, order_expr) = match order {
+        _ if request.by_change => ("DESC", "<", "m.updated_at"),
+        Order::Newest => ("DESC", "<", "m.created_at"),
+        Order::Oldest => ("ASC", ">", "m.created_at"),
+        Order::LastUsed => ("DESC", "<", last_use.as_str()),
+    };
+    if let Some(cursor) = &request.cursor {
+        let (found, position) = cursor.split_once('.').ok_or_else(restart)?;
+        if found != hash {
+            return Err(restart());
+        }
+        let position: Vec<Value> = serde_json::from_str(position).map_err(|_| restart())?;
+        match (&typed_order, position.as_slice()) {
+            (Some((_, x, descending)), [Value::Number(null), value, Value::String(id)]) => {
+                let id: Sql = id.clone().into();
+                if null.as_i64() == Some(1) {
+                    conditions.add(&format!("({x} IS NULL AND m.public_id>?)"), [id]);
+                } else {
+                    let cmp = if *descending { "<" } else { ">" };
+                    let value = sql_value(value);
+                    conditions.add(
+                        &format!("({x} {cmp} ? OR ({x}=? AND m.public_id>?) OR {x} IS NULL)"),
+                        [value.clone(), value, id],
+                    );
+                }
             }
-            // Ordering: a typed field, or one of the creation/usage orders.
-            let typed_order = match &request.order_by {
-                Some(order) => Some((
-                    order.field.clone(),
-                    field_sql(&order.field)?,
-                    order.direction == "desc",
-                )),
-                None => None,
-            };
-            let order = request.order.unwrap_or_default();
-            let (direction, operator, order_expr) = match order {
-                _ if request.by_change => ("DESC", "<", "m.updated_at"),
-                Order::Newest => ("DESC", "<", "m.created_at"),
-                Order::Oldest => ("ASC", ">", "m.created_at"),
-                Order::LastUsed => ("DESC", "<", last_use.as_str()),
-            };
-            if let Some(cursor) = &request.cursor {
-                let (found, position) = cursor.split_once('.').ok_or_else(restart)?;
-                if found != hash {
+            (None, [Value::String(time), Value::String(id)]) => {
+                // SQLite compares the stored timestamp text, which import preserves verbatim.
+                if chrono::DateTime::parse_from_rfc3339(time).is_err()
+                    || uuid::Uuid::parse_str(id).is_err()
+                {
                     return Err(restart());
                 }
-                let position: Vec<Value> = serde_json::from_str(position).map_err(|_| restart())?;
-                match (&typed_order, position.as_slice()) {
-                    (Some((_, x, descending)), [Value::Number(null), value, Value::String(id)]) => {
-                        let id: Sql = id.clone().into();
-                        if null.as_i64() == Some(1) {
-                            conditions.add(
-                                &format!("({x} IS NULL AND m.public_id>?)"),
-                                [id],
-                            );
-                        } else {
-                            let cmp = if *descending { "<" } else { ">" };
-                            let value = sql_value(value);
-                            conditions.add(
-                                &format!(
-                                    "({x} {cmp} ? OR ({x}=? AND m.public_id>?) OR {x} IS NULL)"
-                                ),
-                                [value.clone(), value, id],
-                            );
-                        }
-                    }
-                    (None, [Value::String(time), Value::String(id)]) => {
-                        // SQLite compares the stored timestamp text, which import preserves verbatim.
-                        if chrono::DateTime::parse_from_rfc3339(time).is_err()
-                            || uuid::Uuid::parse_str(id).is_err()
-                        {
-                            return Err(restart());
-                        }
-                        conditions.add(
-                            &format!("({order_expr},m.public_id) {operator} (?,?)"),
-                            [time.clone().into(), id.clone().into()],
-                        );
-                    }
-                    _ => return Err(restart()),
-                }
+                conditions.add(
+                    &format!("({order_expr},m.public_id) {operator} (?,?)"),
+                    [time.clone().into(), id.clone().into()],
+                );
             }
-            add_scopes(&mut conditions, &searched_scopes);
-            let order_sql = match &typed_order {
-                Some((_, x, descending)) => format!(
-                    "({x} IS NULL),{x} {},m.public_id ASC",
-                    if *descending { "DESC" } else { "ASC" }
-                ),
-                None => format!("{order_expr} {direction},m.public_id {direction}"),
-            };
-            let post_filter = request.needs_review
-                || matches!(request.validation.as_deref(), Some("complete" | "incomplete"));
-            let mut sql = format!(
-                "{SELECT_MEMORY} WHERE {} ORDER BY {order_sql}",
-                conditions.where_sql()
-            );
-            if !post_filter {
-                sql.push_str(" LIMIT ?");
-                conditions.values.push(i64::from(limit + 1).into());
+            _ => return Err(restart()),
+        }
+    }
+    add_scopes(&mut conditions, &searched_scopes);
+    let order_sql = match &typed_order {
+        Some((_, x, descending)) => format!(
+            "({x} IS NULL),{x} {},m.public_id ASC",
+            if *descending { "DESC" } else { "ASC" }
+        ),
+        None => format!("{order_expr} {direction},m.public_id {direction}"),
+    };
+    let post_filter = request.needs_review
+        || matches!(
+            request.validation.as_deref(),
+            Some("complete" | "incomplete")
+        );
+    // An iterator freezes only the ordered IDs. Validation and review filters
+    // need the ordinary row checks before an ID can enter the selection.
+    if !post_filter && let Target::Ids(charge) = &mut target {
+        let mut sql = format!(
+            "SELECT m.public_id FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE {} ORDER BY {order_sql}",
+            conditions.where_sql()
+        );
+        if let Some(limit) = request.limit {
+            sql.push_str(" LIMIT ?");
+            conditions.values.push(i64::from(limit).into());
+        }
+        let mut statement = conn.prepare(&sql)?;
+        let mut rows = statement.query(params_from_iter(conditions.values))?;
+        let mut ids = Vec::new();
+        while let Some(row) = rows.next()? {
+            charge()?;
+            ids.push(row.get(0)?);
+        }
+        return Ok(Selection::Ids(ids, searched_scopes));
+    }
+    let mut sql = format!(
+        "{SELECT_MEMORY} WHERE {} ORDER BY {order_sql}",
+        conditions.where_sql()
+    );
+    if !post_filter {
+        sql.push_str(" LIMIT ?");
+        conditions.values.push(i64::from(limit + 1).into());
+    }
+    let mut statement = conn.prepare(&sql)?;
+    let mut support = SupportReader::new(conn, &policy, &now);
+    let mut memories = Vec::new();
+    let mut ids = Vec::new();
+    let mut rows = statement.query(params_from_iter(conditions.values))?;
+    while let Some(row) = rows.next()? {
+        if request.limit.is_none()
+            && let Target::Ids(charge) = &mut target
+        {
+            charge()?;
+        }
+        let mut memory = Stored::from_row(row, &now)?.memory;
+        super::typed_write::revalidate(conn, &mut memory)?;
+        if let Some(wanted) = request.validation.as_deref()
+            && memory.validation.status != wanted
+        {
+            continue;
+        }
+        let insight = support.read(&memory)?;
+        if request.needs_review && !insight.as_ref().is_some_and(|s| s.support.affected()) {
+            continue;
+        }
+        if let Target::Ids(charge) = &mut target {
+            if request.limit.is_some() {
+                charge()?;
             }
-            let mut statement = conn.prepare(&sql)?;
-            let mut support = SupportReader::new(conn, &policy, &now);
-            let mut memories = Vec::new();
-            for row in statement.query_map(params_from_iter(conditions.values), |row| {
-                Ok(Stored::from_row(row, &now)?.memory)
-            })? {
-                let mut memory = row?;
-                super::typed_write::revalidate(conn, &mut memory)?;
-                if let Some(wanted) = request.validation.as_deref()
-                    && memory.validation.status != wanted
-                {
-                    continue;
-                }
-                let insight = support.read(&memory)?;
-                if request.needs_review && !insight.as_ref().is_some_and(|s| s.support.affected()) {
-                    continue;
-                }
-                memories.push((memory, insight));
-                if memories.len() > limit as usize {
-                    break;
-                }
+            ids.push(memory.id);
+            if request
+                .limit
+                .is_some_and(|limit| ids.len() == limit as usize)
+            {
+                break;
             }
-            let next_cursor = if memories.len() > limit as usize {
-                memories.pop();
-                let (last, _) = memories.last().expect("nonempty result page");
-                let position = match &typed_order {
-                    Some((field, _, _)) => match last.fields.get(field) {
-                        Some(value) => json!([0, value, last.id]),
-                        None => json!([1, null, last.id]),
-                    },
-                    None => {
-                        let mut time = last.created_at.as_str();
-                        if request.by_change {
-                            time = &last.updated_at;
-                        } else if matches!(order, Order::LastUsed) {
-                            time = [
-                                Some(time),
-                                Some(last.updated_at.as_str()),
-                                last.usage.last_accessed_at.as_deref(),
-                                last.usage.last_used_at.as_deref(),
-                                server_recall
-                                    .then_some(last.usage.last_recalled_at.as_deref())
-                                    .flatten(),
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .max()
-                            .expect("created_at");
-                        }
-                        json!([time, last.id])
-                    }
-                };
-                Some(format!("{hash}.{position}"))
-            } else {
-                None
-            };
-            let ids = memories
-                .iter()
-                .map(|(m, _)| m.id.as_str())
-                .collect::<Vec<_>>();
-            let mut neighbours = super::graph::neighbours(conn, &policy, &now, &ids)?;
-            let items = memories
-                .into_iter()
-                .map(|(memory, insight)| ListItem {
-                    neighbours: neighbours.remove(&memory.id).unwrap_or_default(),
-                    insight,
-                    memory,
-                })
-                .collect();
-            if shown.is_some() && searched_scopes.is_empty() {
-                warnings.push(Warning {
-                    code: "view_scopes_empty".into(),
-                    message: "the selected scopes are not bound to this view's package".into(),
-                    qualification: None,
-                });
+            continue;
+        }
+        memories.push((memory, insight));
+        if memories.len() > limit as usize {
+            break;
+        }
+    }
+    if matches!(target, Target::Ids(_)) {
+        return Ok(Selection::Ids(ids, searched_scopes));
+    }
+    let next_cursor = if memories.len() > limit as usize {
+        memories.pop();
+        let (last, _) = memories.last().expect("nonempty result page");
+        let position = match &typed_order {
+            Some((field, _, _)) => match last.fields.get(field) {
+                Some(value) => json!([0, value, last.id]),
+                None => json!([1, null, last.id]),
+            },
+            None => {
+                let mut time = last.created_at.as_str();
+                if request.by_change {
+                    time = &last.updated_at;
+                } else if matches!(order, Order::LastUsed) {
+                    time = [
+                        Some(time),
+                        Some(last.updated_at.as_str()),
+                        last.usage.last_accessed_at.as_deref(),
+                        last.usage.last_used_at.as_deref(),
+                        server_recall
+                            .then_some(last.usage.last_recalled_at.as_deref())
+                            .flatten(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .max()
+                    .expect("created_at");
+                }
+                json!([time, last.id])
             }
-            Ok(QueryResult {
-                items,
-                next_cursor,
-                searched_scopes,
-                warnings,
-                view: shown,
-            })
+        };
+        Some(format!("{hash}.{position}"))
+    } else {
+        None
+    };
+    let ids = memories
+        .iter()
+        .map(|(m, _)| m.id.as_str())
+        .collect::<Vec<_>>();
+    let mut neighbours = super::graph::neighbours(conn, &policy, &now, &ids)?;
+    let items = memories
+        .into_iter()
+        .map(|(memory, insight)| ListItem {
+            neighbours: neighbours.remove(&memory.id).unwrap_or_default(),
+            insight,
+            memory,
         })
-        .await
+        .collect();
+    if shown.is_some() && searched_scopes.is_empty() {
+        warnings.push(Warning {
+            code: "view_scopes_empty".into(),
+            message: "the selected scopes are not bound to this view's package".into(),
+            qualification: None,
+        });
+    }
+    Ok(Selection::Page(QueryResult {
+        items,
+        next_cursor,
+        searched_scopes,
+        warnings,
+        view: shown,
+    }))
 }

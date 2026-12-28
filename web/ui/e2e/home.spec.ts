@@ -114,7 +114,7 @@ test('Pinned views stay in this browser', async ({ page, memi }) => {
   await expect(page.locator('section', { has: page.getByRole('heading', { name: 'All loaves' }) }).getByRole('link', { name: /Sourdough/ })).toBeInViewport();
   await page.reload();
   for (const name of ['loaves', 'rolls']) await expect(page.locator('section', { has: page.getByRole('heading', { name: `All ${name}` }) }).getByRole('link', { name: /Sourdough/ })).toBeVisible();
-  await memi.run('view', 'remove', '--scope', 'home', 'local.rolls', '--expected-version', '1');
+  await memi.run('saved', 'remove', '--scope', 'home', 'local.rolls', '--expected-version', '1');
   await expect(page.getByText('This view is no longer available.')).toBeVisible();
   await page.getByRole('button', { name: 'Unpin local.rolls' }).click();
   await expect(page.getByText('This view is no longer available.')).toHaveCount(0);

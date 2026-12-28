@@ -204,6 +204,15 @@ fn find_for_removal(
 }
 
 pub(crate) async fn change(server: &Server, request: LinkRequest, add: bool) -> Result<LinkResult> {
+    let role = validate_change(&request, add)?;
+    let scoped = server.scoped(false, None, None);
+    server
+        .store
+        .write(move |tx, outbox| change_in(tx, outbox, &scoped, request, &role, add))
+        .await
+}
+
+pub(crate) fn validate_change(request: &LinkRequest, add: bool) -> Result<String> {
     // D12: supersede, consolidate and import write these; `mentions` and `near_duplicate`
     // are derived edges no vocabulary defines, so the rule check refuses them.
     if matches!(request.relation.as_str(), "derived_from" | "supersedes") {
@@ -239,58 +248,63 @@ pub(crate) async fn change(server: &Server, request: LinkRequest, add: bool) -> 
     if let Some(scope) = &request.scope {
         model::validate_scope(scope)?;
     }
-    let default_scope = server.default_scope.clone();
+    Ok(role)
+}
+
+pub(crate) fn change_in(
+    tx: &Transaction<'_>,
+    outbox: &mut crate::store::events::Outbox,
+    server: &Server,
+    request: LinkRequest,
+    role: &str,
+    add: bool,
+) -> Result<LinkResult> {
     let now = model::timestamp(model::now());
-    let policy = server.policy.clone();
-    server
-        .store
-        .write(move |tx, outbox| {
-            let mut from = classify(tx, &request.from, &now, &policy)?;
-            let mut to = classify(tx, &request.to, &now, &policy)?;
-            // D3: the scope of the from memory, else of the to memory, else the request's.
-            let scope = from
-                .scope()
-                .or(to.scope())
-                .map(str::to_owned)
-                .or(request.scope.clone())
-                .unwrap_or(default_scope);
-            policy.check(&scope)?;
-            for (end, field) in [(&mut from, "from"), (&mut to, "to")] {
-                let End::Pending(value) = end else { continue };
-                let value = value.clone();
-                *end = if add {
-                    let canonical = entities::enforce(tx, &policy, &scope, field, &[value])?
-                        .pop()
-                        .expect("one value");
-                    let (ty, key) = canonical.split_once(':').unwrap_or(("", &canonical));
-                    let row = entities::find(tx, ty, key)?;
-                    let id = match row {
-                        Some(row) => Some(tx.query_row(
-                            "SELECT public_id FROM entities WHERE id=?1",
-                            [row],
-                            |r| r.get(0),
-                        )?),
-                        None => None,
-                    };
-                    End::Entity { id, row, canonical }
-                } else {
-                    match find_for_removal(tx, &scope, &value)? {
-                        Some((row, id)) => End::Entity {
-                            id: Some(id),
-                            row: Some(row),
-                            canonical: value,
-                        },
-                        None => return Ok(LinkResult { changed: false }),
-                    }
-                };
+    let policy = &server.policy;
+    let mut from = classify(tx, &request.from, &now, policy)?;
+    let mut to = classify(tx, &request.to, &now, policy)?;
+    // D3: the scope of the from memory, else of the to memory, else the request's.
+    let scope = from
+        .scope()
+        .or(to.scope())
+        .map(str::to_owned)
+        .or(request.scope.clone())
+        .unwrap_or_else(|| server.default_scope.clone());
+    policy.check(&scope)?;
+    for (end, field) in [(&mut from, "from"), (&mut to, "to")] {
+        let End::Pending(value) = end else { continue };
+        let value = value.clone();
+        *end = if add {
+            let canonical = entities::enforce(tx, policy, &scope, field, &[value])?
+                .pop()
+                .expect("one value");
+            let (ty, key) = canonical.split_once(':').unwrap_or(("", &canonical));
+            let row = entities::find(tx, ty, key)?;
+            let id = match row {
+                Some(row) => Some(tx.query_row(
+                    "SELECT public_id FROM entities WHERE id=?1",
+                    [row],
+                    |r| r.get(0),
+                )?),
+                None => None,
+            };
+            End::Entity { id, row, canonical }
+        } else {
+            match find_for_removal(tx, &scope, &value)? {
+                Some((row, id)) => End::Entity {
+                    id: Some(id),
+                    row: Some(row),
+                    canonical: value,
+                },
+                None => return Ok(LinkResult { changed: false }),
             }
-            if add {
-                add_relation(tx, outbox, &now, &policy, &request, &role, &scope, from, to)
-            } else {
-                remove_relation(tx, outbox, &now, &request.relation, &role, &scope, from, to)
-            }
-        })
-        .await
+        };
+    }
+    if add {
+        add_relation(tx, outbox, &now, policy, &request, role, &scope, from, to)
+    } else {
+        remove_relation(tx, outbox, &now, &request.relation, role, &scope, from, to)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -99,6 +99,23 @@ impl Store {
         &self,
         action: impl FnOnce(&Transaction<'_>, &mut Outbox) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        self.transaction(true, action).await
+    }
+
+    #[cfg(feature = "lua")]
+    pub(crate) async fn script_write<T: Send + 'static>(
+        &self,
+        commit: bool,
+        action: impl FnOnce(&Transaction<'_>, &mut Outbox) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        self.transaction(commit, action).await
+    }
+
+    async fn transaction<T: Send + 'static>(
+        &self,
+        commit: bool,
+        action: impl FnOnce(&Transaction<'_>, &mut Outbox) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
         let feed = self.events.clone();
         self.submit(move |writer, cancelled| {
             let tx = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -109,6 +126,10 @@ impl Store {
             let result = action(&tx, &mut outbox)?;
             if cancelled() {
                 return Err(crate::protocol::deadline_error());
+            }
+            if !commit {
+                tx.rollback()?;
+                return Ok(result);
             }
             tx.commit()?;
             for event in outbox.0 {

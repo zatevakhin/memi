@@ -18,7 +18,7 @@ export type ListBy = 'type' | 'kind' | 'entity' | 'topic' | 'scope' | 'state' | 
 /** The groups the Graph opens with. */
 export type GroupSort = 'type' | 'kind' | 'entity-type' | 'topic' | 'scope';
 
-export type DefinitionSort = 'kind' | 'type' | 'entity' | 'relation' | 'view';
+export type DefinitionSort = 'kind' | 'type' | 'entity' | 'relation' | 'view' | 'operation';
 
 export const pages = [
   { name: 'Home', path: '/' },

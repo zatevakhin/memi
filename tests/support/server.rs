@@ -15,6 +15,7 @@ pub struct TestHome {
     root: std::sync::Arc<TempDir>,
     xdg: bool,
     socket: Option<PathBuf>,
+    binary: Option<PathBuf>,
 }
 
 impl TestHome {
@@ -28,6 +29,7 @@ impl TestHome {
                 .into(),
             xdg: false,
             socket: None,
+            binary: None,
         }
     }
 
@@ -39,6 +41,11 @@ impl TestHome {
 
     pub fn with_socket(mut self, filename: &str) -> Self {
         self.socket = Some(self.path().join(filename));
+        self
+    }
+
+    pub fn with_binary(mut self, binary: PathBuf) -> Self {
+        self.binary = Some(binary);
         self
     }
 
@@ -65,7 +72,11 @@ impl TestHome {
     }
 
     pub fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_memi"));
+        let binary = self
+            .binary
+            .as_deref()
+            .unwrap_or_else(|| Path::new(env!("CARGO_BIN_EXE_memi")));
+        let mut command = Command::new(binary);
         command
             .env_clear()
             .env("HOME", self.path())
@@ -310,7 +321,9 @@ pub fn ok(output: &Output) -> Value {
 }
 
 pub fn value(output: &Output) -> Value {
-    serde_json::from_slice(&output.stdout).unwrap()
+    serde_json::from_slice::<memi::package_file::JsonValue>(&output.stdout)
+        .unwrap()
+        .0
 }
 
 pub fn fault(output: &Output, code: i32, error: &str) -> Value {

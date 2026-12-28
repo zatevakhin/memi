@@ -12,12 +12,19 @@ use std::{
     time::Duration,
 };
 
-use axum::{Router, middleware};
+use axum::{
+    Router,
+    body::Body,
+    extract::Request as HttpRequest,
+    http::{Method, StatusCode},
+    middleware,
+    response::{IntoResponse, Response as HttpResponse},
+};
 use rmcp::{
     ServerHandler, ServiceExt,
     model::*,
     transport::{
-        async_rw::AsyncRwTransport,
+        async_rw::{AsyncRwTransport, DEFAULT_MAX_LINE_LENGTH},
         streamable_http_server::{
             StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
         },
@@ -26,7 +33,7 @@ use rmcp::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::UnixListener,
     sync::mpsc,
     task::JoinSet,
@@ -209,7 +216,7 @@ impl Engine {
         let mut router = Router::new();
         let config = StreamableHttpServerConfig::default()
             .disable_allowed_hosts()
-            .with_max_request_body_bytes(protocol::MAX_FRAME)
+            .with_max_request_body_bytes(2 * protocol::MAX_FRAME)
             .with_cancellation_token(self.stop.clone());
         for (name, profile) in &self.profiles.profiles {
             let name = name.clone();
@@ -235,7 +242,7 @@ impl Engine {
             }
             router = router.route_service(&path, service);
         }
-        router
+        router.layer(middleware::from_fn(protect_http_keys))
     }
 
     pub(crate) async fn attach(
@@ -285,12 +292,20 @@ impl Engine {
             return;
         }
         drop(server);
-        if let Some((session, stop)) = session
-            && let Ok(running) = session
-                .serve_with_ct(AsyncRwTransport::new(reader, writer), stop)
-                .await
-        {
-            let _ = running.waiting().await;
+        if let Some((session, stop)) = session {
+            let (filtered, input) = tokio::io::duplex(8192);
+            let transport = AsyncRwTransport::new(filtered, writer)
+                .with_max_line_length(2 * DEFAULT_MAX_LINE_LENGTH);
+            let session = async {
+                if let Ok(running) = session.serve_with_ct(transport, stop).await {
+                    let _ = running.waiting().await;
+                }
+            };
+            let pump = async {
+                let _ = protect_stream_keys(reader, input).await;
+                std::future::pending::<()>().await;
+            };
+            tokio::select! { () = session => {}, () = pump => {} }
         }
     }
 }
@@ -299,6 +314,194 @@ impl Drop for Engine {
     fn drop(&mut self) {
         let _ = remove_socket(&self.socket);
     }
+}
+
+// rmcp buffers JSON through serde_json::Value. Shield literal keys only on its
+// input boundary, then undo the one-key prefix before dispatching arguments.
+const KEY_PREFIX: &str = "$$";
+
+pub(crate) fn protect_keys(input: &[u8]) -> Option<Vec<u8>> {
+    let mut result = Vec::new();
+    let mut copied = 0;
+    let mut at = 0;
+    while at < input.len() {
+        if input[at] != b'"' {
+            at += 1;
+            continue;
+        }
+        let start = at;
+        at += 1;
+        while at < input.len() && input[at] != b'"' {
+            at += if input[at] == b'\\' { 2 } else { 1 };
+        }
+        if at >= input.len() {
+            break;
+        }
+        at += 1;
+        if input[at..].iter().find(|b| !b.is_ascii_whitespace()) != Some(&b':') {
+            continue;
+        }
+        let name = &input[start + 1..at - 1];
+        let name = if name.contains(&b'\\') {
+            let Ok(key) = serde_json::from_slice::<String>(&input[start..at]) else {
+                continue;
+            };
+            std::borrow::Cow::Owned(key.into_bytes())
+        } else {
+            std::borrow::Cow::Borrowed(name)
+        };
+        if name.starts_with(KEY_PREFIX.as_bytes())
+            || matches!(
+                name.as_ref(),
+                b"$serde_json::private::Number" | b"$serde_json::private::RawValue"
+            )
+        {
+            result.extend_from_slice(&input[copied..start + 1]);
+            result.extend_from_slice(KEY_PREFIX.as_bytes());
+            copied = start + 1;
+        }
+    }
+    if copied == 0 {
+        return None;
+    }
+    result.extend_from_slice(&input[copied..]);
+    Some(result)
+}
+
+pub(crate) fn restore_keys(object: JsonObject) -> JsonObject {
+    fn restore(value: Value) -> Value {
+        match value {
+            Value::Object(object) => Value::Object(restore_keys(object)),
+            Value::Array(values) => Value::Array(values.into_iter().map(restore).collect()),
+            value => value,
+        }
+    }
+    object
+        .into_iter()
+        .map(|(key, value)| {
+            let key = key
+                .strip_prefix(KEY_PREFIX)
+                .map(str::to_owned)
+                .unwrap_or(key);
+            (key, restore(value))
+        })
+        .collect()
+}
+
+// Buffer only when rmcp polls the body, after it has validated media headers.
+struct ProtectedBody {
+    inner: Body,
+    bytes: Option<Vec<u8>>,
+    oversized: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl hyper::body::Body for ProtectedBody {
+    type Data = axum::body::Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<std::result::Result<hyper::body::Frame<Self::Data>, Self::Error>>>
+    {
+        use std::task::{Poll, ready};
+        let this = self.get_mut();
+        let Some(bytes) = &mut this.bytes else {
+            return Poll::Ready(None);
+        };
+        while let Some(frame) = ready!(std::pin::Pin::new(&mut this.inner).poll_frame(cx)) {
+            if let Ok(data) = frame?.into_data() {
+                if data.len() > protocol::MAX_FRAME - bytes.len() {
+                    this.oversized.store(true, Ordering::Relaxed);
+                    return Poll::Ready(Some(Err(axum::Error::new("request body too large"))));
+                }
+                bytes.extend_from_slice(&data);
+            }
+        }
+        let bytes = this.bytes.take().unwrap();
+        let data = protect_keys(&bytes).unwrap_or(bytes);
+        Poll::Ready(Some(Ok(hyper::body::Frame::data(data.into()))))
+    }
+}
+
+async fn protect_http_keys(request: HttpRequest, next: middleware::Next) -> HttpResponse {
+    if request.method() != Method::POST {
+        return next.run(request).await;
+    }
+    let oversized = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let request = request.map(|inner| {
+        Body::new(ProtectedBody {
+            inner,
+            bytes: Some(Vec::new()),
+            oversized: oversized.clone(),
+        })
+    });
+    let response = next.run(request).await;
+    if oversized.load(Ordering::Relaxed) {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "Payload Too Large: request body exceeds {} bytes",
+                protocol::MAX_FRAME
+            ),
+        )
+            .into_response();
+    }
+    response
+}
+
+async fn protect_stream_keys(
+    mut reader: impl tokio::io::AsyncBufRead + Unpin,
+    mut writer: impl AsyncWrite + Unpin,
+) -> io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let count = (&mut reader)
+            .take((DEFAULT_MAX_LINE_LENGTH + 1) as u64)
+            .read_until(b'\n', &mut line)
+            .await?;
+        if count == 0 {
+            break;
+        }
+        if count > DEFAULT_MAX_LINE_LENGTH {
+            // The internal decoder has room for prefixes. Keep the original cap
+            // by forwarding this as an oversized line at its internal boundary.
+            let ended = line.last() == Some(&b'\n');
+            writer
+                .write_all(&line[..line.len() - usize::from(ended)])
+                .await?;
+            let padding = [b' '; 8192];
+            let mut remaining = DEFAULT_MAX_LINE_LENGTH;
+            while remaining != 0 {
+                let n = remaining.min(padding.len());
+                writer.write_all(&padding[..n]).await?;
+                remaining -= n;
+            }
+            if !ended {
+                loop {
+                    let bytes = reader.fill_buf().await?;
+                    if bytes.is_empty() {
+                        return writer.shutdown().await;
+                    }
+                    if let Some(end) = bytes.iter().position(|&b| b == b'\n') {
+                        reader.consume(end + 1);
+                        break;
+                    }
+                    let len = bytes.len();
+                    reader.consume(len);
+                }
+            }
+            writer.write_all(b"\n").await?;
+        } else {
+            let protected = protect_keys(&line);
+            writer
+                .write_all(protected.as_deref().unwrap_or(&line))
+                .await?;
+        }
+    }
+    writer.shutdown().await
 }
 
 fn listener_error(error: io::Error) -> Error {
@@ -504,11 +707,8 @@ impl ServerHandler for Session {
             .is_some_and(|engine| engine.output_schema);
         let tools = tools()
             .iter()
-            .filter(|(name, variants)| {
-                self.profile.toolset.allows(name, variants[0].toolset)
-                    && (!server.read_only || read_only(variants))
-            })
-            .map(|(name, variants)| describe(name, variants, output_schema))
+            .filter(|(name, _)| self.has_tool(&server, name))
+            .map(|(name, variants)| describe(name, variants, output_schema, server.lua_enabled))
             .collect();
         Ok(ListToolsResult {
             tools,
@@ -523,10 +723,7 @@ impl ServerHandler for Session {
     ) -> std::result::Result<CallToolResponse, ErrorData> {
         let server = self.scoped()?;
         let name = request.name.as_ref();
-        let Some(variants) = tools()
-            .get(name)
-            .filter(|v| self.profile.toolset.allows(name, v[0].toolset))
-        else {
+        let Some(variants) = self.selected_tool(&server, name) else {
             return Err(ErrorData::new(
                 ErrorCode::METHOD_NOT_FOUND,
                 "unknown tool",
@@ -539,12 +736,17 @@ impl ServerHandler for Session {
                 "session is read-only",
             ))));
         }
-        let work = execute(
-            &server,
-            variants,
-            request.arguments.unwrap_or_default(),
-            self.profile.passive,
-        );
+        let args = restore_keys(request.arguments.unwrap_or_default());
+        if !server.lua_enabled
+            && lua_inputs(name)
+                .iter()
+                .any(|field| args.contains_key(*field))
+        {
+            return Ok(CallToolResponse::Complete(tool_error(
+                &Error::lua_unavailable(),
+            )));
+        }
+        let work = execute(&server, variants, args, self);
         let result = tokio::select! {
             biased;
             _ = context.ct.cancelled() => Err(Error::new("interrupted", "request cancelled")),
@@ -563,11 +765,16 @@ impl ServerHandler for Session {
 }
 
 impl Session {
-    fn has_tool(&self, server: &Server, name: &str) -> bool {
-        tools().get(name).is_some_and(|variants| {
+    fn selected_tool(&self, server: &Server, name: &str) -> Option<&'static [&'static Metadata]> {
+        tools().get(name).map(Vec::as_slice).filter(|variants| {
             self.profile.toolset.allows(name, variants[0].toolset)
-                && (!server.read_only || read_only(variants))
+                && (server.lua_enabled || !matches!(name, "memory_lua_eval" | "memory_lua_write"))
         })
+    }
+
+    fn has_tool(&self, server: &Server, name: &str) -> bool {
+        self.selected_tool(server, name)
+            .is_some_and(|variants| !server.read_only || read_only(variants))
     }
 
     fn scoped(&self) -> std::result::Result<Server, ErrorData> {
@@ -618,7 +825,21 @@ fn read_only(variants: &[&Metadata]) -> bool {
     variants.iter().all(|entry| entry.read_only)
 }
 
-fn tool_description(name: &str) -> &'static str {
+fn lua_inputs(name: &str) -> &'static [&'static str] {
+    match name {
+        "memory_write" => &["operation", "parameters", "dry_run", "max_answer_bytes"],
+        "memory_query" => &["max_answer_bytes"],
+        "memory_saved" | "memory_package" => &["lua"],
+        _ => &[],
+    }
+}
+
+fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
+    macro_rules! describe_write {
+        ($tail:literal) => {
+            concat!("Save lasting facts, decisions with reasons, pitfalls, pinned rules and preferences, and unfinished work without being asked. Use a fitting type from memory_catalog. No target creates, id patches, supersede replaces, and writes creates a batch atomically. A stale expected_version conflicts.", $tail)
+        };
+    }
     match name {
         "memory_consolidate" => {
             "Combine live memories from one scope into a new insight linked to them. The originals are kept."
@@ -655,19 +876,30 @@ fn tool_description(name: &str) -> &'static str {
         "memory_link" => {
             "Add or remove a typed, directed relation between memories or entities (type:key), with an optional role, since/until and evidence memory. Relations and ends follow the scope's vocabulary (memory_catalog)."
         }
-        "memory_query" => {
-            "Find memories by value, not relevance: filters, typed conditions on a type's fields, or a named view; exact, stably ordered, cursor-paged. Rows carry id and version."
+        "memory_lua_eval" => "Evaluate Lua source in a passive snapshot and return a JSON value.",
+        "memory_lua_write" => {
+            "Evaluate Lua source in one literal scope. dry_run rolls changes back; otherwise the transaction commits atomically."
         }
-        "memory_view" => {
-            "Save or remove a local view: a named, data-only question kept in one existing scope (local.NAME). Run it with memory_query; read it with memory_catalog."
+        "memory_query" if lua_enabled => {
+            "Find memories by value, not relevance: filters, typed conditions, or a named view. Record rows are cursor-paged and carry id and version. Computed views return a JSON value, without paging."
+        }
+        "memory_query" => {
+            "Find memories by value, not relevance: filters, typed conditions, or a named view. Record rows are cursor-paged and carry id and version."
+        }
+        "memory_saved" if lua_enabled => {
+            "Add a declarative view or Lua file, or remove a saved definition (local.NAME) from one existing scope. Inspect it with memory_catalog."
+        }
+        "memory_saved" => {
+            "Add a declarative view or remove a saved definition (local.NAME) from one existing scope. Inspect it with memory_catalog."
         }
         "memory_purge" => {
             "Permanently delete forgotten memories. Requires confirm: true; cannot be undone."
         }
         "memory_recall" => "Search memories by keyword or meaning, ranked by relevance.",
-        "memory_write" => {
-            "Save without being asked, at once, one thing each: a rule or preference (pinned), a decision with its reason, a pitfall, a lasting fact, and unfinished work before you stop. If memory_catalog shows a type that fits, use it. No target creates, id patches, supersede replaces, writes creates several atomically. An exact duplicate returns the existing record; a stale expected_version is a conflict."
-        }
+        "memory_write" if lua_enabled => describe_write!(
+            " To run a saved operation, give its name, literal scope and parameters instead; dry_run previews."
+        ),
+        "memory_write" => describe_write!(""),
         "memory_restore" => "Undo memory_forget or memory_invalidate.",
         "memory_similar" => {
             "Find memories similar to a memory or text by embedding. Requires embeddings."
@@ -678,7 +910,7 @@ fn tool_description(name: &str) -> &'static str {
         "memory_stats" => "Report memory counts and embedding coverage.",
         "memory_used" => "Mark memories that helped with a task, boosting them in future recall.",
         "memory_catalog" => {
-            "Discover what is active: packages, memory types with fields and accepted values, named views with parameters, scopes (section scopes). Use search, package, type, view or scope. With check: true, preview what a binding would break. Read-only; call it before writing typed records in a new scope."
+            "Discover what is active: packages, memory types with fields and accepted values, named views and operations with parameters and availability, scopes (section scopes). Use search, package, type, view, operation or scope. Definition detail includes source. With check: true, preview what a binding would break. Read-only; call it before writing typed records in a new scope."
         }
         "memory_package" => {
             "Change packages (action apply, bind, unbind): apply a definition, bind or unbind a scope pattern. Needs an unrestricted scope policy; narrowing is refused while stored data would break."
@@ -690,7 +922,12 @@ fn tool_description(name: &str) -> &'static str {
     }
 }
 
-fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> Tool {
+fn describe(
+    name: &'static str,
+    variants: &[&Metadata],
+    output_schema: bool,
+    lua_enabled: bool,
+) -> Tool {
     let (mut inputs, mut outputs) = (Vec::new(), Vec::new());
     for entry in variants {
         let (input, output) = ops::operation_schemas(entry.method);
@@ -725,26 +962,44 @@ fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> 
                 .remove("timeout_ms");
             input["properties"]["timeout"] = json!({"type":"string","default":"30s","description":"Positive duration with a unit, up to 300 seconds"});
         }
+        if !lua_enabled && let Some(properties) = input["properties"].as_object_mut() {
+            for field in lua_inputs(name) {
+                properties.remove(*field);
+            }
+        }
         inputs.push(input);
+        if entry.method == "write" && lua_enabled {
+            inputs.push(schemars::schema_for!(ops::records::NamedWriteRequest).to_value());
+        }
         if output_schema {
-            let mut output = if entry.method == "export" {
-                schemars::schema_for!(ops::transfer::InlineExport).to_value()
-            } else {
-                output.to_value()
+            let branches = match entry.method {
+                "export" => vec![schemars::schema_for!(ops::transfer::InlineExport).to_value()],
+                "query" if lua_enabled => vec![
+                    schemars::schema_for!(ops::query::QueryResult).to_value(),
+                    schemars::schema_for!(ops::query::ComputedResult).to_value(),
+                ],
+                "write" if lua_enabled => vec![
+                    output.to_value(),
+                    schemars::schema_for!(ops::lua::NamedWriteResult).to_value(),
+                ],
+                _ => vec![output.to_value()],
             };
-            if output["required"].is_null() {
-                output["required"] = json!([]);
+            for mut output in branches {
+                if output["required"].is_null() {
+                    output["required"] = json!([]);
+                }
+                if entry.method == "wait" {
+                    output["properties"]["timed_out"] = json!({"type":"boolean"});
+                    output["required"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!("timed_out"));
+                }
+                output["type"] = json!("object");
+                output["properties"]["ok"] = json!({"type":"boolean","const":true});
+                output["required"].as_array_mut().unwrap().push(json!("ok"));
+                outputs.push(output);
             }
-            if entry.method == "wait" {
-                output["properties"]["timed_out"] = json!({"type":"boolean"});
-                output["required"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!("timed_out"));
-            }
-            output["properties"]["ok"] = json!({"type":"boolean","const":true});
-            output["required"].as_array_mut().unwrap().push(json!("ok"));
-            outputs.push(output);
         }
     }
     // Output schemas are only advertised locally (`[mcp] output_schema = true`); providers never
@@ -770,7 +1025,7 @@ fn describe(name: &'static str, variants: &[&Metadata], output_schema: bool) -> 
     // Providers reject a top-level `anyOf`/`oneOf`/`allOf` in a tool's input schema, so a
     // multi-action tool must stay one flat object (see `flatten_input`).
     let input = flatten_input(inputs);
-    let mut tool = Tool::new(name, tool_description(name), Arc::new(input));
+    let mut tool = Tool::new(name, tool_description(name, lua_enabled), Arc::new(input));
     tool.output_schema = output_schema.then(|| Arc::new(schema(outputs)));
     tool.annotations = Some(ToolAnnotations::from_raw(
         None,
@@ -940,7 +1195,7 @@ async fn execute(
     server: &Server,
     variants: &[&Metadata],
     mut args: JsonObject,
-    passive: bool,
+    session: &Session,
 ) -> Result<(&'static str, Value)> {
     let method = if variants.len() == 1 {
         variants[0].method
@@ -968,11 +1223,26 @@ async fn execute(
         result["ok"] = json!(true);
         return Ok((method, result));
     }
-    let no_touch = args
-        .remove("no_touch")
-        .and_then(|v| v.as_bool())
-        .unwrap_or_default();
-    let context = protocol::RequestContext::unary(server.stopping.subscribe(), passive || no_touch);
+    let is_lua = matches!(method, "lua.eval" | "lua.write");
+    let no_touch = !is_lua && args.remove("no_touch").and_then(|v| v.as_bool()) == Some(true);
+    let context = protocol::RequestContext::unary(
+        server.stopping.subscribe(),
+        session.profile.passive || no_touch,
+    );
+    #[cfg(feature = "lua")]
+    let named_write = method == "write" && args.contains_key("operation");
+    #[cfg(feature = "lua")]
+    let context = if is_lua || method == "query" || named_write {
+        context.with_lua_operations(
+            tools()
+                .iter()
+                .filter(|(name, _)| session.has_tool(server, name))
+                .flat_map(|(_, variants)| variants.iter().map(|entry| entry.method))
+                .collect(),
+        )
+    } else {
+        context
+    };
     if method == "wait" {
         let timeout = match args.remove("timeout") {
             None => Duration::from_secs(30),

@@ -311,9 +311,9 @@ fn write_export(
             .is_none_or(|selected| selected == scope)
             && policy.allows(scope)
     };
-    // D18: every stored vocabulary, never core; then the bindings that can match an exported
-    // scope (a binding to a disallowed scope would name it, D15).
-    let catalog = Catalog::load(&tx)?;
+    // Export every discoverable package except core. Filtering only the bindings
+    // would still disclose definitions and source from disallowed scopes.
+    let catalog = Catalog::load(&tx)?.discoverable(policy);
     for stored in catalog
         .vocabularies
         .iter()
@@ -367,8 +367,10 @@ fn write_export(
     while let Some(row) = rows.next()? {
         let scope: String = row.get(0)?;
         if visible(&scope) {
-            let definition: Value = serde_json::from_str(&row.get::<_, String>(2)?)
-                .map_err(|_| Error::new("store_unavailable", "invalid saved view"))?;
+            let definition =
+                serde_json::from_str::<crate::package_file::JsonValue>(&row.get::<_, String>(2)?)
+                    .map_err(|_| Error::new("store_unavailable", "invalid saved view"))?
+                    .0;
             emit(
                 json!({"type":"saved_view","scope":scope,"name":row.get::<_, String>(1)?,
                 "definition":definition,"revision":row.get::<_, i64>(3)?,
@@ -418,8 +420,9 @@ fn write_export(
         result.memories += 1;
         let mut prior = versions.query([rowid])?;
         while let Some(version) = prior.next()? {
-            let snapshot: Value = serde_json::from_str(&version.get::<_, String>(1)?)
-                .map_err(|_| Error::new("store_unavailable", "invalid version snapshot"))?;
+            let crate::package_file::JsonValue::<false>(snapshot) =
+                serde_json::from_str(&version.get::<_, String>(1)?)
+                    .map_err(|_| Error::new("store_unavailable", "invalid version snapshot"))?;
             emit(
                 json!({"type":"version","id":memory.id,"version":version.get::<_, i64>(0)?,
                 "snapshot":snapshot,"replaced_at":version.get::<_, String>(2)?}),

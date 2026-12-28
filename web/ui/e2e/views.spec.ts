@@ -174,3 +174,143 @@ test('Read a definition', async ({ page, memi }) => {
   await expect(page.locator('[id="jabber/type/blicket"]').getByRole('button', { name: 'blicket', expanded: true })).toBeInViewport();
   await noSideways(page);
 });
+
+test('Inspect and explicitly run a saved program as passive data', async ({ page, memi }) => {
+  const enabled = await memi.lua(true);
+  const id = await memi.write({ text: 'A regular note' });
+  const markup = '<b id="program-markup">literal</b>';
+  const answer = `return {type='view',name='answer',description='Computed answer',parameters={label={type='string',default='initial'}},run=function(args) return {label=args.label, data={false, 0, memi.get('${id}').expires_at}, markup='${markup}'} end}`;
+  const change = `return {type='operation',name='change',description='Local change',run=function() return memi.write({text='never run in the browser'}) end}`;
+  const packageAnswer = `return {type='view',name='answer',description='Package answer',run=function() return nil end}`;
+  const packageUpdate = `return {type='operation',name='update',description='Package update',run=function() return 0 end}`;
+  const definition = {
+    name: 'programs', description: 'A package with programs',
+    views: { records: { description: 'Regular notes', query: { kind: 'note' } } },
+  };
+  if (enabled) {
+    await memi.program(answer);
+    await memi.program(change);
+    await memi.package(definition, [packageAnswer, packageUpdate]);
+  } else {
+    const timestamp = '2026-01-01T00:00:00Z';
+    const local = { type: 'saved_view', scope: 'home', revision: 1, created_at: timestamp, updated_at: timestamp };
+    await memi.importDefinitions([
+      { ...local, name: 'answer', definition: { description: 'Computed answer', parameters: { label: { type: 'string', default: 'initial' } }, lua: answer } },
+      { ...local, name: 'change', definition: { category: 'operation', description: 'Local change', lua: change } },
+      { type: 'package', version: 1, definition: {
+        ...definition,
+        views: { ...definition.views, answer: { description: 'Package answer', lua: packageAnswer } },
+        operations: { update: { description: 'Package update', lua: packageUpdate } },
+      } },
+    ]);
+  }
+  await memi.run('package', 'bind', 'programs', 'home');
+
+  const query = '**/ui/api/query';
+  const seen: object[] = [];
+  await page.route(query, async (route) => {
+    const request = route.request().postDataJSON();
+    if (request.view === 'local.answer') seen.push(request);
+    await route.continue();
+  });
+  await open(page, memi, 'views');
+  const link = page.getByRole('link', { name: /Computed answer/ });
+  await link.click();
+  const run = page.getByRole('button', { name: 'Run', exact: true });
+  const unavailable = page.getByText('Lua execution is unavailable.');
+  const result = page.getByRole('region', { name: 'Computed result' });
+  await page.getByText('Source', { exact: true }).click();
+  await expect(page.locator('pre').filter({ hasText: 'memi.get' })).toContainText(markup);
+  expect(seen).toEqual([]);
+  if (enabled) {
+    await run.click();
+    await expect(result.locator('pre')).toBeVisible();
+    expect(JSON.parse((await result.locator('pre').textContent())!)).toEqual({ data: [false, 0, null], label: 'initial', markup });
+    expect(seen).toEqual([{ view: 'local.answer', scopes: ['home'], parameters: { label: 'initial' }, max_answer_bytes: 1048576 }]);
+  } else {
+    await expect(unavailable).toBeVisible();
+    await expect(run).toHaveCount(0);
+    await expect(result).toHaveCount(0);
+    expect(seen).toEqual([]);
+  }
+  await expect(page.locator('#program-markup')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'More', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('table')).toHaveCount(0);
+  const shots = process.env.MEMI_UI_SHOTS;
+  const shot = async (name: string) => {
+    if (!shots) return;
+    for (const [size, width, height] of [['desktop', 1440, 900], ['phone', 390, 844]] as const) {
+      await page.setViewportSize({ width, height });
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme });
+        await noSideways(page);
+        await page.screenshot({ path: resolve(shots, `lua-${name}-${size}-${theme}.png`), fullPage: true });
+      }
+    }
+  };
+  await shot('view');
+  const requests = seen.length;
+  await page.getByRole('button', { name: 'Pin to Home' }).click();
+  await open(page, memi);
+  if (enabled) await expect(page.getByText('Open the view to run it.')).toBeVisible();
+  else await expect(unavailable).toBeVisible();
+  await shot('home');
+  expect(seen).toHaveLength(requests);
+  await open(page, memi, 'reference/programs/operation/programs.update');
+  const entry = page.locator('[id="programs/operation/programs.update"]');
+  await entry.getByRole('button', { name: 'Source' }).click();
+  await expect(entry.locator('pre')).toContainText('return 0');
+  await expect(run).toHaveCount(0);
+  if (!enabled) await expect(entry).toContainText('Unavailable');
+  await shot('packages');
+  await open(page, memi, 'reference');
+  const local = page.getByRole('region', { name: 'Local operations' });
+  await local.getByRole('button', { name: /local.change/ }).click();
+  await local.getByRole('button', { name: 'Source' }).click();
+  await expect(local.locator('pre')).toContainText('never run in the browser');
+  await expect(run).toHaveCount(0);
+  await shot('local-reference');
+  await open(page, memi, 'views');
+  await expect(link).toBeVisible();
+  await shot('views');
+  await page.getByRole('link', { name: /Regular notes/ }).click();
+  await expect(page.getByText('A regular note')).toBeVisible();
+  if (enabled) await memi.lua(false);
+  await open(page, memi, 'views/local.answer/home');
+  await expect(unavailable).toBeVisible();
+  await expect(run).toHaveCount(0);
+  await shot('unavailable');
+});
+
+test('A late computed reply cannot replace a newer question', async ({ page, memi }) => {
+  test.skip(!await memi.lua(true), 'Requires the Lua runtime');
+  await memi.write({ text: 'Seed home scope' });
+  await memi.program(`return {type='view',name='echo',description='Echo a label',parameters={label={type='string',default='first'}},run=function(args) return args.label end}`);
+  let arrived!: () => void;
+  let release!: () => void;
+  let finished!: () => void;
+  const old = new Promise<void>((resolve) => { arrived = resolve; });
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const done = new Promise<void>((resolve) => { finished = resolve; });
+  await page.route('**/ui/api/query', async (route) => {
+    if (route.request().postDataJSON().parameters?.label !== 'first') return route.continue();
+    const response = await route.fetch();
+    arrived();
+    await gate;
+    await route.fulfill({ response });
+    finished();
+  });
+  await open(page, memi, 'views');
+  await page.getByRole('link', { name: /Echo a label/ }).click();
+  const run = page.getByRole('button', { name: 'Run', exact: true });
+  const result = page.getByRole('region', { name: 'Computed result' });
+  try {
+    await run.click();
+    await old;
+    await page.getByLabel('label', { exact: true }).fill('second');
+    await run.click();
+    await expect(result).toContainText('"second"');
+  } finally { release(); }
+  await done;
+  await expect(result).toContainText('"second"');
+});

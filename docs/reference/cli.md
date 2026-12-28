@@ -26,6 +26,7 @@ Each command is a short request to a running server. `memi <command> --help` lis
 | `serve` | Runs the server in the foreground |
 | `server start`, `stop`, `restart`, `status` | Manages a server in the background |
 | `mcp` | Connects one MCP client to the server ([MCP](mcp.md)) |
+| `lua eval` | Runs [Lua source](lua.md#try-a-script) on request without installing it |
 | `config show`, `path`, `init` | Shows or starts the [settings](settings.md) |
 | `doctor` | Checks the client's settings and the server's health |
 | `stats` | Counts records by scope, kind and state |
@@ -37,7 +38,8 @@ Each command is a short request to a running server. `memi <command> --help` lis
 | `events` | Reads or follows the [change feed](events.md) |
 | `embeddings status`, `reindex`, `retry` | Shows the embedding queue, makes all vectors again, or tries failed ones again ([Retrieval](retrieval.md#degradation-and-re-embedding)) |
 | `wait` | Waits for embeddings that are still on their way |
-| `package`, `view`, `entity`, `link`, `graph` | [Packages](packages.md), views, entities and relations |
+| `saved add`, `show`, `remove` | Manages [JSON views](query.md#views) and [Lua programs](lua.md#save-a-program) |
+| `package`, `entity`, `link`, `graph` | [Packages](packages.md), entities and relations |
 | `version` | Shows the version without asking the server |
 
 ## Output
@@ -62,6 +64,7 @@ Results are JSON on standard output, one line per result. Messages go to standar
 | `write` | One row: ID, version, what happened and summary |
 | `graph` | One `node` line per node, one `edge` line per edge |
 | `context` | The briefing |
+| `lua eval` | The JSON result, including `value` |
 
 These are the same texts that an MCP client gets; [Tool results](mcp.md#tool-results) describes them line by line.
 

@@ -607,6 +607,19 @@ fn starter(server: &TestServer, name: &str, pattern: &str) {
     server.ok(&["package", "bind", name, pattern]);
 }
 
+#[test]
+fn documented_saved_json_view_round_trips() {
+    let home = TestHome::new();
+    let commands = tested("docs/reference/query.md", "saved-json-view");
+    let out = run_page(
+        &home,
+        START,
+        &commands,
+        "memi saved add retrieved.json --scope personal",
+    );
+    assert!(out.contains("local.follow-up"), "{out}");
+}
+
 /// The way from the page of the ready-made packages to one of them, with the downloaded file alone.
 #[test]
 fn ready_made_packages() {
@@ -697,6 +710,83 @@ fn guide_troubleshooting() {
     }
 }
 
+#[test]
+fn documented_lua_expression_is_not_an_installation() {
+    let home = TestHome::new();
+    let page = "docs/reference/lua.md";
+    std::fs::write(home.path().join("config.toml"), tested(page, "lua-opt-in")).unwrap();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let catalog = server.ok(&["catalog", "--scope", "demo"]);
+    let stats = server.ok(&["stats", "--scope", "demo"]);
+    let commands = tested(page, "lua-expression");
+    let output = home.run_script(&format!(
+        "set -o pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 5s \"$@\"; }}\n{commands}"
+    ));
+    if cfg!(feature = "lua") {
+        assert_eq!(
+            support::server::ok(&output),
+            serde_json::json!({"ok":true,"value":42})
+        );
+    } else {
+        support::server::fault(&output, 2, "lua_unavailable");
+    }
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &[], &[]);
+    assert_eq!(server.ok(&["catalog", "--scope", "demo"]), catalog);
+    assert_eq!(server.ok(&["stats", "--scope", "demo"]), stats);
+    assert_eq!(server.ok(&["events"])["events"], serde_json::json!([]));
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn documented_saved_programs_survive_without_their_files() {
+    use serde_json::json;
+    use support::server::ok;
+
+    let home = TestHome::new();
+    let page = "docs/reference/lua.md";
+    std::fs::write(home.path().join("config.toml"), tested(page, "lua-opt-in")).unwrap();
+    let commands = tested(page, "saved-programs-publish");
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let published = home.run_script(&format!(
+        "set -eo pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 5s \"$@\"; }}\n{commands}"
+    ));
+    assert!(published.status.success(), "{published:?}");
+    assert!(server.stop().success());
+    let server = TestServer::start(home.clone(), &[], &[]);
+    let records = || {
+        server.ok(&["query", "--scope", "demo"])["items"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(
+        records(),
+        1,
+        "saving the operation did not write a second note"
+    );
+    for (flag, name, key, needle) in [
+        ("--view", "local.note-count", "views", "memi.query"),
+        ("--operation", "local.add-note", "operations", "memi.write"),
+    ] {
+        let detail = server.ok(&["catalog", "--scope", "demo", flag, name]);
+        assert_eq!(detail[key][0]["available"], true);
+        assert_eq!(detail[key][0]["version"], 1);
+        assert!(detail[key][0]["lua"].as_str().unwrap().contains(needle));
+    }
+    let request = |marker| {
+        let commands = tested(page, marker);
+        home.run_script(&format!(
+            "set -eo pipefail\nmemi() {{ \"$MEMI_BIN\" --deadline 5s \"$@\"; }}\n{commands}"
+        ))
+    };
+    assert_eq!(ok(&request("saved-programs-query"))["value"], json!(1));
+    let preview = ok(&request("saved-programs-preview"));
+    assert_eq!(preview["committed"], false);
+    assert_eq!(preview["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(records(), 1, "preview never adds a record");
+}
+
 /// `settings.md` shows a file with all defaults: with it, a server has the same settings as without.
 #[test]
 fn documented_settings_are_the_defaults() {
@@ -730,6 +820,14 @@ fn documented_settings_are_the_defaults() {
             assert_eq!(other["source"], "file", "{name} is missing in settings.md");
         }
     }
+    for (name, setting) in plain["server"]["lua"].as_object().unwrap() {
+        let other = &documented["server"]["lua"][name];
+        assert_eq!(setting["value"], other["value"], "lua.{name}");
+        assert_eq!(
+            other["source"], "file",
+            "lua.{name} is missing in settings.md"
+        );
+    }
     for name in ["deadline_secs", "start_server", "default_scope"] {
         assert_eq!(plain[name]["value"], documented[name]["value"], "{name}");
     }
@@ -762,8 +860,17 @@ fn links_resolve() {
             }
         }
     }
+    let lua_reference = root.join("docs/reference/lua.md");
     for file in &pages {
         let text = std::fs::read_to_string(file).unwrap();
+        let dialect = "Luau";
+        let expected = usize::from(*file == lua_reference);
+        assert_eq!(
+            text.matches(dialect).count(),
+            expected,
+            "{}",
+            file.display()
+        );
         for part in text.split("](").skip(1).chain(text.split("src=\"").skip(1)) {
             let target = part.split([')', '"']).next().unwrap();
             if target.contains("://") {

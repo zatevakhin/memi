@@ -72,7 +72,7 @@ A profile decides which tools and scopes a client sees.
 | `default` | `/mcp` or `/mcp/default` | The seven everyday tools: `memory_context`, `memory_recall`, `memory_get`, `memory_write`, `memory_query`, `memory_catalog`, `memory_history` |
 | `reader` | `/mcp/reader` | The same without `memory_write`. Reading is not recorded, not even through resources and prompts. |
 | `contributor` | `/mcp/contributor` | The reader's tools and `memory_write`, and reading is recorded as usual |
-| `admin` | `/mcp/admin` | All tools, also `memory_package`, `memory_view`, `memory_entity`, `memory_purge` and the other maintenance |
+| `admin` | `/mcp/admin` | All tools, also `memory_package`, `memory_saved`, `memory_entity`, `memory_purge` and the other maintenance |
 
 On a read-only server, every profile shows only the tools that read. A package adds no tools, so the list stays the same when one is applied.
 
@@ -90,6 +90,10 @@ default_scope = "notes:inbox"
 - `scopes` can only narrow what the server allows. A profile cannot make a read-only server writable.
 - A profile is not a login. Whoever reaches the listener can choose any profile.
 
+## Lua tools
+
+See [Lua: Control and MCP](lua.md#control-and-mcp) for authoring, publishing and running Lua with MCP. Declarative views use `memory_saved` (`action: "add"`, `scope`, `view`) and do not require Lua.
+
 ## Tool results
 
 A call that succeeds returns `structuredContent` and a text for clients that show only text. `memi --text` prints the same text, and the prompts `consolidate` and `recall_answer` contain the same rows.
@@ -100,6 +104,9 @@ A call that succeeds returns `structuredContent` and a text for clients that sho
 | `memory_write` | `<id>\t<version>\t<result>\t<summary>`, then `issue:` lines for values that were not accepted |
 | `memory_get` | Summary, text and details of every record, as lines with labels. Type, fields, version and validation are only in the structured result. |
 | `memory_context` | The briefing |
+| `memory_lua_eval`, `memory_lua_write` | JSON matching `structuredContent`, including false and null values |
+
+**Saved programs.** [Computed results](lua.md#save-a-program) print parseable JSON in text mode, even for a null or false result. Opt-in output schemas distinguish these envelopes from record results.
 
 **After the rows.** `memory_recall`, `memory_query` and `memory_context` end with `searched: <scopes>`, the scopes joined by `, `. Then comes one line `warning: <code>: <message>` for each warning. An example is `default_scopes_empty`: no scope was named, and the default scopes hold no live record.
 

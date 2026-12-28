@@ -229,3 +229,57 @@ fn infrastructure_toml_has_the_former_json_and_more() {
 fn core_toml_is_the_former_json() {
     assert_eq!(toml(include_str!("../src/core.toml")), json(CORE_JSON));
 }
+
+#[test]
+fn package_lua_files_are_adjacent_bounded_and_unambiguous() {
+    use serde_json::json;
+    use std::{fs, os::unix::fs::symlink};
+    let parent = tempfile::tempdir().unwrap();
+    let root = parent.path().join("package");
+    fs::create_dir(&root).unwrap();
+    let source =
+        "return {type='view',name='answer',description='Answer',run=function() return 42 end}\n";
+    fs::write(root.join("answer.lua"), source).unwrap();
+    fs::write(root.join("binary.lua"), [0xff]).unwrap();
+    fs::write(root.join("large.lua"), vec![b'x'; 65_537]).unwrap();
+    fs::write(parent.path().join("outside.lua"), "return 0").unwrap();
+    symlink("../outside.lua", root.join("escape.lua")).unwrap();
+    for (name, text) in [
+        (
+            "package.json",
+            r#"{"name":"answers","description":"Answers","lua_files":["answer.lua"]}"#,
+        ),
+        (
+            "package.yaml",
+            "name: answers\ndescription: Answers\nlua_files: [answer.lua]\n",
+        ),
+        (
+            "package.toml",
+            "name = 'answers'\ndescription = 'Answers'\nlua_files = ['answer.lua']\n",
+        ),
+    ] {
+        let file = root.join(name);
+        fs::write(&file, text).unwrap();
+        let resolved = memi::package_file::load(&file).unwrap();
+        assert_eq!(resolved["lua"], json!([source]));
+        assert!(resolved.get("lua_files").is_none());
+    }
+    let file = root.join("package.json");
+    for source in [
+        "missing.lua",
+        "../outside.lua",
+        "escape.lua",
+        "binary.lua",
+        "large.lua",
+        ".",
+        "/outside.lua",
+    ] {
+        fs::write(
+            &file,
+            json!({"name":"answers","description":"Answers","lua_files":[source]}).to_string(),
+        )
+        .unwrap();
+        let error = memi::package_file::load(&file).unwrap_err();
+        assert!(error.message.contains(source), "{error}");
+    }
+}

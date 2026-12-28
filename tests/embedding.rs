@@ -292,6 +292,70 @@ fn endpoint_down_during_a_write() {
     remember(&server, "x");
 }
 
+#[cfg(feature = "lua")]
+#[test]
+fn lua_only_queues_embeddings_for_durable_records() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "\n[lua]\nenabled = true\n");
+    let server = server::TestServer::start(home, &[], &[]);
+    let path = server.home.path().join("script.lua");
+    let write = "local row=memi.write({text='a lua record',idempotency_key='key'}).memory;";
+    std::fs::write(&path, format!("{write} return row.id")).unwrap();
+    let eval = |mode| {
+        server.ok(&[
+            "--scope",
+            "global",
+            "lua",
+            "eval",
+            mode,
+            "--in",
+            path.to_str().unwrap(),
+        ])
+    };
+    assert_eq!(eval("--dry-run")["committed"], false);
+    std::fs::write(
+        &path,
+        format!("{write} pcall(memi.recall, {{query='not allowed'}}); return row.id"),
+    )
+    .unwrap();
+    let result = server.run(&[
+        "--scope",
+        "global",
+        "lua",
+        "eval",
+        "--write",
+        "--in",
+        path.to_str().unwrap(),
+    ]);
+    server::fault(&result, 1, "invalid_argument");
+    assert_eq!(server.ok(&["query"])["items"], serde_json::json!([]));
+    assert!(fake.requests().is_empty());
+    std::fs::write(&path, format!("{write} return row.id")).unwrap();
+    let commit = eval("--write");
+    let id = commit["value"].as_str().unwrap();
+    server.wait_embedding(id, "embedded");
+    std::fs::write(
+        &path,
+        format!("return #memi.similar({{id='{id}'}}).results"),
+    )
+    .unwrap();
+    assert_eq!(eval("--dry-run")["value"], 0);
+    let inputs = fake
+        .requests()
+        .into_iter()
+        .flat_map(|request| request.input)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        inputs
+            .iter()
+            .filter(|input| input.contains("a lua record"))
+            .count(),
+        1
+    );
+    assert!(inputs.iter().all(|input| !input.contains("not allowed")));
+}
+
 #[test]
 fn slow_endpoint_does_not_slow_writes() {
     let home = TestHome::new();

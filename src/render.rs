@@ -46,6 +46,12 @@ pub fn error_text(error: &Error) -> String {
 
 /// The concise text rendering of a result, shared by `--text`, MCP tool text blocks and prompts.
 pub fn text(method: &str, result: &Value) -> String {
+    if matches!(method, "lua.eval" | "lua.write")
+        || (method == "query" && result.get("value").is_some())
+        || (method == "write" && result.get("operation").is_some())
+    {
+        return result.to_string();
+    }
     let body = body(method, result);
     let mut lines = Vec::new();
     let body = body.trim_end_matches('\n');
@@ -71,9 +77,9 @@ pub fn text(method: &str, result: &Value) -> String {
     if method == "query" {
         if let Some(view) = result["view"]["name"].as_str() {
             lines.push(format!(
-                "view: {} (revision {})",
+                "view: {} (version {})",
                 one_line(view),
-                result["view"]["revision"].as_i64().unwrap_or_default()
+                result["view"]["version"].as_i64().unwrap_or_default()
             ));
         }
         if let Some(cursor) = result["next_cursor"].as_str() {

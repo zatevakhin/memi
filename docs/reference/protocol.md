@@ -45,6 +45,10 @@ The socket needs no token. memi has no TLS.
 - An error of memi has the code `-32000`. Its `error.data` has a stable `code`, `retryable`, and sometimes `details` and `recovery`. An unknown method has `-32601`.
 - `_meta.timeout_ms` limits a request, counted from its arrival; the command line sets 30 seconds. `_meta.no_touch` records no use.
 
+## Lua and saved definitions
+
+See [Lua: Control and MCP](lua.md#control-and-mcp) for `lua.eval`, `lua.write`, `saved.add`, `saved.remove` and invoking saved definitions. The socket and `/api` use the same request shapes.
+
 ## Cancel and retry
 
 To stop a request, send `cancel` with its ID:

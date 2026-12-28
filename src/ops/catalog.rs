@@ -15,7 +15,7 @@ use crate::{
     error::{Error, Result},
     model,
     server::Server,
-    views::{self, ViewDef},
+    views,
     vocab::{Catalog, Definition, Stored},
 };
 
@@ -34,6 +34,9 @@ pub struct CatalogRequest {
     /// Show this view (`<package>.<name>` or `local.<name>`): parameters and query.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view: Option<String>,
+    /// Show one operation's parameters and source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
     /// A literal scope: show what is in effect there and its local views. With `check`, a scope
     /// pattern to check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +74,7 @@ pub struct PackageEntry {
     pub kinds: usize,
     pub types: usize,
     pub views: usize,
+    pub operations: usize,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -86,6 +90,8 @@ pub struct CatalogResult {
     /// Package and local views with description, parameters, columns and revision.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub operations: Vec<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -106,25 +112,31 @@ impl Operation for CatalogRequest {
     };
 }
 
-fn view_entry(
+fn definition_entry(
     name: &str,
-    owner: Option<&str>,
-    scope: Option<&str>,
+    (owner, scope): (Option<&str>, Option<&str>),
     revision: i64,
-    definition: &ViewDef,
+    raw: &Value,
+    category: &str,
     detail: bool,
+    lua_enabled: bool,
 ) -> Value {
+    let computed = raw.get("lua").is_some();
     let mut entry = json!({
         "name": name,
         "package": owner,
         "scope": scope,
-        "revision": revision,
-        "description": definition.description,
-        "parameters": definition.parameters,
-        "columns": definition.columns,
+        "version": revision,
+        "category": category,
+        "implementation": if computed { "lua" } else { "query" },
+        "available": !computed || lua_enabled,
+        "description": raw["description"],
+        "parameters": raw.get("parameters").cloned().unwrap_or_else(|| json!({})),
+        "columns": raw.get("columns").cloned().unwrap_or_else(|| json!([])),
     });
     if detail {
-        entry["query"] = json!(definition.query);
+        let key = if computed { "lua" } else { "query" };
+        entry[key] = raw[key].clone();
     }
     entry
 }
@@ -141,6 +153,7 @@ fn package_entry(stored: &Stored) -> PackageEntry {
         kinds: definition.kinds.len(),
         types: definition.types.len(),
         views: definition.views.len(),
+        operations: definition.operations.len(),
     }
 }
 
@@ -158,10 +171,24 @@ fn type_entries(definition: &Definition) -> Vec<Value> {
 }
 
 pub(crate) async fn catalog(server: &Server, request: CatalogRequest) -> Result<CatalogResult> {
+    let scoped = server.scoped(false, None, None);
+    server
+        .store
+        .read(move |conn| catalog_on(conn, &scoped, request, false))
+        .await
+}
+
+pub(crate) fn catalog_on(
+    conn: &rusqlite::Connection,
+    server: &Server,
+    request: CatalogRequest,
+    script: bool,
+) -> Result<CatalogResult> {
     if request.check {
         if request.search.is_some()
             || request.type_name.is_some()
             || request.view.is_some()
+            || request.operation.is_some()
             || request.section.is_some()
         {
             return Err(Error::usage(
@@ -170,15 +197,19 @@ pub(crate) async fn catalog(server: &Server, request: CatalogRequest) -> Result<
         }
         let mut scopes = request.scopes;
         scopes.extend(request.scope);
-        let check = super::vocab::check(
-            server,
+        if script && !scopes.is_empty() {
+            crate::retrieval::ScopeSelection::new(server, &scopes, None, false)?;
+        }
+        let check = super::vocab::check_on(
+            conn,
+            &server.policy,
             PackageCheckRequest {
                 scopes,
                 name: request.package,
                 limit: request.limit,
             },
-        )
-        .await?;
+            script,
+        )?;
         return Ok(CatalogResult {
             check: Some(check),
             ..CatalogResult::default()
@@ -190,14 +221,14 @@ pub(crate) async fn catalog(server: &Server, request: CatalogRequest) -> Result<
     match request.section.as_deref() {
         None => {}
         Some("scopes") => {
-            let result = super::read::scopes(
-                server,
+            let result = super::read::scopes_on(
+                conn,
+                &server.policy,
                 ScopesRequest {
                     prefix: request.prefix,
                     all: request.all,
                 },
-            )
-            .await?;
+            )?;
             return Ok(CatalogResult {
                 scopes: Some(result.scopes),
                 ..CatalogResult::default()
@@ -217,169 +248,220 @@ pub(crate) async fn catalog(server: &Server, request: CatalogRequest) -> Result<
         }
         server.policy.check(scope)?;
     }
-    let policy = server.policy.clone();
-    server
-        .store
-        .read(move |conn| {
-            let catalog = Catalog::load(conn)?.discoverable(&policy);
-            let scope = request.scope.clone();
-            let search = request.search.as_ref().map(|s| s.to_lowercase());
-            let searching = search.is_some();
-            let hit = |texts: &[&str]| {
-                search
-                    .as_ref()
-                    .is_none_or(|needle| texts.iter().any(|t| t.to_lowercase().contains(needle)))
-            };
-            let not_found = |what: &str, name: &str| {
-                Error::new("not_found", format!("{what} `{name}` not found"))
-                    .with_details(json!({what: name}))
-            };
-            // Candidates: the packages in effect for the scope, or every visible one.
-            let candidates: Vec<&Stored> = match &scope {
-                Some(scope) => catalog.in_effect(scope, None),
-                None => catalog.vocabularies.iter().collect(),
-            };
-            let mut result = CatalogResult {
-                scope: scope.clone(),
-                ..CatalogResult::default()
-            };
-            let narrow = request.type_name.is_some() || request.view.is_some();
-            let detail = request.package.is_some() || (scope.is_some() && !searching);
-            if let Some(name) = &request.package
-                && !candidates.iter().any(|s| s.definition.name == *name)
+    let policy = &server.policy;
+    let catalog = Catalog::load(conn)?.discoverable(policy);
+    let scope = request.scope.clone();
+    let search = request.search.as_ref().map(|s| s.to_lowercase());
+    let searching = search.is_some();
+    let hit = |texts: &[&str]| {
+        search
+            .as_ref()
+            .is_none_or(|needle| texts.iter().any(|t| t.to_lowercase().contains(needle)))
+    };
+    let not_found = |what: &str, name: &str| {
+        Error::new("not_found", format!("{what} `{name}` not found"))
+            .with_details(json!({what: name}))
+    };
+    // Candidates: the packages in effect for the scope, or every visible one.
+    let candidates: Vec<&Stored> = match &scope {
+        Some(scope) => catalog.in_effect(scope, None),
+        None => catalog.vocabularies.iter().collect(),
+    };
+    let mut result = CatalogResult {
+        scope: scope.clone(),
+        ..CatalogResult::default()
+    };
+    if request.operation.is_some() && (request.view.is_some() || request.type_name.is_some()) {
+        return Err(Error::usage("select one of operation, view or type"));
+    }
+    let narrow =
+        request.type_name.is_some() || request.view.is_some() || request.operation.is_some();
+    let show = |name: &str, raw: &Value, operation: bool| {
+        let selected = if operation {
+            &request.operation
+        } else {
+            &request.view
+        };
+        let other = if operation {
+            &request.view
+        } else {
+            &request.operation
+        };
+        other.is_none()
+            && selected.as_ref().is_none_or(|n| n == name)
+            && request
+                .type_name
+                .as_ref()
+                .is_none_or(|ty| raw["query"]["type"].as_str() == Some(ty))
+            && (narrow || hit(&[name, raw["description"].as_str().unwrap_or_default()]))
+    };
+    let detail = request.package.is_some() || (scope.is_some() && !searching);
+    if let Some(name) = &request.package
+        && !candidates.iter().any(|s| s.definition.name == *name)
+    {
+        return Err(not_found("package", name));
+    }
+    for stored in &candidates {
+        let definition = &stored.definition;
+        if request
+            .package
+            .as_ref()
+            .is_some_and(|n| *n != definition.name)
+        {
+            continue;
+        }
+        let mut matched = hit(&[&definition.name, &definition.description]);
+        let mut types = Vec::new();
+        if request.view.is_none() && request.operation.is_none() {
+            for entry in type_entries(definition) {
+                let name = entry["name"].as_str().unwrap_or_default();
+                if request.type_name.as_ref().is_some_and(|n| n != name) {
+                    continue;
+                }
+                let text = entry["description"].as_str().unwrap_or_default();
+                if request.type_name.is_some() || !searching || hit(&[name, text]) {
+                    types.push(entry);
+                }
+            }
+        }
+        let mut view_entries = Vec::new();
+        let mut operation_entries = Vec::new();
+        for (category, definitions, entries, explicit) in [
+            (
+                "view",
+                &definition.views,
+                &mut view_entries,
+                request.view.is_some(),
+            ),
+            (
+                views::OPERATION,
+                &definition.operations,
+                &mut operation_entries,
+                request.operation.is_some(),
+            ),
+        ] {
+            for (name, raw) in definitions {
+                let full = format!("{}.{name}", definition.name);
+                if show(&full, raw, category == views::OPERATION) {
+                    entries.push(definition_entry(
+                        &full,
+                        (Some(&definition.name), None),
+                        stored.version,
+                        raw,
+                        category,
+                        explicit,
+                        server.lua_enabled,
+                    ));
+                }
+            }
+        }
+        let mut others = false;
+        if !narrow && (detail || searching) {
+            for (name, kind) in definition
+                .kinds
+                .iter()
+                .filter(|(n, k)| hit(&[n, &k.description]))
             {
-                return Err(not_found("package", name));
+                others = true;
+                result.kinds.push(json!({"name": name, "package": definition.name, "description": kind.description}));
             }
-            for stored in &candidates {
-                let definition = &stored.definition;
-                if request
-                    .package
-                    .as_ref()
-                    .is_some_and(|n| *n != definition.name)
-                {
-                    continue;
-                }
-                let mut matched = hit(&[&definition.name, &definition.description]);
-                let mut types = Vec::new();
-                if request.view.is_none() {
-                    for entry in type_entries(definition) {
-                        let name = entry["name"].as_str().unwrap_or_default();
-                        if request.type_name.as_ref().is_some_and(|n| n != name) {
-                            continue;
-                        }
-                        let text = entry["description"].as_str().unwrap_or_default();
-                        if request.type_name.is_some() || !searching || hit(&[name, text]) {
-                            types.push(entry);
-                        }
-                    }
-                }
-                let mut view_entries = Vec::new();
-                for (name, raw) in &definition.views {
-                    let full = format!("{}.{name}", definition.name);
-                    if request.view.as_ref().is_some_and(|n| *n != full) {
-                        continue;
-                    }
-                    let Ok(parsed) = serde_json::from_value::<ViewDef>(raw.clone()) else {
-                        continue;
-                    };
-                    if request.type_name.is_some()
-                        && parsed.query.type_name != request.type_name
-                    {
-                        continue;
-                    }
-                    if narrow || hit(&[&full, &parsed.description]) {
-                        view_entries.push(view_entry(
-                            &full,
-                            Some(&definition.name),
-                            None,
-                            stored.version,
-                            &parsed,
-                            request.view.is_some(),
-                        ));
-                    }
-                }
-                let mut others = false;
-                if !narrow && (detail || searching) {
-                    for (name, kind) in definition.kinds.iter().filter(|(n, k)| hit(&[n, &k.description])) {
-                        others = true;
-                        result.kinds.push(json!({"name": name, "package": definition.name, "description": kind.description}));
-                    }
-                    for ty in definition.entities.iter().filter(|t| hit(&[&t.name, &t.description])) {
-                        others = true;
-                        result.entities.push(json!({"name": ty.name, "package": definition.name, "pattern": ty.pattern, "case": ty.case, "description": ty.description, "examples": ty.examples}));
-                    }
-                    for relation in definition.relations.iter().filter(|r| hit(&[&r.name, &r.description])) {
-                        others = true;
-                        result.relations.push(json!({"name": relation.name, "package": definition.name, "from": relation.from, "to": relation.to, "description": relation.description, "inverse": relation.inverse, "roles": relation.roles}));
-                    }
-                }
-                if searching {
-                    matched |= !types.is_empty() || !view_entries.is_empty() || others;
-                }
-                if narrow && types.is_empty() && view_entries.is_empty() {
-                    continue;
-                }
-                if matched {
-                    result.packages.push(package_entry(stored));
-                }
-                if matched || !searching {
-                    result.types.extend(types);
-                    result.views.extend(view_entries);
-                }
+            for ty in definition
+                .entities
+                .iter()
+                .filter(|t| hit(&[&t.name, &t.description]))
+            {
+                others = true;
+                result.entities.push(json!({"name": ty.name, "package": definition.name, "pattern": ty.pattern, "case": ty.case, "description": ty.description, "examples": ty.examples}));
             }
-            // Local views: those of the scope, or of every scope the policy allows.
-            if request.package.is_none() {
-                let mut statement = conn.prepare_cached(
+            for relation in definition
+                .relations
+                .iter()
+                .filter(|r| hit(&[&r.name, &r.description]))
+            {
+                others = true;
+                result.relations.push(json!({"name": relation.name, "package": definition.name, "from": relation.from, "to": relation.to, "description": relation.description, "inverse": relation.inverse, "roles": relation.roles}));
+            }
+        }
+        if searching {
+            matched |= !types.is_empty()
+                || !view_entries.is_empty()
+                || !operation_entries.is_empty()
+                || others;
+        }
+        if narrow && types.is_empty() && view_entries.is_empty() && operation_entries.is_empty() {
+            continue;
+        }
+        if matched {
+            result.packages.push(package_entry(stored));
+        }
+        if matched || !searching {
+            result.types.extend(types);
+            result.views.extend(view_entries);
+            result.operations.extend(operation_entries);
+        }
+    }
+    // Local views: those of the scope, or of every scope the policy allows.
+    if request.package.is_none() {
+        let mut statement = conn.prepare_cached(
                     "SELECT s.name,v.name,v.definition_json,v.revision FROM saved_views v
                      JOIN scopes s ON s.id=v.scope_id WHERE (?1 IS NULL OR s.name=?1) ORDER BY s.name,v.name",
                 )?;
-                let rows = statement
-                    .query_map(params![scope], |r| {
-                        Ok((
-                            r.get::<_, String>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                            r.get::<_, i64>(3)?,
-                        ))
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                for (scope_name, name, text, revision) in rows {
-                    if !policy.allows(&scope_name) {
-                        continue;
-                    }
-                    let full = format!("{}.{name}", views::LOCAL);
-                    if request.view.as_ref().is_some_and(|n| *n != full) {
-                        continue;
-                    }
-                    let Ok(parsed) = serde_json::from_str::<ViewDef>(&text) else {
-                        continue;
-                    };
-                    if request.type_name.is_some() && parsed.query.type_name != request.type_name {
-                        continue;
-                    }
-                    if narrow || hit(&[&full, &parsed.description]) {
-                        result.views.push(view_entry(
-                            &full,
-                            None,
-                            Some(&scope_name),
-                            revision,
-                            &parsed,
-                            request.view.is_some(),
-                        ));
-                    }
-                }
+        let rows = statement
+            .query_map(params![scope], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (scope_name, name, text, revision) in rows {
+            if !policy.allows(&scope_name) {
+                continue;
             }
-            if let Some(name) = &request.type_name
-                && result.types.is_empty()
-            {
-                return Err(not_found("type", name));
+            let full = format!("{}.{name}", views::LOCAL);
+            let Ok(crate::package_file::JsonValue::<false>(raw)) = serde_json::from_str(&text)
+            else {
+                continue;
+            };
+            let operation = views::is_operation(&raw);
+            if show(&full, &raw, operation) {
+                let (entries, category, detail) = if operation {
+                    (
+                        &mut result.operations,
+                        views::OPERATION,
+                        request.operation.is_some(),
+                    )
+                } else {
+                    (&mut result.views, "view", request.view.is_some())
+                };
+                entries.push(definition_entry(
+                    &full,
+                    (None, Some(&scope_name)),
+                    revision,
+                    &raw,
+                    category,
+                    detail,
+                    server.lua_enabled,
+                ));
             }
-            if let Some(name) = &request.view
-                && result.views.is_empty()
-            {
-                return Err(not_found("view", name));
-            }
-            Ok(result)
-        })
-        .await
+        }
+    }
+    if let Some(name) = &request.type_name
+        && result.types.is_empty()
+    {
+        return Err(not_found("type", name));
+    }
+    if let Some(name) = &request.view
+        && result.views.is_empty()
+    {
+        return Err(not_found("view", name));
+    }
+    if let Some(name) = &request.operation
+        && result.operations.is_empty()
+    {
+        return Err(not_found("operation", name));
+    }
+    Ok(result)
 }

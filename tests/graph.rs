@@ -1208,6 +1208,50 @@ fn graph_is_capped() {
     assert_eq!(edges(&graph, "mentions").len(), 99);
 }
 
+#[cfg(feature = "lua")]
+#[test]
+fn lua_graph_preserves_bounds_in_a_narrower_scope() {
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let batch = server.home.path().join("many.txt");
+    let script = (0..110)
+        .map(|i| format!("write --scope visible --entity person:alex \"memory {i}\"\n"))
+        .collect::<String>();
+    fs::write(&batch, script).unwrap();
+    let output = server.run(&["exec", "--in", batch.to_str().unwrap()]);
+    assert!(output.status.success(), "{output:?}");
+    let hidden = remember(
+        &server,
+        &[
+            "--scope",
+            "hidden",
+            "--entity",
+            "person:alex",
+            "hidden evidence",
+        ],
+    );
+    let source = server.home.path().join("graph.lua");
+    fs::write(&source, "assert(not pcall(memi.get, args.hidden)); return memi.graph({node='person:alex',depth=2,scopes={'*'}})").unwrap();
+    let result = server.ok(&[
+        "--scope",
+        "visible",
+        "lua",
+        "eval",
+        "--in",
+        source.to_str().unwrap(),
+        "--parameters",
+        &json!({"hidden":hidden["id"]}).to_string(),
+        "--max-answer-bytes",
+        "65536",
+    ]);
+    let graph = &result["value"];
+    assert_eq!(graph["nodes"].as_array().unwrap().len(), 100);
+    assert_eq!(graph["truncated"], true);
+    assert_eq!(edges(graph, "mentions").len(), 99);
+    assert!(!graph.to_string().contains(hidden["id"].as_str().unwrap()));
+}
+
 #[test]
 fn graph_has_live_neighbours_first() {
     let server = TestServer::new();

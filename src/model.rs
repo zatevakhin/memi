@@ -345,6 +345,23 @@ pub struct Memory {
 }
 
 impl Memory {
+    pub(crate) fn from_snapshot(text: &str) -> serde_json::Result<Self> {
+        let crate::package_file::JsonValue::<false>(mut snapshot) = serde_json::from_str(text)?;
+        let metadata = snapshot.get_mut("metadata").map(Value::take);
+        let fields = snapshot
+            .get_mut("fields")
+            .and_then(Value::as_object_mut)
+            .map(std::mem::take);
+        let mut memory: Self = serde_json::from_value(snapshot)?;
+        if let Some(metadata) = metadata {
+            memory.metadata = metadata;
+        }
+        if let Some(fields) = fields {
+            memory.fields = fields.into_iter().collect();
+        }
+        Ok(memory)
+    }
+
     pub(crate) fn same_evidence(&self, other: &Self) -> bool {
         self.text == other.text
             && self.summary == other.summary

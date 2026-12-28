@@ -129,6 +129,91 @@ fn endpoint_down() {
     );
 }
 
+#[cfg(feature = "lua")]
+#[test]
+fn lua_semantic_results_compose_with_exact_reads() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "\n[lua]\nenabled = true\n");
+    let server = TestServer::start(home, &[], &[]);
+    let id = remember(&server, "postgres", &["--scope", "work"]);
+    server.wait_embedding(&id, "embedded");
+    let path = server.home.path().join("semantic.lua");
+    std::fs::write(
+        &path,
+        r#"
+        local results = memi.recall({query='postgres', mode='semantic'})
+        local id = results.results[1].id
+        return {id=memi.get(id).id, semantic=results.results[1].parts.semantic,
+            hybrid=memi.recall({query='postgres',mode='hybrid'}).results[1].id,
+            context=memi.context({query='postgres'}).items[1].id,
+            similar=memi.similar({text='postgres'}).results[1].id}
+    "#,
+    )
+    .unwrap();
+    let evaluate = || {
+        server.ok(&[
+            "--scope",
+            "work",
+            "lua",
+            "eval",
+            "--in",
+            path.to_str().unwrap(),
+        ])
+    };
+    let value = evaluate()["value"].clone();
+    for key in ["id", "hybrid", "context", "similar"] {
+        assert_eq!(value[key], id, "{value}");
+    }
+    let direct = server.ok(&[
+        "recall",
+        "--scope",
+        "work",
+        "--no-touch",
+        "--mode",
+        "semantic",
+        "postgres",
+    ]);
+    assert_eq!(
+        value["semantic"].as_f64(),
+        direct["results"][0]["parts"]["semantic"].as_f64()
+    );
+    assert!(fake.requests().len() >= 2);
+
+    let calls = fake.requests().len();
+    fake.configure(|b| b.latency = std::time::Duration::from_secs(2));
+    std::fs::write(
+        &path,
+        "return memi.recall({query='a new postgres query',mode='semantic'})",
+    )
+    .unwrap();
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(evaluate);
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while fake.requests().len() == calls {
+            assert!(
+                std::time::Instant::now() < until,
+                "script did not request an embedding"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            server.ok(&["--deadline", "750ms", "write", "concurrent write"])["memory"]["id"]
+                .is_string()
+        );
+        assert!(
+            !pending.is_finished(),
+            "write completed only after script retrieval"
+        );
+        assert_eq!(pending.join().unwrap()["value"]["results"][0]["id"], id);
+    });
+    drop(fake);
+    std::fs::write(&path, "return memi.recall({query='postgres server'})").unwrap();
+    let fallback = evaluate()["value"].clone();
+    assert_eq!(fallback["results"][0]["id"], id);
+    assert_eq!(fallback["degraded"][0]["reason"], "endpoint_unavailable");
+}
+
 #[test]
 fn endpoint_slower_than_the_budget() {
     let (server, fake) = semantic_fixture();

@@ -67,6 +67,8 @@ pub struct Meta {
 pub struct RequestContext {
     pub meta: Meta,
     pub stopping: watch::Receiver<bool>,
+    #[cfg(feature = "lua")]
+    pub(crate) lua_operations: Option<Arc<[&'static str]>>,
     id: Value,
     output: mpsc::Sender<Value>,
     recovery: Arc<Mutex<Option<Value>>>,
@@ -80,10 +82,18 @@ impl RequestContext {
                 no_touch,
             },
             stopping,
+            #[cfg(feature = "lua")]
+            lua_operations: None,
             id: Value::Null,
             output: mpsc::channel(1).0,
             recovery: Default::default(),
         }
+    }
+
+    #[cfg(feature = "lua")]
+    pub(crate) fn with_lua_operations(mut self, methods: Arc<[&'static str]>) -> Self {
+        self.lua_operations = Some(methods);
+        self
     }
 
     pub(crate) fn committed(&self, recovery: Value) {
@@ -120,7 +130,7 @@ struct Request {
 
 impl Request {
     fn parse(line: &[u8]) -> std::result::Result<Self, Value> {
-        let value: Value = serde_json::from_slice(line)
+        let crate::package_file::JsonValue::<false>(value) = serde_json::from_slice(line)
             .map_err(|_| failure(Value::Null, -32700, Error::usage("invalid JSON")))?;
         let id = value.get("id").cloned();
         let invalid = || {
@@ -375,6 +385,8 @@ pub(crate) async fn serve_connection(
         let ctx = RequestContext {
             meta: request.meta,
             stopping: stopping.clone(),
+            #[cfg(feature = "lua")]
+            lua_operations: None,
             id: id.clone(),
             output: output.clone(),
             recovery: recovery.clone(),

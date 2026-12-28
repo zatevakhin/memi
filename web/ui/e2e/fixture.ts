@@ -47,7 +47,11 @@ export class Memi {
   write = async (request: Write) => (await this.#ask<{ memory: { id: string } }>({ write: { scope: 'home', ...request } })).memory.id;
   batch = (writes: Write[], scope = 'home') => this.#ask({ write: { scope, writes } });
   /** Saves a view in the scope `home`. */
-  view = (name: string, description: string, query: object, parameters: object = {}) => this.#ask({ view: { name, description, query, parameters } });
+  view = (name: string, description: string, query: object, parameters: object = {}) => this.#ask({ view: { name: name.replace(/^local\./, ''), description, query, parameters } });
+  program = (source: string) => this.#ask({ program: source });
+  package = (definition: object, programs: string[]) => this.#ask({ package: { definition, programs } });
+  lua = (enabled: boolean) => this.#ask<boolean>({ lua: enabled });
+  importDefinitions = (records: object[]) => this.#ask({ importDefinitions: records });
   /** The package of invented names. */
   install = async (scope: string) => {
     await this.run('package', 'apply', '--in', resolve(import.meta.dirname, '../../../tests/fixtures/unfamiliar.toml'));

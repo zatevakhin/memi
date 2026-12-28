@@ -15,13 +15,18 @@
   const thing = $derived(sort === 'entity' ? ['entity', 'entities'] : ['record', 'records']);
   const unused = $derived(use?.count === 0 && !use.typed);
 
-  // The query of a view is not part of the catalog; it is read when somebody wants to see it.
-  let query = $state('');
-  async function showQuery() {
+  let body = $state<{ version?: number; text: string }>();
+  let failure = $state<string>();
+  async function inspect() {
+    if (definition.sort !== 'view' && definition.sort !== 'operation') return;
+    const { sort, name, def } = definition;
+    failure = undefined;
     try {
-      const answer = await ask<CatalogResult>('catalog', { view: name });
-      query = JSON.stringify((answer.views?.[0] as { query?: unknown } | undefined)?.query ?? {}, null, 2);
-    } catch (error) { query = (error as Error).message; }
+      const answer = await ask<CatalogResult>('catalog', { [sort]: name, ...(def.scope ? { scope: def.scope } : {}) });
+      const detail = (sort === 'operation' ? answer.operations : answer.views)?.[0];
+      const text = detail?.lua ?? JSON.stringify(detail?.query, null, 2);
+      if (text !== undefined) body = { version: detail?.version, text };
+    } catch (error) { failure = (error as Error).message; }
   }
 </script>
 
@@ -31,9 +36,9 @@
   <div class={['line', { more }]}>
     {#if more}<button class="name" aria-expanded={shown} onclick={onturn}><span class={['fold', { shown }]}><Icon name="chevron" size={14} /></span>{@render label()}</button>
     {:else}<span class="name"><span class="fold"></span>{@render label()}</span>{/if}
-    <span class="quiet wrap about">{def.description}</span>
+    <span class="quiet wrap about">{def.description}{#if sort === 'operation' && def.scope}{' '}<span class="small">for {def.scope}</span>{/if}</span>
     <span class="use small">
-      {#if sort === 'view'}<a href={to.view(definition.def as { name: string })}>Open</a>
+      {#if sort === 'view'}<a href={to.view(def)}>Open</a>
       {:else if use}
         {#if use.typed && use.types?.length === 1}<a href={use.types[0].href} title="Records with the type {use.types[0].name}">{use.typed} typed</a>
         {:else if use.typed}<span class="quiet through">{use.typed} typed</span>{/if}
@@ -61,10 +66,14 @@
           {#if definition.def.inverse}<dt>Read backwards</dt><dd class="wrap">{definition.def.inverse}</dd>{/if}
           {#if definition.def.roles?.length}<dt>Roles</dt><dd class="wrap">{definition.def.roles.join(', ')}</dd>{/if}
         </dl>
-      {:else if definition.sort === 'view'}
+      {:else if definition.sort === 'view' || definition.sort === 'operation'}
+        {#if definition.def.implementation === 'lua'}
+          <dl><dt>{definition.sort === 'operation' ? 'Operation' : 'Computed view'}</dt><dd>{definition.def.available === false ? 'Unavailable (Lua execution disabled)' : 'Available'}</dd></dl>
+        {/if}
         {#if definition.def.columns?.length}<dl><dt>Columns</dt><dd class="wrap">{definition.def.columns.join(', ')}</dd></dl>{/if}
         {#if Object.keys(definition.def.parameters).length}<h4>Parameters</h4><Fields fields={definition.def.parameters} />{/if}
-        {#if query}<pre>{query}</pre>{:else}<button class="btn link small query" onclick={showQuery}>Query</button>{/if}
+        {#if failure}<p class="quiet" role="alert">{failure}</p>{/if}
+        {#if body && body.version === definition.def.version}<pre>{body.text}</pre>{:else}<button class="btn link small query" onclick={inspect}>{definition.def.implementation === 'lua' ? 'Source' : 'Query'}</button>{/if}
       {/if}
     </div>
   {/if}
@@ -94,7 +103,7 @@
   .types { display: flex; flex-wrap: wrap; gap: 4px 16px; }
   h4 { margin: 4px 0 -2px; font-size: 13px; font-weight: 600; }
   .query { align-self: flex-start; }
-  pre { margin: 0; padding: 10px 12px; overflow-x: auto; font: 12.5px/1.5 var(--mono); background: var(--subtle); border-radius: var(--r-s); }
+  pre { margin: 0; padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.5 var(--mono); background: var(--subtle); border-radius: var(--r-s); }
   @media (max-width: 760px) {
     .line { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; padding-block: 6px; }
     .about { grid-row: 2; grid-column: 1 / 3; padding-left: 24px; }

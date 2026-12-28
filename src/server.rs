@@ -50,6 +50,11 @@ pub struct Shared {
     pub(crate) semantic_budget: Duration,
     pub(crate) near_duplicate_threshold: f64,
     pub(crate) mcp: Option<crate::mcp::Engine>,
+    pub(crate) lua_enabled: bool,
+    #[cfg(feature = "lua")]
+    pub(crate) lua_max_rows: u32,
+    #[cfg(feature = "lua")]
+    pub(crate) lua_max_answer_bytes: u32,
     http: crate::http::Status,
     pub(crate) usage: Accumulator,
     pub(crate) recall_counts_as_use: bool,
@@ -67,21 +72,43 @@ impl std::ops::Deref for Server {
 }
 
 #[derive(Clone)]
-pub(crate) struct ScopePolicy(Option<Arc<[String]>>);
+pub(crate) struct ScopePolicy {
+    names: Option<Arc<[String]>>,
+    literal: bool,
+}
 
 impl ScopePolicy {
     /// A policy that allows every scope.
     pub(crate) fn unrestricted() -> Self {
-        Self(None)
+        Self::patterns_policy(None)
+    }
+
+    fn patterns_policy(names: Option<Arc<[String]>>) -> Self {
+        Self {
+            names,
+            literal: false,
+        }
+    }
+
+    fn intersect_literals(&self, scopes: &[String]) -> Self {
+        let names: Vec<_> = scopes.iter().filter(|s| self.allows(s)).cloned().collect();
+        Self {
+            names: Some(names.into()),
+            literal: true,
+        }
     }
 
     pub(crate) fn narrow(&self, scopes: Option<&[String]>) -> Self {
         let Some(scopes) = scopes else {
             return self.clone();
         };
-        let Some(server) = self.0.as_ref() else {
-            return Self(Some(Arc::from(scopes)));
+        let Some(server) = self.names.as_ref() else {
+            return Self::patterns_policy(Some(Arc::from(scopes)));
         };
+        if self.literal {
+            let filter = Self::patterns_policy(Some(Arc::from(scopes)));
+            return filter.intersect_literals(server);
+        }
         let mut common = std::collections::BTreeSet::new();
         for left in server.iter() {
             for right in scopes {
@@ -99,37 +126,45 @@ impl ScopePolicy {
                 }
             }
         }
-        Self(Some(common.into_iter().collect::<Vec<_>>().into()))
+        Self::patterns_policy(Some(common.into_iter().collect::<Vec<_>>().into()))
     }
 
     /// A stable text for the patterns this policy allows; cursors are bound to it.
     pub(crate) fn fingerprint(&self) -> String {
-        format!("{:?}", self.0)
+        if self.literal {
+            return format!("literal:{:?}", self.names);
+        }
+        format!("{:?}", self.names)
     }
 
     pub(crate) fn patterns(&self) -> &[String] {
-        self.0.as_deref().unwrap_or_default()
+        self.names.as_deref().unwrap_or_default()
     }
 
     pub fn restricted(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|patterns| !patterns.iter().any(|pattern| pattern == "*"))
+        self.literal
+            || self
+                .names
+                .as_ref()
+                .is_some_and(|patterns| !patterns.iter().any(|pattern| pattern == "*"))
     }
 
     pub fn allows(&self, scope: &str) -> bool {
-        self.0.as_ref().is_none_or(|patterns| {
-            patterns
-                .iter()
-                .any(|pattern| crate::model::scope_matches(pattern, scope))
+        self.names.as_ref().is_none_or(|patterns| {
+            patterns.iter().any(|pattern| {
+                pattern == scope || (!self.literal && crate::model::scope_matches(pattern, scope))
+            })
         })
     }
 
     /// Whether some scope the policy allows can match `pattern` (an exact scope, `*` or
     /// `prefix*`), so that showing the pattern discloses nothing about disallowed scopes.
     pub(crate) fn may_match(&self, pattern: &str) -> bool {
-        self.0.as_ref().is_none_or(|patterns| {
+        self.names.as_ref().is_none_or(|patterns| {
             patterns.iter().any(|allowed| {
+                if self.literal {
+                    return crate::model::scope_matches(pattern, allowed);
+                }
                 match (allowed.strip_suffix('*'), pattern.strip_suffix('*')) {
                     (Some(a), Some(p)) => a.starts_with(p) || p.starts_with(a),
                     (Some(a), None) => pattern.starts_with(a),
@@ -153,6 +188,14 @@ impl ScopePolicy {
 }
 
 impl Server {
+    // A resolved name ending in '*' is data, not a fresh scope selector.
+    #[cfg(feature = "lua")]
+    pub(crate) fn view_reader(&self, scopes: &[String], default_scope: Option<&str>) -> Self {
+        let mut reader = self.scoped(true, None, default_scope);
+        reader.policy = self.policy.intersect_literals(scopes);
+        reader
+    }
+
     pub(crate) fn scoped(
         &self,
         read_only: bool,
@@ -193,6 +236,7 @@ impl Server {
             "api": self.http.api_json(),
             "embedding": embedding,
             "ui": {"enabled": self.http.ui, "url": self.http.ui_url()},
+            "lua": {"compiled": cfg!(feature = "lua"), "enabled": self.lua_enabled},
             "subsystems": {"store": "ok", "embedding":subsystem, "mcp":"ok"},
             "options": self.options, "config": self.settings
         }))
@@ -205,12 +249,15 @@ impl Server {
         context: RequestContext,
     ) -> Result<Value> {
         use crate::ops::wait;
-        let until = if matches!(
-            method.as_str(),
-            "write" | "maintenance.consolidate" | "import"
-        ) && let Some(bound) = params
-            .as_object_mut()
-            .and_then(|params| params.remove("wait_ms"))
+        let named_write = method == "write" && params.get("operation").is_some();
+        let until = if !named_write
+            && matches!(
+                method.as_str(),
+                "write" | "maintenance.consolidate" | "import"
+            )
+            && let Some(bound) = params
+                .as_object_mut()
+                .and_then(|params| params.remove("wait_ms"))
         {
             let timeout = bound
                 .as_u64()
@@ -235,7 +282,8 @@ impl Server {
                 } else {
                     operation.await?
                 };
-                if self.embed.is_some()
+                if !named_write
+                    && self.embed.is_some()
                     && matches!(
                         method.as_str(),
                         "write"
@@ -281,7 +329,7 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     let recall_counts_as_use = config.recall_counts_as_use.value;
     let retrieval_weights = config.retrieval_weights.value;
     let event_retention = config.event_retention.value;
-    let policy = ScopePolicy(config.allowed_scopes.value.clone().map(Arc::from));
+    let policy = ScopePolicy::patterns_policy(config.allowed_scopes.value.clone().map(Arc::from));
     paths.validate_socket()?;
     crate::model::validate_scope(&default_scope)
         .map_err(|error| Error::config(format!("default_scope: {}", error.message)))?;
@@ -332,6 +380,11 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
             store,
             paths,
             mcp,
+            lua_enabled: cfg!(feature = "lua") && config.lua_enabled.value,
+            #[cfg(feature = "lua")]
+            lua_max_rows: config.lua_max_rows.value,
+            #[cfg(feature = "lua")]
+            lua_max_answer_bytes: config.lua_max_answer_bytes.value,
             http,
             max_text_bytes,
             embed,

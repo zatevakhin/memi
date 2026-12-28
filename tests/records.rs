@@ -2461,7 +2461,7 @@ fn one_view_serves_every_participant() {
         ]);
         assert_eq!(view["items"], direct["items"], "{who}");
         assert_eq!(view["view"]["name"], "commitments.by-person");
-        assert_eq!(view["view"]["revision"], 1);
+        assert_eq!(view["view"]["version"], 1);
         assert_eq!(view["searched_scopes"], direct["searched_scopes"]);
     }
 }

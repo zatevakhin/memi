@@ -1087,7 +1087,7 @@ fn an_unfamiliar_agent_discovers_a_useful_question() {
             .contains("Open promises")
     );
     assert_eq!(view["parameters"]["person"]["type"], "entity");
-    assert_eq!(view["revision"], 1);
+    assert_eq!(view["version"], 1);
     // The search needs no embedding endpoint and no prior write, and matches only what it names.
     let none = server.ok(&["catalog", "--scope", "personal", "--search", "zzz-nothing"]);
     assert!(none["types"].as_array().is_none_or(|t| t.is_empty()));
@@ -1114,18 +1114,11 @@ fn discovery_discloses_nothing_outside_the_policy() {
         let file = server.home.path().join("view.json");
         fs::write(
             &file,
-            json!({"name":"local.private","description":"Hidden question","query":{"kind":"fact"}})
+            json!({"name":"private","description":"Hidden question","query":{"kind":"fact"}})
                 .to_string(),
         )
         .unwrap();
-        server.ok(&[
-            "view",
-            "save",
-            "--scope",
-            "home:x",
-            "--in",
-            file.to_str().unwrap(),
-        ]);
+        server.ok(&["saved", "add", file.to_str().unwrap(), "--scope", "home:x"]);
     }
     restricted(&home);
     let server = TestServer::start(home, &[], &[]);

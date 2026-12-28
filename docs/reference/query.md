@@ -4,6 +4,7 @@
 
 The examples start with an empty store and the starter package [`commitments`](../packages/commitments.toml), for promises between people:
 
+<!-- tested: saved-json-view -->
 ```sh
 memi package apply --in docs/packages/commitments.toml
 memi package bind commitments personal
@@ -63,22 +64,25 @@ A view is a saved question with a name. A package can bring views (`commitments.
 memi query --scope personal --view commitments.by-person --parameters '{"person":"person:alex"}' --limit 1
 ```
 
-- A view has its own filters, order and type. You may add only `--scope`, `--limit`, `--cursor` and `--parameters`. Parameters fill in values, nothing else.
-- A view of a package runs in those of your scopes that the package is bound to. If there are none, the result is empty.
+- A declarative view has its own filters, order and type. You may add only `--scope`, `--limit`, `--cursor` and `--parameters`. Parameters fill in values, nothing else.
+- A view of a package runs in those of your scopes that the package is bound to. If there are none, no rows or program effects are produced.
+- A [computed view](lua.md#save-a-program) uses read-only Lua and returns a JSON `value` instead of rows. It does not accept `--limit` or `--cursor`.
 
 ### Your own view
 
+<!-- tested: saved-json-view -->
 ```sh
 cat > follow-up.json <<'JSON'
-{"name":"local.follow-up","description":"Promises still open or waiting",
+{"name":"follow-up","description":"Promises still open or waiting",
  "query":{"type":"commitment","where":[{"field":"status","op":"in","value":["open","waiting"]}],
           "order_by":{"field":"due","direction":"asc"}}}
 JSON
-memi view save --scope personal --in follow-up.json
+memi saved add follow-up.json --scope personal
 memi query --scope personal --view local.follow-up
-memi view remove --scope personal local.follow-up --expected-version 1
+memi saved show local.follow-up --scope personal > retrieved.json
+memi saved remove local.follow-up --scope personal --expected-version 1
 ```
 
-- It has the form of a package view, plus `name`. To change or remove it, give its current `expected_version`.
+- It has the form of a package view, plus an unprefixed `name`. Use `local.NAME` to refer to it after adding it. To change or remove it, pass its current `--expected-version`.
 - It belongs to one scope that exists, not to a pattern, because the same name may mean something else in another scope.
 - Whoever may read the scope may read the view. It is not private, and it gives nobody access.

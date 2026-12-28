@@ -122,13 +122,24 @@ fn crash_during_embedding() {
 fn default_path_and_modes() {
     let server = TestServer::start(TestHome::xdg(), &[], &[]);
     let socket = server.home.path().join("runtime/memi/memi.sock");
-    assert_eq!(
-        server.ok(&["server", "status"])["socket"],
-        socket.to_str().unwrap()
-    );
+    let status = server.ok(&["server", "status"]);
+    assert_eq!(status["lua"]["compiled"], cfg!(feature = "lua"));
+    assert_eq!(status["lua"]["enabled"], false);
+    assert_eq!(status["socket"], socket.to_str().unwrap());
     let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(socket.parent().unwrap()), 0o700);
     assert_eq!(mode(&socket), 0o600);
+}
+
+#[test]
+fn lua_runtime_switch() {
+    let home = TestHome::new();
+    fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let status = server.ok(&["server", "status"]);
+    assert_eq!(status["lua"]["compiled"], cfg!(feature = "lua"));
+    assert_eq!(status["lua"]["enabled"], cfg!(feature = "lua"));
+    assert!(server.ok(&["query"])["items"].is_array());
 }
 
 #[test]

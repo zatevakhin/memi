@@ -39,6 +39,15 @@ impl Error {
         Self::new("invalid_argument", message)
     }
 
+    pub(crate) fn lua_unavailable() -> Self {
+        let message = if cfg!(feature = "lua") {
+            "Lua execution is switched off; set `[lua] enabled = true` in the server configuration to enable it"
+        } else {
+            "this server build has no Lua support"
+        };
+        Self::new("lua_unavailable", message)
+    }
+
     pub fn config(message: impl Into<String>) -> Self {
         Self::new("invalid_config", message)
     }
@@ -64,6 +73,7 @@ impl Error {
             | "daemon_running"
             | "daemon_unavailable"
             | "mcp_disabled"
+            | "lua_unavailable"
             | "protocol_mismatch"
             | "connection_lost"
             | "store_unavailable"

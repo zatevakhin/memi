@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0
+
+- Optional, sandboxed [Lua](docs/reference/lua.md) runs ad hoc scripts, computed views and transactional operations. Docker includes it; execution still defaults to off.
+- breaking: use `memi saved add FILE`, `saved show NAME` and `saved remove NAME` instead of `memi view` or `memi operation`. Use `memory_saved` (`add` or `remove`) instead of `memory_view` or `memory_operation`.
+- breaking: write unprefixed names in JSON view files (use `local.NAME` to invoke them). Packages list self-describing programs under `lua_files`, not inline under `views` or `operations`.
+- breaking: saved-definition results and change events use `version`, not `revision`. Export/import and record `definition_revision` are unchanged. Lua requests use `lua` for source and `dry_run: true` for a preview.
+- Lua can select up to 10,000 rows by default. Use `limit` on `memi.query` to select fewer. Answers default to 128 KiB, overridable up to 1 MiB.
+
 ## 0.3.0
 
 - breaking: the web UI is new, and links to its old pages, such as `#memories/ID`, no longer open them

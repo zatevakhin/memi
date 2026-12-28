@@ -106,7 +106,11 @@ fn oversized_line() {
 
 #[test]
 fn catalog_protocol_and_cli_parity() {
-    let server = TestServer::new();
+    let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let lua_source = "return false";
+    std::fs::write(home.path().join("parity.lua"), lua_source).unwrap();
+    let server = TestServer::start(home, &[], &[]);
     let mut stream = connect(&server);
     writeln!(
         stream.get_mut(),
@@ -251,32 +255,24 @@ fn catalog_protocol_and_cli_parity() {
                 vec!["catalog", "--scope", "parity"],
                 serde_json::json!({"scope":"parity"}),
             ),
-            "view.save" => {
-                server.ok(&["write", "--scope", "parity", "view owner"]);
-                let definition =
-                    serde_json::json!({"name":"local.parity","description":"d","query":{}});
+            "saved.add" => {
+                server.ok(&["write", "--scope", "parity", "definition owner"]);
+                let definition = serde_json::json!({"name":"read","description":"d","query":{}});
                 std::fs::write(
                     server.home.path().join("parity-view.json"),
                     definition.to_string(),
                 )
                 .unwrap();
-                let args = vec![
-                    "view",
-                    "save",
-                    "--in",
-                    "parity-view.json",
-                    "--scope",
-                    "parity",
-                ];
+                let args = vec!["saved", "add", "parity-view.json", "--scope", "parity"];
                 server.ok(&args); // Seed it; the repeat without a version is a conflict.
                 (
                     args,
-                    serde_json::json!({"scope":"parity","name":"local.parity","description":"d","query":{}}),
+                    serde_json::json!({"scope":"parity","view":definition}),
                 )
             }
-            "view.remove" => (
+            "saved.remove" => (
                 vec![
-                    "view",
+                    "saved",
                     "remove",
                     "local.missing",
                     "--expected-version",
@@ -345,6 +341,22 @@ fn catalog_protocol_and_cli_parity() {
                 vec!["graph", memory_id, "--depth", "2"],
                 serde_json::json!({"node":memory_id,"depth":2}),
             ),
+            "lua.eval" => (
+                vec!["lua", "eval", "--in", "parity.lua"],
+                serde_json::json!({"lua":lua_source}),
+            ),
+            "lua.write" => (
+                vec![
+                    "lua",
+                    "eval",
+                    "--in",
+                    "parity.lua",
+                    "--scope",
+                    "global",
+                    "--dry-run",
+                ],
+                serde_json::json!({"lua":lua_source,"scopes":["global"],"dry_run":true}),
+            ),
             _ => panic!("missing parity fixture for {}", operation.method),
         };
         assert!(args.starts_with(operation.cli_path), "{}", operation.method);
@@ -356,11 +368,12 @@ fn catalog_protocol_and_cli_parity() {
             | "maintenance.purge"
             | "link.add"
             | "link.remove"
-            | "view.remove"
+            | "saved.remove"
             | "entity.remove" => Some((3, "not_found")),
-            "view.save" => Some((3, "conflict")),
+            "saved.add" => Some((3, "conflict")),
             "embeddings.retry" | "embeddings.reindex" => Some((2, "embedding_unavailable")),
             "similar" => Some((3, "embedding_pending")),
+            "lua.eval" | "lua.write" if !cfg!(feature = "lua") => Some((2, "lua_unavailable")),
             _ => None,
         };
         let mut cli = if let Some((exit, code)) = fault_fixture {
@@ -433,6 +446,146 @@ fn errors_use_json_rpc_error_objects() {
     assert_eq!(reply["error"]["code"], -32000);
     assert_eq!(reply["error"]["data"]["code"], "not_found");
     assert_eq!(reply["error"]["message"], cli["message"]);
+}
+
+#[cfg(feature = "lua")]
+fn assert_lua_control_source_error(params: Value, line: Option<usize>) {
+    let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &["-v"], &[]);
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
+    )
+    .unwrap();
+    read(&mut stream);
+    writeln!(
+        stream.get_mut(),
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"lua.eval","params":params})
+    )
+    .unwrap();
+    let reply = read(&mut stream);
+    assert_eq!(
+        reply["error"]["data"]["code"], "invalid_argument",
+        "{reply}"
+    );
+    if let Some(line) = line {
+        assert_eq!(reply["error"]["data"]["details"]["line"], line, "{reply}");
+    }
+    assert!(!reply.to_string().contains("private "), "{reply}");
+    assert!(!server.stderr().contains("private "));
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_reports_syntax_line_without_source() {
+    assert_lua_control_source_error(
+        serde_json::json!({"lua":"-- private script marker\nlocal ="}),
+        Some(2),
+    );
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_rejects_malformed_parameters() {
+    assert_lua_control_source_error(
+        serde_json::json!({"lua":"return 42","parameters":["private parameter marker"]}),
+        None,
+    );
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_rejects_bytecode() {
+    let bytecode = mlua::Compiler::new().compile("return 42").unwrap();
+    assert_lua_control_source_error(
+        serde_json::json!({"lua":String::from_utf8_lossy(&bytecode)}),
+        None,
+    );
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_rejects_server_paths() {
+    assert_lua_control_source_error(serde_json::json!({"path":"server-owned-path.lua"}), None);
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_write_uses_dry_run_and_rejects_mode() {
+    let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        "{}",
+        serde_json::json!({
+            "jsonrpc":"2.0","id":1,"method":"hello","params":{"protocol":2}
+        })
+    )
+    .unwrap();
+    assert_eq!(read(&mut stream)["result"]["protocol"], 2);
+    writeln!(
+        stream.get_mut(),
+        "{}",
+        serde_json::json!({
+            "jsonrpc":"2.0","id":2,"method":"lua.write","params":{
+                "scopes":["demo"],"lua":"return memi.write({text='preview'})","dry_run":true
+            }
+        })
+    )
+    .unwrap();
+    let reply = read(&mut stream);
+    assert_eq!(reply["result"]["committed"], false, "{reply}");
+    assert_eq!(
+        server.ok(&["query", "--scope", "demo"])["items"],
+        serde_json::json!([])
+    );
+    for (id, params, expected) in [
+        (
+            3,
+            serde_json::json!({"scopes":["demo"],"lua":"return memi.write({text='committed'})"}),
+            true,
+        ),
+        (
+            4,
+            serde_json::json!({"scopes":["demo"],"lua":"return true","mode":"preview"}),
+            false,
+        ),
+        (
+            5,
+            serde_json::json!({"scopes":["demo"],"script":"return true"}),
+            false,
+        ),
+    ] {
+        writeln!(
+            stream.get_mut(),
+            "{}",
+            serde_json::json!({"jsonrpc":"2.0","id":id,"method":"lua.write","params":params})
+        )
+        .unwrap();
+        let reply = read(&mut stream);
+        if expected {
+            assert_eq!(reply["result"]["committed"], true, "{reply}");
+        } else {
+            assert_eq!(
+                reply["error"]["data"]["code"], "invalid_argument",
+                "{reply}"
+            );
+        }
+    }
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lua_control_rejects_explicit_null_parameters() {
+    assert_lua_control_source_error(
+        serde_json::json!({"lua":"return args","parameters":null}),
+        None,
+    );
 }
 
 #[test]
@@ -586,6 +739,79 @@ async fn cli_and_mcp_report_the_same_violation() {
     );
 }
 
+#[cfg(feature = "lua")]
+#[test]
+fn named_operation_control_rejects_ambiguous_intent_and_unbound_names() {
+    use serde_json::json;
+    let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let mut stream = connect(&server);
+    let mut id = 0;
+    let mut call = |method, params| {
+        id += 1;
+        writeln!(
+            stream.get_mut(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        )
+        .unwrap();
+        read(&mut stream)
+    };
+    assert!(
+        call("hello", json!({"protocol":memi::protocol::VERSION}))
+            .get("result")
+            .is_some()
+    );
+    for scope in ["work", "other"] {
+        server.ok(&["write", "--scope", scope, "seed"]);
+    }
+    let package = call(
+        "package.apply",
+        json!({"definition":{
+            "name":"corrections", "description":"Corrections",
+            "views":{"read":{"description":"Read", "query":{}}}},
+            "lua":["return {type='operation',name='add',description='Add a note',parameters={n={type='integer'}},run=function(args) memi.write({text='added'}); return args.n end}"]
+        }),
+    );
+    assert_eq!(package["result"]["version"], 1, "{package}");
+    server.ok(&["package", "bind", "corrections", "work"]);
+
+    let before = server.ok(&["stats"])["total"].clone();
+    let name = "corrections.add";
+    let valid = json!({"scope":"work","operation":name,"parameters":{"n":7}});
+    for (field, value) in [
+        ("script", json!("return memi.write({text='inline'})")),
+        ("writes", json!([{"text":"batch"}])),
+        ("text", json!("record")),
+        ("parameters", json!({"n":"1"})),
+        ("scope", json!(["work", "other"])),
+        ("scope", json!("*")),
+    ] {
+        let mut params = valid.clone();
+        params[field] = value;
+        let error = call("write", params);
+        assert_eq!(
+            error["error"]["data"]["code"], "invalid_argument",
+            "{error}"
+        );
+    }
+    for (field, value) in [("operation", "corrections.read"), ("scope", "other")] {
+        let mut params = valid.clone();
+        params[field] = json!(value);
+        let error = call("write", params);
+        assert_eq!(error["error"]["data"]["code"], "not_found", "{error}");
+    }
+    assert_eq!(server.ok(&["stats"])["total"], before);
+    let commit = call("write", valid);
+    assert_eq!(commit["result"]["operation"], name, "{commit}");
+    assert_eq!(commit["result"]["version"], 1);
+    assert_eq!(commit["result"]["value"], 7);
+    assert_eq!(commit["result"]["committed"], true);
+    let added = server.ok(&["query", "--scope", "work", "--text-contains", "added"]);
+    assert_eq!(added["items"][0]["text"], "added");
+}
+
 #[test]
 fn batch_write_over_the_socket() {
     let server = TestServer::new();
@@ -630,6 +856,7 @@ fn batch_write_over_the_socket() {
         serde_json::json!({"text":"outer","writes":[{"text":"inner"}]}),
         serde_json::json!({"text":"outer","id":"mem_x"}),
         serde_json::json!({"text":"outer","supersede":"mem_x"}),
+        serde_json::json!({"text":"outer","operation":"local.write"}),
     ]
     .into_iter()
     .enumerate()

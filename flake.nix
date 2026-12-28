@@ -31,7 +31,7 @@
           version = (builtins.fromJSON (builtins.readFile ./web/ui/package.json)).version;
           src = ./web/ui;
           nodejs = pkgs.nodejs_24;
-          npmDepsHash = "sha256-GFXJ4ov0jt8aCpnlUdYv6FYqvlPzCWpcDd8TEVYBLhw=";
+          npmDepsHash = "sha256-+SNVdUV35pQLxOtaZMqaAXEKFES0RJ+ZzbMiK+Bqo7g=";
           installPhase = ''
             runHook preInstall
             mkdir -p "$out"
@@ -39,8 +39,9 @@
             runHook postInstall
           '';
         };
-      in {
-        packages.default = rustPlatform.buildRustPackage {
+        memi = features: rustPlatform.buildRustPackage {
+          buildFeatures = features;
+          checkFeatures = features;
           pname = "memi";
           version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
           src = pkgs.lib.cleanSource ./.;
@@ -58,6 +59,10 @@
           nativeCheckInputs = [pkgs.jq pkgs.sqlite] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [pkgs.unixtools.ps];
           meta.mainProgram = "memi";
         };
+
+      in {
+        packages.default = memi [];
+        packages.lua = memi ["lua"];
 
         checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           memi-nixos = import ./nix/tests/memi.nix {

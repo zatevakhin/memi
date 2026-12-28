@@ -94,9 +94,11 @@ pub struct PackageCheckResult {
     pub items: Vec<CheckItem>,
 }
 
-pub(crate) async fn check(
-    server: &Server,
+pub(crate) fn check_on(
+    conn: &rusqlite::Connection,
+    policy: &crate::server::ScopePolicy,
     request: PackageCheckRequest,
+    visible_only: bool,
 ) -> Result<PackageCheckResult> {
     let limit = request.limit.unwrap_or(100) as usize;
     if !(1..=1000).contains(&limit) {
@@ -105,45 +107,42 @@ pub(crate) async fn check(
     for pattern in &request.scopes {
         model::validate_scope_pattern(pattern)?;
     }
-    let policy = server.policy.clone();
-    server
-        .store
-        .read(move |conn| {
-            let catalog = Catalog::load(conn)?;
-            if let Some(name) = &request.name
-                && catalog.get(name).is_none()
-            {
-                return Err(not_found(name));
-            }
-            let selected = |scope: &str| {
-                policy.allows(scope)
-                    && (request.scopes.is_empty()
-                        || request
-                            .scopes
-                            .iter()
-                            .any(|pattern| model::scope_matches(pattern, scope)))
-            };
-            let mut items = collect(conn, &catalog, request.name.as_deref(), &selected, &policy)?;
-            // Field diagnostics are reported, never used to refuse a definition change: a new
-            // required field must not block its own package.
-            items.extend(field_items(conn, &catalog, &selected)?);
-            // D5 rule 1, as on writes: an untyped string matching one visible entity suggests it.
-            let mut matches = HashMap::<String, Option<String>>::new();
-            for item in &mut items {
-                if item.kind == "entity" && item.rule == "entity_untyped" {
-                    let value = item.value.trim();
-                    if !matches.contains_key(value) {
-                        let mut found =
-                            crate::store::entities::untyped_matches(conn, value, &policy)?;
-                        let one = (found.len() == 1).then(|| found.remove(0));
-                        matches.insert(value.to_owned(), one);
-                    }
-                    item.suggestion = matches[value].clone();
-                }
-            }
-            Ok(summarize(items, limit))
+    let catalog = Catalog::load(conn)?;
+    if let Some(name) = &request.name
+        && catalog.get(name).is_none_or(|v| {
+            visible_only
+                && !v.bindings.is_empty()
+                && !v.bindings.iter().any(|pattern| policy.may_match(pattern))
         })
-        .await
+    {
+        return Err(not_found(name));
+    }
+    let selected = |scope: &str| {
+        policy.allows(scope)
+            && (request.scopes.is_empty()
+                || request
+                    .scopes
+                    .iter()
+                    .any(|pattern| model::scope_matches(pattern, scope)))
+    };
+    let mut items = collect(conn, &catalog, request.name.as_deref(), &selected, policy)?;
+    // Field diagnostics are reported, never used to refuse a definition change: a new
+    // required field must not block its own package.
+    items.extend(field_items(conn, &catalog, &selected)?);
+    // D5 rule 1, as on writes: an untyped string matching one visible entity suggests it.
+    let mut matches = HashMap::<String, Option<String>>::new();
+    for item in &mut items {
+        if item.kind == "entity" && item.rule == "entity_untyped" {
+            let value = item.value.trim();
+            if !matches.contains_key(value) {
+                let mut found = crate::store::entities::untyped_matches(conn, value, policy)?;
+                let one = (found.len() == 1).then(|| found.remove(0));
+                matches.insert(value.to_owned(), one);
+            }
+            item.suggestion = matches[value].clone();
+        }
+    }
+    Ok(summarize(items, limit))
 }
 
 /// Typed records of selected scopes whose fields break the active definition: rejected or
@@ -414,9 +413,13 @@ fn narrowing(tx: &Transaction<'_>, before: &Catalog, after: &Catalog) -> Result<
 // ─── Changes ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PackageApplyRequest {
     /// The package definition; it replaces the stored one (a missing type is a removal).
     pub definition: Definition,
+    /// Self-describing Lua file contents, not paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lua: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -585,11 +588,15 @@ pub(crate) fn replace_parts(
             params![name, package, json!(ty).to_string(), types.get(name).copied().unwrap_or(version)],
         )?;
     }
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO package_views (package,name,definition_json) VALUES (?1,?2,?3)",
+    )?;
     for (name, view) in &definition.views {
-        tx.execute(
-            "INSERT INTO package_views (package,name,definition_json) VALUES (?1,?2,?3)",
-            params![package, name, view.to_string()],
-        )?;
+        insert.execute(params![package, name, view.to_string()])?;
+    }
+    for (name, operation) in &definition.operations {
+        let raw = crate::views::tagged_operation(operation.clone());
+        insert.execute(params![package, name, raw.to_string()])?;
     }
     Ok(())
 }
@@ -689,11 +696,32 @@ fn narrowing_parts(tx: &Transaction<'_>, before: &Definition, after: &Definition
 pub(crate) async fn apply(
     server: &Server,
     request: PackageApplyRequest,
+    _context: crate::protocol::RequestContext,
 ) -> Result<PackageChangeResult> {
     unrestricted(server)?;
     let definition = request.definition.normalized();
+    #[cfg(feature = "lua")]
+    let mut definition = definition;
     if definition.name == CORE {
         return Err(vocab::core_is_built_in());
+    }
+    if !request.lua.is_empty() {
+        if !server.lua_enabled {
+            return Err(Error::lua_unavailable());
+        }
+        #[cfg(feature = "lua")]
+        for program in crate::lua::load_definitions(request.lua, _context, true).await? {
+            let name = program.name;
+            if definition.views.contains_key(&name) || definition.operations.contains_key(&name) {
+                return Err(Error::usage(format!("duplicate saved definition `{name}`")));
+            }
+            let definitions = if program.operation {
+                &mut definition.operations
+            } else {
+                &mut definition.views
+            };
+            definitions.insert(name, super::encode(&program.program)?);
+        }
     }
     let now = model::timestamp(model::now());
     server
@@ -702,12 +730,12 @@ pub(crate) async fn apply(
             let catalog = Catalog::load(tx)?;
             let name = definition.name.clone();
             let existing = catalog.get(&name).cloned();
+            catalog.without(&name).validate(&definition)?;
             if let Some(stored) = &existing
                 && stored.definition == definition
             {
                 return Ok(PackageChangeResult { package: name, version: stored.version, changed: false });
             }
-            catalog.without(&name).validate(&definition)?;
             let version = if let Some(stored) = &existing {
                 let kept = definition.entities.iter().map(|t| t.name.as_str()).collect::<BTreeSet<_>>();
                 let removed = stored

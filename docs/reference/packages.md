@@ -30,7 +30,8 @@ A file has a `name`, a `description` and any of these sections:
 | `types` | Records with fields | See [Types and fields](#types-and-fields) |
 | `entities` | Types of things | `name`, `description`, `pattern`, `case`, up to five `examples` that fit |
 | `relations` | How things and records are connected | `name`, `description`, `from`, `to`, and perhaps `inverse` and `roles` |
-| `views` | Saved questions | See [Views](query.md#views) |
+| `views` | Declarative saved questions | A `query`; see [Views](query.md#views) |
+| `lua_files` | Computed views and operations | [Self-describing Lua files](lua.md#save-a-program) |
 
 - **An entity** is written `type:key`, such as `person:alex` or `mr:webapp!61`. `pattern` is a regular expression for the key, from `^` to `$`, in the syntax of Rust's `regex`. `case` is `lower` (the key becomes lowercase) or `exact`.
 - **A relation** allows certain ends: `memory`, `entity` for any thing, or names of entity types. `inverse` is its name when read from the other end. `roles` is a closed list.

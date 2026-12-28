@@ -13,7 +13,7 @@ memi is a memory for your AI agents: they save what you tell them once, and find
 - **You see what they remember**, what changed and why a search found it. One command in the terminal corrects a memory, another removes it.
 - **It stays with you.** One program and one file on your machine. No account, and no AI model inside.
 
-memi 0.3 is young: commands and settings can still change. Before an update, [make a backup](docs/guides/back-up-and-import.md) and read the [changelog](CHANGELOG.md).
+memi 0.4 is young: commands and settings can still change. Before an update, [make a backup](docs/guides/back-up-and-import.md) and read the [changelog](CHANGELOG.md).
 
 ## Quick start
 
@@ -63,6 +63,10 @@ No agent yet? Run `memi write 'I like small commits.'`, or [look around with mad
 **Activity** shows every change as it happens. The page only reads. It has no login, so by default only your own machine can reach it.
 
 ![Activity: a list of changes with time, what happened, the memory and its scope](docs/images/activity.png)
+
+## Save a question or a change
+
+Save reusable questions as JSON views, or use Lua for computed views and atomic operations. Lua execution is off by default, including in Docker. See the [Lua reference](docs/reference/lua.md).
 
 ## I want to ...
 

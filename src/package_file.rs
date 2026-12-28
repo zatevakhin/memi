@@ -67,14 +67,14 @@ impl std::fmt::Display for ParseError {
 /// floats. A bare TOML date or time becomes the string JSON would hold.
 pub fn parse(format: Format, text: &str) -> std::result::Result<Value, ParseError> {
     match format {
-        Format::Json => serde_json::from_str::<Strict>(text)
+        Format::Json => serde_json::from_str::<JsonValue<true>>(text)
             .map(|strict| strict.0)
             .map_err(|error| ParseError {
                 line: Some(error.line()),
                 column: Some(error.column()),
                 message: strip_position(&error.to_string(), error.line(), error.column()),
             }),
-        Format::Yaml => yaml_serde::from_str::<Strict>(text)
+        Format::Yaml => yaml_serde::from_str::<JsonValue<true>>(text)
             .map(|strict| strict.0)
             .map_err(|error| {
                 let location = error.location();
@@ -108,17 +108,57 @@ pub fn parse(format: Format, text: &str) -> std::result::Result<Value, ParseErro
     }
 }
 
-/// A JSON value that refuses a repeated object key instead of keeping the last one, as the
-/// typed definition did before files went through a value.
-struct Strict(Value);
+/// Decode JSON without confusing literal object keys with serde_json's number token.
+/// Package files additionally reject repeated keys and normalize floats across formats.
+pub struct JsonValue<const PACKAGE: bool = false>(pub Value);
 
-impl<'de> serde::Deserialize<'de> for Strict {
+enum JsonKey {
+    Name(String),
+    NumberToken,
+}
+
+impl<'de> serde::Deserialize<'de> for JsonKey {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         struct Visit;
 
         impl<'de> serde::de::Visitor<'de> for Visit {
+            type Value = JsonKey;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a string key")
+            }
+
+            fn visit_newtype_struct<D: serde::Deserializer<'de>>(
+                self,
+                deserializer: D,
+            ) -> std::result::Result<JsonKey, D::Error> {
+                serde::Deserialize::deserialize(deserializer).map(JsonKey::Name)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, key: &str) -> std::result::Result<JsonKey, E> {
+                if key == "$serde_json::private::Number" {
+                    Ok(JsonKey::NumberToken)
+                } else {
+                    Err(E::invalid_value(serde::de::Unexpected::Str(key), &self))
+                }
+            }
+        }
+
+        // A real key enters the newtype; serde_json's synthetic number key
+        // visits the string directly. Keep the two distinct for duplicate checks.
+        deserializer.deserialize_newtype_struct("JsonKey", Visit)
+    }
+}
+
+impl<'de, const PACKAGE: bool> serde::Deserialize<'de> for JsonValue<PACKAGE> {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        struct Visit<const PACKAGE: bool>;
+
+        impl<'de, const PACKAGE: bool> serde::de::Visitor<'de> for Visit<PACKAGE> {
             type Value = Value;
 
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -165,7 +205,7 @@ impl<'de> serde::Deserialize<'de> for Strict {
                 mut seq: A,
             ) -> std::result::Result<Value, A::Error> {
                 let mut items = Vec::new();
-                while let Some(Strict(item)) = seq.next_element()? {
+                while let Some(JsonValue::<PACKAGE>(item)) = seq.next_element()? {
                     items.push(item);
                 }
                 Ok(Value::Array(items))
@@ -176,8 +216,25 @@ impl<'de> serde::Deserialize<'de> for Strict {
                 mut map: A,
             ) -> std::result::Result<Value, A::Error> {
                 let mut object = serde_json::Map::new();
-                while let Some((key, Strict(value))) = map.next_entry::<String, Strict>()? {
-                    if object.contains_key(&key) {
+                while let Some(key) = map.next_key::<JsonKey>()? {
+                    let key = match key {
+                        JsonKey::Name(key) => key,
+                        JsonKey::NumberToken => {
+                            let token: String = map.next_value()?;
+                            if PACKAGE {
+                                // Keep the same finite float representation as YAML and TOML.
+                                let number =
+                                    token.parse::<f64>().map_err(serde::de::Error::custom)?;
+                                return self.visit_f64(number);
+                            }
+                            return token
+                                .parse::<serde_json::Number>()
+                                .map(Value::Number)
+                                .map_err(serde::de::Error::custom);
+                        }
+                    };
+                    let JsonValue::<PACKAGE>(value) = map.next_value()?;
+                    if PACKAGE && object.contains_key(&key) {
                         return Err(serde::de::Error::custom(format!("duplicate name `{key}`")));
                     }
                     object.insert(key, value);
@@ -186,12 +243,18 @@ impl<'de> serde::Deserialize<'de> for Strict {
             }
         }
 
-        deserializer.deserialize_any(Visit).map(Strict)
+        deserializer
+            .deserialize_any(Visit::<PACKAGE>)
+            .map(JsonValue)
     }
 }
 
 /// Reads a package definition file as a JSON value, naming the file and format in errors.
 pub fn load(path: &Path) -> Result<Value> {
+    load_with_paths(path).map(|(value, _)| value)
+}
+
+pub(crate) fn load_with_paths(path: &Path) -> Result<(Value, Vec<String>)> {
     let format = Format::of(path)?;
     let text = std::fs::read_to_string(path).map_err(|error| {
         Error::usage(format!(
@@ -199,13 +262,90 @@ pub fn load(path: &Path) -> Result<Value> {
             path.display()
         ))
     })?;
-    parse(format, &text).map_err(|error| {
+    let mut definition = parse(format, &text).map_err(|error| {
         Error::usage(format!(
             "invalid package file {} ({}): {error}",
             path.display(),
             format.name()
         ))
-    })
+    })?;
+    let body = definition
+        .as_object_mut()
+        .ok_or_else(|| Error::usage("expected a package object"))?;
+    // Empty operation maps disappear when the storage definition is serialized.
+    if body.contains_key("operations") {
+        return Err(Error::usage(
+            "package `operations` is not accepted; use `lua_files`",
+        ));
+    }
+    if body.contains_key("lua") {
+        return Err(Error::usage("use `lua_files` in a package file, not `lua`"));
+    }
+    let mut lua_paths = Vec::new();
+    if let Some(files) = body.remove("lua_files") {
+        let files = files
+            .as_array()
+            .ok_or_else(|| Error::usage("`lua_files` must list relative Lua file paths"))?;
+        let sources = files
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                let source = source.as_str().filter(|s| !s.is_empty()).ok_or_else(|| {
+                    Error::usage(format!("lua_files[{index}] must be a relative file path"))
+                })?;
+                lua_paths.push(source.to_owned());
+                read_program(path, source)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        body.insert("lua".into(), serde_json::json!(sources));
+    }
+    Ok((definition, lua_paths))
+}
+
+/// Resolve a source reference only at the CLI boundary. No server path calls this helper.
+fn read_program(definition: &Path, source: &str) -> Result<String> {
+    use cap_std::{
+        ambient_authority,
+        fs::{Dir, OpenOptions, OpenOptionsExt},
+    };
+    use std::{io::Read, path::Component};
+
+    let invalid = |reason: &str| {
+        Error::usage(format!("lua_files: {source}: {reason}"))
+            .with_details(serde_json::json!({"path":source,"reason":reason}))
+    };
+    let source = Path::new(source);
+    if source
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(invalid("expected a relative file path without traversal"));
+    }
+    let base = definition
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = Dir::open_ambient_dir(base, ambient_authority())
+        .map_err(|_| invalid("cannot open the definition directory"))?;
+    // Do not block opening a FIFO before checking the opened file's type.
+    let file = dir
+        .open_with(
+            source,
+            OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK),
+        )
+        .map_err(|_| invalid("cannot open source within the definition directory"))?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(invalid("source must be a regular file"));
+    }
+    let max = crate::ops::lua::SOURCE_BYTES;
+    let mut bytes = Vec::new();
+    file.take((max + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| invalid("cannot read source"))?;
+    if bytes.len() > max {
+        return Err(invalid(&crate::ops::lua::source_limit_message()));
+    }
+    String::from_utf8(bytes).map_err(|_| invalid("source must be UTF-8 text"))
 }
 
 /// 1-based line and column (in characters) of a byte offset.
@@ -274,6 +414,9 @@ mod tests {
         assert_eq!(parse(Format::Json, JSON).unwrap(), expected);
         assert_eq!(parse(Format::Yaml, YAML).unwrap(), expected);
         assert_eq!(parse(Format::Toml, TOML).unwrap(), expected);
+        let with_number_key =
+            parse(Format::Json, r#"{"$serde_json::private::Number":"1.5"}"#).unwrap();
+        assert_eq!(with_number_key["$serde_json::private::Number"], "1.5");
         // Integers stay integers, floats stay floats.
         let value = parse(Format::Toml, "a = 2\nb = 2.0\n").unwrap();
         assert!(value["a"].is_i64() && value["b"].is_f64());

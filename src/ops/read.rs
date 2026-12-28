@@ -162,68 +162,42 @@ pub struct NearDuplicate {
     pub similarity: f64,
 }
 
-fn near_duplicates(conn: &Connection, id: &str, now: &str) -> Result<Vec<NearDuplicate>> {
-    let mut stmt = conn.prepare("SELECT m.public_id,d.similarity FROM near_duplicates d
+fn near_duplicates(
+    conn: &Connection,
+    id: &str,
+    now: &str,
+    policy: &ScopePolicy,
+) -> Result<Vec<NearDuplicate>> {
+    let mut stmt = conn.prepare("SELECT m.public_id,d.similarity,s.name FROM near_duplicates d
         JOIN memories m ON m.public_id=CASE WHEN d.a_id=?1 THEN d.b_id ELSE d.a_id END
+        JOIN scopes s ON s.id=m.scope_id
         WHERE (d.a_id=?1 OR d.b_id=?1) AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?2)
         ORDER BY d.similarity DESC,m.public_id DESC")?;
-    Ok(stmt
-        .query_map([id, now], |r| {
-            Ok(NearDuplicate {
+    let mut result = Vec::new();
+    for row in stmt.query_map([id, now], |r| {
+        Ok((
+            r.get::<_, String>(2)?,
+            NearDuplicate {
                 id: r.get(0)?,
                 similarity: r.get(1)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?)
+            },
+        ))
+    })? {
+        let (scope, duplicate) = row?;
+        if policy.allows(&scope) {
+            result.push(duplicate);
+        }
+    }
+    Ok(result)
 }
 
 pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) -> Result<GetResult> {
-    validate_ids(&request.ids)?;
     let policy = server.policy.clone();
-    let now = model::timestamp(model::now());
     let result = server
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
-            let conn = &*tx;
-            let mut support = SupportReader::new(conn, &policy, &now);
-            let mut result = GetResult {
-                memories: Vec::new(),
-                missing: Vec::new(),
-            };
-            let single = request.ids.len() == 1;
-            let mut seen = std::collections::HashSet::new();
-            for id in request.ids.into_iter().filter(|id| seen.insert(id.clone())) {
-                let found = records::by_id(conn, &id, &now)?;
-                if let Some(record) = &found {
-                    policy.check(&record.memory.scope)?;
-                }
-                if let Some(mut record) = found
-                    && (request.include_forgotten || record.memory.state != "forgotten")
-                {
-                    super::typed_write::revalidate(conn, &mut record.memory)?;
-                    result.memories.push(MemoryWithLinks {
-                        links: links(conn, &id, &policy)?,
-                        relations: super::relation::thing_relations(
-                            conn,
-                            &id,
-                            &record.memory.scope,
-                            &policy,
-                        )?,
-                        near_duplicates: near_duplicates(conn, &id, &now)?,
-                        derived_relations: super::graph::derived_relations(
-                            conn, &id, &now, &policy,
-                        )?,
-                        insight: support.read(&record.memory)?,
-                        memory: record.memory,
-                    });
-                } else if single {
-                    return Err(Error::new("not_found", "memory not found"));
-                } else {
-                    result.missing.push(id);
-                }
-            }
-            Ok(result)
+            get_on(&tx, &policy, request)
         })
         .await?;
     if !no_touch {
@@ -231,6 +205,51 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
             result.memories.iter().map(|m| m.memory.id.as_str()),
             Signal::Access,
         );
+    }
+    Ok(result)
+}
+
+pub(crate) fn get_on(
+    conn: &Connection,
+    policy: &ScopePolicy,
+    request: GetRequest,
+) -> Result<GetResult> {
+    validate_ids(&request.ids)?;
+    let now = model::timestamp(model::now());
+    let mut support = SupportReader::new(conn, policy, &now);
+    let mut result = GetResult {
+        memories: Vec::new(),
+        missing: Vec::new(),
+    };
+    let single = request.ids.len() == 1;
+    let mut seen = std::collections::HashSet::new();
+    for id in request.ids.into_iter().filter(|id| seen.insert(id.clone())) {
+        let found = records::by_id(conn, &id, &now)?;
+        if let Some(record) = &found {
+            policy.check(&record.memory.scope)?;
+        }
+        if let Some(mut record) = found
+            && (request.include_forgotten || record.memory.state != "forgotten")
+        {
+            super::typed_write::revalidate(conn, &mut record.memory)?;
+            result.memories.push(MemoryWithLinks {
+                links: links(conn, &id, policy)?,
+                relations: super::relation::thing_relations(
+                    conn,
+                    &id,
+                    &record.memory.scope,
+                    policy,
+                )?,
+                near_duplicates: near_duplicates(conn, &id, &now, policy)?,
+                derived_relations: super::graph::derived_relations(conn, &id, &now, policy)?,
+                insight: support.read(&record.memory)?,
+                memory: record.memory,
+            });
+        } else if single {
+            return Err(Error::new("not_found", "memory not found"));
+        } else {
+            result.missing.push(id);
+        }
     }
     Ok(result)
 }
@@ -329,10 +348,10 @@ pub enum Order {
 
 /// A field that is `Some` whenever its key is present, even with a `null` value. The value is
 /// kept so that a client forwarding a parsed request (`--in`) still sends it to be refused.
-pub(crate) fn present<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<serde_json::Value>, D::Error> {
-    serde_json::Value::deserialize(deserializer).map(Some)
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 /// A non-fatal note on a read (design V0.3).
@@ -481,20 +500,6 @@ impl Conditions {
 }
 
 /// Resolves `--entity` filter values in one read (design D14).
-pub(crate) async fn entity_filter(
-    server: &Server,
-    values: &[String],
-) -> Result<Vec<crate::store::entities::FilterMatch>> {
-    if values.is_empty() {
-        return Ok(Vec::new());
-    }
-    let values = values.to_vec();
-    server
-        .store
-        .read(move |conn| crate::store::entities::filter_matches(conn, &values))
-        .await
-}
-
 pub(crate) fn placeholders(count: usize) -> String {
     vec!["?"; count].join(",")
 }
@@ -614,41 +619,64 @@ pub(crate) async fn stats_in(
     selection: Option<ScopeSelection>,
 ) -> Result<super::StatsResult> {
     let policy = server.policy.clone();
+    server
+        .store
+        .read(move |conn| stats_on(conn, &policy, selection))
+        .await
+}
+
+pub(crate) fn stats_on(
+    conn: &Connection,
+    policy: &ScopePolicy,
+    selection: Option<ScopeSelection>,
+) -> Result<super::StatsResult> {
     let now = model::timestamp(model::now());
-    server.store.read(move |conn| {
-        let selected = selection.as_ref().map(|s| s.resolve(conn)).transpose()?;
-        let mut stmt = conn.prepare("SELECT name FROM scopes")?;
-        let mut scopes = stmt.query_map([], |r| r.get::<_, String>(0))?
-            .map(|r| r.map(|name| (name, Counts::default())))
-            .collect::<rusqlite::Result<std::collections::BTreeMap<_,_>>>()?;
-        match &selected {
-            Some(selected) => scopes.retain(|name, _| selected.binary_search(name).is_ok()),
-            None => scopes.retain(|name, _| policy.allows(name)),
-        }
-        let mut counts = Counts::default();
-        let mut stmt = conn.prepare("SELECT s.name, CASE WHEN m.status='live' AND m.expires_at <= ?1 THEN 'expired' ELSE m.status END AS effective_state,
+    let selected = selection.as_ref().map(|s| s.resolve(conn)).transpose()?;
+    let mut stmt = conn.prepare("SELECT name FROM scopes")?;
+    let mut scopes = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .map(|r| r.map(|name| (name, Counts::default())))
+        .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
+    match &selected {
+        Some(selected) => scopes.retain(|name, _| selected.binary_search(name).is_ok()),
+        None => scopes.retain(|name, _| policy.allows(name)),
+    }
+    let mut counts = Counts::default();
+    let mut stmt = conn.prepare("SELECT s.name, CASE WHEN m.status='live' AND m.expires_at <= ?1 THEN 'expired' ELSE m.status END AS effective_state,
             m.kind,e.state,count(*),sum(CASE WHEN m.kind <> 'insight' AND m.consolidated_at IS NULL AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1) THEN 1 ELSE 0 END),
             sum(m.pinned),sum(CASE WHEN m.access_count=0 AND m.use_count=0 THEN 1 ELSE 0 END),max(m.created_at)
             FROM memories m JOIN scopes s ON s.id=m.scope_id LEFT JOIN memory_embeddings e ON e.memory_id=m.id
               AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'
             WHERE ?2 IS NULL OR s.name=?2 GROUP BY s.name,effective_state,m.kind,e.state")?;
-        // A literal scope narrows the query; a pattern counts every scope, then keeps the selected.
-        let literal = selection.as_ref().and_then(ScopeSelection::single_literal);
-        for group in stmt.query_map(rusqlite::params![now, literal], |r| Ok(CountGroup {
-            scope:r.get(0)?, state:r.get(1)?, kind:r.get(2)?, embedding:r.get(3)?, count:r.get(4)?, unconsolidated:r.get(5)?, pinned:r.get(6)?, never_used:r.get(7)?, latest:r.get(8)?,
-        }))? {
-            let group = group?;
-            if let Some(scope_counts) = scopes.get_mut(&group.scope) {
-                scope_counts.add(&group);
-                counts.add(&group);
-            }
+    // A literal scope narrows the query; a pattern counts every scope, then keeps the selected.
+    let literal = selection.as_ref().and_then(ScopeSelection::single_literal);
+    for group in stmt.query_map(rusqlite::params![now, literal], |r| {
+        Ok(CountGroup {
+            scope: r.get(0)?,
+            state: r.get(1)?,
+            kind: r.get(2)?,
+            embedding: r.get(3)?,
+            count: r.get(4)?,
+            unconsolidated: r.get(5)?,
+            pinned: r.get(6)?,
+            never_used: r.get(7)?,
+            latest: r.get(8)?,
+        })
+    })? {
+        let group = group?;
+        if let Some(scope_counts) = scopes.get_mut(&group.scope) {
+            scope_counts.add(&group);
+            counts.add(&group);
         }
-        // D5: a forgotten-only scope stays out of the per-scope map unless named literally; its
-        // forgotten memories stay in the totals.
-        let literals = selection.as_ref().map(ScopeSelection::literals).unwrap_or_default();
-        scopes.retain(|name, scope_counts| !scope_counts.forgotten_only() || literals.contains(name));
-        Ok(super::StatsResult { counts, scopes })
-    }).await
+    }
+    // D5: a forgotten-only scope stays out of the per-scope map unless named literally; its
+    // forgotten memories stay in the totals.
+    let literals = selection
+        .as_ref()
+        .map(ScopeSelection::literals)
+        .unwrap_or_default();
+    scopes.retain(|name, scope_counts| !scope_counts.forgotten_only() || literals.contains(name));
+    Ok(super::StatsResult { counts, scopes })
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -675,18 +703,34 @@ pub struct ScopesResult {
 
 pub(crate) async fn scopes(server: &Server, request: ScopesRequest) -> Result<ScopesResult> {
     let policy = server.policy.clone();
+    server
+        .store
+        .read(move |conn| scopes_on(conn, &policy, request))
+        .await
+}
+
+pub(crate) fn scopes_on(
+    conn: &Connection,
+    policy: &ScopePolicy,
+    request: ScopesRequest,
+) -> Result<ScopesResult> {
     let now = model::timestamp(model::now());
-    server.store.read(move |conn| {
-        let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at, s.description FROM scopes s
+    let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at, s.description FROM scopes s
             LEFT JOIN memories m ON m.scope_id=s.id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1)
             WHERE (?2 IS NULL OR instr(s.name,?2)=1)
               AND EXISTS(SELECT 1 FROM memories f WHERE f.scope_id=s.id AND f.status<>'forgotten')
             GROUP BY s.id ORDER BY s.name")?;
-        let mut scopes = stmt.query_map(rusqlite::params![now, request.prefix], |r| Ok(ScopeInfo {
-            scope:r.get(0)?, live:r.get(1)?, updated_at:r.get(2)?, description:r.get(3)?,
-        }))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        // V0.6: scopes without a live memory are listed only with `all`.
-        scopes.retain(|row| policy.allows(&row.scope) && (request.all || row.live > 0));
-        Ok(ScopesResult { scopes })
-    }).await
+    let mut scopes = stmt
+        .query_map(rusqlite::params![now, request.prefix], |r| {
+            Ok(ScopeInfo {
+                scope: r.get(0)?,
+                live: r.get(1)?,
+                updated_at: r.get(2)?,
+                description: r.get(3)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // V0.6: scopes without a live memory are listed only with `all`.
+    scopes.retain(|row| policy.allows(&row.scope) && (request.all || row.live > 0));
+    Ok(ScopesResult { scopes })
 }
