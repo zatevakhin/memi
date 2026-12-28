@@ -1253,17 +1253,22 @@ impl Cli {
             } => {
                 let (paths, _) =
                     config::LifecycleTarget::load_local(self.overrides(options), "start")?;
-                return Ok(Outcome::Result(
-                    "server start",
-                    lifecycle::start_with_tokens(
-                        &paths,
-                        &self.serve_args(options)?,
-                        options.mcp_token.as_deref(),
-                        options.api_token.as_deref(),
-                        *timeout,
-                    )
-                    .await?,
-                ));
+                let result = lifecycle::start_with_tokens(
+                    &paths,
+                    &self.serve_args(options)?,
+                    options.mcp_token.as_deref(),
+                    options.api_token.as_deref(),
+                    *timeout,
+                )
+                .await?;
+                if !self.quiet {
+                    if let Some(url) = result["status"]["ui"]["url"].as_str() {
+                        eprintln!("Web UI: {url}");
+                    } else {
+                        eprintln!("Web UI is off; set [server] ui = true to enable it.");
+                    }
+                }
+                return Ok(Outcome::Result("server start", result));
             }
             Cmd::Server {
                 action: Lifecycle::Restart { options, timeout },

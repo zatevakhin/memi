@@ -18,3 +18,4 @@ None at drafting. Choices made explicit for implementation:
 - Task 4 checks the winning URL before other settings validation. Valid URLs retain `invalid_argument`; malformed URLs retain the previous code (`invalid_config`, except for explicit flag and environment URLs on `start`). An explicit default port is displayed, and unparseable addresses are not displayed.
 - Task 4 withholds ambiguous addresses when URL recovery could display a path or malformed credentials as the host.
 - Task 4 Rust checks use prebuilt UI assets via `MEMI_UI_DIST`.
+- Task 5 prints the hint only in the explicit CLI `server start` branch, based on the returned `status.ui.url`. Its Rust checks use the existing prebuilt UI assets via `MEMI_UI_DIST` to avoid installing npm dependencies.

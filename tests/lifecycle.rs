@@ -86,11 +86,9 @@ fn already_running() {
 fn server_fails_before_readiness() {
     let home = TestHome::new();
     fs::write(home.path().join("config.toml"), "not valid TOML").unwrap();
-    let error = fault(
-        &home.run(&["server", "start", "--timeout", "3s"]),
-        1,
-        "invalid_config",
-    );
+    let output = home.run(&["server", "start", "--timeout", "3s"]);
+    let error = fault(&output, 1, "invalid_config");
+    assert!(output.stderr.is_empty(), "{output:?}");
     assert_eq!(error["details"]["exit_status"], 1);
     assert_eq!(
         error["details"]["log"],
@@ -166,6 +164,60 @@ fn start_and_return() {
     let running = ok(&home.run(&["server", "status"]));
     assert_eq!(running["pid"], started["status"]["pid"]);
     ok(&home.run(&["server", "stop"]));
+}
+
+#[cfg(feature = "ui")]
+#[test]
+fn server_start_hint_uses_the_bound_ui_url_even_when_already_running() {
+    let home = TestHome::new();
+    let output = home.run(&["server", "start", "--ui", "--http-port", "0"]);
+    let started = ok(&output);
+    assert_eq!(started.as_object().unwrap().len(), 3);
+    assert_eq!(started["outcome"], "started");
+    assert_eq!(started["status"]["ui"]["enabled"], true);
+    let address: std::net::SocketAddr = started["status"]["http"]["address"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(!matches!(address.port(), 0 | 42069 | 9001));
+    let url = started["status"]["ui"]["url"].as_str().unwrap();
+    assert_eq!(url, format!("http://{address}"));
+    let hint = format!("Web UI: {url}\n");
+
+    let again = home.run(&["server", "start", "--ui=false"]);
+    let running = ok(&again);
+    assert_eq!(running.as_object().unwrap().len(), 3);
+    assert_eq!(running["outcome"], "already_running");
+    assert_eq!(running["status"]["pid"], started["status"]["pid"]);
+    assert_eq!(running["status"]["ui"], started["status"]["ui"]);
+    assert_eq!(output.stderr, hint.as_bytes());
+    assert_eq!(again.stderr, hint.as_bytes());
+}
+
+#[test]
+fn server_start_hint_explains_how_to_enable_the_ui_unless_quiet() {
+    for quiet in [true, false] {
+        let home = TestHome::new();
+        let mut args = vec!["server", "start", "--ui=false"];
+        if quiet {
+            args.insert(0, "--quiet");
+        }
+        let output = home.run(&args);
+        let started = ok(&output);
+        assert_eq!(started.as_object().unwrap().len(), 3);
+        assert_eq!(started["outcome"], "started");
+        assert_eq!(
+            started["status"]["ui"],
+            serde_json::json!({"enabled": false, "url": null})
+        );
+        let expected = if quiet {
+            ""
+        } else {
+            "Web UI is off; set [server] ui = true to enable it.\n"
+        };
+        assert_eq!(String::from_utf8_lossy(&output.stderr), expected);
+    }
 }
 
 #[test]
