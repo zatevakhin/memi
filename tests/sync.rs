@@ -80,7 +80,7 @@ fn okf_sync_is_explicit_and_keeps_only_reference_data() {
     write(
         &root,
         "Other.md",
-        "---\ntype: Service\n---\n# PRIVATE HEADING",
+        "\u{feff}---\ntype: Service\n---\n# PRIVATE HEADING",
     );
     let ordinary = server.run(&[
         "sources", "sync", "notes", "--source", "other", "--scope", "myapp",
@@ -129,12 +129,18 @@ fn okf_sync_is_explicit_and_keeps_only_reference_data() {
     );
     assert!(other["fields"]["author_description"].is_null());
     assert!(other["text"].is_null());
-    write(&root, "index.md", "---\nokf_version: null\n---\n");
-    let ordinary = server.run(&[
-        "sources", "sync", "notes", "--source", "other", "--scope", "myapp",
-    ]);
-    assert_eq!(ordinary.status.code(), Some(1));
-    assert_eq!(listed(&server), rows);
+    for index in [
+        "---\nokf_version: null\n---\n",
+        "\u{feff}---\nokf_version: 0.3\n---\n",
+        "---\nokf_version: 0.3\ntags: [\n---\n",
+    ] {
+        write(&root, "index.md", index);
+        let ordinary = server.run(&[
+            "sources", "sync", "notes", "--source", "other", "--scope", "myapp",
+        ]);
+        assert_eq!(ordinary.status.code(), Some(1), "{index}");
+        assert_eq!(listed(&server), rows);
+    }
 }
 
 #[test]
@@ -194,6 +200,12 @@ fn okf_sync_never_adopts_an_imported_reference() {
         assert_eq!(result["adopted"], json!([id]));
         assert_eq!(result["diagnostics"].as_array().unwrap().len(), 1);
         assert_eq!(result["diagnostics"][0]["code"], "conflict");
+        let message = result["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(message.contains(imported["id"].as_str().unwrap()));
+        assert!(
+            message.contains("JSONL") && message.contains("another scope"),
+            "{message}"
+        );
     }
     let after = listed(&to);
     assert_eq!(after.len(), 2);

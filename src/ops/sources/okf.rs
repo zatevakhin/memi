@@ -32,6 +32,21 @@ fn declared_version<'de, D: serde::Deserializer<'de>>(
     yaml_serde::Value::deserialize(deserializer).map(Some)
 }
 
+fn frontmatter_bytes(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+}
+
+// A later YAML error must not turn a declared OKF bundle into full-text imports.
+fn declares_version(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let mut lines = text.lines();
+    lines.next() == Some("---")
+        && lines.take_while(|line| *line != "---").any(|line| {
+            line.split_once(':')
+                .is_some_and(|(key, _)| key.trim().trim_matches(['\'', '"']) == "okf_version")
+        })
+}
+
 pub(super) fn check_index(scan: &mut Scan, root: &Path) -> Result<()> {
     let index = root.join("index.md");
     if scan.request.is_okf() && index.is_symlink() {
@@ -43,7 +58,9 @@ pub(super) fn check_index(scan: &mut Scan, root: &Path) -> Result<()> {
     let Ok(bytes) = fs::read(&index) else {
         return Ok(());
     };
-    match parse::<Index>(&bytes) {
+    let bytes = frontmatter_bytes(&bytes);
+    let require_okf = || Error::usage("this bundle declares okf_version; use --format okf");
+    match parse::<Index>(bytes) {
         Ok((
             Index {
                 okf_version: Some(version),
@@ -51,9 +68,7 @@ pub(super) fn check_index(scan: &mut Scan, root: &Path) -> Result<()> {
             _,
         )) => {
             if !scan.request.is_okf() {
-                return Err(Error::usage(
-                    "this bundle declares okf_version; use --format okf",
-                ));
+                return Err(require_okf());
             }
             if version.as_str() != Some("0.3") && version.as_f64() != Some(0.3) {
                 scan.diagnostic(
@@ -64,6 +79,7 @@ pub(super) fn check_index(scan: &mut Scan, root: &Path) -> Result<()> {
             }
         }
         Err(error) if scan.request.is_okf() => scan.unknown(&index, error),
+        Err(_) if declares_version(bytes) => return Err(require_okf()),
         _ => {}
     }
     Ok(())
@@ -117,7 +133,7 @@ pub(super) fn document(
         Ok(bytes) => bytes,
         Err(error) => return scan.unknown(path, error.to_string()),
     };
-    let page = match parse::<Page>(&bytes) {
+    let page = match parse::<Page>(frontmatter_bytes(&bytes)) {
         Ok((page, _)) => page,
         Err(error) => return scan.unknown(path, error),
     };
@@ -300,11 +316,20 @@ pub(super) fn reconcile(
             old.as_ref().map(|o| o.id.as_str()),
             &now,
         )?;
-        let adopt = old.is_none() && owner.as_ref().is_some_and(|owner| owner.adoptable);
+        let adopt = old.is_none()
+            && owner
+                .as_ref()
+                .is_some_and(|owner| owner.unmanaged && owner.local && owner.live);
         if let Some(owner) = &owner
             && !adopt
         {
-            scan.conflict(&doc.path, format!("exact place belongs to {}", owner.id));
+            let mut message = format!("exact place belongs to {}", owner.id);
+            if owner.unmanaged && !owner.local {
+                message.push_str(
+                    "; no local creation record. OKF cannot adopt references restored from JSONL. Sync into another scope to keep both.",
+                );
+            }
+            scan.conflict(&doc.path, message);
             continue;
         }
         plans.push((key, doc, old, incoming, identity, owner));
@@ -419,7 +444,9 @@ pub(super) fn reconcile(
 
 struct PlaceOwner {
     id: String,
-    adoptable: bool,
+    unmanaged: bool,
+    local: bool,
+    live: bool,
 }
 
 fn place_owner(
@@ -430,15 +457,20 @@ fn place_owner(
     now: &str,
 ) -> Result<Option<PlaceOwner>> {
     Ok(conn.query_row(
-        "SELECT m.public_id, m.managed_key IS NULL AND m.managed_source IS NULL
-         AND EXISTS (SELECT 1 FROM local_references WHERE memory_id=m.id)
-         AND m.kind='reference' AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?4)
+        "SELECT m.public_id, m.managed_key IS NULL AND m.managed_source IS NULL,
+         EXISTS (SELECT 1 FROM local_references WHERE memory_id=m.id),
+         m.kind='reference' AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?4)
          FROM memories m JOIN scopes s ON s.id=m.scope_id
          WHERE s.name=?1 AND m.type='reference' AND m.identity_key=?2 AND m.public_id<>COALESCE(?3,'')
          AND (m.status='live' OR m.managed_source IS NOT NULL)
          ORDER BY (m.managed_source IS NOT NULL OR m.managed_key IS NOT NULL) DESC, m.id LIMIT 1",
         params![scope, identity, except, now],
-        |row| Ok(PlaceOwner { id: row.get(0)?, adoptable: row.get(1)? }),
+        |row| Ok(PlaceOwner {
+            id: row.get(0)?,
+            unmanaged: row.get(1)?,
+            local: row.get(2)?,
+            live: row.get(3)?,
+        }),
     ).optional()?)
 }
 

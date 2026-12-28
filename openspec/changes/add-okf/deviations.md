@@ -62,7 +62,7 @@
 - Planned: Show the marker in compact text and keep the stored flag visible in structured results.
 - Implemented: Query and recall rows and structured briefing items add `outdated: true` only when the marker applies. The stored flag is still `fields.outdated`; titles and JSONL are unchanged.
 - Why: CLI and MCP text need to distinguish core from custom definitions without trying to infer ownership from record fields or making a separate request outside the read snapshot.
-- Decision: arbiter
+- Decision: user
 - Status: accepted
-- Decided by: arbiter
+- Decided by: user
 - RULING DEV-7: (Option 1) `outdated: true` on query, recall and briefing items, only when the mark applies, left out otherwise. The stored flag stays `fields.outdated`.
