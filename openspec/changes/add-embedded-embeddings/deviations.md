@@ -25,5 +25,7 @@ See [archived entries](deviations-archive.md) and [checkpoint verification](chec
 - Planned: Preserve the Lua integration tests and CLI reference alongside the embedded provider.
 - Implemented: Use the base's self-describing view definitions and `saved.add` in the socket integration tests. Keep Lua examples in `docs/reference/lua.md` and link to provider degradation there rather than duplicating the Lua reference in CLI docs.
 - Why: This preserves the tested behavior without bringing back the retired publishing API or its examples.
-- Decision: reviewer
-- Status: open
+- Decision: user
+- Status: resolved
+- Decided by: user
+  > User explicitly requires new Lua names and wording everywhere, memi saved, memory_saved, version, lua, dry_run, max_answer_bytes, self-describing files instead of retired API, Lua docs in docs/reference/lua.md.
