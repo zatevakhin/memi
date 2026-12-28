@@ -49,7 +49,7 @@ output_schema = false
 [lua]
 enabled = false
 max_rows = 10000
-max_answer_bytes = 16384
+max_answer_bytes = 131072
 ```
 
 ## Where things are
@@ -100,7 +100,7 @@ max_answer_bytes = 16384
 | `[mcp.profiles.NAME]` | | | None | Your own [profiles](mcp.md#profiles) |
 | `[lua] enabled` | | | `false` | Allow [Lua execution](lua.md#enable-execution) on a server built with Cargo feature `lua` |
 | `[lua] max_rows` | | | 10000 | [Lua row and data budgets](lua.md#bindings-and-limits) |
-| `[lua] max_answer_bytes` | | | 16384 | [Lua answer budget](lua.md#bindings-and-limits) |
+| `[lua] max_answer_bytes` | | | 131072 | [Lua answer budget](lua.md#bindings-and-limits) |
 
 Switches in the environment take `true`, `false`, `1` and `0`.
 

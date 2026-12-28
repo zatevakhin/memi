@@ -322,7 +322,7 @@ impl Config {
         )?;
         crate::ops::lua::validate_max_answer_bytes(file.lua.max_answer_bytes)
             .map_err(|error| Error::new("invalid_config", format!("[lua] {}", error.message)))?;
-        let lua_max_answer_bytes = choose(None, None, file.lua.max_answer_bytes, 16 * 1024);
+        let lua_max_answer_bytes = choose(None, None, file.lua.max_answer_bytes, 128 * 1024);
         let lua_max_rows = choose(None, None, file.lua.max_rows, 10_000);
         if lua_max_rows.value == 0 {
             return Err(Error::new(

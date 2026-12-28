@@ -7,7 +7,7 @@
 - DEV-35: Superseded for CLI source diagnostics by the operator's update (DEV-45). Server errors still use the ordered `lua[index]` and line or the duplicate name, without sending paths. Package authors use `lua_files`, not `operations`.
 - DEV-36: Without Lua, import portable definitions for passive browser inspection. Only the live late-reply scenario needs Lua.
 - DEV-37, DEV-38 and DEV-41–43: Shared red fixtures and staged handoffs were accepted, not a waiver of final verification. Measurements and replay evidence follow below. Task 4.2 is separate.
-- Public changes: use `saved add/show/remove`, `memory_saved`, unprefixed file names, `lua`, `dry_run` and `version`. Omitting `dry_run` commits a write. Export `revision` and record `definition_revision` stay unchanged. Lua defaults to off, 10,000 rows and 16,384 answer bytes; the UI requests 1,048,576 bytes.
+- Public changes: use `saved add/show/remove`, `memory_saved`, unprefixed file names, `lua`, `dry_run` and `version`. Omitting `dry_run` commits a write. Export `revision` and record `definition_revision` stay unchanged. Lua defaults to off, 10,000 rows and 131,072 answer bytes; the UI requests 1,048,576 bytes.
 - DEV-39: Keep the 128-bit answer size counter. At `u128::MAX`, report a lower bound and refuse the answer.
 - DEV-40: Keep the ordinary request timeout message (`request deadline elapsed`) without a numeric deadline. Lua resource errors report their own limits.
 

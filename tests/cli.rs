@@ -894,12 +894,19 @@ fn cli_lua_answer_size_override() {
     fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
     let server = TestServer::start(home, &[], &[]);
     let file = server.home.path().join("large.lua");
-    fs::write(&file, "return string.rep('x', 20000)").unwrap();
+    fs::write(&file, "return string.rep('x', 153600)").unwrap();
     let args = ["lua", "eval", "--in", file.to_str().unwrap()];
-    fault(&server.run(&args), 3, "lua_limit");
+    let error = fault(&server.run(&args), 3, "lua_limit");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("limit is 131072."),
+        "{error}"
+    );
     let mut args = args.to_vec();
-    args.extend(["--max-answer-bytes", "20002"]);
-    assert_eq!(server.ok(&args)["value"], "x".repeat(20000));
+    args.extend(["--max-answer-bytes", "153602"]);
+    assert_eq!(server.ok(&args)["value"], "x".repeat(153600));
 }
 
 #[cfg(feature = "lua")]

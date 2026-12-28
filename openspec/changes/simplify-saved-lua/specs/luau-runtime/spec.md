@@ -22,10 +22,10 @@ To read the table, memi SHALL run the outer part of the file in the sandbox unde
 
 ### Requirement: An answer has a size limit
 
-The `value` of an evaluation, computed view or operation SHALL be at most `[lua] max_answer_bytes` bytes as JSON, default 16384. A caller MAY set `max_answer_bytes` (CLI `--max-answer-bytes`) for one request, up to 1048576, also above the server's setting. Only the outermost program is measured. A longer answer SHALL fail with `lua_limit`, never be cut, and SHALL state its size, the limit, how to return less and how to ask for more. An operation that fails this way SHALL commit nothing.
+The `value` of an evaluation, computed view or operation SHALL be at most `[lua] max_answer_bytes` bytes as JSON, default 131072. A caller MAY set `max_answer_bytes` (CLI `--max-answer-bytes`) for one request, up to 1048576, above or below the server's setting. Only the outermost program is measured. A longer answer SHALL fail with `lua_limit`, never be cut, and SHALL state its size, the limit, how to return less and how to ask for more. An operation that fails this way SHALL commit nothing.
 
 #### Scenario: Too much for the context
-- **WHEN** a view returns 40 KB, and the caller repeats the call with `max_answer_bytes` 65536
+- **WHEN** a view returns a string that takes 153602 JSON bytes, and the caller repeats the call with `max_answer_bytes` 153602
 - **THEN** the first call fails naming both sizes, the parameter and its maximum, and the second returns the whole value
 
 #### Scenario: A long answer does not half-write

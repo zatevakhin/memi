@@ -1,4 +1,4 @@
-# 2. Save Luau views and transactional operations
+# 2. Save Lua views and transactional operations
 
 ## Why
 

@@ -1,12 +1,12 @@
 ## Purpose
 
-Execute a caller-supplied Luau program against existing memi operations, without installing code or granting new data access.
+Execute a caller-supplied Lua program against existing memi operations, without installing code or granting new data access.
 
 ## ADDED Requirements
 
 ### Requirement: Execution is optional twice
 
-The default build SHALL omit the interpreter and its build dependencies. Cargo feature `lua` SHALL enable embedded Luau independently of `ui`. A capable server SHALL execute only when `[lua] enabled = true`; default off. `memi server status` SHALL distinguish compiled support and effective enablement. Disabled builds and servers SHALL still open the same current store and support ordinary operations.
+The default build SHALL omit the interpreter and its build dependencies. Cargo feature `lua` SHALL enable embedded Lua independently of `ui`. A capable server SHALL execute only when `[lua] enabled = true`; default off. `memi server status` SHALL distinguish compiled support and effective enablement. Disabled builds and servers SHALL still open the same current store and support ordinary operations.
 
 #### Scenario: Build matrix and runtime switch
 - **WHEN** the server is built with neither feature, `ui` alone, `lua` alone and both, and each starts with the switch off and on
@@ -30,7 +30,7 @@ The default build SHALL omit the interpreter and its build dependencies. Cargo f
 
 ### Requirement: Every invocation is isolated and bounded
 
-Each top-level invocation SHALL run with fresh Luau state. Only safe computation and the documented memi bindings SHALL be available. Deny file, process, network, dynamic loading, environment and direct database access. Enforce finite execution, VM memory, input, host work and output budgets across all calls including protected calls and nested views. Limits SHALL abort even if the script attempts to catch the error. No incomplete exact result may be reported as success.
+Each top-level invocation SHALL run with fresh Lua state. Only safe computation and the documented memi bindings SHALL be available. Deny file, process, network, dynamic loading, environment and direct database access. Enforce finite execution, VM memory, input, host work and output budgets across all calls including protected calls and nested views. Limits SHALL abort even if the script attempts to catch the error. No incomplete exact result may be reported as success.
 
 #### Scenario: No shared state or arbitrary I/O
 - **WHEN** one program assigns a global and another reads it, or a program attempts to load code, replace a host binding or access a file

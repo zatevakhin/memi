@@ -939,14 +939,29 @@ async fn lua_results_and_errors_match_across_clients() {
 #[cfg(feature = "lua")]
 #[tokio::test]
 async fn mcp_lua_answer_size_override() {
-    let server = with_config("[lua]\nenabled = true\nmax_answer_bytes = 16\n");
-    let client = tcp(&address(&server), "/mcp/admin", None).await;
-    let mut params = json!({"lua":"return string.rep('x', 32)"});
-    tool_fault(&client, "memory_lua_eval", params.clone(), "lua_limit").await;
-    params["max_answer_bytes"] = json!(34);
-    let result = call(&client, "memory_lua_eval", params).await;
-    assert_eq!(result.structured_content.unwrap()["value"], "x".repeat(32));
-    cancel(client).await;
+    for (setting, limit) in [("", 131072), ("max_answer_bytes = 16\n", 16)] {
+        let server = with_config(&format!("[lua]\nenabled = true\n{setting}"));
+        let client = tcp(&address(&server), "/mcp/admin", None).await;
+        let mut params = json!({"lua":"return string.rep('x', 153600)"});
+        let reply = call(&client, "memory_lua_eval", params.clone()).await;
+        assert_eq!(reply.is_error, Some(true), "{reply:?}");
+        let error = &reply.structured_content.unwrap()["error"];
+        assert_eq!(error["code"], "lua_limit", "{error}");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("limit is {limit}.")),
+            "{error}"
+        );
+        params["max_answer_bytes"] = json!(153602);
+        let result = call(&client, "memory_lua_eval", params).await;
+        assert_eq!(
+            result.structured_content.unwrap()["value"],
+            "x".repeat(153600)
+        );
+        cancel(client).await;
+    }
 }
 
 #[cfg(feature = "lua")]

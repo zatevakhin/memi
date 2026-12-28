@@ -17,12 +17,12 @@ Each package `views` entry SHALL have a description, optional typed required par
 - **THEN** only permitted bound scopes participate, `searched_scopes` reflects the intersection and an empty intersection never falls back to another scope or runs code over unbound data
 
 #### Scenario: A computed answer is not a page
-- **WHEN** an authorized reader calls a saved Luau view returning `false`
+- **WHEN** an authorized reader calls a saved Lua view returning `false`
 - **THEN** the response has `value:false`, name, revision, searched scopes and warnings, not `items` or a cursor; supplying `cursor` or `limit` fails before execution
 
 ### Requirement: Local views need no package fork
 
-`memi view save --scope S --in FILE`, `memi view remove --scope S local.NAME` and `memory_view` with actions `save` and `remove` SHALL manage named declarative or Luau views in one existing literal scope. Require a `name`, description, view definition and the current `expected_version` to change or remove an existing definition. Apply read-only, scope and visibility rules to editing, reading and change events. Never shadow or edit a package.
+`memi view save --scope S --in FILE`, `memi view remove --scope S local.NAME` and `memory_view` with actions `save` and `remove` SHALL manage named declarative or Lua views in one existing literal scope. Require a `name`, description, view definition and the current `expected_version` to change or remove an existing definition. Apply read-only, scope and visibility rules to editing, reading and change events. Never shadow or edit a package.
 
 #### Scenario: A second agent reuses a local question
 - **WHEN** an authorized editor saves `local.follow-up` in `work`, another reader runs it there and a stale editor tries to replace it
@@ -36,7 +36,7 @@ Each package `views` entry SHALL have a description, optional typed required par
 
 ### Requirement: Local operations are stored definitions, not views
 
-`memi operation save --scope S --in FILE`, `memi operation remove --scope S local.NAME` and `memory_operation` with `save` or `remove` SHALL apply local view naming, revision, parameter and scope rules to a Luau mutation definition. A name already used by the other category SHALL be refused. Stored source SHALL survive restart and be independent of client files. A definition change SHALL emit a content-free event with scope, name, revision and action.
+`memi operation save --scope S --in FILE`, `memi operation remove --scope S local.NAME` and `memory_operation` with `save` or `remove` SHALL apply local view naming, revision, parameter and scope rules to a Lua mutation definition. A name already used by the other category SHALL be refused. Stored source SHALL survive restart and be independent of client files. A definition change SHALL emit a content-free event with scope, name, revision and action.
 
 #### Scenario: Save is not execution
 - **WHEN** a writer saves `local.adjust`, removes the original source file, restarts the server and inspects the definition
@@ -60,7 +60,7 @@ Each package `views` entry SHALL have a description, optional typed required par
 
 ### Requirement: Nested view execution stays within one request
 
-`memi.view(name, parameters)` SHALL accept visible declarative and Luau views. Use the same snapshot, preceding writes, caller permissions and shared budgets. A child SHALL receive only its own arguments, read-only bindings and scopes narrowed by both definitions; it SHALL NOT invoke an operation or perform a mutation. Reject cycles by definition identity. A failed nested invocation SHALL abort the enclosing request, including pending writes.
+`memi.view(name, parameters)` SHALL accept visible declarative and Lua views. Use the same snapshot, preceding writes, caller permissions and shared budgets. A child SHALL receive only its own arguments, read-only bindings and scopes narrowed by both definitions; it SHALL NOT invoke an operation or perform a mutation. Reject cycles by definition identity. A failed nested invocation SHALL abort the enclosing request, including pending writes.
 
 #### Scenario: Compose both kinds of view
 - **WHEN** a computed view loops over a declarative view with multiple pages and calls a second computed view twice sequentially with different parameters

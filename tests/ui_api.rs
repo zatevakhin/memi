@@ -214,13 +214,18 @@ async fn ui_reads_the_whole_lua_answer() {
     let file = server.home.path().join("large.lua");
     std::fs::write(&file, "return {type='view',name='large',description='Large',run=function() return string.rep('x', 204800) end}").unwrap();
     server.ok(&["saved", "add", file.to_str().unwrap(), "--scope", "global"]);
-    let (status, body) = post(
-        &http,
-        &server.ui_url(),
-        "query",
-        json!({"view":"local.large","scopes":["global"],"max_answer_bytes":1048576}),
-    )
-    .await;
+    let mut args = json!({"view":"local.large","scopes":["global"]});
+    let (_, body) = post(&http, &server.ui_url(), "query", args.clone()).await;
+    assert_eq!(body["error"]["code"], "lua_limit", "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("limit is 131072."),
+        "{body}"
+    );
+    args["max_answer_bytes"] = json!(1048576);
+    let (status, body) = post(&http, &server.ui_url(), "query", args).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["value"], "x".repeat(204800));
 }

@@ -2,7 +2,7 @@
 
 ### Requirement: Packages describe data rather than code
 
-Each kind SHALL have a description. A type SHALL name a kind, description, behavior (`record`, `current` or `event`) and named scalar fields with optional descriptions, required flags and valid defaults. Supported fields are `string`, `integer`, `number`, `boolean`, `enum` with `values`, `date` (calendar YYYY-MM-DD), `datetime` (RFC 3339) and `entity` with `accepts` alternatives. Type rules, defaults, projections and declarative queries SHALL NOT execute expressions, inherit definitions or coerce strings to numbers. Only explicitly invoked Luau views and operations can execute code.
+Each kind SHALL have a description. A type SHALL name a kind, description, behavior (`record`, `current` or `event`) and named scalar fields with optional descriptions, required flags and valid defaults. Supported fields are `string`, `integer`, `number`, `boolean`, `enum` with `values`, `date` (calendar YYYY-MM-DD), `datetime` (RFC 3339) and `entity` with `accepts` alternatives. Type rules, defaults, projections and declarative queries SHALL NOT execute expressions, inherit definitions or coerce strings to numbers. Only explicitly invoked Lua views and operations can execute code.
 
 #### Scenario: Check a definition before use
 - **WHEN** apply receives an unknown field type, default outside an enum, duplicate field, missing kind definition or malformed derived edge
@@ -16,7 +16,7 @@ Each kind SHALL have a description. A type SHALL name a kind, description, behav
 
 ### Requirement: Explicit program definitions are portable
 
-Package `views` and `operations` SHALL have distinct names, descriptions, optional typed parameters and one `lua` body or, for views only, a `query`. Never run definitions on apply, bind, import, startup or discovery. Validate structure and preserve source even without Luau. With execution enabled, check syntax before publication and again on execution.
+Package `views` and `operations` SHALL have distinct names, descriptions, optional typed parameters and one `lua` body or, for views only, a `query`. Never run definitions on apply, bind, import, startup or discovery. Validate structure and preserve source even without Lua. With execution enabled, check syntax before publication and again on execution.
 
 #### Scenario: Installation is not invocation
 - **WHEN** a package includes a valid operation that writes a note and a view whose body raises an error, and an admin applies and binds it

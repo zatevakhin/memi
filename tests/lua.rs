@@ -1006,7 +1006,7 @@ fn lua_answer_has_a_size_limit() {
     let server = server(true);
     server.ok(&["write", "--scope", "test", "seed"]);
     let mut socket = connect(&server);
-    let view = "return {type='view',name='large',description='Large',run=function() return string.rep('x',40960) end}";
+    let view = "return {type='view',name='large',description='Large',run=function() return string.rep('x',153600) end}";
     for source in [
         view,
         "return {type='operation',name='large-write',description='Large write',run=function() memi.write({text='must not persist'}) return memi.view('local.large') end}",
@@ -1022,22 +1022,22 @@ fn lua_answer_has_a_size_limit() {
     let large = json!({"view":"local.large","scopes":["test"]});
     let error = request(&mut socket, "query", large.clone());
     assert_eq!(error["error"]["data"]["code"], "lua_limit", "{error}");
-    for hint in ["40962", "16384", "max_answer_bytes", "1048576"] {
+    for hint in ["153602", "131072", "max_answer_bytes", "1048576"] {
         assert!(
             error["error"]["message"].as_str().unwrap().contains(hint),
             "{error}"
         );
     }
     let mut allowed = large;
-    allowed["max_answer_bytes"] = json!(65536);
+    allowed["max_answer_bytes"] = json!(153602);
     let answer = request(&mut socket, "query", allowed);
-    assert_eq!(answer["result"]["value"].as_str().unwrap().len(), 40960);
+    assert_eq!(answer["result"]["value"], "x".repeat(153600));
     let nested = request(
         &mut socket,
         "query",
         json!({"view":"local.small","scopes":["test"]}),
     );
-    assert_eq!(nested["result"]["value"], 40960, "{nested}");
+    assert_eq!(nested["result"]["value"], 153600, "{nested}");
     // A compact Lua value can encode over 64 GiB. Measure shared strings once.
     let excessive = request(
         &mut socket,

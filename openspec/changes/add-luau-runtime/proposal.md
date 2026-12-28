@@ -1,4 +1,4 @@
-# 1. Compose memi operations with optional Luau
+# 1. Compose memi operations with optional Lua
 
 ## Why
 
@@ -27,4 +27,4 @@ No scheduler, triggers, workflow concepts, embedded models, raw database access,
 
 ## Impact
 
-Server, CLI and control JSON-RPC on the Unix socket and existing `/api` transport; MCP profiles, tool discovery and structured results via HTTP and stdio. The existing configured OpenAI-compatible `POST /embeddings` may be used by read-only retrieval only. Uses existing SQLite, FTS5, sqlite-vec, change feed and indexing queue. Optional native Luau build on Linux and macOS; no external interpreter, new listener, arbitrary HTTP API or foreign database. No evaluation endpoint on `/ui/api`.
+Server, CLI and control JSON-RPC on the Unix socket and existing `/api` transport; MCP profiles, tool discovery and structured results via HTTP and stdio. The existing configured OpenAI-compatible `POST /embeddings` may be used by read-only retrieval only. Uses existing SQLite, FTS5, sqlite-vec, change feed and indexing queue. Optional native Lua build on Linux and macOS; no external interpreter, new listener, arbitrary HTTP API or foreign database. No evaluation endpoint on `/ui/api`.

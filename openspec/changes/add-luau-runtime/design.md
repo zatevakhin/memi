@@ -53,12 +53,12 @@ Run again with `--write` instead to commit. A preview is not a reservation. The 
 
 Reuse memi's JSON field names, validation, defaults within the selected scope, error codes, and result objects without CLI `ok`. `args` is data, never substituted into source. The exceptions below avoid forcing programs to implement cursors and one-element wrappers.
 
-| Luau call | Meaning |
+| Lua call | Meaning |
 | --- | --- |
 | `memi.get(id)` | One visible memory, not a list. Unknown ID is `not_found`. |
 | `memi.history(id)` | Existing history response. |
 | `memi.query(filters)` | Iterator over all matching exact query rows, not one page. No external cursor, limit or view selector; use `break` to stop. |
-| `memi.view(name, parameters)` | Declarative view: iterator as for query. A saved Luau view returns its JSON value in change 2. |
+| `memi.view(name, parameters)` | Declarative view: iterator as for query. A saved Lua view returns its JSON value in change 2. |
 | `memi.recall(request)` | Ranked result with scores, warnings and `degraded`. Not an exact query. |
 | `memi.context(request)` | Existing briefing, including budget and omissions. |
 | `memi.graph(request)` | Existing `node`, `depth`, `relations` and visible `nodes`, `edges`, `truncated`. |
@@ -66,7 +66,7 @@ Reuse memi's JSON field names, validation, defaults within the selected scope, e
 | `memi.catalog(request)`, `memi.stats(request)` | Only data visible within the invocation. |
 | `memi.write(request)`, `memi.link(request)` | Mutation modes only. Ordinary write and relation requests, not named operation invocation. |
 
-No generic dispatch by string, injected raw transaction handle, maintenance or package mutation. Use ordinary Luau `error`/`assert` to abort. Build a single typed adapter to the domain layer rather than looping back through RPC. All reads are passive. Resolve permissions for each host call, including calls from a saved definition; a hidden tool is not made available by scripting. The UI can use only its existing permitted reads. Exposed controls are not authentication: as today, a reachable MCP listener allows choosing profiles. Enable scripting only on appropriately trusted deployments.
+No generic dispatch by string, injected raw transaction handle, maintenance or package mutation. Use ordinary Lua `error`/`assert` to abort. Build a single typed adapter to the domain layer rather than looping back through RPC. All reads are passive. Resolve permissions for each host call, including calls from a saved definition; a hidden tool is not made available by scripting. The UI can use only its existing permitted reads. Exposed controls are not authentication: as today, a reachable MCP listener allows choosing profiles. Enable scripting only on appropriately trusted deployments.
 
 ## Runtime and transaction boundary
 

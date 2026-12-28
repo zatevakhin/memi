@@ -9,7 +9,7 @@ Reviewing `add-luau-runtime` and `add-programmable-views` as a user, before eith
 - **A Lua file describes itself.** It returns a table with `type`, `name`, `description`, `parameters` and `run`. A JSON file is always a plain view. Neither needs a second file.
 - **BREAKING: `memi saved add`, `show` and `remove`** replace `memi view` (in 0.3.0) and `memi operation` (unreleased). The tool `memory_saved` replaces `memory_view` and `memory_operation`. `show` prints the file itself.
 - **Packages list Lua files** (`lua_files`), and each file says what it is. `lua_file` and inline Lua inside `views` and `operations` go away.
-- **Limits fit real data.** Scripts may give `memi.query` a `limit`. The row limit is 10,000 and can be set. An answer is at most 16 KiB unless the caller asks for more. The errors say what to do.
+- **Limits fit real data.** Scripts may give `memi.query` a `limit`. The row limit is 10,000 and can be set. The answer limit defaults to 128 KiB and can be overridden per request. The errors say what to do.
 - **One name for each thing:** `dry_run` for a preview, `lua` for source and `version` for the number of a saved definition.
 - **BREAKING:** results that name a view call its number `version` instead of `revision`, and a JSON view file has its name without `local.`.
 - The Docker image contains Lua, switched off as everywhere. Fields that need Lua are hidden while it is off.

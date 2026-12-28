@@ -5,9 +5,9 @@
   - Note for 1.2: Verify row-budget boundaries with 2.1 and mutation-budget boundaries, cancellation and conversion failures after staged changes with 2.3. Require red then green for each behavior, complete rollback and immediate subsequent writer access before checking off 1.2.
 - [x] 1.3 Add CLI/registry inputs and diagnostics. Verify An expression is not an installation and Source errors are actionable in `tests/cli.rs` and `tests/protocol.rs`, including absence of source in logs. Demonstrate red against the pre-implementation behavior followed by green against the implementation for each previously green-only control behavior before checking off this task.
 
-- [x] 1.4 Implement DEV-2: preserve native Luau error values through `pcall` and `xpcall`, and expose readable nonfatal host errors containing the memi code. Verify strings, table identity and host codes in `tests/lua.rs`, plus fatal memory, time, budget, cancellation and mutation rollback under protected calls.
+- [x] 1.4 Implement DEV-2: preserve native error values through `pcall` and `xpcall`, and expose readable nonfatal host errors containing the memi code. Verify strings, table identity and host codes in `tests/lua.rs`, plus fatal memory, time, budget, cancellation and mutation rollback under protected calls.
 
-- [x] 1.5 Preserve original JSON number representations across CLI, control and MCP transports through Luau conversion. Verify finite large floats in parameters and host results succeed, lossy integers fail with conversion diagnostics before commit, and the existing overflow regression at `tests/lua.rs:681` remains green.
+- [x] 1.5 Preserve original JSON number representations across CLI, control and MCP transports through Lua conversion. Verify finite large floats in parameters and host results succeed, lossy integers fail with conversion diagnostics before commit, and the existing overflow regression at `tests/lua.rs:681` remains green.
 
 - [x] 1.6 Preserve literal `$serde_json::private::Number` keys across CLI, control, MCP and storage without weakening task 1.5. Verify nested objects retain their keys, values and types through script parameters, results and committed record round trips, while genuine numbers retain existing precision and conversion behavior.
 

@@ -95,7 +95,7 @@ A package lists Lua files with `lua_files = ["note-count.lua", "add-note.lua"]` 
 
 Bindings use existing request fields and permissions. Iterators freeze their selected IDs on open; a new query in a mutation sees earlier edits. The default total is 10,000 selected rows, including rows not visited after a `break`. `memi.query({limit = 10})` selects and charges only the first ten matches in query order. Valid limits run from 1 to `[lua] max_rows`. The host data budget is 4 KiB per allowed row, at least 8 MiB. Narrow the filter or use a smaller query limit to read less data.
 
-Only the outermost `value` counts against the answer limit: 16,384 JSON bytes by default (`[lua] max_answer_bytes`). Return totals, fewer fields or fewer rows, or request up to 1,048,576 bytes with `--max-answer-bytes` (`max_answer_bytes` on the wire). The UI requests that maximum for computed views. Oversized answers are rejected, not truncated, and previews and commits both roll back.
+Only the outermost `value` counts against the answer limit: 131,072 JSON bytes by default (`[lua] max_answer_bytes`). Return totals, fewer fields or fewer rows, or request up to 1,048,576 bytes with `--max-answer-bytes` (`max_answer_bytes` on the wire). The UI requests that maximum for computed views. Oversized answers are rejected, not truncated, and previews and commits both roll back.
 
 Other bounds include 64 KiB of source, 16 MiB of VM memory, 1,024 host calls, 128 mutation items (including each batched item and link), 1 MiB of parameter JSON, 16 nested computed views and the request deadline. Nested views are read-only, narrow the parent scopes and share the snapshot and budgets, including tentative writes. Cycles are rejected. Lua cannot invoke a saved operation from Lua.
 
