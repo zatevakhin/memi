@@ -28,6 +28,18 @@ Without `--in`, it reads standard input: `your-converter | memi import`.
 
 Keep the file as safe as the store. It holds the text, metadata and history of the records, and the packages, things, views and relations they use. It holds no tokens and no internal row IDs.
 
+## Publish as OKF Markdown
+
+**Publish only what others may read.** OKF export does not redact names, machines, places or authored text. Review the folder before sharing it.
+
+```sh
+memi export --format okf --scope reading --out ./published
+```
+
+This publishes only live records in the explicitly named scope. Open `published/index.md` to browse memories and shared things by type. The folder goes on the client even when connected to a remote server. It is not a backup or an input for `memi import`: use JSONL to restore records, history and packages.
+
+Keep `.memi-pages.json` with the folder. It lets the next export retain paths, preserve the root index frontmatter and update or remove only unchanged files written by memi. Unrelated files such as a README or license are left alone. Exit 3 means the publication could not be refreshed safely; check the reported paths for obsolete content that remains public. Keep personal notes outside generated pages, and do not edit the file list.
+
 ## Write a converter
 
 To bring in data from another program, write such a file. You need no access to memi's database.

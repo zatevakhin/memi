@@ -366,6 +366,14 @@ pub struct Memory {
     pub authority_locator: Option<String>,
 }
 
+/// The stored flag is meaningful for citations only when the catalog supplies core `reference`.
+pub(crate) fn reference_needs_review(memory: &Memory, has_core_reference: bool) -> bool {
+    has_core_reference
+        && memory.type_name.as_deref() == Some("reference")
+        && memory.kind.as_str() == "reference"
+        && memory.fields.get("outdated") == Some(&Value::Bool(true))
+}
+
 impl Memory {
     pub(crate) fn from_snapshot(text: &str) -> serde_json::Result<Self> {
         let crate::package_file::JsonValue::<false>(mut snapshot) = serde_json::from_str(text)?;

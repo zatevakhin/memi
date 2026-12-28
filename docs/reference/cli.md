@@ -32,8 +32,8 @@ Each command is a short request to a running server. `memi <command> --help` lis
 | `stats` | Counts records by scope, kind and state |
 | `similar` | Finds the records closest to a record or a text |
 | `maintenance` | `used`, `consolidate`, `invalidate`, `restore`, `forget`, `purge`, `describe-scope` |
-| `sources sync`, `list` | Keeps the notes of a Markdown folder in memi |
-| `export`, `import` | Writes and reads the [JSONL format](export-format.md) |
+| `sources sync`, `list` | Keeps Markdown notes or [OKF references](records.md#sync-and-review-okf-references) in memi |
+| `export`, `import` | Writes and reads [JSONL backups](export-format.md); export can also publish one scope as [OKF Markdown](export-format.md#publish-as-okf-markdown) |
 | `exec` | Runs many commands from a file ([Batches](records.md#batches)) |
 | `events` | Reads or follows the [change feed](events.md) |
 | `embeddings status`, `reindex`, `retry` | Shows the embedding queue, makes all vectors again, or tries failed ones again ([Retrieval](retrieval.md#degradation-and-re-embedding)) |
@@ -41,6 +41,16 @@ Each command is a short request to a running server. `memi <command> --help` lis
 | `saved add`, `show`, `remove` | Manages [JSON views](query.md#views) and [Lua programs](lua.md#save-a-program) |
 | `package`, `entity`, `link`, `graph` | [Packages](packages.md), entities and relations |
 | `version` | Shows the version without asking the server |
+
+### Publish one scope
+
+**Publish only what others may read.** OKF does not redact names, machines, places or authored text.
+
+```sh
+memi export --format okf --scope reading --out ./published
+```
+
+OKF needs one explicit literal `--scope` and a folder on the client. It cannot write to stdout or include forgotten records or vectors. Use JSONL for backups.
 
 ## Output
 

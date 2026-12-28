@@ -124,6 +124,9 @@ pub struct ListItem {
     #[serde(flatten)]
     pub memory: Memory,
     pub neighbours: super::graph::Neighbours,
+    /// Present and true when this core reference's title needs a review marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outdated: Option<bool>,
     #[serde(flatten)]
     pub insight: Option<InsightSupport>,
 }
@@ -582,6 +585,7 @@ pub(crate) fn item_on(server: &Server, conn: &Connection, id: &str) -> Result<Li
         .remove(id)
         .unwrap_or_default();
     Ok(ListItem {
+        outdated: None,
         memory,
         insight,
         neighbours,
@@ -1053,9 +1057,11 @@ fn select_on(
         .map(|(m, _)| m.id.as_str())
         .collect::<Vec<_>>();
     let mut neighbours = super::graph::neighbours(conn, &policy, &now, &ids)?;
+    let has_core_reference = catalog.has_core_reference();
     let items = memories
         .into_iter()
         .map(|(memory, insight)| ListItem {
+            outdated: model::reference_needs_review(&memory, has_core_reference).then_some(true),
             neighbours: neighbours.remove(&memory.id).unwrap_or_default(),
             insight,
             memory,

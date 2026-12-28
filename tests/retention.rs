@@ -15,6 +15,100 @@ fn remember(server: &TestServer, text: &str, options: &[&str]) -> String {
 }
 
 #[test]
+fn okf_sync_keeps_reviewed_summary_and_respects_forget() {
+    let server = TestServer::new();
+    let root = server.home.path().join("bundle");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("page.md");
+    std::fs::write(&file, "---\ntype: Metric\ntitle: Source title\n---\nbody").unwrap();
+    let sync = || {
+        server.ok(&[
+            "sources",
+            "sync",
+            root.to_str().unwrap(),
+            "--source",
+            "docs",
+            "--scope",
+            "reading",
+            "--format",
+            "okf",
+        ])
+    };
+    sync();
+    let rows = server.ok(&["query", "--scope", "reading"]);
+    let id = rows["items"][0]["id"].as_str().unwrap();
+    let get =
+        || server.ok(&["--no-touch", "get", id, "--include-forgotten"])["memories"][0].clone();
+    server.ok(&["write", "--id", id, "Keep my summary"]);
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(sync()["updated"], 1);
+    assert_eq!(get()["fields"]["outdated"], true);
+    let pinned = server.ok(&["write", "--id", id, "--pin"]);
+    assert_eq!(pinned["memory"]["fields"]["outdated"], true);
+    let stale_version = (pinned["memory"]["version"].as_i64().unwrap() - 1).to_string();
+    fault(
+        &server.run(&[
+            "write",
+            "--id",
+            id,
+            "--expected-version",
+            &stale_version,
+            "Keep my summary",
+        ]),
+        3,
+        "conflict",
+    );
+    for args in [
+        vec![
+            "write",
+            "--id",
+            id,
+            "--summary",
+            "My replacement title",
+            "Keep my summary",
+        ],
+        vec![
+            "write",
+            "--id",
+            id,
+            "--fields",
+            r#"{"outdated":false}"#,
+            "Keep my summary",
+        ],
+    ] {
+        fault(&server.run(&args), 3, "managed_by_source");
+    }
+    assert_eq!(get()["fields"]["outdated"], true);
+    let reviewed = server.ok(&["write", "--id", id, "Keep my summary"])["memory"].clone();
+    assert_eq!(reviewed["summary"], "Source title");
+    assert_eq!(reviewed["fields"]["outdated"], false);
+    let before_repeat = get();
+    assert_eq!(sync()["updated"], 0);
+    assert_eq!(get(), before_repeat);
+    fault(
+        &server.run(&["maintenance", "forget", id]),
+        3,
+        "managed_by_source",
+    );
+    server.ok(&["maintenance", "forget", id, "--force"]);
+    let forgotten = get();
+    std::fs::write(
+        &file,
+        "---\ntype: Metric\ntitle: Changed title\npinned: false\n---\nchanged",
+    )
+    .unwrap();
+    assert_eq!(sync()["unchanged"], 1);
+    assert_eq!(get(), forgotten);
+    server.ok(&["maintenance", "restore", id]);
+    assert_eq!(sync()["updated"], 1);
+    let restored = get();
+    assert_eq!(restored["summary"], "Changed title");
+    assert_eq!(restored["text"], "Keep my summary");
+    assert_eq!(restored["pinned"], true);
+    assert_eq!(restored["fields"]["outdated"], true);
+}
+
+#[test]
 fn forget_then_restore() {
     let server = TestServer::new();
     let id = remember(&server, "orchard memo", &[]);

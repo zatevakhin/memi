@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.0
+
+- Keep a standalone `reference` to a web page, local file or other place, with your own summary. Nothing is fetched.
+- Publish one scope as linked OKF Markdown with `memi export --format okf`. It does not redact content or replace JSONL backups. Refreshes protect edited and unowned files.
+- Sync OKF pages as references with `memi sources sync --format okf` or `memory_sources`. Sync keeps your summaries and pins, and marks summaries `[outdated]` when their pages change or disappear.
+
 ## 0.4.2
 
 - Refresh automatic summaries when untyped memory text changes, without replacing authored summaries.

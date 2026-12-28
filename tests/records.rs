@@ -2047,6 +2047,63 @@ fn concurrent_agents_update_a_promise() {
 }
 
 #[test]
+fn core_reference_keeps_our_summary_on_an_exact_place_match() {
+    let server = TestServer::new();
+    let place = r#"{"place":"Top shelf, second book"}"#;
+    let write = |scope, title, fields| {
+        server.ok(&[
+            "write",
+            "--scope",
+            scope,
+            "--type",
+            "reference",
+            "--summary",
+            title,
+            "--fields",
+            fields,
+        ])
+    };
+    let first = write("reading", "Field guide", place);
+    let id = first["memory"]["id"].as_str().unwrap();
+    assert_eq!(first["memory"]["kind"], "reference");
+    assert!(first["memory"].get("text").is_none());
+    assert_eq!(first["memory"]["fields"]["outdated"], false);
+    let result = mcp_call(
+        &server,
+        "memory_write",
+        serde_json::json!({"id":id,"text":"Use the checklist."}),
+    );
+    assert_ne!(result["isError"], true, "{result}");
+    let updated = write("reading", "Revised field guide", place);
+    assert_eq!(updated["memory"]["id"], id);
+    assert_eq!(updated["memory"]["summary"], "Revised field guide");
+    assert_eq!(updated["memory"]["text"], "Use the checklist.");
+    assert_ne!(write("elsewhere", "Field guide", place)["memory"]["id"], id);
+    for fields in [
+        r#"{"place":"top shelf, second book"}"#,
+        r#"{"place":"https://example.org/repo"}"#,
+    ] {
+        assert_ne!(write("reading", "Field guide", fields)["memory"]["id"], id);
+    }
+}
+
+#[test]
+fn writing_reference_text_keeps_an_implicit_title() {
+    let server = TestServer::new();
+    let reference = server.ok(&[
+        "write",
+        "--type",
+        "reference",
+        "--fields",
+        r#"{"place":"Top shelf"}"#,
+    ]);
+    let id = reference["memory"]["id"].as_str().unwrap();
+    let updated = server.ok(&["write", "--id", id, "Use the checklist."]);
+    assert_eq!(updated["memory"]["summary"], reference["memory"]["summary"]);
+    assert_eq!(updated["memory"]["text"], "Use the checklist.");
+}
+
+#[test]
 fn a_bookmark_is_not_a_synchronized_task() {
     let server = TestServer::new();
     starter(&server, "commitments");

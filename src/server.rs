@@ -353,6 +353,13 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
         .map_err(server_io)?;
     let http = crate::http::Status::new(&config, http_address);
     let store = Store::open(&paths.db)?;
+    store.read(|conn| {
+        let catalog = crate::vocab::Catalog::load(conn)?;
+        for package in catalog.reference_owners() {
+            tracing::warn!(package, "legacy package owns `reference`; the core reference kind and type are disabled until the collision is resolved");
+        }
+        Ok(())
+    }).await?;
     crate::embed::worker::configure(&store, embed.clone()).await?;
     remove_socket(&paths.socket)
         .map_err(|e| Error::config(format!("cannot replace {}: {e}", paths.socket.display())))?;

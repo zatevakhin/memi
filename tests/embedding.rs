@@ -812,6 +812,39 @@ fn forgotten_memories_are_not_covered() {
 }
 
 #[test]
+fn okf_sync_embeds_only_reference_data() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let folder = server.home.path().join("bundle");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("sales.md"), "---\ntype: Metric\ntitle: Net sales\ndescription: Sales less returns\ncontent: NEVER_SETTINGS\n---\n# NEVER_HEADING\nNEVER_BODY").unwrap();
+    server.ok(&[
+        "sources",
+        "sync",
+        folder.to_str().unwrap(),
+        "--source",
+        "docs",
+        "--scope",
+        "reading",
+        "--format",
+        "okf",
+    ]);
+    let result = server.ok(&["query", "--scope", "reading"]);
+    server.wait_embedding(result["items"][0]["id"].as_str().unwrap(), "embedded");
+    let requests = fake.requests();
+    let inputs: Vec<_> = requests.iter().flat_map(|r| &r.input).collect();
+    assert!(
+        inputs
+            .iter()
+            .any(|i| i.contains("Net sales") && i.contains("Sales less returns")),
+        "{inputs:?}"
+    );
+    assert!(inputs.iter().all(|i| !i.contains("NEVER_")), "{inputs:?}");
+}
+
+#[test]
 fn only_changed_typed_inputs_are_embedded_again() {
     let home = TestHome::new();
     let fake = FakeEmbedder::start();

@@ -563,6 +563,46 @@ memi server stop >/dev/null
 }
 
 #[test]
+fn documented_okf_reference_workflow() {
+    let records = "docs/reference/records.md";
+    let out = run_page(
+        &TestHome::new(),
+        START,
+        &tested(records, "keep-a-reference"),
+        "",
+    );
+    let rows: Vec<serde_json::Value> = out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(rows[0]["memory"]["id"], rows[1]["memory"]["id"]);
+    assert!(rows[0]["memory"]["text"].is_null());
+    assert_eq!(rows[1]["memory"]["summary"], "Field guide");
+    assert_eq!(
+        rows[1]["memory"]["text"],
+        "Use the checklist before leaving."
+    );
+    let out = run_page(
+        &TestHome::new(),
+        START,
+        &tested(records, "review-okf-reference"),
+        "",
+    );
+    assert!(out.contains("Net sales [outdated]"), "{out}");
+    let reviewed = out
+        .lines()
+        .rev()
+        .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .unwrap();
+    assert_eq!(reviewed["memory"]["fields"]["outdated"], false);
+    assert_eq!(reviewed["memory"]["summary"], "Net sales");
+    assert_eq!(
+        reviewed["memory"]["text"],
+        "Use this when comparing quarters."
+    );
+}
+
+#[test]
 fn guide_back_up_and_import() {
     let guide = "docs/guides/back-up-and-import.md";
     let out = run_page(

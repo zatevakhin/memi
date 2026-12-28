@@ -905,7 +905,7 @@ fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
             "Find memories similar to a memory or text by embedding. Requires embeddings."
         }
         "memory_sources" => {
-            "List managed Markdown sources, or sync one from an absolute directory on the server."
+            "List managed sources, or sync Markdown from an absolute server directory. Use format: okf to keep references without importing page bodies."
         }
         "memory_stats" => "Report memory counts and embedding coverage.",
         "memory_used" => "Mark memories that helped with a task, boosting them in future recall.",

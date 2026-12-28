@@ -210,6 +210,132 @@ fn unsupported_store_schema_is_refused_untouched() {
 }
 
 #[test]
+fn legacy_reference_owners_are_not_shadowed() {
+    for (has_kind, has_type) in [(true, false), (false, true), (true, true)] {
+        let home = TestHome::new();
+        let mut server = TestServer::start(home.clone(), &[], &[]);
+        assert!(server.stop().success());
+        let db = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+        db.execute(
+            "INSERT INTO packages VALUES ('legacy','Legacy package',1,'2026-01-01','2026-01-01')",
+            [],
+        )
+        .unwrap();
+        let kind = if has_kind { "reference" } else { "fact" };
+        if has_kind {
+            db.execute("INSERT INTO package_kinds (name,package,description,added_in) VALUES ('reference','legacy','Legacy reference',1)", []).unwrap();
+        }
+        if has_type {
+            db.execute("INSERT INTO package_types (name,package,definition_json,added_in) VALUES ('reference','legacy',?1,1)",
+                [format!(r#"{{"kind":"{kind}","description":"Legacy reference","behavior":"record","fields":{{"place":{{"type":"string"}},"outdated":{{"type":"boolean"}}}}}}"#)]).unwrap();
+        }
+        drop(db);
+        let server = TestServer::start(home, &[], &[]);
+        assert!(
+            server
+                .stderr()
+                .lines()
+                .any(|line| line.contains("legacy") && line.contains("reference")),
+            "{}",
+            server.stderr()
+        );
+        let bundle = server.home.path().join("bundle");
+        fs::create_dir(&bundle).unwrap();
+        fs::write(bundle.join("page.md"), "---\ntype: Page\n---\n").unwrap();
+        let error = fault(
+            &server.run(&[
+                "sources",
+                "sync",
+                bundle.to_str().unwrap(),
+                "--source",
+                "docs",
+                "--scope",
+                "unbound",
+                "--format",
+                "okf",
+            ]),
+            1,
+            "invalid_argument",
+        );
+        assert!(error["message"].as_str().unwrap().contains("legacy"));
+        let core = server.ok(&["catalog", "--package", "core"]);
+        for part in ["kinds", "types"] {
+            assert!(
+                core[part]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .all(|entry| entry["name"] != "reference")
+            );
+        }
+        let file = server.home.path().join("other.json");
+        fs::write(&file, r#"{"name":"other","description":"Other","kinds":{"reference":{"description":"Other reference"}},"types":{"reference":{"kind":"reference","description":"Other reference","behavior":"append"}}}"#).unwrap();
+        fault(
+            &server.run(&["package", "apply", "--in", file.to_str().unwrap()]),
+            1,
+            "invalid_argument",
+        );
+        let missing_part = if has_kind {
+            r#"{"name":"other","description":"Other","types":{"reference":{"kind":"note","description":"Other reference","behavior":"append"}}}"#
+        } else {
+            r#"{"name":"other","description":"Other","kinds":{"reference":{"description":"Other reference"}}}"#
+        };
+        fs::write(&file, missing_part).unwrap();
+        fault(
+            &server.run(&["package", "apply", "--in", file.to_str().unwrap()]),
+            1,
+            "invalid_argument",
+        );
+        server.ok(&["package", "bind", "legacy", "reading"]);
+        let mut args = vec!["write", "--scope", "reading", "--pin"];
+        if !has_type {
+            args.extend(["--kind", "reference"]);
+        } else {
+            args.extend([
+                "--type",
+                "reference",
+                "--fields",
+                r#"{"place":"https://example.org/legacy","outdated":true}"#,
+            ]);
+        }
+        args.push("Legacy text");
+        let result = server.ok(&args);
+        let id = result["memory"]["id"].as_str().unwrap();
+        let record = server.ok(&["get", id]);
+        assert_eq!(record["memories"][0]["kind"], kind);
+        if has_type {
+            assert_eq!(record["memories"][0]["fields"]["outdated"], true);
+            for args in [
+                vec!["--text", "query", "--scope", "reading"],
+                vec!["--text", "recall", "Legacy", "--scope", "reading"],
+                vec!["--text", "context", "--scope", "reading"],
+            ] {
+                let output = server.run(&args);
+                assert!(output.status.success(), "{output:?}");
+                let text = String::from_utf8(output.stdout).unwrap();
+                assert!(text.contains(id) && text.contains("Legacy text"), "{text}");
+                assert!(!text.contains("[outdated]"), "{text}");
+            }
+        }
+        let out = server.home.path().join("publication");
+        server.ok(&[
+            "export",
+            "--format",
+            "okf",
+            "--scope",
+            "reading",
+            "--out",
+            out.to_str().unwrap(),
+        ]);
+        let page = fs::read_to_string(out.join("memories/reference/legacy-text.md")).unwrap();
+        assert!(!page.contains("resource:") && !page.contains("[outdated]"));
+        if has_type {
+            assert!(page.contains("- outdated: true"), "{page}");
+        }
+    }
+}
+
+#[test]
 fn fresh_store_starts_at_schema_4() {
     let home = TestHome::new();
     let db = home.path().join("memi.db");

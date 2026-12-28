@@ -20,6 +20,15 @@ use crate::{
     store::{events::Outbox, records},
 };
 
+pub(crate) mod okf;
+
+#[derive(Clone, Copy, Serialize, Deserialize, JsonSchema, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncFormat {
+    Markdown,
+    Okf,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct SyncRequest {
     /// Absolute path to a Markdown directory on the server host.
@@ -30,9 +39,19 @@ pub struct SyncRequest {
     pub layer: Option<String>,
     /// Destination scope; defaults to the session scope.
     pub scope: Option<String>,
+    /// Defaults to markdown. Use okf to sync references without importing page bodies.
+    pub format: Option<SyncFormat>,
+    /// Absolute HTTP(S) base URL for OKF places; otherwise use server paths.
+    pub base_url: Option<String>,
     /// Preview changes without writing them.
     #[serde(default)]
     pub dry_run: bool,
+}
+
+impl SyncRequest {
+    fn is_okf(&self) -> bool {
+        matches!(self.format, Some(SyncFormat::Okf))
+    }
 }
 
 #[derive(Default, Serialize, Deserialize, JsonSchema)]
@@ -44,6 +63,10 @@ pub struct SyncResult {
     pub deactivated: Vec<Deactivated>,
     pub skipped: usize,
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_type: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adopted: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -57,6 +80,8 @@ pub struct Diagnostic {
     path: String,
     level: String,
     message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
 }
 
 impl Operation for SyncRequest {
@@ -205,6 +230,12 @@ struct Scan {
 impl Scan {
     fn read(request: SyncRequest, layer: String, scope: String, max_text: usize) -> Result<Self> {
         let root = PathBuf::from(&request.path);
+        let base = match request.base_url.as_deref() {
+            Some(url) if request.is_okf() => Some(okf::base_url(url)?),
+            Some(_) => return Err(Error::usage("--base-url requires --format okf")),
+            None => None,
+        };
+        let is_okf = request.is_okf();
         let mut scan = Self {
             request,
             layer,
@@ -213,9 +244,13 @@ impl Scan {
             documents: BTreeMap::new(),
             seen: BTreeSet::new(),
             unidentified: false,
-            result: SyncResult::default(),
+            result: SyncResult {
+                missing_type: is_okf.then_some(0),
+                ..SyncResult::default()
+            },
         };
-        // Symbolic links are followed (dotfile managers link memories into place); each real
+        okf::check_index(&mut scan, &root)?;
+        // Ordinary Markdown follows symbolic links (dotfile managers link memories into place); each real
         // directory is walked once, so a link back up the tree cannot loop.
         let mut visited = BTreeSet::new();
         if let Ok(real) = fs::canonicalize(&root) {
@@ -248,6 +283,14 @@ impl Scan {
             }
             paths.sort();
             for path in paths {
+                if is_okf
+                    && (matches!(
+                        path.file_name().and_then(|name| name.to_str()),
+                        Some("index.md" | "log.md")
+                    ) || path.is_symlink())
+                {
+                    continue;
+                }
                 let markdown = path.extension().is_some_and(|ext| ext == "md");
                 match fs::metadata(&path) {
                     Ok(meta) if meta.is_dir() => match fs::canonicalize(&path) {
@@ -259,7 +302,11 @@ impl Scan {
                         Err(error) => scan.unknown(&path, error.to_string()),
                     },
                     Ok(meta) if meta.is_file() && markdown => {
-                        scan.document(&root, &path, max_text);
+                        if is_okf {
+                            okf::document(&mut scan, &root, &path, base.as_ref(), max_text);
+                        } else {
+                            scan.document(&root, &path, max_text);
+                        }
                     }
                     Ok(_) => {}
                     // A dangling link to something other than a document cannot hide one.
@@ -279,7 +326,17 @@ impl Scan {
             path: path.display().to_string(),
             level: level.into(),
             message: message.into(),
+            code: None,
         });
+    }
+
+    fn conflict(&mut self, path: &Path, message: impl Into<String>) {
+        self.diagnostic(path, "error", message);
+        self.result
+            .diagnostics
+            .last_mut()
+            .expect("added diagnostic")
+            .code = Some("conflict".into());
     }
 
     fn unknown(&mut self, path: &Path, message: impl Into<String>) {
@@ -295,7 +352,7 @@ impl Scan {
                 return;
             }
         };
-        let (front, body) = match parse(&bytes) {
+        let (front, body) = match parse::<Frontmatter>(&bytes) {
             Ok(parsed) => parsed,
             Err(error) => {
                 self.unknown(path, error);
@@ -386,10 +443,49 @@ impl Scan {
     fn reconcile(
         mut self,
         conn: &Connection,
-        mut write: Option<(&Transaction<'_>, &mut Outbox)>,
+        write: Option<(&Transaction<'_>, &mut Outbox)>,
         embed: Option<&crate::embed::EmbedClient>,
         policy: &crate::server::ScopePolicy,
     ) -> Result<SyncResult> {
+        let now = model::timestamp(self.now);
+        let mut changed = Vec::new();
+        let tx = write.as_ref().map(|(tx, _)| *tx);
+        if self.request.is_okf() {
+            okf::reconcile(&mut self, conn, tx, embed, &mut changed)?;
+        } else {
+            self.reconcile_markdown(conn, tx, embed, policy, &mut changed)?;
+        }
+        if let Some((tx, outbox)) = write {
+            let scope_id: i64 = tx.query_row(
+                "INSERT INTO scopes (name,created_at,updated_at) VALUES (?1,?2,?2)
+                 ON CONFLICT(name) DO UPDATE SET updated_at=CASE WHEN ?3 THEN excluded.updated_at ELSE scopes.updated_at END RETURNING id",
+                params![self.scope, now, !changed.is_empty()], |row| row.get(0),
+            )?;
+            tx.execute("INSERT INTO sources(name,layer,scope_id,root,last_synced_at) VALUES (?1,?2,?3,?4,?5)
+                ON CONFLICT(name,layer,scope_id) DO UPDATE SET root=excluded.root,last_synced_at=excluded.last_synced_at",
+                params![self.request.source, self.layer, scope_id, self.request.path, now])?;
+            if !changed.is_empty() {
+                outbox.append(
+                    tx,
+                    &now,
+                    "source.synced",
+                    Some(scope_id),
+                    changed,
+                    json!({"source":self.request.source,"layer":self.layer}),
+                )?;
+            }
+        }
+        Ok(self.result)
+    }
+
+    fn reconcile_markdown(
+        &mut self,
+        conn: &Connection,
+        tx: Option<&Transaction<'_>>,
+        embed: Option<&crate::embed::EmbedClient>,
+        policy: &crate::server::ScopePolicy,
+        changed: &mut Vec<String>,
+    ) -> Result<()> {
         let now = model::timestamp(self.now);
         let mut stmt = conn.prepare(
             "SELECT m.managed_key,m.managed_fingerprint,m.id,m.public_id,m.status,m.managed_source,m.managed_layer
@@ -400,6 +496,9 @@ impl Scan {
         let mut rows = stmt.query([&self.scope])?;
         while let Some(row) = rows.next()? {
             let key: String = row.get(0)?;
+            if okf::is_key(&key) {
+                continue;
+            }
             let source: Option<String> = row.get(5)?;
             let layer: Option<String> = row.get(6)?;
             if source.as_deref() == Some(&self.request.source)
@@ -420,7 +519,6 @@ impl Scan {
         }
         drop(rows);
         drop(stmt);
-        let mut changed = Vec::new();
         for (key, mut doc) in std::mem::take(&mut self.documents) {
             if other.contains(&key) {
                 let path = PathBuf::from(&self.request.path);
@@ -467,7 +565,7 @@ impl Scan {
                 match old {
                     None => {
                         self.result.created += 1;
-                        if let Some((tx, _)) = &mut write {
+                        if let Some(tx) = tx {
                             records::insert(tx, &mut memory, doc.summary_defaulted, None, embed)?;
                             tx.execute("UPDATE memories SET managed_source=?2,managed_layer=?3,managed_key=?4,managed_fingerprint=?5 WHERE public_id=?1",
                                 params![memory.id, self.request.source, self.layer, key, doc.fingerprint])?;
@@ -484,7 +582,7 @@ impl Scan {
                         } else {
                             self.result.unchanged += 1;
                         }
-                        if let Some((tx, _)) = &mut write {
+                        if let Some(tx) = tx {
                             if edited {
                                 replace_document(tx, &old, &doc, memory, &now, embed)?;
                             } else if inactive {
@@ -507,52 +605,18 @@ impl Scan {
                     }
                 }
             } else if let Some(old) = old {
-                deactivate(
-                    &mut self.result,
-                    &mut write,
-                    &mut changed,
-                    old,
-                    "disabled",
-                    &now,
-                )?;
+                deactivate(&mut self.result, tx, changed, old, "disabled", &now)?;
             }
         }
         // If a file's key could not be read, it may own any of the otherwise missing keys.
         if !self.unidentified {
             for (key, old) in owned {
                 if !self.seen.contains(&key) {
-                    deactivate(
-                        &mut self.result,
-                        &mut write,
-                        &mut changed,
-                        old,
-                        "removed",
-                        &now,
-                    )?;
+                    deactivate(&mut self.result, tx, changed, old, "removed", &now)?;
                 }
             }
         }
-        if let Some((tx, outbox)) = write {
-            let scope_id: i64 = tx.query_row(
-                "INSERT INTO scopes (name,created_at,updated_at) VALUES (?1,?2,?2)
-                 ON CONFLICT(name) DO UPDATE SET updated_at=CASE WHEN ?3 THEN excluded.updated_at ELSE scopes.updated_at END RETURNING id",
-                params![self.scope, now, !changed.is_empty()], |row| row.get(0),
-            )?;
-            tx.execute("INSERT INTO sources(name,layer,scope_id,root,last_synced_at) VALUES (?1,?2,?3,?4,?5)
-                ON CONFLICT(name,layer,scope_id) DO UPDATE SET root=excluded.root,last_synced_at=excluded.last_synced_at",
-                params![self.request.source, self.layer, scope_id, self.request.path, now])?;
-            if !changed.is_empty() {
-                outbox.append(
-                    tx,
-                    &now,
-                    "source.synced",
-                    Some(scope_id),
-                    changed,
-                    json!({"source":self.request.source,"layer":self.layer}),
-                )?;
-            }
-        }
-        Ok(self.result)
+        Ok(())
     }
 }
 
@@ -563,19 +627,21 @@ struct Existing {
     status: String,
 }
 
-fn parse(bytes: &[u8]) -> std::result::Result<(Frontmatter, &str), String> {
+fn parse<T: serde::de::DeserializeOwned + Default>(
+    bytes: &[u8],
+) -> std::result::Result<(T, &str), String> {
     let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
     let mut lines = text.split_inclusive('\n');
     let first = lines.next().unwrap_or_default();
     if first.trim_end_matches(['\r', '\n']) != "---" {
-        return Ok((Frontmatter::default(), text));
+        return Ok((T::default(), text));
     }
     let mut offset = first.len();
     for line in lines {
         if line.trim_end_matches(['\r', '\n']) == "---" {
             let yaml = &text[first.len()..offset];
             let fields = if yaml.trim().is_empty() {
-                Frontmatter::default()
+                T::default()
             } else {
                 yaml_serde::from_str(yaml).map_err(|e| format!("invalid frontmatter: {e}"))?
             };
@@ -588,14 +654,14 @@ fn parse(bytes: &[u8]) -> std::result::Result<(Frontmatter, &str), String> {
 
 fn deactivate(
     result: &mut SyncResult,
-    write: &mut Option<(&Transaction<'_>, &mut Outbox)>,
+    tx: Option<&Transaction<'_>>,
     changed: &mut Vec<String>,
     old: Existing,
     reason: &str,
     now: &str,
 ) -> Result<()> {
     if old.status != "inactive" {
-        if let Some((tx, _)) = write {
+        if let Some(tx) = tx {
             tx.execute(
                 "UPDATE memories SET status='inactive',status_reason=?2,updated_at=?3,
                  status_before_forget=NULL,forgotten_at=NULL,invalidated_at=NULL WHERE id=?1",
@@ -644,23 +710,24 @@ fn replace_document(
         json!(memory.entities).to_string(), json!(memory.topics).to_string(), json!(memory.connections).to_string(), memory.metadata.to_string(),
         memory.importance, memory.pinned, memory.version, doc.fingerprint, now])?;
     records::write_index(tx, old.rowid, &memory)?;
-    tx.execute(
-        "DELETE FROM memory_embeddings WHERE memory_id=?1",
-        [old.rowid],
-    )?;
-    crate::embed::queue::delete_vectors(tx, old.rowid)?;
+    reset_embedding(tx, old.rowid, &mut memory, doc.summary_defaulted, embed)
+}
+
+fn reset_embedding(
+    tx: &Transaction<'_>,
+    rowid: i64,
+    memory: &mut Memory,
+    summary_defaulted: bool,
+    embed: Option<&crate::embed::EmbedClient>,
+) -> Result<()> {
+    tx.execute("DELETE FROM memory_embeddings WHERE memory_id=?1", [rowid])?;
+    crate::embed::queue::delete_vectors(tx, rowid)?;
     tx.execute(
         "DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1",
-        [&old.id],
+        [&memory.id],
     )?;
     if let Some(embed) = embed {
-        crate::embed::queue::enqueue(
-            tx,
-            old.rowid,
-            &mut memory,
-            doc.summary_defaulted,
-            &embed.settings,
-        )?;
+        crate::embed::queue::enqueue(tx, rowid, memory, summary_defaulted, &embed.settings)?;
     }
     Ok(())
 }

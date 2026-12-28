@@ -320,6 +320,34 @@ pub fn ok(output: &Output) -> Value {
     value
 }
 
+pub fn stale_okf_reference(server: &TestServer, scope: &str) -> String {
+    let folder = server.home.path().join("bundle");
+    fs::create_dir(&folder).unwrap();
+    let page = folder.join("page.md");
+    let sync = || {
+        server.ok(&[
+            "sources",
+            "sync",
+            folder.to_str().unwrap(),
+            "--source",
+            "docs",
+            "--scope",
+            scope,
+            "--format",
+            "okf",
+        ])
+    };
+    let header = "---\ntype: Metric\ntitle: Quarterly sales\n---\n";
+    fs::write(&page, header).unwrap();
+    sync();
+    let rows = server.ok(&["query", "--scope", scope, "--managed-source", "docs"]);
+    let id = rows["items"][0]["id"].as_str().unwrap().to_owned();
+    server.ok(&["write", "--id", &id, "Use the quarterly checklist", "--pin"]);
+    fs::write(page, format!("{header}changed body")).unwrap();
+    assert_eq!(sync()["updated"], 1);
+    id
+}
+
 pub fn value(output: &Output) -> Value {
     serde_json::from_slice::<memi::package_file::JsonValue>(&output.stdout)
         .unwrap()

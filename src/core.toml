@@ -35,3 +35,16 @@ insight = { description = "A synthesis of other memories; created only by consol
 note = { description = "A free-form note; the default kind" }
 preference = { description = "A stated or observed preference" }
 procedure = { description = "Steps to do something" }
+reference = { description = "A pointer to something outside memi; nothing is fetched" }
+
+[types.reference]
+kind = "reference"
+description = "A pointer to something outside memi. Use summary for its title and text for our own summary (initially empty). Only OKF sync automatically fills author_description."
+behavior = "current"
+identity = ["place"]
+on_match = "patch"
+
+[types.reference.fields]
+place = { type = "string", required = true, description = "Exact location, such as a URL, a file path or a shelf position" }
+author_description = { type = "string", description = "The original author's description, separate from our own summary" }
+outdated = { type = "boolean", default = false, description = "Our summary needs review" }

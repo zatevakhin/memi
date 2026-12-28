@@ -20,6 +20,7 @@ pub(crate) struct Typed {
     pub name: String,
     pub ty: MemoryType,
     pub revision: i64,
+    pub core_reference: bool,
 }
 
 /// Finds `name` among the types in effect for `scope`, or explains where to look.
@@ -30,6 +31,8 @@ pub(crate) fn lookup(tx: &Transaction<'_>, scope: &str, name: &str) -> Result<Ty
                 name: name.to_owned(),
                 ty: ty.clone(),
                 revision: package.version,
+                core_reference: package.definition.name == crate::vocab::CORE
+                    && name == "reference",
             }),
             None => Err(Error::usage(format!(
                 "type `{name}` is not active in scope `{scope}`; list the active types with \

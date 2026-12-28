@@ -91,8 +91,13 @@ test('An empty store', async ({ page, memi }) => {
   for (const path of everyPage.slice(1)) {
     await open(page, memi, path);
     await expect(page.getByRole('heading', { level: 1 }), path).toHaveText(new RegExp(path, 'i'));
-    await expect(page.locator('main p'), path).toHaveCount(1);
-    await expect(page.getByRole('link', { name: 'How to write the first record' }), path).toBeVisible();
+    if (path === 'views') {
+      await expect(page.locator('.tables li')).toHaveText([/reference.*0$/]);
+      await expect(page.getByText('This store has no saved views.')).toBeVisible();
+    } else {
+      await expect(page.locator('main p'), path).toHaveCount(1);
+      await expect(page.getByRole('link', { name: 'How to write the first record' }), path).toBeVisible();
+    }
   }
   // The page is there as soon as something is.
   await memi.write({ text: 'The first' });
@@ -109,14 +114,14 @@ test('A store of plain notes', async ({ page, memi }) => {
     await expect(page.getByRole('heading', { name: /^Entities/ })).toHaveCount(0);
     await open(page, memi, 'search');
     await expect(page.locator('main .rows .line')).toHaveCount(3);
-    // No heading, filter or word for what this store does not have.
-    await expect(page.getByText(/^(Types|All types|untyped)$/)).toHaveCount(0);
+    // The catalog knows a type, but filtering by kind still finds plain notes.
+    await open(page, memi, 'search/kind/note');
+    await expect(page.locator('main .rows .line')).toHaveCount(2);
     await noSideways(page);
     await open(page, memi, 'views');
     await expect(page.getByText('This store has no saved views.')).toBeVisible();
     await noSideways(page);
-    await page.getByRole('link', { name: /^note/ }).click();
-    await expect(page.locator('main .rows .line')).toHaveCount(2);
+    await expect(page.locator('.tables li')).toHaveText([/reference.*0$/]);
     // No page asks for a package or leaves a heading, legend or filter empty.
     for (const path of everyPage) {
       await open(page, memi, path);
@@ -129,6 +134,6 @@ test('A store of plain notes', async ({ page, memi }) => {
       await noSideways(page);
     }
     await expect(page.locator('main .event')).toHaveCount(3);
-    await expect(page.getByRole('button', { name: 'Kinds: All' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Types: All' })).toBeVisible();
   }
 });

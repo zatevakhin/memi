@@ -41,6 +41,12 @@ impl Store {
         if version == 0 {
             create(&mut writer)?;
         }
+        // Local proof for OKF adoption is not portable. Existing schema-4 stores
+        // without proof must never infer authorship from a missing managed key.
+        writer.execute_batch(
+            "CREATE TABLE IF NOT EXISTS local_references (
+                memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE)",
+        )?;
         // Do not change the on-disk journal mode before the schema is known.
         writer.pragma_update(None, "journal_mode", "WAL")?;
         let (return_reader, readers) = mpsc::unbounded_channel();

@@ -43,6 +43,8 @@ memi query --scope personal --validation incomplete
 | `--limit`, `--cursor` | One page, and the next one |
 | `--in FILE`, `--in -` | The whole query as JSON, with the names of `memory_query` |
 
+Find OKF references by source and page type, for example `memi --text query --scope reading --managed-source handbook --topic okf:Metric`. The title, place, optional author's description, and your summary are searchable; the source body is not. Compact query and recall rows and briefings show `[outdated]` beside any flagged core reference title, whether or not a source manages it. The marker does not hide the reference or change its title. In JSON, query, recall and briefing items include `outdated: true` when the reference summary needs review and omit it otherwise; the stored flag remains `fields.outdated`. See [Sync and review OKF references](records.md#sync-and-review-okf-references).
+
 ### Fields
 
 - The operators are `eq`, `ne`, `in`, `not_in`, `lt`, `lte`, `gt`, `gte` and `exists` (`true` or `false`).

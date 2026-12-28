@@ -13,7 +13,7 @@ memi is a memory for your AI agents: they save what you tell them once, and find
 - **You see what they remember**, what changed and why a search found it. One command in the terminal corrects a memory, another removes it.
 - **It stays with you.** One program and one file on your machine. No account, and no AI model inside.
 
-memi 0.4 is young: commands and settings can still change. Before an update, [make a backup](docs/guides/back-up-and-import.md) and read the [changelog](CHANGELOG.md).
+memi 0.5 is young: commands and settings can still change. Before an update, [make a backup](docs/guides/back-up-and-import.md) and read the [changelog](CHANGELOG.md).
 
 ## Quick start
 
@@ -77,6 +77,16 @@ Save reusable questions as JSON views, or use Lua for computed views and atomic 
 - [add structure](docs/guides/add-structure.md), such as dates, people and lists
 - [understand a word](docs/guides/words.md), or [solve a problem](docs/guides/troubleshooting.md)
 - [look up an exact detail](docs/README.md#reference), or [work on memi itself](docs/development.md)
+
+## Publish a scope
+
+**Publish only what others may read.** OKF export does not redact names, machines, places or authored text.
+
+```sh
+memi export --format okf --scope reading --out ./published
+```
+
+Open `published/index.md` to browse the Markdown. Use [JSONL](docs/reference/export-format.md) to back up and restore your store.
 
 ## Built this way on purpose
 

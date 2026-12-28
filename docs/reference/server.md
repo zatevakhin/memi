@@ -123,7 +123,7 @@ docker run -d --name memi \
   -e MEMI_MCP_TOKEN -e MEMI_API_TOKEN \
   -e MEMI_EMBEDDING_PRESET=embeddinggemma-2 \
   -e MEMI_EMBEDDING_URL=http://embedder:8080/v1 \
-  ghcr.io/zatevakhin/memi:0.4
+  ghcr.io/zatevakhin/memi:0.5
 ```
 
 `http://embedder:8080/v1` stands for the address of your own [embedding service](embeddings.md). Without the two lines with `EMBEDDING`, search goes by words.
@@ -133,7 +133,7 @@ Compose brings everything, also the embedding service. Save this as `compose.yam
 ```yaml
 services:
   memi:
-    image: ghcr.io/zatevakhin/memi:0.4
+    image: ghcr.io/zatevakhin/memi:0.5
     restart: unless-stopped
     depends_on:
       embedder:
