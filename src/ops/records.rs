@@ -151,6 +151,25 @@ impl Operation for NamedWriteRequest {
     const META: Metadata = WriteRequest::META;
 }
 
+impl WriteRequest {
+    pub(crate) fn parse_json(text: &str) -> serde_json::Result<Self> {
+        let protected = crate::mcp::protect_keys(text.as_bytes());
+        let mut request: Self =
+            serde_json::from_slice(protected.as_deref().unwrap_or(text.as_bytes()))?;
+        if protected.is_some() {
+            for item in
+                std::iter::once(&mut request.item).chain(request.writes.iter_mut().flatten())
+            {
+                if let Some(Value::Object(map)) = &mut item.fields.metadata {
+                    *map = crate::mcp::restore_keys(std::mem::take(map));
+                }
+                item.typed_fields = item.typed_fields.take().map(crate::mcp::restore_keys);
+            }
+        }
+        Ok(request)
+    }
+}
+
 pub(crate) fn decode_write(mut params: Value) -> Result<WriteRequest> {
     if params.get("max_answer_bytes").is_some() {
         return Err(Error::usage("max_answer_bytes requires a named operation"));
@@ -179,7 +198,8 @@ pub(crate) fn decode_write(mut params: Value) -> Result<WriteRequest> {
         .get_mut("writes")
         .and_then(Value::as_array_mut)
         .map(|writes| writes.iter_mut().map(take_fields).collect::<Vec<_>>());
-    let mut request: WriteRequest = super::decode_preserving_numbers(&params)?;
+    let mut request = WriteRequest::parse_json(&params.to_string())
+        .map_err(|_| super::invalid_parameters::<WriteRequest>())?;
     request.item.fields.metadata = metadata;
     request.item.typed_fields = fields;
     if let (Some(items), Some(batch)) = (&mut request.writes, batch) {

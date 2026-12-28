@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.1
+
+- Fix a regression in 0.4.0 that refused writes with decimal `importance` in JSON or over MCP.
+
 ## 0.4.0
 
 - Optional, sandboxed [Lua](docs/reference/lua.md) runs ad hoc scripts, computed views and transactional operations. Docker includes it; execution still defaults to off.

@@ -1674,6 +1674,204 @@ async fn same_result_as_the_cli() {
 }
 
 #[tokio::test]
+async fn json_write_importance() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp").await;
+    let cli = |input: &Value| {
+        let output = server.home.run_script(&format!(
+            "printf '%s' '{input}' | \"$MEMI_BIN\" write --in -"
+        ));
+        support::server::value(&output)
+    };
+    let mut failures = Vec::new();
+    let metadata: Value = serde_json::from_str(
+        r#"{"integers":[9007199254740993,18446744073709551617],"decimal":0.6}"#,
+    )
+    .unwrap();
+    for (number, score) in [(json!(0.6), 0.6), (json!(1), 1.0)] {
+        for surface in ["CLI", "MCP"] {
+            let scope = format!("{surface}:{number}");
+            let seed =
+                |text| server.ok(&["write", "--scope", &scope, text])["memory"]["id"].clone();
+            for (name, args) in [
+                (
+                    "single",
+                    json!({"scope":scope,"text":"single","importance":number,"metadata":metadata}),
+                ),
+                (
+                    "batch",
+                    json!({"scope":scope,"writes":[{"text":"nested","importance":number},{"text":"endpoint","importance":0}]}),
+                ),
+                (
+                    "patch",
+                    json!({"id":seed("patch target"),"expected_version":1,"importance":number}),
+                ),
+                (
+                    "supersede",
+                    json!({"supersede":seed("supersede target"),"text":"replacement","importance":number}),
+                ),
+            ] {
+                let reply = if surface == "CLI" {
+                    cli(&args)
+                } else {
+                    call(&client, "memory_write", args)
+                        .await
+                        .structured_content
+                        .unwrap()
+                };
+                let memory = if name == "batch" {
+                    &reply["items"][0]["memory"]
+                } else {
+                    &reply["memory"]
+                };
+                if memory["importance"].as_f64() != Some(score) {
+                    failures.push(format!("{surface} {name} {number}: {reply}"));
+                } else if name == "batch" {
+                    assert_eq!(
+                        reply["items"][1]["memory"]["importance"].as_f64(),
+                        Some(0.0)
+                    );
+                } else if name == "single" {
+                    assert_eq!(memory["metadata"], metadata);
+                }
+            }
+        }
+    }
+    let spoof = json!({"$serde_json::private::Number":"0.6"});
+    for input in [
+        json!({"scope":"d","text":"spoof","importance":spoof}),
+        json!({"scope":"d","writes":[{"text":"spoof","importance":spoof}]}),
+    ] {
+        assert_eq!(cli(&input)["error"]["code"], "invalid_argument");
+        tool_fault(&client, "memory_write", input, "invalid_argument").await;
+    }
+    cancel(client).await;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[tokio::test]
+async fn json_write_importance_at_consolidation_and_import() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let mut failures = Vec::new();
+    for (number, expected) in [("6e-1", 0.6), ("1", 1.0)] {
+        let source = server.ok(&["write", "source", "--allow-duplicate"])["memory"]["id"].clone();
+        let reply = call(
+            &client,
+            "memory_consolidate",
+            json!({
+                "source_ids":[source], "summary":"summary", "insight":"insight",
+                "importance":serde_json::from_str::<Value>(number).unwrap(),
+            }),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        if reply["memory"]["importance"].as_f64() != Some(expected) {
+            failures.push(format!("MCP consolidate {number}: {reply}"));
+        }
+    }
+
+    let time = "2025-01-01T00:00:00Z";
+    let header = json!({"type":"header", "format":"memi-export", "version":4,
+        "schema":4, "exported_at":time});
+    for (index, surface) in ["CLI", "MCP"].into_iter().enumerate() {
+        let id = format!("01940000-0000-7000-8000-{index:012x}");
+        let memory = format!(
+            r#"{{"type":"memory","id":"{id}","scope":"imported","text":"{surface}","created_at":"{time}","importance":6e-1}}"#,
+        );
+        let mut snapshot = server.ok(&["write", "snapshot"])["memory"].clone();
+        snapshot["id"] = json!(id);
+        snapshot["scope"] = json!("imported");
+        snapshot["importance"] = serde_json::from_str("4e-1").unwrap();
+        let version =
+            json!({"type":"version","id":id,"version":1,"snapshot":snapshot,"replaced_at":time});
+        let integer_id = format!("01940000-0000-7001-8000-{index:012x}");
+        let integer = format!(
+            r#"{{"type":"memory","id":"{integer_id}","scope":"imported","text":"{surface} integer","created_at":"{time}","importance":1}}"#,
+        );
+        let vectors = format!(
+            r#"{{"type":"vectors","id":"{id}","embedding":{{"model":"test","dims":2,"fingerprint":"test"}},"chunks":[[6e-1,1]]}}"#,
+        );
+        let jsonl = format!("{header}\n{memory}\n{version}\n{integer}\n{vectors}\n");
+        let reply = if surface == "CLI" {
+            let path = server.home.path().join("decimal.jsonl");
+            fs::write(&path, jsonl).unwrap();
+            support::server::value(&server.run(&["import", "--in", path.to_str().unwrap()]))
+        } else {
+            call(&client, "memory_import", json!({"jsonl":jsonl}))
+                .await
+                .structured_content
+                .unwrap()
+        };
+        if reply["imported"] != 2 || reply["ok"] != true {
+            failures.push(format!("{surface} import: {reply}"));
+            continue;
+        }
+        let memories = server.ok(&["get", &id, &integer_id]);
+        assert_eq!(memories["memories"][0]["importance"].as_f64(), Some(0.6));
+        assert_eq!(memories["memories"][1]["importance"].as_f64(), Some(1.0));
+        let history = server.ok(&["history", &id]);
+        assert_eq!(
+            history["versions"][0]["snapshot"]["importance"].as_f64(),
+            Some(0.4)
+        );
+    }
+    cancel(client).await;
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(feature = "lua")]
+#[tokio::test]
+async fn json_write_importance_from_lua() {
+    let server = with_config("[lua]\nenabled = true\n");
+    let client = unix(&server.home, "/mcp/admin").await;
+    let script = r#"
+local n = args.importance
+local single = memi.write({scope='d', text='single', importance=n}).memory
+local batch = memi.write({scope='d', writes={{text='batch', importance=n}, {text='integer', importance=1}}}).items
+local patched = memi.write({id=single.id, importance=n}).memory
+local replaced = memi.write({supersede=patched.id, text='replacement', importance=n}).memory
+return {single.importance, batch[1].memory.importance, batch[2].memory.importance, patched.importance, replaced.importance}
+"#;
+    let file = server.home.path().join("importance.lua");
+    fs::write(&file, script).unwrap();
+    for (input, expected) in [(json!(0.6), 0.6), (json!(0), 0.0)] {
+        let parameters = json!({"importance":input});
+        let cli = server.ok(&[
+            "lua",
+            "eval",
+            "--dry-run",
+            "--scope",
+            "d",
+            "--in",
+            file.to_str().unwrap(),
+            "--parameters",
+            &parameters.to_string(),
+        ]);
+        let mcp = call(
+            &client,
+            "memory_lua_write",
+            json!({"lua":script,"scopes":["d"],"dry_run":true,"parameters":parameters}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        for reply in [cli, mcp] {
+            assert_eq!(reply["ok"], true, "{reply}");
+            let scores: Vec<_> = reply["value"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_f64().unwrap())
+                .collect();
+            assert_eq!(scores, [expected, expected, 1.0, expected, expected]);
+        }
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn default_toolset() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let client = unix(&server.home, "/mcp/default").await;
