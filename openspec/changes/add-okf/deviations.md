@@ -66,3 +66,13 @@
 - Status: accepted
 - Decided by: user
 - RULING DEV-7: (Option 1) `outdated: true` on query, recall and briefing items, only when the mark applies, left out otherwise. The stored flag stays `fields.outdated`.
+
+## DEV-8: Expiration releases an OKF place consistently
+- Ref: `specs/memory-sync/spec.md`, Sync touches only its own source; task 2.2 and DEV-5.
+- Planned: Preserve owners and disallow place takeovers. The plan names inactive and forgotten owners but does not specify expired ones.
+- Implemented: An expired live row no longer reserves its place in OKF preview or apply, matching typed writes and JSONL restore. The expired record keeps its ID, history and source key. Inactive and forgotten managed references still reserve their places.
+- Why: JSONL already omits the derived identity key for expired live rows; a competing source could claim that place only after restore. Reuse typed-write expiry semantics without changing the backup format or the live uniqueness index.
+- Decision: arbiter
+- Status: accepted
+- Decided by: arbiter
+- RULING DEV-8: (Accept release) Expired live references release their places in both preview and apply, matching typed writes and preserving parity across JSONL backup and restore. Inactive and forgotten managed references continue to reserve their places.

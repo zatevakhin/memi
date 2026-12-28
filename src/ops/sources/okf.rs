@@ -343,6 +343,19 @@ pub(super) fn reconcile(
         } else {
             None
         };
+        // Preview ignores expired live rows; apply also releases their stale index keys.
+        if let Some(tx) = tx
+            && let Some(owner) = crate::ops::typed_write::find_owner(
+                tx,
+                &scan.scope,
+                "reference",
+                &identity,
+                previous.as_ref().map(|record| record.memory.id.as_str()),
+                &now,
+            )?
+        {
+            return Err(crate::ops::typed_write::conflict(&owner));
+        }
         if let Some(previous) = previous {
             if !is_reference(&previous.memory) {
                 scan.conflict(
@@ -456,22 +469,30 @@ fn place_owner(
     except: Option<&str>,
     now: &str,
 ) -> Result<Option<PlaceOwner>> {
-    Ok(conn.query_row(
-        "SELECT m.public_id, m.managed_key IS NULL AND m.managed_source IS NULL,
+    // A restored expired row can later become inactive or forgotten without a key.
+    Ok(conn
+        .query_row(
+            "SELECT m.public_id, m.managed_key IS NULL AND m.managed_source IS NULL,
          EXISTS (SELECT 1 FROM local_references WHERE memory_id=m.id),
          m.kind='reference' AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?4)
          FROM memories m JOIN scopes s ON s.id=m.scope_id
-         WHERE s.name=?1 AND m.type='reference' AND m.identity_key=?2 AND m.public_id<>COALESCE(?3,'')
+         WHERE s.name=?1 AND m.type='reference' AND m.public_id<>COALESCE(?3,'')
+         AND (m.identity_key=?2 OR (m.identity_key IS NULL AND m.status<>'live'
+              AND json_extract(m.fields_json,'$.place')=json_extract(?2,'$[0]')))
          AND (m.status='live' OR m.managed_source IS NOT NULL)
+         AND (m.status<>'live' OR m.expires_at IS NULL OR m.expires_at>?4)
          ORDER BY (m.managed_source IS NOT NULL OR m.managed_key IS NOT NULL) DESC, m.id LIMIT 1",
-        params![scope, identity, except, now],
-        |row| Ok(PlaceOwner {
-            id: row.get(0)?,
-            unmanaged: row.get(1)?,
-            local: row.get(2)?,
-            live: row.get(3)?,
-        }),
-    ).optional()?)
+            params![scope, identity, except, now],
+            |row| {
+                Ok(PlaceOwner {
+                    id: row.get(0)?,
+                    unmanaged: row.get(1)?,
+                    local: row.get(2)?,
+                    live: row.get(3)?,
+                })
+            },
+        )
+        .optional()?)
 }
 
 fn is_reference(memory: &Memory) -> bool {

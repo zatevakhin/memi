@@ -317,7 +317,7 @@ pub(crate) fn update_in(
         memory.fields = merged.fields;
         memory.validation = model::Validation::of(merged.issues);
         let rendered = crate::typed::render(&memory.fields, &memory.text);
-        if summary_defaulted {
+        if summary_defaulted && (!typed.core_reference || promote) {
             memory.summary = model::default_summary(&rendered);
         }
         content_changed |= old_rendered.as_deref() != Some(rendered.as_str());

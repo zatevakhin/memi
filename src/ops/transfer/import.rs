@@ -907,6 +907,9 @@ impl Batch<'_, '_> {
             }
             // Explicit mentions follow the same rules as `entities`; the stored mentions are
             // the explicit ones followed by the field mentions, as on a write.
+            // Core references have no field-derived entities, so a missing explicit list
+            // (as on a synced page) can be kept without losing the distinction from a list.
+            let implicit = found.core_reference && portable.explicit_entities.is_none();
             let explicit = match portable.explicit_entities.take() {
                 Some(values) => {
                     let resolved = entities::with_resolver(tx, |resolver| {
@@ -961,7 +964,7 @@ impl Batch<'_, '_> {
             }
             memory.rendered_text = Some(crate::typed::render(&memory.fields, &memory.text));
             memory.definition_revision.get_or_insert(found.revision);
-            typed = Some((Some(found.ty), key, Some(explicit)));
+            typed = Some((Some(found.ty), key, (!implicit).then_some(explicit)));
         } else {
             memory.rendered_text = None;
         }

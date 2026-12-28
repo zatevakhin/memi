@@ -374,6 +374,123 @@ fn okf_sync_reactivates_empty_references_and_keeps_layers_separate() {
 }
 
 #[test]
+fn okf_backup_preserves_current_and_historical_references() {
+    let from = TestServer::new();
+    let root = docs(&from);
+    let to = TestServer::new();
+    let page = "---\ntype: Guide\n---\n";
+    for name in ["Current.md", "Forgotten.md", "Inactive.md", "Adopted.md"] {
+        write(&root, name, page);
+    }
+    let manual = from.ok(&[
+        "write",
+        "--scope",
+        "myapp",
+        "--type",
+        "reference",
+        "--pin",
+        "--fields",
+        r#"{"place":"https://example.org/Adopted.md"}"#,
+        "Our summary",
+    ]);
+    let adopted = manual["memory"]["id"].as_str().unwrap();
+    let flags = ["--format", "okf", "--base-url", "https://example.org/"];
+    assert_eq!(sync(&from, &flags)["adopted"], json!([adopted]));
+    let rows = listed(&from);
+    let id = |title| {
+        rows.iter().find(|row| row["summary"] == title).unwrap()["id"]
+            .as_str()
+            .unwrap()
+    };
+    from.ok(&["maintenance", "forget", id("Forgotten"), "--force"]);
+    fs::remove_file(root.join("Inactive.md")).unwrap();
+    write(&root, "Adopted.md", &format!("{page}Changed."));
+    sync(&from, &flags);
+
+    let selection = ["--include-forgotten"];
+    let backup = export_all(&from, &selection);
+    let file = write_jsonl(&to, "okf-backup.jsonl", &backup);
+    let imported = to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(imported["imported"], 4);
+    assert_eq!(imported["historical"], 2);
+    assert_eq!(export_all(&to, &selection)[1..], backup[1..]);
+
+    let mut args = vec![
+        "sources",
+        "sync",
+        root.to_str().unwrap(),
+        "--source",
+        "agentdocs",
+        "--scope",
+        "myapp",
+    ];
+    args.extend(flags);
+    let again = to.ok(&args);
+    assert_eq!(again["unchanged"], 3);
+    let restored = export_all(&to, &selection);
+    assert_eq!(restored[1..], backup[1..]);
+    let record = |id| {
+        restored
+            .iter()
+            .find(|row| row["type"] == "memory" && row["id"] == id)
+            .unwrap()
+    };
+    assert_eq!(record(id("Forgotten"))["state"], "forgotten");
+    assert_eq!(record(id("Inactive"))["state"], "inactive");
+    assert_eq!(record(adopted)["fields"]["outdated"], true);
+}
+
+#[test]
+fn okf_expired_place_is_available_before_and_after_backup() {
+    let from = TestServer::new();
+    let root = docs(&from);
+    write(&root, "Page.md", "---\ntype: Guide\n---\n");
+    sync(&from, &["--format", "okf"]);
+    let rows = listed(&from);
+    let id = rows[0]["id"].as_str().unwrap();
+    let expired = from.ok(&[
+        "write",
+        "--id",
+        id,
+        "--force",
+        "--expires-at",
+        "2000-01-01T00:00:00Z",
+    ]);
+    assert_eq!(expired["memory"]["state"], "expired");
+    let to = TestServer::new();
+    let file = export_file(&from, &to, &["--include-forgotten"]);
+    to.ok(&["import", "--in", file.to_str().unwrap()]);
+    let mut args = [
+        "sources",
+        "sync",
+        root.to_str().unwrap(),
+        "--source",
+        "agentdocs",
+        "--scope",
+        "myapp",
+        "--format",
+        "okf",
+    ];
+    // A restored expired row lacks a live identity key. Once inactive it reserves its place.
+    let inactive = TestServer::new();
+    inactive.ok(&["import", "--in", file.to_str().unwrap()]);
+    fs::remove_file(root.join("Page.md")).unwrap();
+    assert_eq!(inactive.ok(&args)["deactivated"][0]["id"], id);
+    write(&root, "Page.md", "---\ntype: Guide\n---\n");
+    args[4] = "other";
+    for flags in [&["--dry-run"][..], &[]] {
+        let output = inactive.run(&[args.as_slice(), flags].concat());
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(value(&output)["diagnostics"][0]["code"], "conflict");
+    }
+    for server in [&to, &from] {
+        let preview = server.ok(&[args.as_slice(), &["--dry-run"]].concat());
+        assert_eq!(preview["created"], 1);
+        assert_eq!(server.ok(&args)["created"], 1);
+    }
+}
+
+#[test]
 fn first_sync_creates_memories() {
     let server = TestServer::new();
     let root = docs(&server);
