@@ -87,6 +87,7 @@ memi is one long-term memory that you share with all your agents. It keeps and f
 - **It takes things as they come.** Plain sentences are enough. If a field is missing, the memory is saved and marked. Order can come later.
 - **It points instead of copying.** It keeps what matters and where to find the rest.
 - **It is one memory, not many.** Work, home and projects overlap. Scopes keep order; they are not locks.
+- **You read, your agents write.** The web page shows everything and changes nothing.
 
 If one of these is in your way, [open an issue](https://github.com/zatevakhin/memi/issues) before you send a fix.
 
