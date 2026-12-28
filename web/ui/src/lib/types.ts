@@ -124,7 +124,7 @@ export type GraphResult = { nodes: GraphNode[]; edges: GraphEdge[]; truncated: b
 export type EmbeddingStatus = {
   provider: 'disabled' | 'http' | 'fastembed';
   engine?: string; model_state?: 'downloading' | 'loading' | 'ready' | 'unloaded' | 'failed';
-  requested_device?: 'auto' | 'cpu' | 'gpu'; device?: 'cpu' | 'gpu'; backend?: 'cpu' | 'metal' | 'cuda'; fallback_reason?: string;
+  requested_device?: 'auto' | 'cpu'; device?: 'cpu' | 'gpu'; backend?: 'cpu' | 'metal' | 'cuda'; fallback_reason?: string;
   embedded: number; pending: number; failed: number; last_error: { code: string; message: string } | null; circuit?: string; worker: string; endpoint?: string | null;
   model: string | null; dims: number | null; reembedding: boolean; last_success: string | null; consecutive_failures: number;
 };

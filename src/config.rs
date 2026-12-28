@@ -170,8 +170,8 @@ impl EmbeddingConfig {
                     "embedding.file must be a repository-relative .gguf filename",
                 ));
             }
-            if !matches!(self.device.as_deref(), None | Some("auto" | "cpu" | "gpu")) {
-                return Err(Error::config("embedding.device must be auto, cpu or gpu"));
+            if !matches!(self.device.as_deref(), None | Some("auto" | "cpu")) {
+                return Err(Error::config("embedding.device must be auto or cpu"));
             }
             if self
                 .idle_timeout

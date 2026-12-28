@@ -1,5 +1,7 @@
 # Real checkpoint verification (task 5.2)
 
+These measurements predate the removal of `device = "gpu"`; the current harness uses `auto` for accelerator runs, including the unchanged restart.
+
 ## Linux x86_64
 
 Ryzen 9 7950X; RTX 3090 (24 GiB, 18,768 MiB available before the run), NVIDIA driver 595.99.02, Nix CUDA 12.9.86, GCC 14.4 for `nvcc`, `CUDA_COMPUTE_CAP=86`, Rust 1.100.1. Both locked release installs use the default UI feature set. The fixture clears inherited server variables and sets an isolated home and explicit loader path on this Nix host; this is not a portability claim.

@@ -87,7 +87,7 @@ The list of changes starts with the last 200 events. If that is not enough, it s
 
 When the HTTP embedding endpoint is down, the header says `Embeddings down` and opens the details. Status is read every 15 seconds while the page is visible. `Server` in Ctrl+K, or `?server` in the address, opens the details on any page: the parts of the server, the store, what can be reached and whether with a token, and the settings with their sources.
 
-Home and Server details distinguish the provider, local model state and indexing progress. Downloading and loading are preparation, not a broken endpoint. An unloaded model is idle, not off: reading status does not load it. A failed model shows the reason. For FastEmbed, check the actual CPU or GPU backend and the warning and reason if a GPU request fell back to CPU. HTTP status does not guess the service's hardware.
+Home and Server details distinguish the provider, local model state and indexing progress. Downloading and loading are preparation, not a broken endpoint. An unloaded model is idle, not off: reading status does not load it. A failed model shows the reason. For FastEmbed, check the actual CPU or GPU backend and the warning and reason if automatic selection fell back to CPU. HTTP status does not guess the service's hardware.
 
 ## Search
 

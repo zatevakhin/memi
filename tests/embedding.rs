@@ -1442,7 +1442,7 @@ mod local {
             let home = TestHome::new();
             fs::write(
                 home.path().join("config.toml"),
-                "[embedding]\nprovider = \"fastembed\"\nmodel = \"fixtures/encoder\"\ndevice = \"gpu\"\nauto_download = false\n",
+                "[embedding]\nprovider = \"fastembed\"\nmodel = \"fixtures/encoder\"\ndevice = \"auto\"\nauto_download = false\n",
             )
             .unwrap();
             bert(&snapshot(&home, repo, "", repo).join(repo), true);
@@ -1494,16 +1494,44 @@ mod local {
     }
 
     #[test]
-    fn gpu_fallback_is_visible() {
+    fn automatic_fallback_reports_an_unavailable_accelerator() {
+        let repo = "fixtures/encoder";
+        let home = TestHome::new();
+        write_asset(
+            home.path(),
+            "config.toml",
+            "[embedding]\nprovider = 'fastembed'\nmodel = 'fixtures/encoder'\nauto_download = false\n",
+        );
+        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        let server = TestServer::start(
+            home,
+            &[],
+            &[("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "unavailable")],
+        );
+        let id = remember(&server, "invoice");
+        server.wait_embedding(&id, "embedded");
+        let status = server.ok(&["embeddings", "status"]);
+        assert_eq!(status["requested_device"], "auto");
+        assert_eq!(status["device"], "cpu");
+        assert_eq!(status["backend"], "cpu");
+        assert_eq!(
+            status["fallback_reason"],
+            "accelerator backend is unavailable on this platform"
+        );
+        assert_fallback_warning(&server);
+    }
+
+    #[test]
+    fn automatic_fallback_reports_initialization_failure() {
         let repo = "fixtures/encoder";
         let home = TestHome::embedding_home();
-        fs::write(home.path().join("config.toml"), "[embedding]\nprovider = \"fastembed\"\nmodel = \"fixtures/encoder\"\ndevice = \"gpu\"\nauto_download = false\n").unwrap();
+        fs::write(home.path().join("config.toml"), "[embedding]\nprovider = \"fastembed\"\nmodel = \"fixtures/encoder\"\ndevice = \"auto\"\nauto_download = false\n").unwrap();
         bert(&snapshot(&home, repo, "", repo).join(repo), true);
         let server = TestServer::start(home, &[], &[("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "1")]);
         let id = remember(&server, "invoice");
         server.wait_embedding(&id, "embedded");
         let status = server.ok(&["embeddings", "status"]);
-        assert_eq!(status["requested_device"], "gpu");
+        assert_eq!(status["requested_device"], "auto");
         assert_eq!(status["device"], "cpu");
         assert_eq!(status["backend"], "cpu");
         assert_eq!(
@@ -2463,6 +2491,11 @@ mod local {
         {
             assert_eq!(status["backend"], "cpu");
             assert!(status["fallback_reason"].is_null());
+            assert!(
+                !server
+                    .stderr()
+                    .contains("local embedding is falling back to CPU")
+            );
         }
         assert_eq!(server.ok(&["server", "status"])["http"]["enabled"], false);
     }

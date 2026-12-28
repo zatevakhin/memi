@@ -2352,8 +2352,8 @@ async fn health_resource() {
 
 #[cfg(all(feature = "fastembed", feature = "test-hooks"))]
 #[tokio::test]
-async fn local_status_without_a_url_after_gpu_fallback() {
-    let home = TestHome::local_encoder("gpu");
+async fn local_status_without_a_url_after_automatic_fallback() {
+    let home = TestHome::local_encoder("auto");
     let server = TestServer::start(
         home,
         &["--mcp"],
@@ -2364,7 +2364,7 @@ async fn local_status_without_a_url_after_gpu_fallback() {
     assert_eq!(cli["provider"], "fastembed");
     assert_eq!(cli["engine"], "candle");
     assert_eq!(cli["model_state"], "ready");
-    assert_eq!(cli["requested_device"], "gpu");
+    assert_eq!(cli["requested_device"], "auto");
     assert_eq!(cli["device"], "cpu");
     assert_eq!(cli["backend"], "cpu");
     assert_eq!(cli["fallback_reason"], "accelerator initialization failed");

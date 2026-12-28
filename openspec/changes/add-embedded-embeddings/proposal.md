@@ -2,13 +2,13 @@
 
 ## Why
 
-Semantic search currently needs a separate OpenAI-compatible service. Let a user install one memi binary and choose local CPU or GPU inference without managing that service. Keep the existing HTTP path for shared inference and keep ordinary installs model-free.
+Semantic search currently needs a separate OpenAI-compatible service. Let a user install one memi binary and run local inference without managing that service, using an accelerator automatically when available or choosing CPU only. Keep the existing HTTP path for shared inference and keep ordinary installs model-free.
 
 ## What Changes
 
 - Opt in at build time with `fastembed`, `cuda` or `metal`, then at runtime with `[embedding] provider = "fastembed"`. No change to keyword-only defaults. Use FastEmbed's Candle loaders, not its default ONNX stack.
 - **Breaking configuration change:** select `model` directly instead of a separate preset. Preserve the HTTP wire format, model instructions and template overrides. For GGUF, name the repository and file, plus a tokenizer repository when needed. No quantization resolver.
-- Download missing assets automatically unless disabled, unload after ten idle minutes by default and report the actual device and fallback reason. Keep the server responsive during model setup and reindexing.
+- Download missing assets automatically unless disabled and unload after ten idle minutes by default. Accept `auto` (default) or `cpu` for device selection, report the actual device and warn with a reason when automatic acceleration falls back to CPU. Keep the server responsive during model setup and reindexing.
 - Validate a replacement before retiring the previous vector index. Rebuild through the existing queue, never mixing incompatible results. Preserve ordinary memories and their history.
 
 ## Non-goals

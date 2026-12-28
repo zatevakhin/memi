@@ -140,10 +140,10 @@ impl Engine {
         let runtime = self.runtime.lock().expect("model status poisoned");
         super::LocalStatus {
             state: runtime.state,
-            requested_device: match self.config.device.as_deref() {
-                Some("cpu") => "cpu",
-                Some("gpu") => "gpu",
-                _ => "auto",
+            requested_device: if self.config.device.as_deref() == Some("cpu") {
+                "cpu"
+            } else {
+                "auto"
             },
             backend: runtime.backend,
             fallback_reason: runtime.fallback,
@@ -575,6 +575,11 @@ impl Loaded {
             } else {
                 gpu()
             };
+            let accelerator_expected = cfg!(any(feature = "cuda", feature = "metal"));
+            #[cfg(feature = "test-hooks")]
+            let accelerator_expected = accelerator_expected
+                || std::env::var_os("MEMI_TEST_EMBEDDING_DEVICE_FAILURE")
+                    .is_some_and(|failure| failure == "unavailable");
             match device {
                 Ok(Some(device)) => {
                     let backend = if device.is_cuda() { "cuda" } else { "metal" };
@@ -583,8 +588,8 @@ impl Loaded {
                     }
                     *fallback = Some("accelerator could not load or probe this model");
                 }
-                Ok(None) if config.device.as_deref() == Some("gpu") => {
-                    *fallback = Some("no accelerator backend in this build")
+                Ok(None) if accelerator_expected => {
+                    *fallback = Some("accelerator backend is unavailable on this platform")
                 }
                 Err(reason) => *fallback = Some(reason),
                 Ok(None) => {}
@@ -791,7 +796,10 @@ impl DocumentChunker {
 
 fn gpu() -> std::result::Result<Option<Device>, &'static str> {
     #[cfg(feature = "test-hooks")]
-    if std::env::var_os("MEMI_TEST_EMBEDDING_DEVICE_FAILURE").is_some() {
+    if let Some(failure) = std::env::var_os("MEMI_TEST_EMBEDDING_DEVICE_FAILURE") {
+        if failure == "unavailable" {
+            return Ok(None);
+        }
         return Err("accelerator initialization failed");
     }
     #[cfg(all(feature = "cuda", target_os = "linux", target_arch = "x86_64"))]

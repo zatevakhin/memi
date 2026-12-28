@@ -662,15 +662,12 @@ mod checkpoints {
             .enable_all()
             .build()
             .unwrap();
-        let mut passes = vec![
-            (&cpu, "cpu", "cpu"),
-            (&cpu, "auto", "cpu"),
-            (&cpu, "gpu", "cpu"),
-        ];
+        let mut passes = vec![(&cpu, "cpu", "cpu"), (&cpu, "auto", "cpu")];
         if let Some(bin) = &accelerator {
             passes.extend([
                 (bin, "auto", backend.as_str()),
-                (bin, "gpu", backend.as_str()),
+                // Restart without changing the backend or preference to check index reuse.
+                (bin, "auto", backend.as_str()),
                 (bin, "cpu", "cpu"),
             ]);
         }
@@ -717,17 +714,7 @@ mod checkpoints {
                     assert_eq!(ready["requested_device"], device);
                     assert_eq!(ready["device"], if actual == "cpu" { "cpu" } else { "gpu" });
                     assert!(ready["endpoint"].is_null());
-                    if bin == &cpu && device == "gpu" {
-                        assert_eq!(
-                            ready["fallback_reason"],
-                            "no accelerator backend in this build"
-                        );
-                        assert!(
-                            server.stderr().contains("falling back"),
-                            "{}",
-                            server.stderr()
-                        );
-                    } else if actual == expected {
+                    if actual == expected {
                         assert!(ready["fallback_reason"].is_null(), "{ready}");
                     }
                     let drained = |s: &Value| s["pending"] == 0 && s["embedded"] == names.len();

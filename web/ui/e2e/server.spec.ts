@@ -86,11 +86,13 @@ test('Metal to CPU fallback preserves local model and coverage', async ({ page, 
   await page.clock.install();
   await open(page, memi, '?server');
   const embed = details(page).getByRole('region', { name: 'Embeddings' });
+  await expect(embed).toContainText(/Device preference\s*Automatic/);
   await expect(embed).toContainText('GPU (Metal)');
   fallback = true;
   await page.clock.fastForward(16_000);
   await expect(section(page)).toContainText(/Embeddings up to date \(CPU fallback\).*GPU fallback: Accelerator inference failed/);
   await expect(embed.getByText('Embeddings up to date (CPU fallback)', { exact: true })).toBeVisible();
+  await expect(embed).toContainText(/Device preference\s*Automatic/);
   await expect(embed).toContainText(/Running on\s*CPU/);
   await expect(embed).toContainText(/GPU fallback\s*Accelerator inference failed/);
   await expect(embed.getByText('Accelerator inference failed', { exact: true })).toHaveCount(1);

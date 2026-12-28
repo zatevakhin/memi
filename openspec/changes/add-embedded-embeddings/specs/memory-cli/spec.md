@@ -68,4 +68,4 @@
 
 #### Scenario: Invalid local configuration never sends data
 - **WHEN** a local configuration also supplies an HTTP URL or API key setting, selects an invalid device, specifies zero threads or tokens, gives a negative timeout or requests a file outside the repository
-- **THEN** startup exits 1 with `invalid_config` identifying the offending setting before fetching anything, changing the index or transmitting user data
+- **THEN** startup exits 1 with `invalid_config` identifying the offending setting before fetching anything, changing the index or transmitting user data, and an invalid device diagnostic lists only `auto` and `cpu` as valid

@@ -126,7 +126,7 @@ Without embedding configuration, search by meaning is off. An API key environmen
 | `api_key_env` | `MEMI_EMBEDDING_API_KEY_ENV` | Unset | HTTP only: name of the variable holding the key, never the key itself |
 | `file` | | Unset | FastEmbed: exact repository-relative Qwen3 GGUF filename; otherwise load safetensors |
 | `tokenizer` | | `model` | FastEmbed: repository containing `tokenizer.json` |
-| `device` | | `auto` | FastEmbed: `auto`, `cpu` or `gpu` |
+| `device` | | `auto` | FastEmbed: `auto` prefers an available accelerator; `cpu` bypasses it |
 | `auto_download` | | `true` | FastEmbed: fetch missing assets; `false` forbids all model-host requests |
 | `idle_timeout` | | `"10m"` | FastEmbed: release the model after inactivity; `"0"` keeps it warm |
 | `cpu_threads` | | Automatic | FastEmbed: positive CPU thread limit |

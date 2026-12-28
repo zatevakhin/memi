@@ -9,7 +9,7 @@ The server SHALL offer `memi://health`, listed by `resources/list`: JSON with se
 - **THEN** it receives JSON with the server version and uptime, `store` `ok`, the embedding state `degraded` with the endpoint error, the worker state, `pending` 3, `failed` 0, and the configured model and dimension
 
 #### Scenario: Local status without a URL
-- **WHEN** a client reads `memi://health` or calls `memory_embeddings` with action `status` where permitted after a GPU fallback
+- **WHEN** a client reads `memi://health` or calls `memory_embeddings` with action `status` where permitted after automatic selection falls back to CPU
 - **THEN** provider, actual CPU execution, fallback reason and coverage agree with `memi embeddings status`, without inventing a URL or exposing credentials
 
 ### Requirement: Server instructions describe this memory

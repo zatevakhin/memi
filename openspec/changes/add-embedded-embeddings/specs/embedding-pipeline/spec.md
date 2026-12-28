@@ -108,15 +108,19 @@ Local mode SHALL fetch missing assets from the selected repositories by default,
 
 ### Requirement: Device selection is observable and recoverable
 
-`device` SHALL accept `auto` (default), `cpu` and `gpu`. CPU bypasses GPU initialization. Automatic mode prefers an available supported GPU. An explicit GPU request that cannot be met, or a recoverable accelerator failure after selection, SHALL try the same model on CPU, warn in logs and expose the reason. A failed CPU fallback SHALL degrade semantic search without changing model or provider.
+`device` SHALL accept only `auto` (default) or `cpu`. CPU SHALL bypass accelerator initialization. Automatic mode SHALL prefer the supported accelerator in an accelerator build and use CPU without warning in a CPU-only build. When an accelerator is unavailable in an accelerator build or fails recoverably, automatic mode SHALL try the same model on CPU, warn in logs and expose the reason. A failed CPU fallback SHALL degrade semantic search without changing model or provider.
 
-#### Scenario: Prefer or force a device
-- **WHEN** the same model is run on a supported accelerator build with working hardware under `auto`, `gpu` and `cpu`
-- **THEN** status reports the actual GPU and CUDA or Metal for the first two runs and CPU for the last, not merely the requested preference
+#### Scenario: Prefer acceleration or choose CPU
+- **WHEN** the same model is run on a supported accelerator build with working hardware under `auto` and `cpu`
+- **THEN** status reports the actual GPU and CUDA or Metal for `auto` and CPU for `cpu`, not merely the requested preference
 
-#### Scenario: GPU fallback is visible
-- **WHEN** `gpu` is requested on a CPU build or a running server encounters a recoverable GPU allocation or inference error
-- **THEN** a working CPU fallback reports CPU, emits a warning on transition and continues with the same model; if CPU also fails, writes and keyword retrieval still succeed
+#### Scenario: Automatic accelerator fallback is visible
+- **WHEN** automatic mode on an accelerator build cannot use its accelerator or encounters a recoverable accelerator failure during initialization, model load, probing or inference
+- **THEN** memi logs one warning on transition and reports the fallback reason; a working CPU fallback reports actual CPU execution and continues with the same model, and if CPU also fails, writes and keyword retrieval still succeed
+
+#### Scenario: Automatic CPU on a CPU-only build is normal
+- **WHEN** the model runs under `auto` on a CPU-only build
+- **THEN** status reports CPU without a fallback reason and no fallback warning is logged
 
 ### Requirement: Release idle model resources
 

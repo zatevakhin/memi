@@ -213,7 +213,6 @@ fn invalid_local_configuration_never_sends_data() {
     for (setting, value) in [
         ("url", format!("'{}'", fake.url)),
         ("api_key_env", "'TEST_HTTP_SECRET'".into()),
-        ("device", "'invalid'".into()),
         ("cpu_threads", "0".into()),
         ("max_tokens", "0".into()),
         ("idle_timeout", "'-1s'".into()),
@@ -232,6 +231,20 @@ fn invalid_local_configuration_never_sends_data() {
                 .unwrap()
                 .contains(&format!("embedding.{setting}"))
         );
+        assert!(!home.path().join("memi.db").exists());
+    }
+    for device in ["invalid", "gpu"] {
+        let home = TestHome::new();
+        fs::write(
+            home.path().join("config.toml"),
+            format!("[embedding]\nprovider = 'fastembed'\ndevice = '{device}'\n"),
+        )
+        .unwrap();
+        // Validate without starting a service even if a bad preference is accepted.
+        let error = fault(&home.run(&["config", "show"]), 1, "invalid_config");
+        assert_eq!(error["message"], "embedding.device must be auto or cpu");
+        let startup_error = fault(&home.run(&["serve"]), 1, "invalid_config");
+        assert_eq!(startup_error["message"], error["message"]);
         assert!(!home.path().join("memi.db").exists());
     }
     let home = TestHome::new();

@@ -10,6 +10,16 @@ See [archived entries](deviations-archive.md) and [checkpoint verification](chec
 - Decision: arbiter
 - Status: resolved
 
+## DEV-16: Remove the explicit GPU device preference
+- Ref: `design.md`, Model and device choices; `specs/embedding-pipeline/spec.md`, Device selection is observable and recoverable; tasks 2.3 and 5.2.
+- Planned: Accept `auto`, `cpu` and `gpu`, with visible fallback for an unmet explicit GPU request or a recoverable accelerator failure.
+- User decision: Only auto default and cpu valid; gpu rejected same as unknown, error names auto and cpu, no alias. Keep actual device gpu backend cuda/metal in status and UI. auto in accelerator builds must warn and show fallback reason for missing accelerator or failure incl formerly silent cases; normal CPU-only auto silent. cpu bypasses accelerator.
+- Implemented: Use `auto` to verify accelerator execution in the live harness and retain `gpu` only as an actual execution device or rejected input. Preserve historical checkpoint measurements.
+- Why: Automatic selection already prefers the supported accelerator; the explicit preference did not require GPU execution.
+- Decision: user
+- Decided by: user
+- Status: resolved
+
 ## DEV-17: Reuse the base Lua reference and saved-program interface
 - Ref: `design.md`, Where it fits; task 3.4.
 - Planned: Preserve the Lua integration tests and CLI reference alongside the embedded provider.

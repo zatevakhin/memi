@@ -20,7 +20,7 @@ Home SHALL say in words whether the server runs and for how long, how the embedd
 
 ### Requirement: Show the actual execution device
 
-The existing Home status and server details SHALL distinguish provider, model state and indexing progress. For local inference show the actual device and backend, including a visible requested-GPU fallback and reason. Distinguish idle unloading, preparation, reindexing and failure. Do not equate absence of an endpoint with disabled search or infer hardware for HTTP. Reading status SHALL NOT load the model.
+The existing Home status and server details SHALL distinguish provider, model state and indexing progress. For local inference show the actual device and backend, including a visible warning and reason when automatic selection falls back to CPU. Distinguish idle unloading, preparation, reindexing and failure. Do not equate absence of an endpoint with disabled search or infer hardware for HTTP. Reading status SHALL NOT load the model.
 
 #### Scenario: Metal to CPU fallback
 - **WHEN** a local model initially runs on Metal and then falls back to CPU
