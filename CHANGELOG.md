@@ -5,6 +5,7 @@
 - Refresh automatic summaries when untyped memory text changes, without replacing authored summaries.
 - Reload settings and environment on server restart, retaining only explicit server flags unless overridden.
 - Preserve historical memories, version snapshots, and explicit relations on backup import, and report the historical memory count.
+- Explain which remote URL blocks `server start`, `stop`, or `restart` and how to start a local server, without exposing credentials or tokens.
 
 ## 0.4.1
 

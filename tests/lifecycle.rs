@@ -636,6 +636,115 @@ fn unavailable_remote_api_does_not_start_a_local_server() {
 }
 
 #[test]
+fn remote_lifecycle_refusal_explains_the_winning_url() {
+    let listener = loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        if !matches!(listener.local_addr().unwrap().port(), 42069 | 9001) {
+            break listener;
+        }
+    };
+    listener.set_nonblocking(true).unwrap();
+    let ip_port = listener.local_addr().unwrap();
+    let flag_address = format!("http://{ip_port}");
+    let env_address = format!("https://{ip_port}");
+    let file_address = format!("http://localhost:{}", ip_port.port());
+    let flag_url = format!("{flag_address}/flag-private-path");
+    let env_url = format!("{env_address}/env-private-path");
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        format!(
+            "[client]\nurl = '{file_address}/file-private-path'\ntoken = 'file-client-secret'\n"
+        ),
+    )
+    .unwrap();
+    for action in ["start", "stop", "restart"] {
+        for (source, address) in [
+            ("--url", &flag_address),
+            ("MEMI_URL", &env_address),
+            ("[client] url", &file_address),
+        ] {
+            let mut args = vec!["--token", "flag-client-secret"];
+            if source == "--url" {
+                args.extend(["--url", &flag_url]);
+            }
+            args.extend(["server", action]);
+            let mut command = home.command(&args);
+            command.env("MEMI_TOKEN", "env-client-secret");
+            if source != "[client] url" {
+                command.env("MEMI_URL", &env_url);
+            }
+            let output = command.output().unwrap();
+            let error = fault(&output, 1, "invalid_argument");
+            let message = error["message"].as_str().unwrap();
+            assert!(
+                message.contains(&format!("{source} selected {address}.")),
+                "{message}"
+            );
+            assert!(
+                message.contains("Ordinary client commands go to"),
+                "{message}"
+            );
+            assert!(message.contains("on the server machine"), "{message}");
+            assert!(
+                message.contains("run `memi server start` locally"),
+                "{message}"
+            );
+            assert!(message.contains("remove `[client] url`"), "{message}");
+            if source != "[client] url" {
+                assert!(message.contains("unset `MEMI_URL`"), "{message}");
+            }
+            if source == "--url" {
+                assert!(message.contains("omit `--url`"), "{message}");
+            }
+            for stream in [&output.stdout, &output.stderr] {
+                let stream = String::from_utf8_lossy(stream);
+                assert!(!stream.contains("private-path"), "{stream}");
+                assert!(!stream.contains("client-secret"), "{stream}");
+            }
+        }
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn remote_lifecycle_refusal_redacts_unsafe_urls() {
+    let home = TestHome::new();
+    let settings = home.path().join("config.toml");
+    for (url, address) in [
+        (
+            "https://private-user:private-password@[::1]:443/private-path?q=private-query#private-fragment",
+            Some("https://[::1]:443"),
+        ),
+        ("not a URL with a private-value", None),
+        ("https:///private-path?q=private-query", None),
+        ("https://private-user#private-password@localhost", None),
+    ] {
+        fs::write(&settings, format!("[client]\nurl = '{url}'\n")).unwrap();
+        for action in ["start", "stop", "restart"] {
+            let output = home.run(&["server", action]);
+            let error = fault(&output, 1, "invalid_config");
+            let message = error["message"].as_str().unwrap();
+            assert!(message.contains("[client] url"), "{message}");
+            if let Some(address) = address {
+                assert!(message.contains(address), "{message}");
+            } else {
+                assert!(message.contains("address unavailable"), "{message}");
+            }
+            for stream in [&output.stdout, &output.stderr] {
+                let stream = String::from_utf8_lossy(stream);
+                assert!(!stream.contains("private-"), "{stream}");
+            }
+            assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
+        }
+    }
+}
+
+#[test]
 fn one_previous_run_is_kept() {
     let home = TestHome::new();
     let path = home.path().join("state/server.log");

@@ -1179,12 +1179,9 @@ impl Cli {
     }
 
     async fn restart(&self, options: &ServeOptions, timeout: Duration) -> Result<Outcome> {
-        // Find the old server before validating settings that retained flags may override.
-        let target = config::LifecycleTarget::load(self.overrides(options))?;
-        if target.url.value.is_some() {
-            return Err(Error::usage("server restart requires a local socket"));
-        }
-        let previous = lifecycle::status(&target.paths, target.deadline.value).await?;
+        let (paths, deadline) =
+            config::LifecycleTarget::load_local(self.overrides(options), "restart")?;
+        let previous = lifecycle::status(&paths, deadline).await?;
         let previous_args: Vec<String> =
             serde_json::from_value(previous["options"].clone()).unwrap_or_default();
         let mut restarted = Cli::try_parse_from(
@@ -1234,7 +1231,7 @@ impl Cli {
                 "restart requires the API token; pass --api-token again or explicitly switch to MEMI_API_TOKEN or the config file",
             ));
         }
-        lifecycle::stop(&target.paths, Duration::from_secs(30)).await?;
+        lifecycle::stop(&paths, Duration::from_secs(30)).await?;
         Ok(Outcome::Result(
             "server restart",
             lifecycle::start_with_tokens(&next.paths, &args, token, api_token, timeout).await?,
@@ -1254,21 +1251,8 @@ impl Cli {
             Cmd::Server {
                 action: Lifecycle::Start { options, timeout },
             } => {
-                if self.url.is_some() || std::env::var_os("MEMI_URL").is_some() {
-                    return Err(Error::usage("server start requires a local socket"));
-                }
-                // Let the child validate its config, so early failures have its exit status and log.
-                let paths = match Config::load(self.overrides(options)) {
-                    Ok(config) if config.url.value.is_some() => {
-                        return Err(Error::usage("server start requires a local socket"));
-                    }
-                    Ok(config) => config.paths,
-                    Err(_) => Paths::resolve(
-                        options.db.as_deref(),
-                        self.config.as_deref(),
-                        self.socket.as_deref(),
-                    )?,
-                };
+                let (paths, _) =
+                    config::LifecycleTarget::load_local(self.overrides(options), "start")?;
                 return Ok(Outcome::Result(
                     "server start",
                     lifecycle::start_with_tokens(
@@ -1284,6 +1268,16 @@ impl Cli {
             Cmd::Server {
                 action: Lifecycle::Restart { options, timeout },
             } => return self.restart(options, *timeout).await,
+            Cmd::Server {
+                action: Lifecycle::Stop { timeout },
+            } => {
+                let (paths, _) =
+                    config::LifecycleTarget::load_local(self.overrides(&no_options), "stop")?;
+                return Ok(Outcome::Result(
+                    "server stop",
+                    lifecycle::stop(&paths, *timeout).await?,
+                ));
+            }
             _ => {}
         }
         let config = Config::load(self.overrides(&no_options))?;
@@ -1357,14 +1351,6 @@ impl Cli {
                     lifecycle::status(paths, deadline).await?
                 };
                 ("server status", status)
-            }
-            Cmd::Server {
-                action: Lifecycle::Stop { timeout },
-            } => {
-                if config.url.value.is_some() {
-                    return Err(Error::usage("server stop requires a local socket"));
-                }
-                ("server stop", lifecycle::stop(paths, *timeout).await?)
             }
             Cmd::Import {
                 input,

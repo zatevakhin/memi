@@ -192,10 +192,39 @@ pub(crate) struct LifecycleTarget {
 }
 
 impl LifecycleTarget {
-    pub(crate) fn load(flags: Overrides<'_>) -> Result<Self> {
+    pub(crate) fn load_local(flags: Overrides<'_>, action: &str) -> Result<(Paths, Duration)> {
+        if let Some(url) = flags.url {
+            return Err(remote_lifecycle_error(action, "--url", Some(url)));
+        }
+        if let Some(url) = env::var_os("MEMI_URL") {
+            return Err(remote_lifecycle_error(action, "MEMI_URL", url.to_str()));
+        }
+
         let paths = Paths::resolve(flags.db, flags.config, flags.socket)?;
-        let mut file = load_file(&paths.config)?.unwrap_or_default();
-        Self::from_file(&flags, paths, &mut file.client)
+        let file = read_file(&paths.config);
+        if let Ok(Some(file)) = &file
+            && let Some(url) = &file.client.url
+        {
+            return Err(remote_lifecycle_error(action, "[client] url", Some(url)));
+        }
+
+        let load = || {
+            let file = validate_file(file?)?;
+            if action == "restart" {
+                // Retained flags may override server settings once we find the old server.
+                let mut file = file.unwrap_or_default();
+                let target = Self::from_file(&flags, paths.clone(), &mut file.client)?;
+                Ok((target.paths, target.deadline.value))
+            } else {
+                let config = Config::from_file(&flags, paths.clone(), file)?;
+                Ok((config.paths, config.deadline.value))
+            }
+        };
+        match load() {
+            // Let the child report local config errors with its exit status and log.
+            Err(_) if action == "start" => Ok((paths, Duration::ZERO)),
+            result => result,
+        }
     }
 
     fn from_file(flags: &Overrides<'_>, mut paths: Paths, file: &mut ClientConfig) -> Result<Self> {
@@ -238,7 +267,11 @@ impl LifecycleTarget {
 impl Config {
     pub fn load(flags: Overrides<'_>) -> Result<Self> {
         let paths = Paths::resolve(flags.db, flags.config, flags.socket)?;
-        let file = load_file(&paths.config)?;
+        let file = validate_file(read_file(&paths.config)?)?;
+        Self::from_file(&flags, paths, file)
+    }
+
+    fn from_file(flags: &Overrides<'_>, paths: Paths, file: Option<FileConfig>) -> Result<Self> {
         let config_file_exists = file.is_some();
         let mut file = file.unwrap_or_default();
         let (embedding, embedding_sources) = embedding_with_env(file.embedding.take())?;
@@ -247,7 +280,7 @@ impl Config {
             socket_source,
             url,
             deadline,
-        } = LifecycleTarget::from_file(&flags, paths, &mut file.client)?;
+        } = LifecycleTarget::from_file(flags, paths, &mut file.client)?;
         let token = optional_string(flags.token, "MEMI_TOKEN", file.client.token, None)?;
         let default_scope = choose(
             flags.scope.map(ToOwned::to_owned),
@@ -518,7 +551,68 @@ fn path_source(flag: Option<&Path>, variable: &str, file: Option<&Path>) -> &'st
     }
 }
 
-fn load_file(path: &Path) -> Result<Option<FileConfig>> {
+fn remote_lifecycle_error(action: &str, source: &str, url: Option<&str>) -> Error {
+    let address = url.and_then(lifecycle_address);
+    let address = address
+        .as_deref()
+        .unwrap_or("a remote URL (address unavailable)");
+    let valid = url.is_some_and(|url| crate::client::api_url(url).is_ok());
+    let routing = if valid {
+        "Ordinary client commands go to that address."
+    } else {
+        "Ordinary client commands use the configured URL, but it is invalid."
+    };
+    let clear = match source {
+        "--url" => "omit `--url`, unset `MEMI_URL` if set, and remove `[client] url` if set",
+        "MEMI_URL" => "unset `MEMI_URL` and remove `[client] url` if set",
+        _ => "remove `[client] url` from the settings file",
+    };
+    let message = format!(
+        "server {action} requires a local socket: {source} selected {address}. {routing} \
+         Run lifecycle commands on the server machine. To run `memi server start` locally, {clear}."
+    );
+    if valid || (action == "start" && source != "[client] url") {
+        Error::usage(message)
+    } else {
+        Error::config(message)
+    }
+}
+
+fn lifecycle_address(raw: &str) -> Option<String> {
+    // URL recovery can promote a path to the host or mistake the start of
+    // malformed credentials for a host. Don't display ambiguous authorities.
+    let (_, suffix) = raw.split_once(':')?;
+    let rest = suffix.strip_prefix("//")?;
+    let authority = rest.split(['/', '?', '#', '\\']).next()?;
+    if authority.is_empty()
+        || authority.chars().any(char::is_control)
+        || (rest.contains('@') && !authority.contains('@'))
+    {
+        return None;
+    }
+    let url = reqwest::Url::parse(raw).ok()?;
+    let (other_scheme, default_port) = match url.scheme() {
+        "http" => ("https", 80),
+        "https" => ("http", 443),
+        _ => return None,
+    };
+    let host = url.host_str()?;
+    // The URL parser drops an explicit default port. Parse with the other HTTP
+    // scheme to recover it without extracting any part of the authority by hand.
+    let port = url.port().or_else(|| {
+        reqwest::Url::parse(&format!("{other_scheme}:{suffix}"))
+            .ok()?
+            .port()
+            .filter(|&port| port == default_port)
+    });
+    let mut address = format!("{}://{host}", url.scheme());
+    if let Some(port) = port {
+        address.push_str(&format!(":{port}"));
+    }
+    Some(address)
+}
+
+fn read_file(path: &Path) -> Result<Option<FileConfig>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -543,10 +637,14 @@ fn load_file(path: &Path) -> Result<Option<FileConfig>> {
             path.display()
         ))
     })?;
-    if let Some(embedding) = &file.embedding {
+    Ok(Some(file))
+}
+
+fn validate_file(file: Option<FileConfig>) -> Result<Option<FileConfig>> {
+    if let Some(embedding) = file.as_ref().and_then(|file| file.embedding.as_ref()) {
         crate::embed::Settings::resolve(embedding)?;
     }
-    Ok(Some(file))
+    Ok(file)
 }
 
 fn env_port(key: &str, flag: Option<u16>) -> Result<Option<u16>> {

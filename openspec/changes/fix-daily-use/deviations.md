@@ -15,3 +15,6 @@ None at drafting. Choices made explicit for implementation:
 - Task 3 preserves the exact keys and IDs of exported entity rows (including `:key` for legacy rows) using their ID and timestamps to distinguish them from new entity declarations. Current memories and relations still resolve keys against their scope. Entity ID conflicts and restricted curation rules are unchanged.
 - Task 3 excludes the export separator from the 128-character legacy name limit. Historical relation endpoints and exported entity rows share the same structural type check.
 - Task 3 Rust checks use prebuilt UI assets via `MEMI_UI_DIST`.
+- Task 4 checks the winning URL before other settings validation. Valid URLs retain `invalid_argument`; malformed URLs retain the previous code (`invalid_config`, except for explicit flag and environment URLs on `start`). An explicit default port is displayed, and unparseable addresses are not displayed.
+- Task 4 withholds ambiguous addresses when URL recovery could display a path or malformed credentials as the host.
+- Task 4 Rust checks use prebuilt UI assets via `MEMI_UI_DIST`.
