@@ -221,19 +221,58 @@ fn invalid_provenance_does_not_change_records_versions_or_events() {
 }
 
 #[test]
-fn text_change_requires_re_embedding() {
+fn text_change_requires_re_embedding_and_refreshes_automatic_summary() {
     let home = TestHome::new();
     let fake = fake_embedder::FakeEmbedder::start();
     home.embedding_config(&fake.url, "");
     let server = TestServer::start(home, &[], &[]);
-    let result = server.ok(&["write", "original text"]);
-    let id = result["memory"]["id"].as_str().unwrap();
+    let original_text = "Check sensor calibration manually.";
+    let original = server.ok(&["write", original_text]);
+    let id = original["memory"]["id"].as_str().unwrap();
     server.wait_embedding(id, "embedded");
-    let result = server.ok(&["write", "--id", id, "replacement text"]);
+
+    let summary_prefix = "Sensor \u{00e5}: ".repeat(20);
+    let replacement_text = format!("{summary_prefix}Switch to automatic checks.");
+    let expected_summary = format!("{summary_prefix}\u{2026}");
+    let result = server.ok(&["write", "--id", id, &replacement_text]);
     assert_eq!(result["memory"]["embedding"]["state"], "pending");
     assert_eq!(result["memory"]["version"], 2);
-    assert_eq!(result["memory"]["text"], "replacement text");
+    assert_eq!(result["memory"]["text"], replacement_text);
+    assert_eq!(result["memory"]["summary"], expected_summary);
     server.wait_embedding(id, "embedded");
+    assert_eq!(
+        fake.requests().last().unwrap().input,
+        [format!("title: none | text: {replacement_text}")]
+    );
+    let current = server.ok(&["get", "--no-touch", id]);
+    assert_eq!(current["memories"][0]["summary"], expected_summary);
+
+    let history = server.ok(&["history", id]);
+    assert_eq!(history["versions"][0]["version"], 1);
+    assert_eq!(history["versions"][0]["snapshot"]["text"], original_text);
+    assert_eq!(history["versions"][0]["snapshot"]["summary"], original_text);
+}
+
+#[test]
+fn text_change_keeps_authored_summary() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &[], &[]);
+    let title = "Pump inspection schedule";
+    // An authored title stays authored even when it matches the original body.
+    let original = server.ok(&["write", "--summary", title, title]);
+    let id = original["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "embedded");
+
+    let replacement_text = "Inspect the backup pump every week.";
+    let result = server.ok(&["write", "--id", id, replacement_text]);
+    assert_eq!(result["memory"]["summary"], title);
+    server.wait_embedding(id, "embedded");
+    assert_eq!(
+        fake.requests().last().unwrap().input,
+        [format!("title: {title} | text: {replacement_text}")]
+    );
 }
 
 #[test]

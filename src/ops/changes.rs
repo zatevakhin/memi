@@ -255,10 +255,11 @@ pub(crate) fn update_in(
         || fields.summary.is_some()
         || memory.embedding.state == "disabled"
         || target.is_some();
-    let mut content_changed = request
+    let text_changed = request
         .text
         .as_ref()
-        .is_some_and(|text| text != &memory.text)
+        .is_some_and(|text| text != &memory.text);
+    let mut content_changed = text_changed
         || fields
             .summary
             .as_ref()
@@ -269,6 +270,8 @@ pub(crate) fn update_in(
     if let Some(summary) = fields.summary.take() {
         memory.summary = summary;
         summary_defaulted = false;
+    } else if target.is_none() && summary_defaulted && text_changed {
+        memory.summary = model::default_summary(&memory.text);
     }
     macro_rules! apply {
         ($field:ident) => {

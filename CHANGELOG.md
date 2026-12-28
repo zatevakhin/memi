@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Refresh automatic summaries when untyped memory text changes, without replacing authored summaries.
+
 ## 0.4.1
 
 - Fix a regression in 0.4.0 that refused writes with decimal `importance` in JSON or over MCP.
