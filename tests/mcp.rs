@@ -228,6 +228,7 @@ async fn server_goes_away() {
 #[tokio::test]
 async fn bridge_with_opt_in_start() {
     let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[server]\nmcp = false\n").unwrap();
     let mut child = bridge(&home, &["mcp", "--start-server"]);
     let client = stdio(&mut child).await;
     assert_eq!(tools(&client).await.len(), 7);
@@ -240,6 +241,8 @@ async fn bridge_with_opt_in_start() {
             .unwrap()
             .success()
     );
+    let restarted = ok(&home.run(&["server", "restart"]));
+    assert_eq!(restarted["status"]["mcp"]["enabled"], false);
 }
 
 #[tokio::test]

@@ -25,7 +25,7 @@ memi server stop
 
 - `memi server status` has the address in `ui.url`. Open that one.
 - `memi config show` says for `server.ui`, `http_host` and `http_port` where each value comes from. It shows the port you asked for; `0` asks for a free one.
-- `memi server restart` keeps the options of the running server. If you give a new one, it replaces all of them, so repeat `--ui`. `--timeout` does not count: it is about the restart itself. `memi server restart --ui=false` turns the UI off.
+- `memi server restart` keeps explicit server flags unless you override them one by one. You do not need to repeat `--ui` to change the port. `--timeout` applies only to the current command. `memi server restart --ui=false` turns the UI off.
 - If the port is taken, the start fails with `invalid_config` and names the address and the settings.
 
 To have the UI always, put this into [`config.toml`](settings.md):
@@ -35,7 +35,7 @@ To have the UI always, put this into [`config.toml`](settings.md):
 ui = true
 ```
 
-Then run `memi server stop` and `memi server start`. `memi server restart` keeps the UI [as it was](settings.md).
+Then run `memi server restart` to reread the file. An explicit `--ui` or `--ui=false` from the previous launch still takes precedence, as does `MEMI_UI` in the restart command's environment when no UI flag is set. See [Settings](settings.md).
 
 The UI needs the HTTP listener, so `ui = true` with `http = false` is an error. It works without MCP and without the API.
 

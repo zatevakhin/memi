@@ -184,32 +184,33 @@ pub struct Overrides<'a> {
     pub api_token: Option<&'a str>,
 }
 
-impl Config {
-    pub fn load(flags: Overrides<'_>) -> Result<Self> {
-        let mut paths = Paths::resolve(flags.db, flags.config, flags.socket)?;
-        let file = load_file(&paths.config)?;
-        let config_file_exists = file.is_some();
-        let mut file = file.unwrap_or_default();
-        let (embedding, embedding_sources) = embedding_with_env(file.embedding.take())?;
-        let socket_source = path_source(flags.socket, "MEMI_SOCKET", file.client.socket.as_deref());
+pub(crate) struct LifecycleTarget {
+    pub paths: Paths,
+    pub url: Setting<Option<String>>,
+    pub deadline: Setting<Duration>,
+    socket_source: &'static str,
+}
+
+impl LifecycleTarget {
+    pub(crate) fn load(flags: Overrides<'_>) -> Result<Self> {
+        let paths = Paths::resolve(flags.db, flags.config, flags.socket)?;
+        let mut file = load_file(&paths.config)?.unwrap_or_default();
+        Self::from_file(&flags, paths, &mut file.client)
+    }
+
+    fn from_file(flags: &Overrides<'_>, mut paths: Paths, file: &mut ClientConfig) -> Result<Self> {
+        let socket_source = path_source(flags.socket, "MEMI_SOCKET", file.socket.as_deref());
         if socket_source == "file"
-            && let Some(path) = file.client.socket
+            && let Some(path) = file.socket.take()
         {
             paths.socket = absolute(path)?;
         }
-        let url = optional_string(flags.url, "MEMI_URL", file.client.url, None)?;
+        let url = optional_string(flags.url, "MEMI_URL", file.url.take(), None)?;
         if let Some(url) = &url.value {
             crate::client::api_url(url)?;
         } else {
             paths.validate_socket()?;
         }
-        let token = optional_string(flags.token, "MEMI_TOKEN", file.client.token, None)?;
-        let default_scope = choose(
-            flags.scope.map(ToOwned::to_owned),
-            env_string("MEMI_SCOPE")?,
-            file.default_scope,
-            "global".into(),
-        );
         let env_deadline = env_string("MEMI_DEADLINE")?
             .map(|v| {
                 parse_duration(&v)
@@ -219,12 +220,41 @@ impl Config {
         let deadline = choose(
             flags.deadline,
             env_deadline,
-            file.client.deadline_secs.map(Duration::from_secs),
+            file.deadline_secs.map(Duration::from_secs),
             Duration::from_secs(30),
         );
         if deadline.value.is_zero() {
             return Err(Error::config("deadline must be greater than zero"));
         }
+        Ok(Self {
+            paths,
+            socket_source,
+            url,
+            deadline,
+        })
+    }
+}
+
+impl Config {
+    pub fn load(flags: Overrides<'_>) -> Result<Self> {
+        let paths = Paths::resolve(flags.db, flags.config, flags.socket)?;
+        let file = load_file(&paths.config)?;
+        let config_file_exists = file.is_some();
+        let mut file = file.unwrap_or_default();
+        let (embedding, embedding_sources) = embedding_with_env(file.embedding.take())?;
+        let LifecycleTarget {
+            paths,
+            socket_source,
+            url,
+            deadline,
+        } = LifecycleTarget::from_file(&flags, paths, &mut file.client)?;
+        let token = optional_string(flags.token, "MEMI_TOKEN", file.client.token, None)?;
+        let default_scope = choose(
+            flags.scope.map(ToOwned::to_owned),
+            env_string("MEMI_SCOPE")?,
+            file.default_scope,
+            "global".into(),
+        );
         let start_server = choose(
             flags.start_server.then_some(true),
             env_bool("MEMI_START_SERVER")?,

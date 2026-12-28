@@ -9,7 +9,7 @@ memi config show    # every setting, its value and where it comes from
 
 `memi config show` lists the settings of the server only while one runs. It never prints a token, only whether one is set. The server reads its settings when it starts.
 
-After a change of `http`, `http_host`, `http_port`, `mcp`, `api` or `ui`, run `memi server stop` and `memi server start`: `memi server restart` keeps the old values of these. For everything else in the file, `memi server restart` is enough.
+`memi server restart` rereads the settings file and uses the environment of the restart command. It keeps only explicit server flags from the previous launch, and a new flag replaces only the corresponding old one. For settings without a flag, the usual precedence applies: environment, file, then defaults.
 
 ## The file
 
