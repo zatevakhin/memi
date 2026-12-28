@@ -11,3 +11,7 @@ None at drafting. Choices made explicit for implementation:
 - Task 2 treats repeatable `--allow-scope` values as one option: a new list replaces the old list. It keeps the existing token-source switch rule: a new server flag permits an available environment or file token to replace a prior flag token.
 - Task 2 enables MCP for bridge auto-start through the child environment, so automatic enablement does not become an explicit restart flag. The restart reads the recorded launch flags, not prior resolved settings.
 - Task 2 Rust checks also use existing prebuilt UI assets via `MEMI_UI_DIST`.
+- Task 3 counts inserted and replaced noncurrent memories, excluding skips. A relation is historical if either endpoint is a noncurrent memory; historical evidence alone does not exempt a current relation.
+- Task 3 preserves the exact keys and IDs of exported entity rows (including `:key` for legacy rows) using their ID and timestamps to distinguish them from new entity declarations. Current memories and relations still resolve keys against their scope. Entity ID conflicts and restricted curation rules are unchanged.
+- Task 3 excludes the export separator from the 128-character legacy name limit. Historical relation endpoints and exported entity rows share the same structural type check.
+- Task 3 Rust checks use prebuilt UI assets via `MEMI_UI_DIST`.

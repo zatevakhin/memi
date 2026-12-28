@@ -178,6 +178,24 @@ pub(crate) fn index(tx: &Transaction<'_>, rowid: i64, memory: &Memory) -> Result
     })
 }
 
+// Export emits entity rows before memories. Link only to exact stored keys; a historical
+// mention without an exported entity row may have been unresolved in the original store.
+pub(crate) fn index_imported_history(
+    tx: &Transaction<'_>,
+    rowid: i64,
+    values: &[String],
+) -> Result<()> {
+    let mut insert = tx.prepare_cached(
+        "INSERT OR IGNORE INTO memory_entities (memory_id,entity_id)
+         SELECT ?1,id FROM entities WHERE type=?2 AND key=?3",
+    )?;
+    for value in values {
+        let (ty, key) = split(value);
+        insert.execute(params![rowid, ty, key])?;
+    }
+    Ok(())
+}
+
 /// Returns the number of strings that resolved to no entity.
 fn index_with(
     tx: &Transaction<'_>,

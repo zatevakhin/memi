@@ -242,7 +242,7 @@ impl Definition {
     }
 }
 
-fn slug(name: &str, what: &str) -> Result<()> {
+pub(crate) fn slug(name: &str, what: &str) -> Result<()> {
     let mut chars = name.chars();
     let valid = name.len() <= 32
         && chars.next().is_some_and(|c| c.is_ascii_lowercase())

@@ -242,6 +242,11 @@ pub(crate) fn prune_references(tx: &Transaction<'_>, scope_id: i64) -> Result<()
 }
 
 pub(crate) fn write_index(tx: &Transaction<'_>, rowid: i64, memory: &Memory) -> Result<()> {
+    write_text_index(tx, rowid, memory)?;
+    super::entities::index(tx, rowid, memory)
+}
+
+pub(crate) fn write_text_index(tx: &Transaction<'_>, rowid: i64, memory: &Memory) -> Result<()> {
     tx.execute("DELETE FROM memory_terms WHERE memory_id=?1", [rowid])?;
     let mut statement = tx.prepare_cached(
         "INSERT INTO memory_terms (memory_id,field,value,normalized) VALUES (?1,?2,?3,?4)",
@@ -255,8 +260,7 @@ pub(crate) fn write_index(tx: &Transaction<'_>, rowid: i64, memory: &Memory) -> 
     tx.execute("DELETE FROM memories_fts WHERE rowid=?1", [rowid])?;
     tx.execute("INSERT INTO memories_fts(rowid,summary,text,topics,entities,source) VALUES (?1,?2,?3,?4,?5,?6)",
         params![rowid, fts_column(&memory.summary), fts_column(memory.rendered_text.as_deref().unwrap_or(&memory.text)), fts_column(&memory.topics.join(" ")), fts_column(&memory.entities.join(" ")), fts_column(&memory.source)])?;
-    // Design D8, D13: every writer of `entities_json` passes here, so no path skips the index.
-    super::entities::index(tx, rowid, memory)
+    Ok(())
 }
 
 /// Adds a memory-to-memory relation (a link, design D2) in `scope_id`; returns whether it was new.

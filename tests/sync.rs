@@ -1181,6 +1181,212 @@ fn export_holds_vocabularies_entities_and_relations() {
 }
 
 #[test]
+fn historical_backup_preserves_records_relations_and_restore_outcomes() {
+    let mut from = TestServer::new();
+    let stamp = "2026-01-01T00:00:00Z";
+    let fixtures = [
+        ("forgotten", "Retired orchard checklist"),
+        ("superseded", "Previous irrigation schedule"),
+        ("invalidated", "Incorrect soil reading"),
+        ("inactive", "Dormant greenhouse plan"),
+        ("expired", "Temporary shed access"),
+        ("live", "Current garden inventory"),
+    ];
+    let ids = (1..=fixtures.len())
+        .map(|n| format!("01940000-0000-7000-8000-{n:012}"))
+        .collect::<Vec<_>>();
+    let mut seed = vec![
+        header(),
+        json!({"type":"entity","key":"host:orchard","curated":false,"created_at":stamp}),
+        json!({"type":"entity","key":"host:greenhouse","curated":false,"created_at":stamp}),
+        json!({"type":"entity","key":"host:weather-station","curated":false,"created_at":stamp}),
+    ];
+    for ((state, text), id) in fixtures.iter().zip(&ids) {
+        let mut memory = json!({"type":"memory","id":id,"scope":"garden","text":text,
+            "state":state,"created_at":stamp,"importance":0.625});
+        if *state != "live" {
+            memory["entities"] = json!(["host:orchard"]);
+        }
+        match *state {
+            "forgotten" => {
+                memory["forgotten_at"] = json!(stamp);
+                memory["status_before_forget"] = json!("inactive");
+                memory["version"] = json!(2);
+            }
+            "invalidated" => memory["invalidated_at"] = json!(stamp),
+            "inactive" => memory["entities"] = json!(["host:greenhouse"]),
+            "expired" => memory["expires_at"] = json!(stamp),
+            _ => {}
+        }
+        seed.push(memory);
+    }
+    seed.extend([
+        json!({"type":"version","id":ids[0],"version":1,"replaced_at":stamp,
+            "snapshot":{"id":ids[0],"scope":"garden","kind":"note","summary":"First checklist",
+            "text":"Original orchard checklist","source":"import","entities":["host:orchard"],
+            "topics":[],"connections":[],"pinned":false,"importance":0.125,"metadata":{},
+            "state":"live","version":1,"created_at":stamp,"updated_at":stamp,
+            "usage":{"access_count":0,"use_count":0,"recall_count":0},"embedding":{"state":"disabled"}}}),
+        json!({"type":"relation","from":{"memory":ids[0]},"to":{"entity":"host:orchard"},
+            "relation":"related","created_at":stamp}),
+        json!({"type":"relation","from":{"entity":"host:orchard"},"to":{"memory":ids[1]},
+            "relation":"related","created_at":stamp}),
+        json!({"type":"relation","from":{"memory":ids[0]},"to":{"entity":"host:weather-station"},
+            "relation":"related","created_at":stamp}),
+    ]);
+    let seed = write_jsonl(&from, "garden-seed.jsonl", &seed);
+    let text = fs::read_to_string(&seed)
+        .unwrap()
+        .replace("0.125", "1.25e-1");
+    fs::write(&seed, text).unwrap();
+    let result = from.ok(&["import", "--in", seed.to_str().unwrap()]);
+    assert_eq!(result["imported"], 6, "{result}");
+    assert!(from.stop().success());
+    // Simulate records indexed before entity types were required. Keep the existing IDs and
+    // relation rows so the backup must preserve the identity of the legacy endpoint too.
+    let db = rusqlite::Connection::open(from.home.path().join("memi.db")).unwrap();
+    let greenhouse = "Greenhouse annex".repeat(8);
+    assert_eq!(greenhouse.len(), 128);
+    db.execute_batch(&format!(
+        "UPDATE entities SET type='',key='Orchard' WHERE type='host' AND key='orchard';
+         UPDATE entities SET type='',key='{greenhouse}' WHERE type='host' AND key='greenhouse';
+         UPDATE entities SET type='sensor' WHERE type='host' AND key='weather-station';
+         UPDATE memories SET entities_json=replace(entities_json,'host:orchard','Orchard');
+         UPDATE memories SET entities_json=replace(entities_json,'host:greenhouse','{greenhouse}');
+         UPDATE memory_versions SET snapshot_json=replace(snapshot_json,'host:orchard','Orchard');",
+    ))
+    .unwrap();
+    drop(db);
+    let from = TestServer::start(from.home.clone(), &[], &[]);
+    let selection = ["--scope", "garden", "--include-forgotten"];
+    let backup = export_all(&from, &selection);
+    for ((state, _), id) in fixtures.iter().zip(&ids) {
+        assert!(
+            backup
+                .iter()
+                .any(|r| r["type"] == "memory" && r["id"] == *id && r["state"] == *state)
+        );
+    }
+    for key in [
+        ":Orchard",
+        &format!(":{greenhouse}"),
+        "sensor:weather-station",
+    ] {
+        assert!(
+            backup
+                .iter()
+                .any(|r| r["type"] == "entity" && r["key"] == key)
+        );
+    }
+    assert!(
+        backup
+            .iter()
+            .any(|r| r["type"] == "memory" && r["importance"] == 0.625)
+    );
+    assert!(
+        backup
+            .iter()
+            .any(|r| r["type"] == "relation" && r["from"]["entity"] == ":Orchard")
+    );
+    assert!(
+        backup
+            .iter()
+            .any(|r| r["type"] == "version" && r["snapshot"]["importance"] == 0.125)
+    );
+
+    let to = TestServer::new();
+    let file = write_jsonl(&to, "garden-backup.jsonl", &backup);
+    let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(result["imported"], 6, "{result}");
+    assert_eq!(result["historical"], 5, "{result}");
+    assert_eq!(result["rejected"], json!([]));
+    assert_eq!(backup[1..], export_all(&to, &selection)[1..]);
+    let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(result["skipped"], 6, "{result}");
+    assert_eq!(result["historical"], 0, "{result}");
+    let result = to.ok(&[
+        "import",
+        "--in",
+        file.to_str().unwrap(),
+        "--on-conflict",
+        "replace",
+    ]);
+    assert_eq!(result["replaced"], 6, "{result}");
+    assert_eq!(result["historical"], 5, "{result}");
+    assert_eq!(backup[1..], export_all(&to, &selection)[1..]);
+
+    let invalid_relations = write_jsonl(
+        &to,
+        "invalid-relations.jsonl",
+        &[
+            header(),
+            json!({"type":"relation","from":{"memory":ids[5]},"to":{"entity":":Orchard"},
+                "relation":"related","created_at":stamp}),
+            json!({"type":"relation","from":{"memory":ids[0]},"to":{"entity":":Orchard"},
+                "relation":"related","scope":"other","created_at":stamp}),
+        ],
+    );
+    let output = to.run(&["import", "--in", invalid_relations.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(3));
+    let rejected = value(&output)["rejected"].clone();
+    assert_eq!(rejected[0]["rule"], "entity_untyped", "{rejected}");
+    assert_eq!(rejected[1]["rule"], "scope_mismatch", "{rejected}");
+
+    let malformed = write_jsonl(
+        &to,
+        "malformed-endpoint.jsonl",
+        &[
+            header(),
+            json!({"type":"relation","from":{"memory":ids[0]},"to":{"entity":"bad type:orchard"},
+                "relation":"related","created_at":stamp}),
+        ],
+    );
+    fault(
+        &to.run(&["import", "--in", malformed.to_str().unwrap()]),
+        1,
+        "invalid_argument",
+    );
+
+    for (index, state) in [(0, "inactive"), (2, "live")] {
+        let restore = |server: &TestServer| {
+            let mut result = server.ok(&["maintenance", "restore", &ids[index]]);
+            assert_eq!(result["memories"][0]["state"], state);
+            result["memories"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("updated_at");
+            result
+        };
+        assert_eq!(restore(&from), restore(&to));
+    }
+    let restore_superseded = |server: &TestServer| {
+        fault(
+            &server.run(&["maintenance", "restore", &ids[1]]),
+            3,
+            "invalid_state",
+        )
+    };
+    assert_eq!(restore_superseded(&from), restore_superseded(&to));
+
+    let restricted = TestServer::start(TestHome::new(), &["--allow-scope", "other"], &[]);
+    let memory = backup
+        .iter()
+        .find(|r| r["id"] == ids[0] && r["type"] == "memory")
+        .unwrap();
+    let file = write_jsonl(
+        &restricted,
+        "out-of-scope.jsonl",
+        &[header(), memory.clone()],
+    );
+    fault(
+        &restricted.run(&["import", "--in", file.to_str().unwrap()]),
+        3,
+        "permission_denied",
+    );
+    assert_eq!(restricted.ok(&["stats"])["total"], 0);
+}
+
+#[test]
 fn older_export_format_is_refused() {
     let server = TestServer::new();
     let a = "01940000-0000-7000-8000-000000000001";
@@ -1660,6 +1866,42 @@ fn typed_records_round_trip_through_export_and_import() {
             .len(),
         2
     );
+}
+
+#[test]
+fn historical_backup_preserves_restore_identity_conflicts() {
+    let from = TestServer::new();
+    inventory_package(&from);
+    let retired = typed(
+        &from,
+        "asset",
+        json!({"tag":"shelf-3","note":"old unit"}),
+        &[],
+    );
+    let retired = retired["memory"]["id"].as_str().unwrap();
+    from.ok(&["maintenance", "invalidate", retired]);
+    let owner = typed(
+        &from,
+        "asset",
+        json!({"tag":"shelf-3","note":"new unit"}),
+        &[],
+    );
+    let owner = owner["memory"]["id"].as_str().unwrap();
+
+    let to = TestServer::new();
+    let file = write_jsonl(&to, "inventory-backup.jsonl", &export_all(&from, &[]));
+    let result = to.ok(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(result["historical"], 1, "{result}");
+    let restore = |server: &TestServer| {
+        fault(
+            &server.run(&["maintenance", "restore", retired]),
+            3,
+            "conflict",
+        )
+    };
+    let expected = restore(&from);
+    assert_eq!(expected["details"]["id"], owner);
+    assert_eq!(expected, restore(&to));
 }
 
 #[test]
