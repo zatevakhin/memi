@@ -30,3 +30,13 @@ None at drafting. Choices made explicit for implementation:
 - Status: accepted
 - Decided by: arbiter
 - Ruling: “(Accept implementation) Every demo memory is sent to `memory_write` for both creation and change (`tests/mcp.rs:1745`, `tests/mcp.rs:1812`). Expected insight creation refusals, imported insight patch targets and writable-only comparisons satisfy the coverage requirement without changing the reserved insight API (`src/ops/records.rs:696`).”
+
+## DEV-2: Verify palette focus in Playwright
+- Ref: Point 7, readiness flake verification
+- Planned: Repeat the focused Playwright test eight times and run the usual UI checks.
+- Implemented: Ran project-local npm ci, UI checks (no warnings or errors), unit tests (101 passed) and Chromium Playwright (96 passed, one Lua-only skip). The focus scenario passed eight additional Playwright repetitions. Reindex passed eight runs with responses gated until all 50 embeddings were confirmed pending; the five-second deadline only bounds failure.
+- Why: Missing dependencies initially led to a DevTools substitute. Project-local installation enabled the planned verification.
+- Decision: user
+- Status: resolved
+- Decided by: user
+- Ruling: “project-local npm --prefix web/ui ci explicitly allowed, only global installs prohibited.”

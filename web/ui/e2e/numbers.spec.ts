@@ -156,6 +156,7 @@ test('Lists that show only the first ones say so', async ({ page, memi }) => {
   await expect(page.getByText('6 more, found by name')).toBeVisible();
   await page.keyboard.press('Escape');
   await page.keyboard.press('ControlOrMeta+k');
+  await expect(page.getByPlaceholder('Search records, entities, types and views')).toBeFocused();
   await page.keyboard.type('rath_9');
   await expect(page.getByText('first 6 of 130')).toBeVisible();
 });
