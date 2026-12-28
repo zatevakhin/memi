@@ -451,6 +451,15 @@ async fn lua_disabled_is_hidden_and_not_callable() {
         }
         tool_fault(&client, name, args, "lua_unavailable").await;
     }
+    for key in ["lua_file", "operations"] {
+        tool_fault(
+            &client,
+            "memory_package",
+            json!({"action":"apply","definition":{"name":"demo","description":"Demo"},key:"x.lua"}),
+            "invalid_argument",
+        )
+        .await;
+    }
     cancel(client).await;
 }
 
@@ -3421,7 +3430,13 @@ async fn split_groups_map_to_two_tools() {
         .iter()
         .find(|tool| tool.name == "memory_catalog")
         .unwrap();
-    assert!(listed.iter().any(|tool| tool.name == "memory_package"));
+    let package = listed
+        .iter()
+        .find(|tool| tool.name == "memory_package")
+        .unwrap();
+    let fields = &package.input_schema["$defs"]["Definition"]["properties"];
+    assert!(fields.get("views").is_some());
+    assert!(fields.get("operations").is_none());
     let schema = serde_json::to_string(&*read.input_schema).unwrap();
     assert!(!schema.contains("\"bind\""), "{schema}");
     assert!(!schema.contains("\"action\""), "{schema}");

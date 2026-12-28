@@ -413,6 +413,7 @@ fn narrowing(tx: &Transaction<'_>, before: &Catalog, after: &Catalog) -> Result<
 // ─── Changes ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PackageApplyRequest {
     /// The package definition; it replaces the stored one (a missing type is a removal).
     pub definition: Definition,
