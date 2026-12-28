@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Optional, sandboxed [Lua](docs/reference/lua.md) runs ad hoc scripts, computed views and transactional operations. Docker includes it; execution still defaults to off.
 - breaking: use `memi saved add FILE`, `saved show NAME` and `saved remove NAME` instead of `memi view` or `memi operation`. Use `memory_saved` (`add` or `remove`) instead of `memory_view` or `memory_operation`.
