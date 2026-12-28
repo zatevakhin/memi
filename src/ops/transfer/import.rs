@@ -109,6 +109,9 @@ pub struct ImportResult {
     pub imported: usize,
     pub skipped: usize,
     pub replaced: usize,
+    /// Noncurrent memories inserted or replaced, excluding versions and relations.
+    #[serde(default)]
+    pub historical: usize,
     pub committed: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<String>,
@@ -130,6 +133,7 @@ impl ImportResult {
         self.imported += other.imported;
         self.skipped += other.skipped;
         self.replaced += other.replaced;
+        self.historical += other.historical;
         self.committed += other.committed;
         self.ids.extend(other.ids);
         self.skipped_ids.extend(other.skipped_ids);
@@ -727,30 +731,39 @@ impl Batch<'_, '_> {
         memory.type_name = portable.memory_type.take();
         model::validate_scope(&memory.scope)?;
         self.policy.check(&memory.scope)?;
-        // D8: each memory's entities follow the vocabularies in effect for its scope, as on
-        // write; a violating memory is refused whole, with its versions and vectors.
-        let scope = memory.scope.clone();
-        let resolved = entities::with_resolver(tx, |resolver| {
-            let mut canonical = Vec::with_capacity(memory.entities.len());
-            for value in &memory.entities {
-                match resolver.resolve(&scope, value)? {
-                    Ok(form) => {
-                        if !canonical.contains(&form) {
-                            canonical.push(form);
-                        }
-                    }
-                    Err(violation) => return Ok(Err((value.clone(), violation))),
-                }
+        let historical = is_historical(&memory.state, memory.expires_at.as_deref(), self.now);
+        if historical {
+            for key in memory
+                .entities
+                .iter()
+                .chain(portable.explicit_entities.iter().flatten())
+            {
+                check_historical_entity(key)?;
             }
-            Ok(Ok(canonical))
-        })?;
-        match resolved {
-            Ok(canonical) => memory.entities = canonical,
-            Err((value, violation)) => {
-                let id = memory.id.clone();
-                self.rejected.insert(id.clone());
-                self.reject("memory", id, &violation, Some(value));
-                return Ok(());
+        } else {
+            // D8: refuse a violating current memory whole, with its versions and vectors.
+            let resolved = entities::with_resolver(tx, |resolver| {
+                let mut canonical = Vec::with_capacity(memory.entities.len());
+                for value in &memory.entities {
+                    match resolver.resolve(&memory.scope, value)? {
+                        Ok(form) => {
+                            if !canonical.contains(&form) {
+                                canonical.push(form);
+                            }
+                        }
+                        Err(violation) => return Ok(Err((value.clone(), violation))),
+                    }
+                }
+                Ok(Ok(canonical))
+            })?;
+            match resolved {
+                Ok(canonical) => memory.entities = canonical,
+                Err((value, violation)) => {
+                    let id = memory.id.clone();
+                    self.rejected.insert(id.clone());
+                    self.reject("memory", id, &violation, Some(value));
+                    return Ok(());
+                }
             }
         }
         let existing = self.lookup_id(&memory.id)?;
@@ -818,7 +831,26 @@ impl Batch<'_, '_> {
         // Typed records are checked against the definitions in effect, and a live current
         // record never takes a key another live ID holds, even when replacing by ID.
         let mut typed = None;
-        if let Some(name) = memory.type_name.clone() {
+        if memory.type_name.is_none() && !memory.fields.is_empty() {
+            return Err(Error::usage("import record has `fields` but no `type`"));
+        }
+        if historical {
+            if let Some(name) = memory.type_name.as_deref() {
+                // The active definition can supply a derived key for restore, but it does
+                // not validate or rewrite the saved fields. Expired records own no key.
+                let definition = entities::with_resolver(tx, |resolver| {
+                    Ok(resolver
+                        .catalog
+                        .memory_type(&memory.scope, name)
+                        .map(|(_, ty)| ty.clone()))
+                })?;
+                let key = definition
+                    .as_ref()
+                    .filter(|_| status != "live")
+                    .and_then(|ty| crate::typed::identity_key(ty, &memory.fields));
+                typed = Some((definition, key, portable.explicit_entities.take()));
+            }
+        } else if let Some(name) = memory.type_name.clone() {
             let id = memory.id.clone();
             let found = typed_write::lookup(tx, &memory.scope, &name);
             let Ok(found) = found else {
@@ -927,13 +959,9 @@ impl Batch<'_, '_> {
                 self.refuse("memory", id, "conflict", Some(owner.id));
                 return Ok(());
             }
-            typed = Some((found, key, explicit));
-        } else if !memory.fields.is_empty() {
-            return Err(Error::usage("import record has `fields` but no `type`"));
-        }
-        if let Some((found, _, _)) = &typed {
             memory.rendered_text = Some(crate::typed::render(&memory.fields, &memory.text));
             memory.definition_revision.get_or_insert(found.revision);
+            typed = Some((Some(found.ty), key, Some(explicit)));
         } else {
             memory.rendered_text = None;
         }
@@ -996,12 +1024,23 @@ impl Batch<'_, '_> {
         let rowid = tx.last_insert_rowid();
         records::insert_references(tx, rowid, scope_id, &memory.references)?;
         records::update_typed(tx, rowid, memory)?;
-        if let Some((found, key, explicit)) = &typed {
-            typed_write::save_state(tx, rowid, key.as_deref(), explicit)?;
-            typed_write::project(tx, rowid, Some(&found.ty), &memory.fields, self.now)?;
+        if let Some((definition, key, explicit)) = &typed {
+            if let Some(explicit) = explicit {
+                typed_write::save_state(tx, rowid, key.as_deref(), explicit)?;
+            } else if key.is_some() {
+                tx.execute(
+                    "UPDATE memories SET identity_key=?2 WHERE id=?1",
+                    params![rowid, key],
+                )?;
+            }
+            typed_write::project(tx, rowid, definition.as_ref(), &memory.fields, self.now)?;
         }
-        records::write_index(tx, rowid, memory)?;
-        if memory.state == "live" {
+        if historical {
+            records::write_text_index(tx, rowid, memory)?;
+            entities::index_imported_history(tx, rowid, &memory.entities)?;
+            self.result.historical += 1;
+        } else {
+            records::write_index(tx, rowid, memory)?;
             if let Some(embed) = self.embed {
                 queue::enqueue(
                     tx,
@@ -1028,6 +1067,37 @@ impl Batch<'_, '_> {
 }
 
 // ─── Vocabulary, binding, entity and relation records (design D8, D18) ─────────
+
+fn is_historical(state: &str, expires_at: Option<&str>, now: &str) -> bool {
+    matches!(
+        state,
+        "forgotten" | "superseded" | "invalidated" | "inactive"
+    ) || (matches!(state, "live" | "expired") && expires_at.is_some_and(|at| at <= now))
+}
+
+fn check_historical_entity(value: &str) -> Result<()> {
+    let key = value.split_once(':').map_or(value, |(_, key)| key);
+    if key.is_empty()
+        || key.trim() != key
+        || value.trim() != value
+        || value.chars().any(char::is_control)
+        // Export prefixes untyped names with a separator outside the legacy name limit.
+        || value.strip_prefix(':').unwrap_or(value).chars().count() > 128
+    {
+        return Err(Error::usage("invalid historical entity key"));
+    }
+    Ok(())
+}
+
+fn check_stored_entity(value: &str) -> Result<()> {
+    check_historical_entity(value)?;
+    if let Some((ty, _)) = value.split_once(':')
+        && !ty.is_empty()
+    {
+        crate::vocab::slug(ty, "entity type")?;
+    }
+    Ok(())
+}
 
 fn timestamps(times: &[Option<&str>]) -> Result<()> {
     for time in times.iter().flatten() {
@@ -1201,12 +1271,23 @@ impl Batch<'_, '_> {
             return Err(Error::usage("invalid public entity ID"));
         }
         let label = entity.id.clone().unwrap_or_else(|| entity.key.clone());
-        // D13: an entity key follows its type in any vocabulary of the store.
-        let canonical = match entities::with_resolver(tx, |r| r.resolve_any(&entity.key))? {
-            Ok(canonical) => canonical,
-            Err(violation) => {
-                self.reject("entity", label, &violation, Some(entity.key));
-                return Ok(());
+        // Export puts entity rows ahead of their historical references. A complete row
+        // carries its stored identity and key, even if the scope's rules have changed.
+        let snapshot = entity.id.is_some()
+            && entity.created_at.is_some()
+            && entity.updated_at.is_some()
+            && entity.key.contains(':');
+        let canonical = if snapshot {
+            check_stored_entity(&entity.key)?;
+            entity.key
+        } else {
+            // D13: a new entity key follows its type in any vocabulary of the store.
+            match entities::with_resolver(tx, |r| r.resolve_any(&entity.key))? {
+                Ok(canonical) => canonical,
+                Err(violation) => {
+                    self.reject("entity", label, &violation, Some(entity.key));
+                    return Ok(());
+                }
             }
         };
         let (ty, key) = canonical.split_once(':').unwrap_or(("", &canonical));
@@ -1269,9 +1350,13 @@ impl Batch<'_, '_> {
                 curates, created_at, updated_at],
         )?;
         let row = tx.last_insert_rowid();
-        let case = entities::with_resolver(tx, |r| {
-            Ok(r.store_types()?.types.get(ty).map(|rule| rule.def.case))
-        })?;
+        let case = if snapshot {
+            None
+        } else {
+            entities::with_resolver(tx, |r| {
+                Ok(r.store_types()?.types.get(ty).map(|rule| rule.def.case))
+            })?
+        };
         let mut aliased = false;
         for alias in entity.aliases {
             let Some((alias_type, alias_key)) = alias.split_once(':') else {
@@ -1320,22 +1405,26 @@ impl Batch<'_, '_> {
     }
 
     /// The scope of a stored memory, checked against the policy.
-    fn memory_scope(&self, id: &str) -> Result<Option<String>> {
+    fn memory_end(&self, id: &str) -> Result<Option<(String, bool)>> {
         if uuid::Uuid::parse_str(id).is_err() {
             return Err(Error::usage("invalid public memory ID"));
         }
-        let scope: Option<String> = self
+        let row: Option<(String, String, Option<String>)> = self
             .tx
             .query_row(
-                "SELECT s.name FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.public_id=?1",
+                "SELECT s.name,m.status,m.expires_at FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.public_id=?1",
                 [id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        if let Some(scope) = &scope {
-            self.policy.check(scope)?;
-        }
-        Ok(scope)
+        row.map(|(scope, status, expires_at)| {
+            self.policy.check(&scope)?;
+            Ok((
+                scope,
+                is_historical(&status, expires_at.as_deref(), self.now),
+            ))
+        })
+        .transpose()
     }
 
     fn relation(&mut self, relation: PortableRelation) -> Result<()> {
@@ -1395,16 +1484,17 @@ impl Batch<'_, '_> {
         // Memory ends: refused with their memory, or missing (a purged `derived_from` source
         // stays readable in an unrestricted store, design D17).
         let mut scopes = [None, None];
+        let mut historical = false;
         for (index, end) in [&from, &to].into_iter().enumerate() {
             let EndRef::Memory(id) = end else { continue };
             if self.rejected.contains(id) {
                 self.refuse("relation", label, "end_rejected", Some(id.clone()));
                 return Ok(());
             }
-            scopes[index] = self.memory_scope(id)?;
-            if scopes[index].is_none()
-                && !(index == 1 && name == "derived_from" && !self.policy.restricted())
-            {
+            if let Some((scope, noncurrent)) = self.memory_end(id)? {
+                scopes[index] = Some(scope);
+                historical |= noncurrent;
+            } else if !(index == 1 && name == "derived_from" && !self.policy.restricted()) {
                 self.refuse("relation", label, "end_not_found", Some(id.clone()));
                 return Ok(());
             }
@@ -1437,6 +1527,11 @@ impl Batch<'_, '_> {
                 self.reject("relation", label, &violation, Some(value.clone()));
                 return Ok(());
             }
+            if historical {
+                check_stored_entity(value)?;
+                canonical[index] = Some(value.clone());
+                continue;
+            }
             match entities::with_resolver(tx, |r| r.resolve(&relation_scope, value))? {
                 Ok(form) => canonical[index] = Some(form),
                 Err(violation) => {
@@ -1445,7 +1540,7 @@ impl Batch<'_, '_> {
                 }
             }
         }
-        if !reserved {
+        if !reserved && !historical {
             let end_type = |index: usize| -> String {
                 canonical[index].as_deref().map_or(MEMORY.to_owned(), |c| {
                     c.split_once(':').map_or("", |(ty, _)| ty).to_owned()
@@ -1472,7 +1567,7 @@ impl Batch<'_, '_> {
                 );
                 return Ok(());
             }
-            if self.memory_scope(evidence)?.is_none() {
+            if self.memory_end(evidence)?.is_none() {
                 self.refuse(
                     "relation",
                     label,

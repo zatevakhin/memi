@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.2
+
+- Refresh automatic summaries when untyped memory text changes, without replacing authored summaries.
+- Reload settings and environment on server restart, retaining only explicit server flags unless overridden.
+- Preserve historical memories, version snapshots, and explicit relations on backup import, and report the historical memory count.
+- Explain which remote URL blocks `server start`, `stop`, or `restart` and how to start a local server, without exposing credentials or tokens.
+- On successful `server start`, show the bound web UI address or how to enable it on stderr unless `--quiet` is set.
+
 ## 0.4.1
 
 - Fix a regression in 0.4.0 that refused writes with decimal `importance` in JSON or over MCP.

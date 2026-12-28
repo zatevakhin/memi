@@ -956,6 +956,32 @@ struct ServeOptions {
     api_token: Option<String>,
 }
 
+impl ServeOptions {
+    fn with_previous(&self, previous: &Self) -> Self {
+        Self {
+            db: self.db.clone().or_else(|| previous.db.clone()),
+            read_only: self.read_only || previous.read_only,
+            allowed_scopes: if self.allowed_scopes.is_empty() {
+                previous.allowed_scopes.clone()
+            } else {
+                self.allowed_scopes.clone()
+            },
+            http: self.http.or(previous.http),
+            http_host: self
+                .http_host
+                .clone()
+                .or_else(|| previous.http_host.clone()),
+            http_port: self.http_port.or(previous.http_port),
+            mcp: self.mcp.or(previous.mcp),
+            api: self.api.or(previous.api),
+            ui: self.ui.or(previous.ui),
+            // Status never supplies bearer tokens for replay.
+            mcp_token: self.mcp_token.clone(),
+            api_token: self.api_token.clone(),
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Lifecycle {
     /// Check whether the server is running; never starts it.
@@ -1152,6 +1178,66 @@ impl Cli {
         Ok(args)
     }
 
+    async fn restart(&self, options: &ServeOptions, timeout: Duration) -> Result<Outcome> {
+        let (paths, deadline) =
+            config::LifecycleTarget::load_local(self.overrides(options), "restart")?;
+        let previous = lifecycle::status(&paths, deadline).await?;
+        let previous_args: Vec<String> =
+            serde_json::from_value(previous["options"].clone()).unwrap_or_default();
+        let mut restarted = Cli::try_parse_from(
+            ["memi", "serve"]
+                .into_iter()
+                .chain(previous_args.iter().map(String::as_str)),
+        )
+        .map_err(|error| Error::config(error.to_string()))?;
+        let Cmd::Serve(previous_options) = &restarted.command else {
+            unreachable!()
+        };
+        let next_options = options.with_previous(previous_options);
+        restarted.config = self.config.clone().or(restarted.config);
+        restarted.socket = self.socket.clone().or(restarted.socket);
+        restarted.log_format = self.log_format.or(restarted.log_format);
+        if !self.scope.is_empty() {
+            restarted.scope = self.scope.clone();
+        }
+        if self.verbose > 0 {
+            restarted.verbose = self.verbose;
+        }
+        let args = restarted.serve_args(&next_options)?;
+        let next = Config::load(restarted.overrides(&next_options))?;
+
+        // Preserve the existing opt-in to a replacement env/file token via new serve flags.
+        let use_fallback_token = !self.serve_args(options)?.is_empty();
+        let token = options.mcp_token.as_deref();
+        let api_token = options.api_token.as_deref();
+        let serves_http = |enabled: &Value| previous["http"]["enabled"] == true && *enabled == true;
+        if serves_http(&previous["http"]["mcp"])
+            && previous["http"]["mcp_token"] == true
+            && token.is_none()
+            && (next.mcp_token.value.is_none()
+                || (!use_fallback_token && previous["config"]["mcp_token"]["source"] == "flag"))
+        {
+            return Err(Error::usage(
+                "restart requires the MCP token; pass --mcp-token again or explicitly switch to MEMI_MCP_TOKEN or the config file",
+            ));
+        }
+        if serves_http(&previous["http"]["api"])
+            && previous["http"]["api_token"] == true
+            && api_token.is_none()
+            && (next.api_token.value.is_none()
+                || (!use_fallback_token && previous["config"]["api_token"]["source"] == "flag"))
+        {
+            return Err(Error::usage(
+                "restart requires the API token; pass --api-token again or explicitly switch to MEMI_API_TOKEN or the config file",
+            ));
+        }
+        lifecycle::stop(&paths, Duration::from_secs(30)).await?;
+        Ok(Outcome::Result(
+            "server restart",
+            lifecycle::start_with_tokens(&next.paths, &args, token, api_token, timeout).await?,
+        ))
+    }
+
     async fn run(&self) -> Result<Outcome> {
         let no_options = ServeOptions::default();
         match &self.command {
@@ -1165,31 +1251,36 @@ impl Cli {
             Cmd::Server {
                 action: Lifecycle::Start { options, timeout },
             } => {
-                if self.url.is_some() || std::env::var_os("MEMI_URL").is_some() {
-                    return Err(Error::usage("server start requires a local socket"));
-                }
-                // Let the child validate its config, so early failures have its exit status and log.
-                let paths = match Config::load(self.overrides(options)) {
-                    Ok(config) if config.url.value.is_some() => {
-                        return Err(Error::usage("server start requires a local socket"));
+                let (paths, _) =
+                    config::LifecycleTarget::load_local(self.overrides(options), "start")?;
+                let result = lifecycle::start_with_tokens(
+                    &paths,
+                    &self.serve_args(options)?,
+                    options.mcp_token.as_deref(),
+                    options.api_token.as_deref(),
+                    *timeout,
+                )
+                .await?;
+                if !self.quiet {
+                    if let Some(url) = result["status"]["ui"]["url"].as_str() {
+                        eprintln!("Web UI: {url}");
+                    } else {
+                        eprintln!("Web UI is off; set [server] ui = true to enable it.");
                     }
-                    Ok(config) => config.paths,
-                    Err(_) => Paths::resolve(
-                        options.db.as_deref(),
-                        self.config.as_deref(),
-                        self.socket.as_deref(),
-                    )?,
-                };
+                }
+                return Ok(Outcome::Result("server start", result));
+            }
+            Cmd::Server {
+                action: Lifecycle::Restart { options, timeout },
+            } => return self.restart(options, *timeout).await,
+            Cmd::Server {
+                action: Lifecycle::Stop { timeout },
+            } => {
+                let (paths, _) =
+                    config::LifecycleTarget::load_local(self.overrides(&no_options), "stop")?;
                 return Ok(Outcome::Result(
-                    "server start",
-                    lifecycle::start_with_tokens(
-                        &paths,
-                        &self.serve_args(options)?,
-                        options.mcp_token.as_deref(),
-                        options.api_token.as_deref(),
-                        *timeout,
-                    )
-                    .await?,
+                    "server stop",
+                    lifecycle::stop(&paths, *timeout).await?,
                 ));
             }
             _ => {}
@@ -1213,11 +1304,8 @@ impl Cli {
                             && config.start_server.value
                             && error.code == "daemon_unavailable" =>
                     {
-                        let args = self.serve_args(&ServeOptions {
-                            mcp: Some(true),
-                            ..Default::default()
-                        })?;
-                        lifecycle::start(paths, &args, Duration::from_secs(10)).await?;
+                        let args = self.serve_args(&no_options)?;
+                        lifecycle::start_for_mcp(paths, &args, Duration::from_secs(10)).await?;
                         connect().await?
                     }
                     other => other?,
@@ -1268,97 +1356,6 @@ impl Cli {
                     lifecycle::status(paths, deadline).await?
                 };
                 ("server status", status)
-            }
-            Cmd::Server {
-                action: Lifecycle::Stop { timeout },
-            } => {
-                if config.url.value.is_some() {
-                    return Err(Error::usage("server stop requires a local socket"));
-                }
-                ("server stop", lifecycle::stop(paths, *timeout).await?)
-            }
-            Cmd::Server {
-                action: Lifecycle::Restart { options, timeout },
-            } => {
-                if config.url.value.is_some() {
-                    return Err(Error::usage("server restart requires a local socket"));
-                }
-                let token = options.mcp_token.as_deref();
-                let api_token = options.api_token.as_deref();
-                let previous = lifecycle::status(paths, deadline).await?;
-                let args = self.serve_args(options)?;
-                let reuse_options = args.is_empty();
-                let mut args = if reuse_options {
-                    serde_json::from_value::<Vec<String>>(previous["options"].clone())
-                        .unwrap_or_default()
-                } else {
-                    args
-                };
-                let restarted = Cli::try_parse_from(
-                    ["memi", "serve"]
-                        .into_iter()
-                        .chain(args.iter().map(String::as_str)),
-                )
-                .map_err(|error| Error::config(error.to_string()))?;
-                let Cmd::Serve(options) = &restarted.command else {
-                    unreachable!()
-                };
-                let next = Config::load(restarted.overrides(options))?;
-                if reuse_options {
-                    // The restart caller might not inherit the original server's environment.
-                    // Retain the requested port, not the bound one.
-                    let settings = &previous["config"];
-                    for (key, flag, current) in [
-                        ("http", "--http", next.http.value),
-                        ("mcp", "--mcp", next.mcp.value),
-                        ("api", "--api", next.api.value),
-                        ("ui", "--ui", next.ui.value),
-                    ] {
-                        if let Some(value) = settings[key]["value"].as_bool()
-                            && value != current
-                        {
-                            args.push(format!("{flag}={value}"));
-                        }
-                    }
-                    if let Some(host) = settings["http_host"]["value"].as_str()
-                        && host != next.http_host.value
-                    {
-                        args.extend(["--http-host".into(), host.into()]);
-                    }
-                    if let Some(port) = settings["http_port"]["value"].as_u64()
-                        && port != u64::from(next.http_port.value)
-                    {
-                        args.extend(["--http-port".into(), port.to_string()]);
-                    }
-                }
-                let serves_http =
-                    |enabled: &Value| previous["http"]["enabled"] == true && *enabled == true;
-                if serves_http(&previous["http"]["mcp"])
-                    && previous["http"]["mcp_token"] == true
-                    && token.is_none()
-                    && (next.mcp_token.value.is_none()
-                        || (reuse_options && previous["config"]["mcp_token"]["source"] == "flag"))
-                {
-                    return Err(Error::usage(
-                        "restart requires the MCP token; pass --mcp-token again or explicitly switch to MEMI_MCP_TOKEN or the config file",
-                    ));
-                }
-                if serves_http(&previous["http"]["api"])
-                    && previous["http"]["api_token"] == true
-                    && api_token.is_none()
-                    && (next.api_token.value.is_none()
-                        || (reuse_options && previous["config"]["api_token"]["source"] == "flag"))
-                {
-                    return Err(Error::usage(
-                        "restart requires the API token; pass --api-token again or explicitly switch to MEMI_API_TOKEN or the config file",
-                    ));
-                }
-                lifecycle::stop(paths, Duration::from_secs(30)).await?;
-                let paths = next.paths;
-                (
-                    "server restart",
-                    lifecycle::start_with_tokens(&paths, &args, token, api_token, *timeout).await?,
-                )
             }
             Cmd::Import {
                 input,

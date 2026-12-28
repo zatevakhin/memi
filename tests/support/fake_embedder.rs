@@ -30,6 +30,7 @@ pub struct Request {
 #[derive(Default)]
 pub struct Behavior {
     pub latency: Duration,
+    pub response_gate: Option<tokio_util::sync::CancellationToken>,
     pub errors: VecDeque<(u16, String)>,
     pub retry_after: Option<String>,
     pub dimensions: Option<usize>,
@@ -107,7 +108,7 @@ async fn embeddings(
         .get("authorization")
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
-    let (latency, error, retry_after, dims, reverse, overrides) = {
+    let (latency, response_gate, error, retry_after, dims, reverse, overrides) = {
         let mut shared = shared.lock().unwrap();
         shared.requests.push(request.clone());
         let b = &mut shared.behavior;
@@ -123,6 +124,7 @@ async fn embeddings(
         });
         (
             b.latency,
+            b.response_gate.clone(),
             error,
             b.retry_after.clone(),
             b.dimensions.unwrap_or(768),
@@ -135,6 +137,9 @@ async fn embeddings(
         )
     };
     tokio::time::sleep(latency).await;
+    if let Some(gate) = response_gate {
+        gate.cancelled().await;
+    }
     if let Some((status, message)) = error {
         let mut response = (
             StatusCode::from_u16(status).unwrap(),

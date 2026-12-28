@@ -715,11 +715,16 @@ fn forced_re_embed() {
         server.wait_embedding(id, "embedded");
     }
     let before = fake.requests().len();
-    fake.configure(|b| b.latency = std::time::Duration::from_millis(250));
+    // Reindex must return while the fake embedder is still holding every response.
+    let gate = tokio_util::sync::CancellationToken::new();
+    fake.configure(|b| b.response_gate = Some(gate.clone()));
+    let release_responses = gate.drop_guard();
     assert_eq!(
-        server.ok(&["--deadline", "200ms", "embeddings", "reindex"])["queued"],
+        server.ok(&["--deadline", "5s", "embeddings", "reindex"])["queued"],
         50
     );
+    assert_eq!(server.ok(&["embeddings", "status"])["pending"], 50);
+    drop(release_responses);
     for id in &ids {
         server.wait_embedding(id, "embedded");
     }
@@ -732,7 +737,7 @@ fn forced_re_embed() {
         50
     );
     // Review regression: a memory forgotten across a reindex is queued again when restored.
-    fake.configure(|b| b.latency = std::time::Duration::ZERO);
+    fake.configure(|b| b.response_gate = None);
     let forgotten = &ids[0];
     server.ok(&["maintenance", "forget", forgotten]);
     assert_eq!(server.ok(&["embeddings", "reindex"])["queued"], 49);

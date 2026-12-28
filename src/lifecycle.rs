@@ -42,11 +42,30 @@ pub async fn start(paths: &Paths, options: &[String], bound: Duration) -> Result
     start_with_tokens(paths, options, None, None, bound).await
 }
 
+pub(crate) async fn start_for_mcp(
+    paths: &Paths,
+    options: &[String],
+    bound: Duration,
+) -> Result<Value> {
+    start_child(paths, options, None, None, true, bound).await
+}
+
 pub(crate) async fn start_with_tokens(
     paths: &Paths,
     options: &[String],
     mcp_token: Option<&str>,
     api_token: Option<&str>,
+    bound: Duration,
+) -> Result<Value> {
+    start_child(paths, options, mcp_token, api_token, false, bound).await
+}
+
+async fn start_child(
+    paths: &Paths,
+    options: &[String],
+    mcp_token: Option<&str>,
+    api_token: Option<&str>,
+    for_mcp: bool,
     bound: Duration,
 ) -> Result<Value> {
     let deadline = Instant::now()
@@ -76,6 +95,10 @@ pub(crate) async fn start_with_tokens(
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(lifecycle_io)?)
         .stderr(log);
+    if for_mcp {
+        // Enable the bridge for this launch without recording an explicit flag for restart.
+        command.env("MEMI_MCP", "true");
+    }
     // A flag token goes through the environment, never the child's command line.
     for (token, key, marker) in [
         (mcp_token, "MEMI_MCP_TOKEN", crate::config::TOKEN_FROM_FLAG),

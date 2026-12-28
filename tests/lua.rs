@@ -485,7 +485,7 @@ fn named_operation_previews_commits_and_rolls_back_conflicts() {
     assert_eq!(preview["committed"], false);
     assert_eq!(preview["changes"][0]["ids"], json!([first]));
     assert_eq!(preview["changes"][1]["ids"], json!([second]));
-    assert_eq!(preview["changes"][0]["fields"], json!(["text"]));
+    assert_eq!(preview["changes"][0]["fields"], json!(["text", "summary"]));
     assert_eq!(get(&first)["text"], "first");
     assert_eq!(get(&second)["text"], "second");
 

@@ -106,7 +106,7 @@ With a type, `text` may be empty. Without one, `memory_type` is null, there are 
 memi import --in FILE [--on-conflict skip|replace] [--wait 30s]
 ```
 
-Import saves up to 1,000 records at a time and reports `imported`, `skipped`, `replaced`, `committed`, `rejected` and `packages_differ`.
+Import saves up to 1,000 records at a time and reports `imported`, `skipped`, `replaced`, `historical`, `committed`, `rejected` and `packages_differ`. `historical` counts noncurrent memories inserted or replaced, not their versions or relations.
 
 | When an ID, relation or view exists | |
 | --- | --- |
@@ -127,7 +127,9 @@ Import saves up to 1,000 records at a time and reports `imported`, `skipped`, `r
 
 ### Refused records
 
-Every record must follow the packages of its scope. One that does not is left out, the rest is imported, and `memi import` exits with 3. `rejected` has `{record, id, rule, value, suggestion}`. Correct it in the file and import again.
+Current memories and relations without a historical memory endpoint must follow the packages of their scope. Import keeps historical memories, their versions and their explicit relations even if the current vocabulary would refuse them. Scope and structural checks still apply.
+
+A record that violates the applicable vocabulary is left out, the rest is imported, and `memi import` exits with 3. `rejected` has `{record, id, rule, value, suggestion}`. Correct it in the file and import again.
 
 | Rule | Means |
 | --- | --- |
@@ -143,6 +145,8 @@ Every record must follow the packages of its scope. One that does not is left ou
 A record is refused together with its versions and vectors. A line that is broken (JSON, ID, time or a field of the wrong sort) stops its batch with `invalid_argument`.
 
 ### Records with a type
+
+For current memories:
 
 - `fields` may hold only fields of the type, with valid values. A thing must be of a type the field accepts, and is stored in its normal form. `explicit_entities` follow the same rules as `entities`.
 - The mentions of a record are its explicit ones, then those from its fields, each once.
