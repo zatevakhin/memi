@@ -1277,6 +1277,207 @@ fn lua_writer_allows_local_retrieval_only() {
     assert_eq!(&response["result"]["value"], id, "{response}");
 }
 
+#[cfg(all(feature = "lua", feature = "fastembed"))]
+#[test]
+fn local_embeddings_failed_replacement_in_scripts_and_saved_views() {
+    let home = TestHome::new();
+    let endpoint = fake_embedder::FakeEmbedder::start();
+    fs::write(
+        home.path().join("config.toml"),
+        format!(
+            "[lua]\nenabled=true\n[embedding]\nmodel='fixtures/encoder'\nurl='{}'\n",
+            endpoint.url
+        ),
+    )
+    .unwrap();
+    let mut original = TestServer::start(home.clone(), &[], &[]);
+    let record = original.ok(&["write", "--scope", "test", "invoice"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    original.wait_embedding(id, "embedded");
+    let mut socket = connect(&original);
+    let recall = "return memi.recall({query='invoice'})";
+    let saved = request(
+        &mut socket,
+        "saved.add",
+        json!({
+            "scope":"test", "lua":format!(
+                "return {{type='view', name='search', description='Find invoices', run=function() {recall} end}}"
+            ),
+        }),
+    );
+    assert_eq!(saved["result"]["version"], 1, "{saved}");
+    drop(socket);
+    assert!(original.stop().success());
+
+    fs::write(home.path().join("config.toml"),
+        "[lua]\nenabled=true\n[embedding]\nprovider='fastembed'\nmodel='fixtures/encoder'\nauto_download=false\n").unwrap();
+    let server = TestServer::start(home, &[], &[]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while server.ok(&["embeddings", "status"])["model_state"] != "failed" {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "model never reported failure"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut socket = connect(&server);
+    let direct = request(
+        &mut socket,
+        "recall",
+        json!({"scopes":["test"],"query":"invoice"}),
+    );
+    let ad_hoc = request(
+        &mut socket,
+        "lua.eval",
+        json!({"scopes":["test"],"lua":recall}),
+    );
+    let view = request(
+        &mut socket,
+        "query",
+        json!({"scopes":["test"],"view":"local.search"}),
+    );
+    for answer in [&ad_hoc, &view] {
+        let value = &answer["result"]["value"];
+        assert_eq!(
+            value["degraded"][0]["reason"], "model_unavailable",
+            "{answer}"
+        );
+        assert_eq!(value["degraded"], direct["result"]["degraded"], "{answer}");
+        assert_eq!(value["results"][0]["id"], id, "{answer}");
+        assert_eq!(
+            value["results"][0]["matched_by"],
+            json!(["keyword"]),
+            "{answer}"
+        );
+    }
+    let denied = request(
+        &mut socket,
+        "lua.write",
+        json!({
+            "scopes":["test"], "parameters":{"id":id},
+            "lua":"memi.write({id=args.id,text='staged'}); pcall(memi.view,'local.search',{}); return true"
+        }),
+    );
+    assert_eq!(
+        denied["error"]["data"]["code"], "invalid_argument",
+        "{denied}"
+    );
+    assert_eq!(server.ok(&["get", id])["memories"][0]["text"], "invoice");
+}
+
+#[cfg(all(feature = "lua", feature = "fastembed", feature = "test-hooks"))]
+#[test]
+fn local_embeddings_snapshot_budget_and_cancellation() {
+    use std::{io::Write, time::Instant};
+
+    let home = TestHome::local_encoder("cpu");
+    let config = home.path().join("config.toml");
+    let mut file = fs::OpenOptions::new().append(true).open(config).unwrap();
+    write!(
+        file,
+        "idle_timeout='500ms'\n[lua]\nenabled=true\n[retrieval]\nsemantic_budget_ms=5000\n"
+    )
+    .unwrap();
+    let clock = home.path().join("clock-ms");
+    fs::write(&clock, "0").unwrap();
+    let server = TestServer::start(
+        home,
+        &[],
+        &[
+            ("MEMI_TEST_EMBEDDING_CLOCK", clock.to_str().unwrap()),
+            ("MEMI_TEST_EMBEDDING_HOLD_MS", "2400"),
+        ],
+    );
+    let initial = server.ok(&["write", "--scope", "test", "invoice"]);
+    let id = initial["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "embedded");
+    fs::write(&clock, "500").unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while server.ok(&["embeddings", "status"])["model_state"] != "unloaded" {
+        assert!(Instant::now() < until, "model did not unload");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let mut socket = connect(&server);
+    let saved = request(
+        &mut socket,
+        "saved.add",
+        json!({"scope":"test", "lua":r#"
+            return {
+                type = 'view', name = 'search', description = 'Read a consistent invoice snapshot',
+                run = function()
+                    local before = memi.query({})()
+                    local result = memi.recall({query='hold invoice'})
+                    return {before=before.text, after=memi.get(before.id).text, result=result}
+                end,
+            }
+        "#}),
+    );
+    assert_eq!(saved["result"]["version"], 1, "{saved}");
+    send(
+        &mut socket,
+        json!({"id":9,"method":"query","params":{"scopes":["test"],"view":"local.search"}}),
+    );
+    let held = || server.stderr().matches("test local inference held").count();
+    let until = Instant::now() + Duration::from_secs(5);
+    while held() == 0 {
+        assert!(Instant::now() < until, "cold inference never started");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let start = Instant::now();
+    assert_eq!(
+        server.ok(&["write", "--id", id, "corrected invoice"])["memory"]["text"],
+        "corrected invoice"
+    );
+    assert!(
+        start.elapsed() < Duration::from_millis(1600),
+        "reader blocked the writer"
+    );
+
+    // Both calls join the native queue while the saved view waits for cold inference.
+    let mut timed = connect(&server);
+    send(
+        &mut timed,
+        json!({"id":8,"method":"lua.eval","params":{
+            "scopes":["test"],"_meta":{"timeout_ms":200},"lua":"return memi.recall({query='timed invoice'})"
+        }}),
+    );
+    let timeout = receive(&mut timed);
+    assert_eq!(timeout["error"]["data"]["code"], "timeout", "{timeout}");
+    let mut cancelled = connect(&server);
+    send(
+        &mut cancelled,
+        json!({"id":7,"method":"query","params":{"scopes":["test"],"view":"local.search"}}),
+    );
+    send(&mut cancelled, json!({"method":"cancel","params":{"id":7}}));
+    let cancelled = receive(&mut cancelled);
+    assert_eq!(
+        cancelled["error"]["data"]["code"], "interrupted",
+        "{cancelled}"
+    );
+
+    let response = receive(&mut socket);
+    let value = &response["result"]["value"];
+    assert_eq!(value["before"], "invoice", "{response}");
+    assert_eq!(value["after"], "invoice", "{response}");
+    assert!(
+        value["result"]["degraded"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+            || value["result"]["degraded"].is_null(),
+        "{response}"
+    );
+    assert_eq!(value["result"]["results"][0]["id"], id, "{response}");
+    assert!(
+        value["result"]["results"][0]["matched_by"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("semantic")),
+        "{response}"
+    );
+    assert_eq!(held(), 1, "the cancelled native request was not discarded");
+}
+
 #[cfg(feature = "lua")]
 #[test]
 fn lua_mutation_is_explicit_and_never_grants_write_access() {

@@ -57,7 +57,7 @@ Import reads only version 4 with schema 4. It refuses other files with `invalid_
 - An export holds the things its records and relations name. Without `--scope` it also holds every curated one.
 - A relation with a record has the scope of that record. One between two things needs `scope`.
 - A `derived_from` relation may name a source that was purged, if the store is not limited to some scopes. Its `source_version` (from 1) says which version of the source was used; without it, that is unknown.
-- In `vectors`, each chunk is a list of `dims` finite numbers, in the order of the text. Copy these lines only from a memi export with the same model.
+- In `vectors`, each chunk is a list of `dims` finite numbers, in the order of the text. The existing `embedding.fingerprint` binds the embedding space and the record input. Copy vector lines only with their unchanged records. The same model label and dimensions are not enough: if the fingerprint cannot be verified (including legacy exports), memi keeps the records and queues live ones for re-embedding when enabled. Exports contain no model files or credentials.
 
 ### Fields of a record
 

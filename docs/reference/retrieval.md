@@ -1,6 +1,6 @@
 # Retrieval
 
-Use `memi recall` for a question or a phrase. Use [`memi query`](query.md) to list every record that matches exact conditions. These examples need a running server with an [embedding service](embeddings.md):
+Use `memi recall` for a question or a phrase. Use [`memi query`](query.md) to list every record that matches exact conditions. The semantic example needs a running server with a configured [embedding provider](embeddings.md), local or HTTP:
 
 ```sh
 memi write --scope retrieval-demo --wait 5s 'A car is parked in the garage.'
@@ -25,7 +25,7 @@ A default scope that is not allowed is skipped. If no scope is left, the request
 | Mode | Finds | Order |
 | --- | --- | --- |
 | `hybrid` (default) | The same words, topics and entities, and the same meaning in other words | All signals together, with weights |
-| `keyword` | The same words (SQLite FTS5 with BM25), topics and entities. It never asks the [embedding service](embeddings.md). | Words and names together, with weights |
+| `keyword` | The same words (SQLite FTS5 with BM25), topics and entities. It never asks the [embedding provider](embeddings.md). | Words and names together, with weights |
 | `semantic` | Records with a similar meaning | Cosine similarity of the best part of each record, without weights |
 
 In `hybrid` and `keyword`, an empty question lists the newest records that match the filters. Otherwise a record must be found by a signal. A pin or a high importance alone never brings a record into the result.
@@ -82,21 +82,24 @@ In `explain`, activation comes with its value before the weight, the number of u
 
 ## Degradation and re-embedding
 
-A new text can be found by its words at once. Its vector follows in the background. `--wait` waits for it; without an embedding service it returns at once and says `disabled`.
+A new text can be found by its words at once. Its vector follows in the background. `--wait` waits for it; only if no provider is configured does it return at once with `disabled`.
 
-`hybrid` waits up to `semantic_budget_ms` (3000) for the vector of the question. If there is none, it answers by words and names, and `degraded` says why:
+`hybrid` waits up to `semantic_budget_ms` (3000 by default) for the vector of the question, including queueing, cold loading and inference. If there is none, it uses keyword and structured matches, and `degraded` says why:
 
 | Reason | Means |
 | --- | --- |
-| `not_configured` | No embedding service is set |
-| `endpoint_unavailable` | The service does not answer or answers with an error |
-| `endpoint_timeout` | It took too long; `degraded[].message` has the limit |
-| `circuit_open` | It failed several times, and memi pauses. `degraded[].retry_after_ms` says when a question can try again; nothing is tried by itself. |
-| `reembedding` | The vectors are being made again; only the finished ones are searched |
+| `not_configured` | No embedding provider is configured |
+| `endpoint_unavailable` | The HTTP service does not answer or answers with an error |
+| `endpoint_timeout` | The embedding deadline expired, for either provider; `degraded[].message` has the limit |
+| `circuit_open` | The HTTP service failed several times and memi pauses requests. `degraded[].retry_after_ms` says when a question can try again. |
+| `model_downloading`, `model_loading` | The local model is being prepared |
+| `model_unavailable` | Local preparation or inference failed; check `memi embeddings status` |
+| `input_too_large` | The full rendered query does not fit the local model's input limit |
+| `reembedding` | The vectors are being made again; only completed vectors in the new generation are searched |
 
-The command line also warns on standard error, unless you use `--quiet`. `semantic` mode does not switch to words: it fails with `embedding_unavailable`.
+The command line also warns on standard error, unless you use `--quiet`. If the query cannot be embedded, `semantic` mode returns `embedding_unavailable` in the CLI and MCP, not an empty success or a fallback to another provider. Keyword queries and reads that only use existing vectors (such as similarity by embedded ID and a Map read without query text) do not wake an unloaded model.
 
-After a change of the model, its dimensions or its templates, a restart makes all vectors again. If the service changed the model behind the same name, start it yourself:
+On restart after an incompatible change, memi hides the old vectors from reads and keeps them on disk until the replacement passes a probe. A successful probe queues a rebuild without changing the saved memories. If an HTTP service changed the model behind the same name, start it yourself:
 
 ```sh
 memi embeddings reindex
@@ -105,7 +108,7 @@ memi embeddings status
 memi doctor
 ```
 
-`embeddings status` shows how far it is. `doctor` checks the service and the length of its vectors.
+`embeddings status` shows the provider and progress. `doctor` checks the HTTP service or reports local model readiness without loading it.
 
 ## Relationship follow-ups
 

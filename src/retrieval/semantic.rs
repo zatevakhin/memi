@@ -51,6 +51,8 @@ pub(crate) struct Query {
 pub(crate) struct Index {
     generation: Option<String>,
     dims: Option<usize>,
+    active: bool,
+    identity: Option<String>,
 }
 
 impl Index {
@@ -58,6 +60,8 @@ impl Index {
         Ok(Self {
             generation: meta(conn, "embedding.generation")?,
             dims: meta(conn, "embedding.dims")?.and_then(|d| d.parse().ok()),
+            active: crate::embed::worker::vectors_active(conn)?,
+            identity: meta(conn, "embedding.fingerprint")?,
         })
     }
 }
@@ -75,7 +79,7 @@ pub(crate) async fn query_with_index(
     let Some(embed) = &server.embed else {
         return Ok(Err(Failure::new(
             "not_configured",
-            "no embedding endpoint is configured",
+            "no embedding provider is configured",
             false,
         )));
     };
@@ -84,10 +88,36 @@ pub(crate) async fn query_with_index(
         failure.retry_after = Some(remaining);
         return Ok(Err(failure));
     }
-    let Index { generation, dims } = match index {
+    let Index {
+        generation,
+        dims,
+        active,
+        identity,
+    } = match index {
         Some(index) => index,
-        None => server.store.read(Index::load).await?,
+        None => {
+            server
+                .store
+                .read(|conn| {
+                    let tx = conn.unchecked_transaction()?;
+                    Index::load(&tx)
+                })
+                .await?
+        }
     };
+    if !active {
+        return Ok(Err(embed.health().last_error.unwrap_or_else(|| {
+            let (code, message) = match embed.local_status().map(|status| status.state) {
+                Some("downloading") => ("model_downloading", "the local model is downloading"),
+                Some("loading") => ("model_loading", "the local model is loading"),
+                _ => (
+                    "reembedding",
+                    "waiting for the replacement embedding model to pass its probe",
+                ),
+            };
+            Failure::new(code, message, true)
+        })));
+    }
     let input = embed.settings.query(text);
     let mut sha = Sha256::new();
     if let Some(generation) = &generation {
@@ -103,6 +133,15 @@ pub(crate) async fn query_with_index(
     }
     let response = tokio::time::timeout(server.semantic_budget, async {
         let mut vectors = embed.request(&[input]).await?;
+        // A script can still see the previous index after a local backend has switched.
+        // Do not compare or cache a freshly inferred vector against that older snapshot.
+        if embed.settings.endpoint.is_none() && embed.local_identity() != identity {
+            return Err(Failure::new(
+                "reembedding",
+                "the local model changed after this read began",
+                true,
+            ));
+        }
         let vector = vectors.pop().expect("one input has one result");
         let dims = dims.unwrap_or(vector.len());
         embed.settings.normalize(vector, dims)
@@ -174,7 +213,8 @@ pub(super) fn briefing_hits(
 }
 
 fn vectors_current(conn: &Connection, query: &Query) -> Result<bool> {
-    Ok(meta(conn, "embedding.generation")? == query.generation
+    Ok(crate::embed::worker::vectors_active(conn)?
+        && meta(conn, "embedding.generation")? == query.generation
         && crate::embed::queue::table_exists(conn)?)
 }
 

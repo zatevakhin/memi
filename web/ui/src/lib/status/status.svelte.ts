@@ -25,6 +25,7 @@ class Status {
   /** Since when the values are old. */
   old = $derived(this.away || this.error ? this.at : undefined);
   ready = $derived(Boolean(this.value || this.error));
+  semantic = $derived(this.value !== undefined && this.value.embedding.provider !== 'disabled');
 
   #now = $derived(Math.max(clock.now, this.at));
   server = $derived(serverLine(this.value, this.#now, this.old, this.away ? undefined : this.error?.message));

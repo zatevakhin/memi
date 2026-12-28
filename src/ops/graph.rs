@@ -350,7 +350,9 @@ impl Walk<'_> {
             let rows = {
                 let mut statement = self.conn.prepare_cached(
                     "SELECT a_id,b_id,similarity,detected_at FROM near_duplicates
-                    WHERE a_id=?1 OR b_id=?1",
+                    WHERE (a_id=?1 OR b_id=?1)
+                    AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'
+                    AND NOT EXISTS(SELECT 1 FROM meta WHERE key='embedding.replacement' AND value='true')",
                 )?;
                 statement
                     .query_map([id], |r| {

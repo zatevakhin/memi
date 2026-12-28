@@ -69,6 +69,12 @@ pub(crate) async fn reindex(server: &Server, _: ReindexRequest) -> Result<QueueR
     let queued = server
         .store
         .write(move |tx, outbox| {
+            if crate::embed::worker::replacing(tx)? {
+                return Err(Error::new(
+                    "embedding_unavailable",
+                    "the replacement embedding model has not passed its probe",
+                ));
+            }
             let queued = crate::embed::worker::reset(tx, dims, &now)?;
             outbox.append(
                 tx,
@@ -91,9 +97,22 @@ pub struct StatusRequest {}
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub struct StatusResult {
+    pub provider: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
     pub model: Option<String>,
     pub dims: Option<usize>,
     pub endpoint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_device: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
     pub worker: String,
     pub embedded: i64,
     pub pending: i64,
@@ -102,7 +121,27 @@ pub struct StatusResult {
     pub last_success: Option<String>,
     pub last_error: Option<model::EmbeddingError>,
     pub consecutive_failures: u32,
-    pub circuit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub circuit: Option<String>,
+}
+
+impl StatusResult {
+    pub(crate) fn degraded(&self) -> bool {
+        self.model_state.as_deref() == Some("failed")
+            || (self.provider == "http" && self.consecutive_failures > 0)
+    }
+
+    pub(crate) fn readiness(&self) -> &'static str {
+        if self.provider == "disabled" {
+            "disabled"
+        } else if self.degraded() {
+            "degraded"
+        } else if self.reembedding {
+            "reembedding"
+        } else {
+            "ok"
+        }
+    }
 }
 
 impl Operation for StatusRequest {
@@ -118,14 +157,17 @@ impl Operation for StatusRequest {
 pub(crate) async fn status(server: &Server, _: StatusRequest) -> Result<StatusResult> {
     use crate::embed::worker::meta;
     let embed = server.embed.as_ref();
-    let health = embed.map(|e| e.health()).unwrap_or_default();
     let (dims, rebuilding) = if embed.is_some() {
         server
             .store
             .read(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                if crate::embed::worker::replacing(&tx)? {
+                    return Ok((None, true));
+                }
                 Ok((
-                    meta(conn, "embedding.dims")?.and_then(|d| d.parse().ok()),
-                    meta(conn, "embedding.reembedding")?.as_deref() == Some("true"),
+                    meta(&tx, "embedding.dims")?.and_then(|d| d.parse().ok()),
+                    meta(&tx, "embedding.reembedding")?.as_deref() == Some("true"),
                 ))
             })
             .await?
@@ -140,11 +182,40 @@ pub(crate) async fn status(server: &Server, _: StatusRequest) -> Result<StatusRe
     } else {
         Default::default()
     };
+    Ok(status_snapshot(server, dims, rebuilding, &counts))
+}
+
+pub(super) fn status_snapshot(
+    server: &Server,
+    dims: Option<usize>,
+    rebuilding: bool,
+    counts: &std::collections::BTreeMap<String, i64>,
+) -> StatusResult {
+    let embed = server.embed.as_ref();
     let pending = counts.get("pending").copied().unwrap_or_default();
-    Ok(StatusResult {
+    let local = embed.and_then(|e| e.local_status());
+    let health = embed.map(|e| e.health()).unwrap_or_default();
+    let backend = local.as_ref().and_then(|state| state.backend);
+    let provider = match (embed.is_some(), local.is_some()) {
+        (false, _) => "disabled",
+        (true, false) => "http",
+        (true, true) => "fastembed",
+    };
+    StatusResult {
+        provider: provider.into(),
+        engine: local.as_ref().map(|_| "candle".into()),
+        model_state: local.as_ref().map(|state| state.state.into()),
+        requested_device: local.as_ref().map(|state| state.requested_device.into()),
+        device: backend.map(|backend| if backend == "cpu" { "cpu" } else { "gpu" }.into()),
+        backend: backend.map(str::to_owned),
+        fallback_reason: local
+            .and_then(|state| state.fallback_reason)
+            .map(str::to_owned),
         model: embed.map(|e| e.settings.model.clone()),
-        dims,
-        endpoint: embed.map(|e| crate::config::redacted_url(e.settings.endpoint.as_str())),
+        dims: dims.or_else(|| embed.and_then(|e| e.settings.dims)),
+        endpoint: embed
+            .and_then(|e| e.settings.endpoint.as_ref())
+            .map(|url| crate::config::redacted_url(url.as_str())),
         worker: embed
             .map_or("disabled", |_| server.embedding_worker.state())
             .into(),
@@ -152,19 +223,21 @@ pub(crate) async fn status(server: &Server, _: StatusRequest) -> Result<StatusRe
         pending,
         failed: counts.get("failed").copied().unwrap_or_default(),
         reembedding: rebuilding && pending > 0,
-        circuit: if health.circuit_open() {
-            "open"
-        } else {
-            "closed"
-        }
-        .into(),
+        circuit: (provider == "http").then(|| {
+            if health.circuit_open() {
+                "open"
+            } else {
+                "closed"
+            }
+            .into()
+        }),
         last_success: health.last_success,
         last_error: health.last_error.map(|e| model::EmbeddingError {
             code: e.code.into(),
             message: e.message,
         }),
         consecutive_failures: health.consecutive_failures,
-    })
+    }
 }
 
 pub(crate) async fn retry(server: &Server, request: RetryRequest) -> Result<QueueResult> {
@@ -180,6 +253,9 @@ pub(crate) async fn retry(server: &Server, request: RetryRequest) -> Result<Queu
     }
     let now = model::timestamp(model::now());
     let queued = server.store.write(move |tx, _| {
+        if crate::embed::worker::replacing(tx)? {
+            return Ok(0);
+        }
         let mut queued = 0;
         let mut update = tx.prepare("UPDATE memory_embeddings SET state='pending',attempts=0,next_attempt_at=NULL,
             error_code=NULL,error_message=NULL,updated_at=?2 WHERE memory_id=?1 AND state='failed'")?;

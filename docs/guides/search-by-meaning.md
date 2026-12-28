@@ -2,9 +2,26 @@
 
 At the end, a search for "automobile" finds "The car is parked in the garage."
 
-At first, memi finds memories by their words. To find them by meaning, it needs an embedding service: a program with a small AI model that turns text into numbers. memi does not contain one. You can run one on your own machine, so your memories stay there.
+At first, memi finds memories by their words. To find them by meaning, choose an embedding model, which turns text into numbers. The memi server can run it locally with FastEmbed, or ask a separate HTTP service. Neither is on by default.
 
-## 1. Start a service
+## 1. Choose how to run the model
+
+### Local inference
+
+On Linux x86_64, install the CPU build and write a starter configuration:
+
+```sh
+cargo install memi --locked --features fastembed
+```
+
+<!-- tested: local-init -->
+```sh
+memi config init --provider fastembed
+```
+
+If you already have `config.toml`, keep it and set `provider = "fastembed"` in its `[embedding]` section instead. When switching from HTTP to the local defaults, replace the contents of `[embedding]` with just that line. Remove embedding environment overrides too: an old `MEMI_EMBEDDING_MODEL` alias would be treated as a repository name. The default model is `google/embeddinggemma-2` (about 1.52 GB of assets). The server downloads missing files when it starts; there is no separate inference process and no memory text goes to the model host. See [local installation and cache setup](../reference/embeddings.md#local-inference) for hardware prerequisites, smaller models and offline setup.
+
+### HTTP inference
 
 With [llama.cpp](https://github.com/ggml-org/llama.cpp) installed, this downloads a small model the first time and then keeps running:
 
@@ -17,17 +34,23 @@ llama-server --embedding -hf ggml-org/embeddinggemma-2-GGUF:Q8_0 --no-mmproj \
 
 [Ollama](../reference/embeddings.md#ollama) and [hosted services](../reference/embeddings.md#hosted-and-other-services) work too. A hosted service gets to read all your memories and questions.
 
-## 2. Tell memi
-
-In another terminal:
+In another terminal, write a starter configuration for HTTP:
 
 ```sh
-memi config init --preset embeddinggemma-2 --url http://localhost:8091/v1
+memi config init --model embeddinggemma-2 --url http://localhost:8091/v1
+```
+
+If you already have a settings file, add the [HTTP settings](../reference/embeddings.md#llamacpp-and-embeddinggemma-2) yourself. If you used presets before, see [how to migrate](../reference/embeddings.md#migrating-from-presets).
+
+## 2. Start indexing
+
+```sh
 memi server restart
+memi embeddings status
 memi wait --pending
 ```
 
-The first command writes the settings file. If you already have one, it refuses; then add the [section `[embedding]`](../reference/embeddings.md) yourself. The last command waits until memi has gone through your old memories. Its answer should say `"failed":0`.
+Use `memi server start` if no server runs yet. When replacing the binary with a FastEmbed build, stop the old server and start it with the new binary. `embeddings status` shows the provider and progress. `wait --pending` waits for the queue; its answer should say `"failed":0`. A first download or a large store may need a longer wait.
 
 ## 3. Try it
 
@@ -36,10 +59,10 @@ memi write 'The car is parked in the garage.' --wait 10s
 memi recall --text 'where is my automobile'
 ```
 
-The car is found, and the line `degraded: semantic: not_configured` is gone. `memi doctor` checks the connection if it is not.
+The car is found, and the line `degraded: semantic: not_configured` is gone. If search still reports degradation, `memi doctor` checks local readiness or the HTTP connection, depending on the provider.
 
 In the browser there is now a **Map**. Memories that say similar things are close together:
 
 ![The Map: points for memories, with names such as payment, planning and prices on the regions](../images/map.png)
 
-If the service stops, memi goes on by words and tells you so.
+If the model is unavailable or takes too long, hybrid search goes on by words and tells you so.

@@ -46,13 +46,13 @@ By default only your own machine can reach the UI. With another address, such as
 - text, metadata, history, use and the change feed,
 - the server's status: paths, process ID, options and settings, without secrets.
 
-The tokens for MCP and the API do not protect the UI, and it does not check `Origin` or `Host`. A visitor can also search, which sends the question to your embedding service. The server logs a warning when it starts like this. `0.0.0.0` is an address to listen on, not to open: use a name or address of the machine.
+The tokens for MCP and the API do not protect the UI, and it does not check `Origin` or `Host`. A visitor can also search. If the server uses HTTP embeddings, it can send the visitor's question to that service; with FastEmbed the inference stays in the server. The server logs a warning when it starts like this. `0.0.0.0` is an address to listen on, not to open: use a name or address of the machine.
 
 From another machine, better use an [SSH tunnel](server.md#ssh-tunnels).
 
 ## On every page
 
-- **Find anything**: Ctrl+K, or Cmd+K on macOS, finds records, things, types, views and pages. It searches by words only, so what you type is not sent to the embedding service. `All records for “…”` takes the words to Search. `first 6 of 130` means that more match. Enter opens the first result.
+- **Find anything**: Ctrl+K, or Cmd+K on macOS, finds records, things, types, views and pages. It searches by words only, without inference. `All records for “…”` takes the words to Search. `first 6 of 130` means that more match. Enter opens the first result.
 - **A record** opens in a panel: first what it says and its fields, then things, relations, near-duplicates and evidence, then scope, type, state, dates, source and earlier versions. Its address (`?record=ID`) can be shared. Escape and Back close it. References are shown as text and never opened.
 - **Names**: a record is called by its summary. Without one, by its first required text field, the fields that identify it, its text, or the first field that says something.
 - **Colours and letters** stand for types, kinds and entity types. They are the same on every page. With more types than colours, a colour is used twice, with another letter. `untyped` stands beside a kind that has the name of a type.
@@ -82,14 +82,16 @@ The list of changes starts with the last 200 events. If that is not enough, it s
 | `Embeddings: 3 failed` | Three records could not be embedded. `Needs attention` lists them. |
 | `Embeddings: no answer` | The service does not answer. Records wait, and search goes by words only. |
 | `Embeddings: errors` | The service answers with the error shown below |
-| `Embeddings switched off` | No service is set |
+| `Embeddings switched off` | No embedding provider is configured |
 | `memi does not answer` | The values are the last ones, from the time shown |
 
-The header says `Embeddings down` while the last request failed. The status is read every 15 seconds while the page is visible. `Server` in Ctrl+K, or `?server` in the address, opens the details on any page: the parts of the server, the store, what can be reached and whether with a token, and the settings with their sources.
+When the HTTP embedding endpoint is down, the header says `Embeddings down` and opens the details. Status is read every 15 seconds while the page is visible. `Server` in Ctrl+K, or `?server` in the address, opens the details on any page: the parts of the server, the store, what can be reached and whether with a token, and the settings with their sources.
+
+Home and Server details distinguish the provider, local model state and indexing progress. Downloading and loading are preparation, not a broken endpoint. An unloaded model is idle, not off: reading status does not load it. A failed model shows the reason. For FastEmbed, check the actual CPU or GPU backend and the warning and reason if automatic selection fell back to CPU. HTTP status does not guess the service's hardware.
 
 ## Search
 
-Without a question, Search lists records, the last changed first. With one, it ranks them like [`recall`](retrieval.md), by words and by meaning, and sends the question to the embedding service.
+Without a question, Search lists records, the last changed first. With one, it ranks them like [`recall`](retrieval.md). Search hides semantic-only choices when no provider is configured. If inference is configured but temporarily unavailable, Search stays usable and explains any fallback to words and names.
 
 - **Filters**: type or kind, the fields of a type, a thing, a topic, a state. Each field has a fitting control, and `not set` finds records without a value. The type or kind is part of the address.
 - **Why here** shows what the words, the meaning, the names, importance, use and a pin add to the score. `Numbers` has the values. `none` means that a signal took no part, which is not the same as 0.
@@ -120,7 +122,7 @@ What does not fit is counted and can be opened, 100 at a time. A target that is 
 
 ![The Map: records as points, with names such as payment, planning and prices on the regions](../images/map.png)
 
-Every embedded record is a point, and records that say similar things are close together. The Map needs an [embedding service](embeddings.md).
+Each point is a record with a usable vector, and records that say similar things are close together. The Map needs a configured [embedding provider](embeddings.md). When embeddings are off, Map is hidden from navigation and Ctrl+K; a direct Map address explains how to enable it. Loading or reindexing does not hide Map: it shows only usable current vectors or explains why none are available.
 
 | Control | Does |
 | --- | --- |
@@ -139,7 +141,7 @@ Every embedded record is a point, and records that say similar things are close 
 
 ![The Context page: the text an agent gets for the task "add gift wrapping to the basket", line by line, with the record behind each line](../images/context.png)
 
-What an agent gets from `context` for a task, some scopes and a number of characters (4000 at first). Without a task, it is what an agent gets at the start of a session. The task is sent to the embedding service, like a search.
+What an agent gets from `context` for a task, some scopes and a number of characters (4000 at first). Without a task, it is what an agent gets at the start of a session. Like Search, a task can use the configured embedding provider.
 
 - **What the agent reads** is the exact text, with the record and the reason beside each line. `Copy` copies it.
 - **What does not fit** is listed below, pinned records first. `Use` takes the size that would hold everything.
@@ -187,7 +189,7 @@ The page is at `/`, its files at `/assets/`, its data at `/ui/api/<operation>`. 
 
 | `POST /ui/api/…` | Takes | Returns |
 | --- | --- | --- |
-| `map` | | Places for the Map: a row for each record that has a vector and is not forgotten, with scope, kind, type and state, and the words for the names |
+| `map` | | Places for the Map: a row for each non-forgotten record with a usable current vector, with scope, kind, type and state, and the words for the names |
 | `overview` | `scopes`, `topic` | Live records by scope, kind and type, things by type, topics, connections between these groups, and the most connected members |
 | `entities` | `type`, `match`, `keys`, `scopes`, `order`, `limit`, `cursor` | Things as in `memi entity list`, by number of live records, or by `connections` |
 | `records` | As `query` | The same as `query`, but the last changed first, unless the request has an order or a view |

@@ -7,6 +7,7 @@
   import { live } from '../live.svelte';
   import { place } from '../place.svelte';
   import { searches } from '../search/searches.svelte';
+  import { status } from '../status/status.svelte';
   import { catalog, names } from '../store.svelte';
   import { keyName } from '../title';
   import type { Entities, Memory, QueryResult, RecallResult } from '../types';
@@ -75,7 +76,7 @@
       { name: 'Records', found: records.map((record) => ({ key: `r:${record.id}`, mark: record.type ?? record.kind, title: names.title(named(record)).title, quiet: `${record.type ?? record.kind}, ${record.scope}`, old, go: () => place.openRecord(record.id) })) },
       { name: 'Types', total: types.length, found: types.slice(0, FIRST).map((type) => ({ key: `t:${type.name}`, mark: type.name, title: type.name, quiet: type.description, go: () => goto(to.table(type.name)) })) },
       { name: 'Views', total: views.length, found: views.slice(0, FIRST).map((view) => ({ key: `v:${view.name} ${view.scope}`, title: view.description || view.name, quiet: view.name, go: () => goto(to.view(view)) })) },
-      { name: 'Pages', found: pages.filter((item) => !needle || has(item.name)).map((item): Found => ({ key: `p:${item.path}`, title: item.name, quiet: '', go: () => goto(`#${item.path}`) })).concat(!needle || has('Server status embeddings settings') ? [{ key: 'p:server', title: 'Server', quiet: 'status and settings', go: place.openServer }] : []) },
+      { name: 'Pages', found: pages.filter((item) => (item.path !== '/map' || status.semantic) && (!needle || has(item.name))).map((item): Found => ({ key: `p:${item.path}`, title: item.name, quiet: '', go: () => goto(`#${item.path}`) })).concat(!needle || has('Server status embeddings settings') ? [{ key: 'p:server', title: 'Server', quiet: 'status and settings', go: place.openServer }] : []) },
     ];
     // Everything that matches, ranked, with filters: the page takes the words over without showing them in its address.
     if (needle) all.splice(2, 0, { name: 'Search', found: [{ key: 's', title: `All records for \u201c${needle}\u201d`, quiet: '', go: () => { searches.give('/search', { query: needle }); return goto(to.search); } }] });

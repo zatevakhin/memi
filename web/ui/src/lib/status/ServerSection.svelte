@@ -12,7 +12,8 @@
   const about = $derived(status.value && `memi ${status.value.version}, ${bytes(status.value.store.size_bytes)}`);
   const line = $derived.by(() => {
     const worst = server.tone !== 'bad' && (embeddings?.tone === 'bad' || embeddings?.tone === 'warn') ? embeddings : server;
-    return { ...worst, detail: worst.detail ?? (worst === server ? [embeddings?.text, embeddings?.detail ?? about].filter(Boolean).join(', ') : about) };
+    const rest = worst === server ? [server.detail, embeddings?.text, embeddings?.detail] : [embeddings?.detail, server.text];
+    return { ...worst, detail: [...rest, about].filter(Boolean).join(' · ') };
   });
 </script>
 
@@ -41,5 +42,5 @@
   .spare { display: block; }
   .brief { flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 0; padding: 6px 4px; }
   .brief > :global(svg) { color: var(--muted); }
-  .brief :global(.text) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  a :global(.detail) { white-space: normal; overflow-wrap: anywhere; }
 </style>

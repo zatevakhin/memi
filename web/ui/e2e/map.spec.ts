@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, noSideways, open, panel, test, type Memi } from './fixture';
+import { expect, localStatus, noSideways, open, panel, search, test, type Memi } from './fixture';
 
 const plot = (page: Page) => page.getByRole('application', { name: /^Map of/ });
 const legend = (page: Page) => page.getByRole('complementary', { name: 'Legend' });
@@ -20,6 +20,36 @@ async function fill(memi: Memi, scopes = ['garden', 'bakery', 'river']) {
   for (const [n, scope] of scopes.entries()) await memi.batch(Array.from({ length: 8 }, (_, at) => ({ text: `${words[n % 4]} number ${n}-${at}`, kind: at % 4 ? 'note' : 'fact' })), scope);
   await memi.run('wait', '--pending');
 }
+
+test('Intentional keyword-only deployment hides Map even with old vectors', async ({ page, memi }) => {
+  await fill(memi, ['garden']);
+  await memi.configure('');
+  await open(page, memi, 'map');
+  await expect(page.getByText(/Embeddings are switched off.*Configure an.*provider on the server to use Map/)).toBeVisible();
+  await expect(plot(page)).toHaveCount(0);
+  const nav = page.getByRole('navigation', { name: 'Pages' });
+  await expect(nav.getByRole('link', { name: 'Map' })).toHaveCount(0);
+  await search(page, 'Map');
+  await expect(page.getByRole('option', { name: 'Map', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await nav.getByRole('link', { name: 'Search' }).click();
+  const input = page.getByRole('searchbox', { name: 'Search records' });
+  await input.fill('kiln');
+  await input.press('Enter');
+  await expect(page.getByText('Searched by words. Embeddings are switched off.')).toBeVisible();
+  await nav.getByRole('link', { name: 'Graph' }).click();
+  await expect(page).toHaveURL(/#\/graph$/);
+});
+
+test('Temporary unavailability leaves an explanation in Map', async ({ page, memi }) => {
+  await memi.configure('');
+  await memi.write({ text: 'A basket of winter apples.' });
+  await localStatus(page, () => ({ model_state: 'loading', pending: 1, reembedding: true }));
+  await open(page, memi, 'map');
+  await expect(page.getByRole('navigation', { name: 'Pages' }).getByRole('link', { name: 'Map' })).toBeVisible();
+  await expect(page.getByText('Loading embedding model. No current vectors to place yet.')).toBeVisible();
+  await expect(plot(page)).toHaveCount(0);
+});
 
 test('Map changes projection and colour grouping', async ({ page, memi }) => {
   await fill(memi);

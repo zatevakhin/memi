@@ -382,15 +382,7 @@ fn semantic_filters_apply_after_the_knn() {
     let server = TestServer::start(home, &[], &[]);
     let probe = remember(&server, "configuration probe", &["--scope", "seed"]);
     server.wait_embedding(&probe, "embedded");
-    let seed = server.run(&["export", "--scope", "seed", "--include-vectors"]);
-    assert!(seed.status.success(), "{seed:?}");
-    let identity = String::from_utf8(seed.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .find(|record| record["type"] == "vectors")
-        .unwrap()["embedding"]
-        .clone();
+    let identity = server.fixture_embedding(256);
     let mut jsonl = json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
     let mut record = |id: String, kind: &str, text: &str, created_at: &str| {
         // The server truncates the endpoint's 768-d vectors to 256 and normalizes them (D10).
@@ -402,7 +394,8 @@ fn semantic_filters_apply_after_the_knn() {
         jsonl.push_str(&json!({"type":"memory","id":id,"scope":"filtered","kind":kind,"text":text,"created_at":created_at}).to_string());
         jsonl.push('\n');
         jsonl.push_str(
-            &json!({"type":"vectors","id":id,"embedding":identity,"chunks":[vector]}).to_string(),
+            &json!({"type":"vectors","id":id,"embedding":identity(text),"chunks":[vector]})
+                .to_string(),
         );
     };
     let notes = 4200;
@@ -1397,15 +1390,7 @@ fn task_briefing_can_fit_a_semantic_match_beyond_the_candidate_cut() {
     let server = TestServer::start(home, &[], &[]);
     let seed = remember(&server, "configuration probe", &["--scope", "seed"]);
     server.wait_embedding(&seed, "embedded");
-    let export = server.run(&["export", "--scope", "seed", "--include-vectors"]);
-    assert!(export.status.success(), "{export:?}");
-    let identity = String::from_utf8(export.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .find(|record| record["type"] == "vectors")
-        .unwrap()["embedding"]
-        .clone();
+    let identity = server.fixture_embedding(2);
     let mut jsonl = json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2025-01-01T00:00:00Z"}).to_string();
     for i in 0..=400 {
         let id = format!("01940000-0000-7000-8000-{i:012x}");
@@ -1417,7 +1402,7 @@ fn task_briefing_can_fit_a_semantic_match_beyond_the_candidate_cut() {
         jsonl.push_str(&format!(
             "\n{}\n{}",
             json!({"type":"memory","id":id,"scope":"demo","kind":"note","text":text,"created_at":"2025-01-01T00:00:00Z"}),
-            json!({"type":"vectors","id":id,"embedding":identity,"chunks":[vector]})
+            json!({"type":"vectors","id":id,"embedding":identity(&text),"chunks":[vector]})
         ));
     }
     std::fs::write(server.home.path().join("briefing.jsonl"), jsonl + "\n").unwrap();

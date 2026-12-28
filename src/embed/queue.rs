@@ -12,6 +12,28 @@ pub(crate) struct Inputs {
     pub truncated: bool,
 }
 
+impl Inputs {
+    pub fn hash(&self, settings: &Settings, title: Option<&str>) -> String {
+        let rendered = fingerprint(&self.items);
+        if settings.endpoint.is_none() {
+            local_hash(&settings.document_template, title, rendered, self.truncated)
+        } else {
+            rendered
+        }
+    }
+}
+
+// A local token split repeats the title. Equal rendered strings can have different
+// title/body boundaries and therefore produce different windows.
+// Appending past the final character window can change only the omission flag.
+fn local_hash(template: &str, title: Option<&str>, rendered: String, truncated: bool) -> String {
+    let mut fields = vec![rendered, truncated.to_string()];
+    if template.contains("{title}") {
+        fields.push(title.unwrap_or("none").to_owned());
+    }
+    fingerprint(&fields)
+}
+
 pub(crate) fn inputs(settings: &Settings, text: &str, title: Option<&str>, size: usize) -> Inputs {
     let chunks = chunk(text, size);
     Inputs {
@@ -41,28 +63,54 @@ pub(crate) fn enqueue(
         .optional()?;
     let title = (!summary_defaulted).then_some(memory.summary.as_str());
     let fingerprint_at = |size| {
-        fingerprint(
-            &inputs(
-                settings,
-                memory.rendered_text.as_deref().unwrap_or(&memory.text),
-                title,
-                size,
-            )
-            .items,
+        inputs(
+            settings,
+            memory.rendered_text.as_deref().unwrap_or(&memory.text),
+            title,
+            size,
         )
+        .hash(settings, title)
     };
     let size = current
         .as_ref()
         .and_then(|(_, size)| size.and_then(|size| usize::try_from(size).ok()))
         .unwrap_or(settings.chunk_chars);
     let hash = fingerprint_at(size);
-    if current.as_ref().and_then(|(prior, _)| prior.as_deref()) == Some(hash.as_str()) {
+    // During preparation stored fingerprints still refer to the prior document template.
+    let replacing = super::worker::replacing(tx)?;
+    let prior_hash = if replacing
+        && let Some(template) = super::worker::meta(tx, "embedding.document_template")?
+    {
+        let body = memory.rendered_text.as_deref().unwrap_or(&memory.text);
+        let chunks = chunk(body, size);
+        let rendered = fingerprint(
+            &chunks
+                .parts
+                .into_iter()
+                .map(|part| super::render(&template, title.unwrap_or("none"), part))
+                .collect::<Vec<_>>(),
+        );
+        // The prior generation can be HTTP (rendered only) or local.
+        if current.as_ref().and_then(|(prior, _)| prior.as_ref()) == Some(&rendered) {
+            return Ok(());
+        }
+        local_hash(&template, title, rendered, chunks.truncated)
+    } else {
+        hash.clone()
+    };
+    if current.as_ref().and_then(|(prior, _)| prior.as_deref()) == Some(prior_hash.as_str()) {
         return Ok(());
     }
-    let hash = if size == settings.chunk_chars {
-        hash
+    // Like queue_missing, defer input selection until a generation is active.
+    let (hash, chunk_chars) = if replacing {
+        (None, None)
     } else {
-        fingerprint_at(settings.chunk_chars)
+        let hash = if size == settings.chunk_chars {
+            hash
+        } else {
+            fingerprint_at(settings.chunk_chars)
+        };
+        (Some(hash), Some(settings.chunk_chars as i64))
     };
     if current.is_some() {
         delete_vectors(tx, rowid)?;
@@ -77,7 +125,7 @@ pub(crate) fn enqueue(
          ON CONFLICT(memory_id) DO UPDATE SET state='pending',input_fingerprint=excluded.input_fingerprint,
            chunk_chars=excluded.chunk_chars,attempts=0,next_attempt_at=NULL,chunks=NULL,truncated=0,
            error_code=NULL,error_message=NULL,updated_at=excluded.updated_at",
-        params![rowid, hash, settings.chunk_chars as i64, memory.updated_at],
+        params![rowid, hash, chunk_chars, memory.updated_at],
     )?;
     memory.embedding = Embedding {
         state: "pending".into(),

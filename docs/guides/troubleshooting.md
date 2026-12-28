@@ -8,7 +8,7 @@ memi doctor
 memi server status --pretty
 ```
 
-`warn` for `endpoint`, `dimension` and `embeddings` only means that [search by meaning](search-by-meaning.md) is not set up.
+If embeddings are disabled, `warn` for `endpoint`, `dimension` and `embeddings` is expected. For FastEmbed, there is no endpoint to probe: check `memi embeddings status` for `model_state`, the actual `device` and `fallback_reason`. An unloaded model is idle, not broken. A working CPU fallback is a warning; failed preparation is an error. Neither diagnostics command wakes the model.
 
 ## My agent does not use memi
 
@@ -30,7 +30,11 @@ memi server status --pretty
 | `degraded: semantic: not_configured` | Only words are searched. Use a word of the memory, or set up [search by meaning](search-by-meaning.md). |
 | `degraded: semantic: reembedding` | memi is reading your memories again for the search by meaning. `memi embeddings status` shows how far it is. |
 | `degraded: semantic: circuit_open` | The embedding service failed several times, and memi pauses for a moment. If it stays, `memi doctor` says why. |
-| Other `degraded` lines | The embedding service does not answer. `memi doctor` says why. |
+| `degraded: semantic: model_downloading` or `model_loading` | Local preparation is still running. Check status and try again after the model is ready; keyword search still works. |
+| `degraded: semantic: model_unavailable` | Check `memi embeddings status` for a missing asset, unsupported checkpoint or device failure. With downloads off, [prepare or copy the complete cache](../reference/embeddings.md#prepare-the-cache-and-check-status). |
+| `degraded: semantic: endpoint_timeout` | Either provider can exceed the search budget, including during local cold load. Try again once ready, or [choose a smaller CPU model](../reference/embeddings.md#checkpoints-and-resource-limits). The measured 4B GGUF averaged 7.4–7.5 s warm on CPU, too slow for the default 3 s budget. |
+| `degraded: semantic: input_too_large` | Shorten the question to fit the local model's rendered token limit. |
+| `degraded: semantic: endpoint_unavailable` | Check the HTTP service with `memi doctor`. |
 | The list shows the old sentence after a change | You changed the text, but the summary is still the old one. Use `--supersede`, or give `--summary` too. |
 
 ## The server
@@ -38,6 +42,8 @@ memi server status --pretty
 | What you see | What to do |
 | --- | --- |
 | `no memi server` | `memi server start` |
+| `invalid_config` naming FastEmbed support | Install a [local-capable server build](../reference/embeddings.md#local-inference), or select HTTP or leave embeddings off. |
+| `invalid_config` naming `preset` | [Migrate to model selection](../reference/embeddings.md#migrating-from-presets), including any old environment override. |
 | The page in the browser does not open, or is empty | The page is off. [Turn it on for good](keep-it-running.md#1-always-show-the-page). `memi server restart --ui` does it once, and forgets options you gave before. |
 | `cannot bind the HTTP listener` | Another program has the port. Use another one: `memi server start --ui --http-port 3041`. |
 | `already_running` | Fine. To change options, use `memi server restart` with all options you want. |
@@ -55,5 +61,7 @@ The log is `~/.local/state/memi/server.log` on Linux. With systemd, use `journal
 | `entity_type_unknown` | No package defines this type of thing for the scope. Leave it out, or bind a [package](../reference/packages.md). |
 | `managed_by_source` | The memory comes from a file. Change the file and [sync again](back-up-and-import.md#bring-in-your-notes). |
 | `conflict` | Somebody changed it in between. Read it again, then write. |
+
+A timeout after `write --wait` does not undo a committed write. Use its recovery ID to read the record instead of writing it again.
 
 Still stuck? [Open an issue](https://github.com/zatevakhin/memi/issues) with the message and the output of `memi doctor`. Everybody can read an issue, and the output has names of folders on your computer. Take out what others should not see.
