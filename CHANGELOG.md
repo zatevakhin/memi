@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.2
 
 - Refresh automatic summaries when untyped memory text changes, without replacing authored summaries.
 - Reload settings and environment on server restart, retaining only explicit server flags unless overridden.
