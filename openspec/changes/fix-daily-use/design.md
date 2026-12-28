@@ -1,0 +1,7 @@
+# Design
+
+1. Use the existing automatic summary rule and summary provenance on untyped patches. Keep the existing embedding template: the new body goes in, with an authored title if present, not the generated summary as a separate title. Keep the previous text and summary in history.
+2. Apply new server flags over prior explicit server flags, then resolve the rest from the restart caller's environment, the settings file and defaults. Do not copy resolved values back as flags. Keep the token checks before stop and keep detached tokens off argv. Correct the restart paragraph in `docs/reference/settings.md` and the two restart passages in `docs/reference/ui.md`.
+3. Treat noncurrent memories and their explicit relations as historical data, not new current assertions. Preserve exported values, including old untyped entity keys, without relaxing structural, scope or current-record checks. Count accepted noncurrent memories separately from version snapshots and relations. Compare restore on both stores, not just import success.
+4. Keep lifecycle refusal local-only. Show the effective URL source and only the parsed scheme, host and explicit port; never echo raw input or client tokens. Point to running lifecycle commands on the server machine and clearing the applicable URL override(s) before running `memi server start` locally.
+5. Use the returned status for one stderr line on successful `server start`, even if already running. Show the bound `ui.url` or say the UI is off and point to `[server] ui = true`. With `--quiet`, omit the hint.
