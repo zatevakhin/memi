@@ -98,7 +98,7 @@ pub(crate) fn check_on(
     conn: &rusqlite::Connection,
     policy: &crate::server::ScopePolicy,
     request: PackageCheckRequest,
-    visible_only: bool,
+    package_visibility: Option<&crate::server::ScopePolicy>,
 ) -> Result<PackageCheckResult> {
     let limit = request.limit.unwrap_or(100) as usize;
     if !(1..=1000).contains(&limit) {
@@ -110,9 +110,10 @@ pub(crate) fn check_on(
     let catalog = Catalog::load(conn)?;
     if let Some(name) = &request.name
         && catalog.get(name).is_none_or(|v| {
-            visible_only
-                && !v.bindings.is_empty()
-                && !v.bindings.iter().any(|pattern| policy.may_match(pattern))
+            package_visibility.is_some_and(|visible| {
+                !v.bindings.is_empty()
+                    && !v.bindings.iter().any(|pattern| visible.may_match(pattern))
+            })
         })
     {
         return Err(not_found(name));

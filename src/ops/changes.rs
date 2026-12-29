@@ -598,6 +598,7 @@ pub(crate) fn supersede_in(
 ) -> Result<SupersedeResult> {
     let &super::records::Ctx {
         policy,
+        privacy,
         embed,
         max_text: max_text_bytes,
         instant,
@@ -616,13 +617,23 @@ pub(crate) fn supersede_in(
         let mut error = Error::new("invalid_state", "only a live memory can be superseded");
         if previous.state == "superseded" {
             let links = super::read::links(tx, &request.id, policy)?;
-            if let Some(link) = links
+            for link in links
                 .incoming
                 .into_iter()
-                .find(|link| link.relation == "supersedes")
+                .filter(|link| link.relation == "supersedes")
             {
-                error.message = format!("memory already superseded by {}", link.from);
-                error.details = Some(json!({"superseded_by":link.from}));
+                let Some(replacement) = records::by_id(tx, &link.from, &now)? else {
+                    continue;
+                };
+                let scope = &replacement.memory.scope;
+                if scope == &previous.scope
+                    || request.scope.as_ref() == Some(scope)
+                    || crate::retrieval::stored_privacy(tx, scope)? <= privacy
+                {
+                    error.message = format!("memory already superseded by {}", link.from);
+                    error.details = Some(json!({"superseded_by":link.from}));
+                    break;
+                }
             }
         }
         return Err(error);

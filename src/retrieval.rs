@@ -218,6 +218,7 @@ impl SupportStatus {
             .into(),
             message: format!("{prefix} {id}: {status}"),
             qualification: None,
+            counts: Default::default(),
         }
     }
 }
@@ -338,10 +339,54 @@ impl<'de> Deserialize<'de> for Privacy {
     }
 }
 
+pub(crate) fn stored_privacy(conn: &Connection, scope: &str) -> Result<Privacy> {
+    use rusqlite::OptionalExtension;
+    let level: Option<String> = conn
+        .query_row(
+            "SELECT p.privacy FROM scope_privacy p JOIN scopes s ON s.id=p.scope_id WHERE s.name=?1",
+            [scope],
+            |row| row.get(0),
+        )
+        .optional()?;
+    level.map_or(Ok(Privacy::Normal), |level| {
+        Privacy::parse(&level)
+            .ok_or_else(|| Error::new("internal_error", "invalid stored scope privacy"))
+    })
+}
+
 /// Selection before record predicates. Count each omitted, allowed scope once; no names.
 pub(crate) struct EligibleScopes {
     pub(crate) names: Vec<String>,
     pub(crate) omitted: BTreeMap<Privacy, usize>,
+}
+
+impl EligibleScopes {
+    pub(crate) fn warning(&self) -> Option<Warning> {
+        if self.omitted.is_empty() {
+            return None;
+        }
+        let groups = self
+            .omitted
+            .iter()
+            .map(|(level, count)| {
+                let scopes = if *count == 1 { "scope" } else { "scopes" };
+                format!("{count} {} {scopes}", level.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join(" and ");
+        let options = self
+            .omitted
+            .keys()
+            .map(|level| format!("privacy {}", level.as_str()))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        Some(Warning {
+            code: "privacy".into(),
+            message: format!("{groups} not searched. Use {options} only if the task needs them."),
+            qualification: None,
+            counts: self.omitted.clone(),
+        })
+    }
 }
 
 /// The scopes a read asked for, validated and checked against the access policy, before the
@@ -360,6 +405,7 @@ pub(crate) struct ScopeSelection {
     policy: ScopePolicy,
     defaulted: bool,
     implicit_global: bool,
+    privacy: Privacy,
 }
 
 impl ScopeSelection {
@@ -375,6 +421,24 @@ impl ScopeSelection {
             default_scope.or(Some(&server.default_scope)),
             include_global,
         )
+        .map(|selection| selection.with_privacy(server.default_privacy))
+    }
+
+    fn with_privacy(mut self, privacy: Privacy) -> Self {
+        self.privacy = privacy;
+        self
+    }
+
+    /// Select all allowed scopes without inheriting a default scope.
+    pub(crate) fn broad(server: &Server) -> Self {
+        Self {
+            literals: Vec::new(),
+            patterns: vec!["*".into()],
+            policy: server.policy.clone(),
+            defaulted: false,
+            implicit_global: false,
+            privacy: server.default_privacy,
+        }
     }
 
     fn from_request(
@@ -391,6 +455,7 @@ impl ScopeSelection {
                     policy,
                     defaulted: true,
                     implicit_global: false,
+                    privacy: Privacy::Normal,
                 });
             };
             model::validate_scope(default)?;
@@ -409,6 +474,7 @@ impl ScopeSelection {
                 policy,
                 defaulted: true,
                 implicit_global,
+                privacy: Privacy::Normal,
             });
         }
         let (patterns, literals): (Vec<_>, Vec<_>) = requested
@@ -430,6 +496,7 @@ impl ScopeSelection {
             policy,
             defaulted: false,
             implicit_global: false,
+            privacy: Privacy::Normal,
         })
     }
 
@@ -446,6 +513,7 @@ impl ScopeSelection {
                 .then_some(server.default_scope.as_str())
         });
         Self::from_request(server.policy.clone(), requested, default, include_global)
+            .map(|selection| selection.with_privacy(server.default_privacy))
     }
 
     /// One literal scope, checked against the policy; never a pattern, even with a trailing `*`.
@@ -458,6 +526,7 @@ impl ScopeSelection {
             policy: server.policy.clone(),
             defaulted: false,
             implicit_global: false,
+            privacy: server.default_privacy,
         })
     }
 
@@ -489,14 +558,57 @@ impl ScopeSelection {
         Ok(resolved.names)
     }
 
+    pub(crate) fn eligible(&self, conn: &Connection) -> Result<EligibleScopes> {
+        self.eligible_where(conn, |_| true)
+    }
+
+    pub(crate) fn eligible_where(
+        &self,
+        conn: &Connection,
+        includes: impl Fn(&str) -> bool,
+    ) -> Result<EligibleScopes> {
+        self.filter_levels(self.resolve_names(conn)?, self.privacy, includes, |name| {
+            stored_privacy(conn, name)
+        })
+    }
+
+    /// Neighbour previews historically span scopes, but only deliberate selections grant exceptions.
+    pub(crate) fn neighbours(&self, conn: &Connection) -> Result<(ScopePolicy, bool)> {
+        if self.privacy == Privacy::Confidential {
+            return Ok((self.policy.clone(), self.policy.restricted()));
+        }
+        let broad = Self {
+            patterns: vec!["*".into()],
+            ..self.clone()
+        };
+        let eligible = broad.eligible(conn)?;
+        let filtered = !eligible.omitted.is_empty() || self.policy.restricted();
+        let policy = if filtered {
+            self.policy.intersect_literals(&eligible.names)
+        } else {
+            self.policy.clone()
+        };
+        Ok((policy, filtered))
+    }
+
     /// Apply a level lookup from the same read snapshot, after policy and deduplication.
     pub(crate) fn resolve_eligible(
         &self,
         conn: &Connection,
         ceiling: Privacy,
+        level: impl FnMut(&str) -> Result<Privacy>,
+    ) -> Result<EligibleScopes> {
+        self.filter_levels(self.resolve_names(conn)?, ceiling, |_| true, level)
+    }
+
+    fn filter_levels(
+        &self,
+        mut names: Vec<String>,
+        ceiling: Privacy,
+        includes: impl Fn(&str) -> bool,
         mut level: impl FnMut(&str) -> Result<Privacy>,
     ) -> Result<EligibleScopes> {
-        let mut names = self.resolve_names(conn)?;
+        names.retain(|name| includes(name));
         let mut omitted = BTreeMap::new();
         if ceiling != Privacy::Confidential {
             let mut selected = Vec::new();
@@ -699,6 +811,68 @@ async fn search_in_scopes(
         .await
 }
 
+const LEXICAL_BM25: &str = "bm25(memories_fts,10,1,4,4,0.5)";
+
+// A read connection is query-only. If it contains out-of-scope documents, score on a
+// disposable index populated from the very same snapshot instead of writing to it.
+fn scoped_lexical_scores(
+    conn: &Connection,
+    scopes: &[String],
+    query: &str,
+) -> Result<Option<String>> {
+    use crate::store::records::{insert_fts_document, json_column};
+
+    let scope_names = serde_json::json!(scopes).to_string();
+    let excluded: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM scopes WHERE name NOT IN (SELECT value FROM json_each(?)))",
+        [&scope_names],
+        |r| r.get(0),
+    )?;
+    if !excluded {
+        return Ok(None);
+    }
+    let mut corpus = Connection::open_in_memory()?;
+    let schema: String = conn.query_row(
+        "SELECT sql FROM sqlite_schema WHERE name='memories_fts'",
+        [],
+        |r| r.get(0),
+    )?;
+    corpus.execute_batch(&schema)?;
+    let contents = corpus.transaction()?;
+    let mut read = conn.prepare(
+        "SELECT m.id,m.summary,coalesce(m.rendered_text,m.text),m.topics_json,m.entities_json,m.source
+         FROM scopes s JOIN memories m ON s.id=m.scope_id JOIN memories_fts f ON f.rowid=m.id
+         WHERE s.name IN (SELECT value FROM json_each(?))",
+    )?;
+    let mut rows = read.query([scope_names])?;
+    while let Some(row) = rows.next()? {
+        let topics: Vec<String> = json_column(row, 3)?;
+        let entities: Vec<String> = json_column(row, 4)?;
+        insert_fts_document(
+            &contents,
+            row.get(0)?,
+            [
+                &row.get::<_, String>(1)?,
+                &row.get::<_, String>(2)?,
+                &topics.join(" "),
+                &entities.join(" "),
+                &row.get::<_, String>(5)?,
+            ],
+        )?;
+    }
+    contents.commit()?;
+    let mut ranked = corpus.prepare(&format!(
+        "SELECT rowid,{LEXICAL_BM25} FROM memories_fts WHERE memories_fts MATCH ?"
+    ))?;
+    let scores = ranked
+        // Use exact bits across connections. More-negative BM25 scores have larger signed bits.
+        .query_map([query], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?.to_bits() as i64))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(Some(serde_json::json!(scores).to_string()))
+}
+
 fn search_on(
     server: &Server,
     tx: &Connection,
@@ -760,9 +934,12 @@ fn search_on(
             }
         }
         let groups = groups.into_values().map(fts_query).collect::<Vec<_>>();
-        let scope_names = selection.resolve(tx)?;
-        let mut warnings = scope_warnings(tx, &selection, &scope_names, &now)?;
-        let mut support = SupportReader::new(tx, policy, &now);
+        let eligible = selection.eligible(tx)?;
+        let mut warnings = scope_warnings(tx, &selection, &eligible.names, &now)?;
+        warnings.extend(eligible.warning());
+        let scope_names = eligible.names;
+        let (visible, filtered) = selection.neighbours(tx)?;
+        let mut support = SupportReader::new(tx, &visible, &now).reject_unknown_sources(filtered);
         add_scopes(&mut conditions, &scope_names);
         narrow.apply(tx, policy, &scope_names, &mut conditions)?;
         let (limit, lexical_ceiling) = match purpose {
@@ -771,8 +948,26 @@ fn search_on(
         };
         let mut candidates = HashMap::<i64, Signals>::new();
         let base = conditions.where_sql();
-        if mode != Mode::Semantic && !fts_terms.is_empty() {
+        if mode != Mode::Semantic && !fts_terms.is_empty() && !scope_names.is_empty() {
             let query = fts_query(&fts_terms);
+            let scoped_scores = scoped_lexical_scores(tx, &scope_names, &query)?;
+            let (score, hits) = if scoped_scores.is_some() {
+                (
+                    "j.value->>1",
+                    "json_each(?) j JOIN memories m ON m.id=j.value->>0",
+                )
+            } else {
+                (
+                    LEXICAL_BM25,
+                    "memories_fts JOIN memories m ON m.id=memories_fts.rowid",
+                )
+            };
+            let scoped = scoped_scores.is_some();
+            let (matching, direction) = if scoped {
+                ("", "DESC")
+            } else {
+                ("memories_fts MATCH ? AND", "ASC")
+            };
             // Apply the scoring coverage before the candidate cut, not only after BM25.
             let literal_count = if literals.is_empty() {
                 "0".to_owned()
@@ -784,14 +979,14 @@ fn search_on(
                   FROM json_each(?) g CROSS JOIN memories_fts WHERE memories_fts MATCH g.value
                   GROUP BY memories_fts.rowid
                 ), hits AS (
-                  SELECT m.id, bm25(memories_fts,10,1,4,4,0.5) AS score,
+                  SELECT m.id, {score} AS score,
                     {literal_count} AS literals, coalesce(coverage.matched,0) AS matched, m.created_at, m.public_id
-                  FROM memories_fts JOIN memories m ON m.id=memories_fts.rowid JOIN scopes s ON s.id=m.scope_id
-                  LEFT JOIN coverage ON coverage.id=m.id WHERE memories_fts MATCH ? AND {base}
+                  FROM {hits} JOIN scopes s ON s.id=m.scope_id
+                  LEFT JOIN coverage ON coverage.id=m.id WHERE {matching} {base}
                 ), best AS (
                   SELECT * FROM hits ORDER BY (matched + 2*literals) DESC, literals DESC,
-                    score, created_at DESC, public_id DESC LIMIT ?
-                ) SELECT id,score,literals,matched FROM best ORDER BY literals DESC, score, created_at DESC, public_id DESC");
+                    score {direction}, created_at DESC, public_id DESC LIMIT ?
+                ) SELECT id,score,literals,matched FROM best ORDER BY literals DESC, score {direction}, created_at DESC, public_id DESC");
             let args = [Sql::Text(serde_json::json!(groups).to_string())]
                 .into_iter()
                 .chain(
@@ -799,14 +994,18 @@ fn search_on(
                         .iter()
                         .flat_map(|token| [Sql::Text(token.clone()), Sql::Text(token.clone())]),
                 )
-                .chain([Sql::Text(query)])
+                .chain([Sql::Text(scoped_scores.unwrap_or(query))])
                 .chain(conditions.values.iter().cloned())
                 .chain([Sql::Integer(lexical_ceiling)]);
             let mut stmt = tx.prepare(&sql)?;
             let rows = stmt.query_map(params_from_iter(args), |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
-                    row.get::<_, f64>(1)?,
+                    if scoped {
+                        f64::from_bits(row.get::<_, i64>(1)? as u64)
+                    } else {
+                        row.get::<_, f64>(1)?
+                    },
                     row.get::<_, i64>(2)?,
                     row.get::<_, i64>(3)?,
                 ))
@@ -822,7 +1021,7 @@ fn search_on(
         // memory-graph: entities named in the query (key, alias, or key without its type) feed
         // the entity signal through `memory_entities`, whatever the FTS tokenizer splits.
         let mut recognised = if mode != Mode::Semantic && !terms.is_empty() {
-            crate::store::entities::recognise(tx, &query_text, policy)?
+            crate::store::entities::recognise(tx, &query_text, &visible)?
         } else {
             Default::default()
         };
@@ -1066,7 +1265,7 @@ fn search_on(
             .iter()
             .map(|item| item.0.id.as_str())
             .collect::<Vec<_>>();
-        let mut neighbours = crate::ops::graph::neighbours(tx, policy, &now, &page)?;
+        let mut neighbours = crate::ops::graph::neighbours(tx, &visible, &now, &page)?;
         let eligible_hits = ranked
             .iter()
             .filter(|item| {
@@ -1284,14 +1483,14 @@ fn related_leads(
             *truncated = true;
             return Ok(());
         }
-        let reason = if let Some(relation) = row.get(4)? {
+        let reason = if let Some(relation) = row.get(3)? {
             LeadReason::Relation {
                 relation,
-                direction: row.get(5)?,
+                direction: row.get(4)?,
             }
         } else {
             LeadReason::Entity {
-                entity: row.get(6)?,
+                entity: row.get(5)?,
             }
         };
         leads.push(Lead {
@@ -1323,8 +1522,8 @@ fn qualifications(
         if !relationship_supported(row, support, &id)? {
             return Ok(());
         }
-        let relation: String = row.get(4)?;
-        let (from, to) = if row.get::<_, String>(5)? == "out" {
+        let relation: String = row.get(3)?;
+        let (from, to) = if row.get::<_, String>(4)? == "out" {
             (hit, id.clone())
         } else {
             (id.clone(), hit)
@@ -1341,6 +1540,7 @@ fn qualifications(
                 code: "relationship_qualification".into(),
                 message: format!("{from} {relation} {to} ({explanation})"),
                 qualification: Some(qualification),
+                counts: Default::default(),
             });
         }
         if let Some((result, budget, has_core_reference)) = &mut briefing
@@ -1419,8 +1619,8 @@ fn visit_relationships(
         ), paths(hit, target, relation, direction, entity, evidence, since, until) AS (
             {} UNION ALL {} {mentions}
         )
-        SELECT p.hit, m.public_id, s.name, m.kind='insight', p.relation, p.direction, p.entity,
-            evidence.public_id, evidence.kind='insight', m.kind, {summary} AS summary, p.since, p.until,
+        SELECT p.hit, m.public_id, s.name, p.relation, p.direction, p.entity,
+            evidence.public_id, m.kind, {summary} AS summary, p.since, p.until,
             {outdated} AS outdated
         FROM paths p JOIN memories m ON m.id=p.target JOIN scopes s ON s.id=m.scope_id
         LEFT JOIN memories evidence ON evidence.public_id=p.evidence
@@ -1468,14 +1668,13 @@ fn relationship_supported(
     support: &mut SupportReader<'_>,
     id: &str,
 ) -> Result<bool> {
-    if row.get::<_, bool>(3)? && support.insight(id)?.support.affected() {
+    if support.affected(id)? {
         return Ok(false);
     }
-    Ok(row.get::<_, Option<bool>>(8)? != Some(true)
-        || !support
-            .insight(&row.get::<_, String>(7)?)?
-            .support
-            .affected())
+    match row.get::<_, Option<String>>(6)? {
+        Some(evidence) => Ok(!support.affected(&evidence)?),
+        None => Ok(true),
+    }
 }
 
 /// The query's literal tokens (design V0.5): whitespace-separated, stripped of surrounding
@@ -1599,12 +1798,14 @@ pub(crate) struct SupportReader<'a> {
     policy: &'a ScopePolicy,
     now: &'a str,
     memo: HashMap<String, InsightSupport>,
+    reject_unknown_sources: bool,
 }
 
 struct SupportFrame {
     id: String,
     sources: Vec<(Source, bool)>,
     next: usize,
+    omitted: bool,
 }
 
 impl<'a> SupportReader<'a> {
@@ -1614,18 +1815,49 @@ impl<'a> SupportReader<'a> {
             policy,
             now,
             memo: HashMap::new(),
+            reject_unknown_sources: false,
         }
     }
 
+    pub(crate) fn reject_unknown_sources(mut self, reject: bool) -> Self {
+        self.reject_unknown_sources = reject;
+        self
+    }
+
     pub(crate) fn read(&mut self, memory: &Memory) -> Result<Option<InsightSupport>> {
-        if memory.kind != Kind::insight() {
-            // A typed record that cites evidence is judged like a derivative, without
-            // becoming an insight; one without evidence has nothing to support or doubt.
-            if memory.type_name.is_none() || !self.has_evidence(&memory.id)? {
-                return Ok(None);
-            }
+        if !self.is_derivative(
+            &memory.id,
+            memory.kind == Kind::insight(),
+            memory.type_name.is_some(),
+        )? {
+            return Ok(None);
         }
         self.insight(&memory.id).map(Some)
+    }
+
+    pub(crate) fn affected(&mut self, id: &str) -> Result<bool> {
+        use rusqlite::OptionalExtension;
+        if let Some(record) = self.memo.get(id) {
+            return Ok(record.support.affected());
+        }
+        let flags = self
+            .conn
+            .prepare_cached(
+                "SELECT kind='insight',type IS NOT NULL FROM memories WHERE public_id=?1",
+            )?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((insight, typed)) = flags
+            && self.is_derivative(id, insight, typed)?
+        {
+            return Ok(self.insight(id)?.support.affected());
+        }
+        Ok(false)
+    }
+
+    fn is_derivative(&self, id: &str, insight: bool, typed: bool) -> Result<bool> {
+        // A typed record without lineage has nothing to support or doubt.
+        Ok(insight || (typed && self.has_evidence(id)?))
     }
 
     fn has_evidence(&self, id: &str) -> Result<bool> {
@@ -1644,8 +1876,8 @@ impl<'a> SupportReader<'a> {
         let mut visiting = HashSet::from([id.to_owned()]);
         let mut stack = vec![self.frame(id.to_owned())?];
         while let Some(frame) = stack.last_mut() {
-            if let Some((source, is_insight)) = frame.sources.get_mut(frame.next) {
-                if *is_insight && source.reason.is_none() {
+            if let Some((source, derivative)) = frame.sources.get_mut(frame.next) {
+                if *derivative && source.reason.is_none() {
                     if let Some(result) = self.memo.get(&source.id) {
                         if result.support != SupportStatus::Supported {
                             source.reason = Some(SupportReason::AffectedInsight);
@@ -1669,7 +1901,7 @@ impl<'a> SupportReader<'a> {
                 .collect::<Vec<_>>();
             let support = if !derived_from.iter().any(|source| source.state == "live") {
                 SupportStatus::Unsupported
-            } else if derived_from.iter().any(|source| source.reason.is_some()) {
+            } else if frame.omitted || derived_from.iter().any(|source| source.reason.is_some()) {
                 SupportStatus::NeedsReview
             } else {
                 SupportStatus::Supported
@@ -1702,21 +1934,34 @@ impl<'a> SupportReader<'a> {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut sources = Vec::new();
+        let mut omitted = false;
         for (id, captured_version, edge_scope) in edges {
             if !self.policy.allows(&edge_scope) {
+                omitted = true;
                 continue;
             }
             let source = crate::store::records::by_id(self.conn, &id, self.now)?.map(|s| s.memory);
             if source
                 .as_ref()
-                .is_some_and(|memory| !self.policy.allows(&memory.scope))
+                .map_or(self.reject_unknown_sources, |memory| {
+                    !self.policy.allows(&memory.scope)
+                })
             {
+                omitted = true;
                 continue;
             }
             let state = source
                 .as_ref()
                 .map_or_else(|| "purged".into(), |m| m.state.clone());
-            let is_insight = source.as_ref().is_some_and(|m| m.kind == Kind::insight());
+            let derivative = if let Some(memory) = &source {
+                self.is_derivative(
+                    &id,
+                    memory.kind == Kind::insight(),
+                    memory.type_name.is_some(),
+                )?
+            } else {
+                false
+            };
             let reason = match (source.as_ref(), captured_version) {
                 (Some(memory), Some(version)) if memory.state == "live" => {
                     self.compare(memory, version)?
@@ -1733,13 +1978,14 @@ impl<'a> SupportReader<'a> {
                     captured_version,
                     reason,
                 },
-                is_insight,
+                derivative,
             ));
         }
         Ok(SupportFrame {
             id,
             sources,
             next: 0,
+            omitted,
         })
     }
 
@@ -1930,11 +2176,13 @@ pub(crate) fn standing_context_on(
     let cutoff = model::timestamp(instant - chrono::Duration::days(30));
     let count_recall = server.recall_counts_as_use;
     let mut conditions = conditions(&RecallRequest::default(), &now, None)?;
-    let policy = &server.policy;
     let (briefing, searched_scopes, warnings) = {
-        let searched_scopes = selection.resolve(conn)?;
-        let mut warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
-        let mut support = SupportReader::new(conn, policy, &now);
+        let eligible = selection.eligible(conn)?;
+        let mut warnings = scope_warnings(conn, &selection, &eligible.names, &now)?;
+        warnings.extend(eligible.warning());
+        let searched_scopes = eligible.names;
+        let (visible, filtered) = selection.neighbours(conn)?;
+        let mut support = SupportReader::new(conn, &visible, &now).reject_unknown_sources(filtered);
         add_scopes(&mut conditions, &searched_scopes);
         let mut stmt = conn.prepare(&format!("{SELECT_MEMORY} WHERE {} AND (m.pinned OR m.kind='insight' OR (m.created_at>=? AND m.importance>=0.7)) ORDER BY m.created_at DESC,m.public_id DESC", conditions.where_sql()))?;
         let mut pinned = Vec::new();

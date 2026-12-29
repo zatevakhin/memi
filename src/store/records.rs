@@ -122,7 +122,7 @@ impl Stored {
     }
 }
 
-fn json_column<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
+pub(crate) fn json_column<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<T> {
     serde_json::from_str(row.get_ref(index)?.as_str()?).map_err(|error| {
         rusqlite::Error::FromSqlConversionFailure(index, Type::Text, Box::new(error))
     })
@@ -264,8 +264,23 @@ pub(crate) fn write_text_index(tx: &Transaction<'_>, rowid: i64, memory: &Memory
         statement.execute(params![rowid, "entity", value, normalize_entity(value)])?;
     }
     tx.execute("DELETE FROM memories_fts WHERE rowid=?1", [rowid])?;
-    tx.execute("INSERT INTO memories_fts(rowid,summary,text,topics,entities,source) VALUES (?1,?2,?3,?4,?5,?6)",
-        params![rowid, fts_column(&memory.summary), fts_column(memory.rendered_text.as_deref().unwrap_or(&memory.text)), fts_column(&memory.topics.join(" ")), fts_column(&memory.entities.join(" ")), fts_column(&memory.source)])?;
+    insert_fts_document(
+        tx,
+        rowid,
+        [
+            &memory.summary,
+            memory.rendered_text.as_deref().unwrap_or(&memory.text),
+            &memory.topics.join(" "),
+            &memory.entities.join(" "),
+            &memory.source,
+        ],
+    )
+}
+
+pub(crate) fn insert_fts_document(conn: &Connection, rowid: i64, columns: [&str; 5]) -> Result<()> {
+    let [summary, text, topics, entities, source] = columns.map(fts_column);
+    conn.prepare_cached("INSERT INTO memories_fts(rowid,summary,text,topics,entities,source) VALUES (?1,?2,?3,?4,?5,?6)")?
+        .execute(params![rowid, summary, text, topics, entities, source])?;
     Ok(())
 }
 

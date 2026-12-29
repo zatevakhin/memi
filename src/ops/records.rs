@@ -611,6 +611,7 @@ impl<'a> Ctx<'a> {
     pub(crate) fn new(server: &'a Server, instant: DateTime<Utc>) -> Self {
         Self {
             policy: &server.policy,
+            privacy: server.default_privacy,
             embed: server.embed.as_deref(),
             max_text: server.max_text_bytes,
             instant,
@@ -631,6 +632,7 @@ fn indexed(index: usize, mut error: Error) -> Error {
 
 pub(crate) struct Ctx<'a> {
     pub(crate) policy: &'a crate::server::ScopePolicy,
+    pub(crate) privacy: crate::retrieval::Privacy,
     pub(crate) embed: Option<&'a crate::embed::EmbedClient>,
     pub(crate) max_text: usize,
     pub(crate) instant: DateTime<Utc>,

@@ -792,6 +792,67 @@ fn status_after_failures() {
 }
 
 #[test]
+fn persisted_privacy_omits_failed_embedding_counts_and_errors() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    fake.configure(|b| {
+        b.errors
+            .push_back((400, "fixture omitted embedding error".into()))
+    });
+    let hidden = server.ok(&[
+        "write",
+        "--scope",
+        "hidden",
+        "fixture failed record",
+        "--topic",
+        "hidden-topic",
+    ]);
+    let id = hidden["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "failed");
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "confidential",
+    ]);
+
+    for level in ["normal", "private"] {
+        let stats = server.ok(&["stats", "--privacy", level]);
+        assert_eq!(stats["embedding"]["failed"], 0);
+        assert_eq!(stats["total"], 0);
+        let status = server.ok(&["embeddings", "status", "--privacy", level]);
+        assert_eq!(status["failed"], 0);
+        assert!(status["last_error"].is_null());
+        assert_eq!(
+            status["warnings"][0]["counts"],
+            serde_json::json!({"confidential": 1})
+        );
+        let doctor = server.ok(&["doctor", "--privacy", level]);
+        assert_eq!(doctor["checks"]["embeddings"]["details"]["failed"], 0);
+        assert!(
+            !doctor
+                .to_string()
+                .contains("fixture omitted embedding error")
+        );
+        assert_eq!(
+            server.ok(&["wait", "--pending", "--privacy", level])["failed"],
+            0
+        );
+    }
+    assert_eq!(
+        server.ok(&["embeddings", "status", "--privacy", "confidential"])["failed"],
+        1
+    );
+    assert_eq!(
+        server.ok(&["stats", "--scope", "hidden"])["embedding"]["failed"],
+        1
+    );
+}
+
+#[test]
 fn forgotten_memories_are_not_covered() {
     let home = TestHome::new();
     let fake = FakeEmbedder::start();

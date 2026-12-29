@@ -651,16 +651,7 @@ fn select_on(
             ));
         }
     }
-    let literal_scope = match request.scopes.as_slice() {
-        [] => Some(
-            request
-                .default_scope
-                .clone()
-                .unwrap_or_else(|| server.default_scope.clone()),
-        ),
-        [one] if !model::is_scope_pattern(one) => Some(one.clone()),
-        _ => None,
-    };
+    let literal_scope = selection.single_literal();
     let instant = model::now();
     let now = model::timestamp(instant);
     let server_recall = server.recall_counts_as_use;
@@ -671,21 +662,30 @@ fn select_on(
         map.remove("limit");
     }
     let catalog = Catalog::load(conn)?.discoverable(&policy);
-    let mut searched_scopes = selection.resolve(conn)?;
+    let eligible = selection.eligible(conn)?;
+    let privacy_warning = eligible.warning();
+    let mut searched_scopes = eligible.names;
     let mut warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
+    if request.view.is_none() {
+        warnings.extend(privacy_warning.clone());
+    }
     let mut shown = None;
     let mut bound = Value::Null;
     if let Some(name) = request.view.take() {
         let parameters = request.parameters.take().unwrap_or_default();
-        let located = locate(conn, &catalog, &name, &parameters, literal_scope.as_deref())?;
+        let located = locate(conn, &catalog, &name, &parameters, literal_scope)?;
         if let Some(package) = &located.package {
             // Only scopes where the package is bound take part.
-            searched_scopes.retain(|scope| {
+            let bound = selection.eligible_where(conn, |scope| {
                 catalog
                     .in_effect(scope, None)
                     .iter()
                     .any(|stored| stored.definition.name == *package)
-            });
+            })?;
+            warnings.extend(bound.warning());
+            searched_scopes = bound.names;
+        } else {
+            warnings.extend(privacy_warning);
         }
         if searched_scopes.is_empty() && matches!(target, Target::Ids(_)) {
             return Err(Error::new(
@@ -714,6 +714,7 @@ fn select_on(
                         code: "view_scopes_empty".into(),
                         message: "no selected scope is available to this view".into(),
                         qualification: None,
+                        counts: Default::default(),
                     });
                 }
                 return Ok(Selection::Computed(Computed {
@@ -845,13 +846,19 @@ fn select_on(
     if request.needs_review {
         conditions.add("(m.kind='insight' OR m.type IS NOT NULL)", []);
     }
+    let (visible, filtered) = selection.neighbours(conn)?;
     if request.has_near_duplicates {
+        let mut allowed = ScopeSelection::broad(server).resolve(conn)?;
+        allowed.retain(|name| visible.allows(name));
+        let scope_json = serde_json::json!(allowed).to_string();
         conditions.add(
             "EXISTS(SELECT 1 FROM near_duplicates d JOIN memories other
                   ON other.public_id=CASE WHEN d.a_id=m.public_id THEN d.b_id ELSE d.a_id END
+                  JOIN scopes os ON os.id=other.scope_id
                   WHERE (d.a_id=m.public_id OR d.b_id=m.public_id) AND other.status='live'
-                  AND (other.expires_at IS NULL OR other.expires_at>?))",
-            [now.clone().into()],
+                  AND (other.expires_at IS NULL OR other.expires_at>?)
+                  AND os.name IN (SELECT value FROM json_each(?)))",
+            [now.clone().into(), scope_json.into()],
         );
     }
     if let Some(unconsolidated) = request.unconsolidated {
@@ -976,7 +983,7 @@ fn select_on(
         conditions.values.push(i64::from(limit + 1).into());
     }
     let mut statement = conn.prepare(&sql)?;
-    let mut support = SupportReader::new(conn, &policy, &now);
+    let mut support = SupportReader::new(conn, &visible, &now).reject_unknown_sources(filtered);
     let mut memories = Vec::new();
     let mut ids = Vec::new();
     let mut rows = statement.query(params_from_iter(conditions.values))?;
@@ -1056,7 +1063,7 @@ fn select_on(
         .iter()
         .map(|(m, _)| m.id.as_str())
         .collect::<Vec<_>>();
-    let mut neighbours = super::graph::neighbours(conn, &policy, &now, &ids)?;
+    let mut neighbours = super::graph::neighbours(conn, &visible, &now, &ids)?;
     let has_core_reference = catalog.has_core_reference();
     let items = memories
         .into_iter()
@@ -1072,6 +1079,7 @@ fn select_on(
             code: "view_scopes_empty".into(),
             message: "the selected scopes are not bound to this view's package".into(),
             qualification: None,
+            counts: Default::default(),
         });
     }
     Ok(Selection::Page(QueryResult {

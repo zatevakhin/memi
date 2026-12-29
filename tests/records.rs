@@ -750,6 +750,55 @@ fn superseded_memory_cannot_be_superseded_again() {
 }
 
 #[test]
+fn persisted_privacy_keeps_write_authority_but_hides_cross_scope_replacement_diagnostics() {
+    let server = TestServer::new();
+    let seed = server.ok(&["write", "--scope", "hidden", "fixture seed"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "confidential",
+    ]);
+    let old = remember_id(&server, "fixture original");
+    let replacement = server.ok(&[
+        "write",
+        "--scope",
+        "hidden",
+        "--supersede",
+        &old,
+        "fixture replacement",
+    ]);
+    let replacement = replacement["memory"]["id"].as_str().unwrap();
+    let failure = fault(
+        &server.run(&["write", "--supersede", &old]),
+        3,
+        "invalid_state",
+    );
+    assert!(!failure.to_string().contains(replacement));
+    assert!(failure["details"].is_null());
+    let insight = server.ok(&[
+        "maintenance",
+        "consolidate",
+        "--scope",
+        "hidden",
+        "--source",
+        seed["memory"]["id"].as_str().unwrap(),
+        "--source",
+        replacement,
+        "--summary",
+        "fixture summary",
+        "--insight",
+        "fixture insight",
+    ]);
+    assert_eq!(insight["memory"]["scope"], "hidden");
+    let broad = server.ok(&["query", "--scope", "*", "--kind", "insight"]);
+    assert_eq!(broad["items"], serde_json::json!([]));
+    let direct = server.ok(&["query", "--scope", "hidden", "--kind", "insight"]);
+    assert_eq!(direct["items"][0]["support"], "supported");
+}
+
+#[test]
 fn invalidate_and_restore() {
     let server = TestServer::new();
     let stored = server.ok(&["write", "uses deprecated API"]);

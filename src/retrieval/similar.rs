@@ -40,6 +40,8 @@ pub struct SimilarRequest {
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub struct SimilarResult {
     pub results: Vec<SimilarMatch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<crate::ops::read::Warning>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -127,7 +129,9 @@ pub(crate) fn similar_on(
 ) -> Result<SimilarResult> {
     let (limit, min) = bounds(&request)?;
     let now = model::timestamp(model::now());
-    let names = selection.resolve(conn)?;
+    let eligible = selection.eligible(conn)?;
+    let warnings = eligible.warning().into_iter().collect();
+    let names = eligible.names;
     let hits = if let Some(query) = query {
         semantic::nearest(conn, &query, &names, &conditions(&now, None), limit)?
     } else {
@@ -170,7 +174,7 @@ pub(crate) fn similar_on(
             });
         }
     }
-    Ok(SimilarResult { results })
+    Ok(SimilarResult { results, warnings })
 }
 
 fn nearest_for_chunks(

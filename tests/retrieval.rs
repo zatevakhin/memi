@@ -952,6 +952,40 @@ fn evidence_changes_propagate_but_pins_do_not() {
 }
 
 #[test]
+fn persisted_privacy_does_not_promote_partially_visible_evidence() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let (claim, visible, _) = insight(&server, "global");
+    let hidden = remember(
+        &server,
+        "fixture additional premise",
+        &["--scope", "hidden"],
+    );
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "private",
+    ]);
+    assert!(server.stop().success());
+    let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    conn.execute("INSERT INTO relations(from_kind,from_id,to_kind,to_id,relation,scope_id,created_at,source_version)
+        SELECT 'memory',?1,'memory',public_id,'derived_from',scope_id,created_at,version FROM memories WHERE public_id=?2", [&claim, &hidden]).unwrap();
+    drop(conn);
+    let server = TestServer::start(home, &[], &[]);
+
+    let result = server.ok(&["get", "--no-touch", &claim]);
+    assert_eq!(result["memories"][0]["support"], "needs_review");
+    assert!(result.to_string().contains(&visible));
+    assert!(!result.to_string().contains(&hidden));
+    let briefing = server.ok(&["context", "--scope", "*"]);
+    assert!(!ids(&briefing["items"]).contains(&claim.as_str()));
+    let briefing = server.ok(&["context", "--scope", "*", "--privacy", "private"]);
+    assert!(ids(&briefing["items"]).contains(&claim.as_str()));
+}
+
+#[test]
 fn cyclic_lineage_cannot_confirm_support() {
     let home = TestHome::new();
     let mut server = TestServer::start(home.clone(), &[], &[]);
@@ -994,6 +1028,141 @@ fn insights_excluded() {
         ids(&recall(&server, "synthesis", &["--no-insights"])),
         [&note]
     );
+}
+
+#[test]
+fn persisted_privacy_keeps_lexical_scores_and_briefing_stable() {
+    let (server, _fake) = semantic_fixture();
+    for i in 0..44 {
+        let term = if i % 2 == 0 { "quartz" } else { "topaz" };
+        let id = remember(&server, &format!("{term} fixture {i}"), &[]);
+        server.wait_embedding(&id, "embedded");
+    }
+    let pinned = remember(&server, "quartz topaz", &["--pin"]);
+    server.wait_embedding(&pinned, "embedded");
+    // Pinning boosts the final score, not the lexical candidate cut. This long match
+    // must lose at the 40-candidate cut but surface when the cut is raised.
+    let witness = remember(
+        &server,
+        &format!("quartz {}", "padding ".repeat(90)),
+        &["--pin", "--summary", "Long fixture"],
+    );
+    server.wait_embedding(&witness, "embedded");
+    let snapshot = || {
+        let scores = ["keyword", "hybrid"].map(|mode| {
+            ["10", "11", "50"].map(|limit| {
+                let result = server.ok(&[
+                    "recall",
+                    "--mode",
+                    mode,
+                    "--scope",
+                    "*",
+                    "--scope",
+                    "nonexistent",
+                    "--limit",
+                    limit,
+                    "--no-touch",
+                    "--explain",
+                    "quartz topaz",
+                ]);
+                assert_eq!(result["searched_scopes"], json!(["global", "nonexistent"]));
+                assert!(result.get("degraded").is_none(), "{result}");
+                result["results"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|hit| json!([hit["id"], hit["explain"]["keyword"]]))
+                    .collect::<Vec<_>>()
+            })
+        });
+        let brief = [false, true].map(|task| {
+            let mut args = vec!["context", "--scope", "*", "--budget", "100"];
+            if task {
+                args.extend(["--query", "quartz topaz"]);
+            }
+            let result = server.ok(&args);
+            json!([
+                result["items"],
+                result["text"],
+                result["used_chars"],
+                result["truncated"]
+            ])
+        });
+        (scores, brief)
+    };
+    let before = snapshot();
+    assert_eq!(before.0[0][0].len(), 10);
+    assert_eq!(before.0[0][2].len(), 46);
+    assert!(!before.0[0][0].iter().any(|hit| hit[0] == witness));
+    assert!(before.0[0][2][..10].iter().any(|hit| hit[0] == witness));
+    assert_eq!(before.1[0][0][0]["id"], witness);
+    assert_eq!(before.1[1][3], true);
+
+    let hidden = remember(&server, "quartz fixture", &["--scope", "excluded", "--pin"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "excluded",
+        "--privacy",
+        "confidential",
+    ]);
+    server.wait_embedding(&hidden, "embedded");
+    assert_eq!(before, snapshot());
+
+    let changed = server.ok(&["write", "--id", &hidden, &"topaz ".repeat(90)]);
+    assert_eq!(changed["memory"]["id"], hidden);
+    server.wait_embedding(&hidden, "embedded");
+    assert_eq!(before, snapshot());
+}
+
+#[test]
+fn persisted_privacy_filters_duplicate_hints_without_disabling_write_deduplication() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let a = remember(&server, "duplicate fixture", &[]);
+    let b = remember(&server, "duplicate fixture", &["--scope", "hidden"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "confidential",
+    ]);
+    assert_eq!(
+        remember(&server, "duplicate fixture", &["--scope", "hidden"]),
+        b
+    );
+    assert!(server.stop().success());
+    // The current worker only makes same-scope pairs; exercise an existing cross-scope pair.
+    let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    conn.execute(
+        "INSERT INTO near_duplicates VALUES (?1,?2,0.98,'2025-01-01T00:00:00Z')",
+        [&a, &b],
+    )
+    .unwrap();
+    drop(conn);
+    let server = TestServer::start(home, &[], &[]);
+    let get = |level| server.ok(&["get", "--no-touch", &a, "--privacy", level]);
+    assert!(
+        get("normal")["memories"][0]
+            .get("near_duplicates")
+            .is_none()
+    );
+    assert_eq!(
+        get("confidential")["memories"][0]["near_duplicates"][0]["id"],
+        b
+    );
+    for (level, count) in [("normal", 0), ("private", 0), ("confidential", 2)] {
+        let result = server.ok(&[
+            "query",
+            "--scope",
+            "*",
+            "--has-near-duplicates",
+            "--privacy",
+            level,
+        ]);
+        assert_eq!(ids(&result["items"]).len(), count);
+    }
 }
 
 #[test]
@@ -1565,6 +1734,277 @@ fn pattern_in_context_and_similar() {
     assert_eq!(scopes_of(&context["items"]), allowed);
     let similar = server.ok(&["similar", "--query", "backup", "--scope", "fleet:*"]);
     assert_eq!(scopes_of(&similar["results"]), allowed);
+}
+
+#[test]
+fn persisted_privacy_filters_before_limit_and_reports_distinct_omissions() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let normal = remember(&server, "fixture marker", &["--scope", "notes:normal"]);
+    let private = remember(&server, "fixture marker", &["--scope", "notes:private"]);
+    let confidential = remember(&server, "fixture marker", &["--scope", "notes:one"]);
+    remember(&server, "another fixture", &["--scope", "notes:two"]);
+    let denied = remember(&server, "fixture marker", &["--scope", "notes:denied"]);
+    for (scope, level) in [
+        ("notes:private", "private"),
+        ("notes:one", "confidential"),
+        ("notes:two", "confidential"),
+        ("notes:denied", "confidential"),
+    ] {
+        server.ok(&["maintenance", "describe-scope", scope, "--privacy", level]);
+    }
+    assert!(server.stop().success());
+    let server = TestServer::start(
+        home,
+        &[
+            "--allow-scope",
+            "notes:normal",
+            "--allow-scope",
+            "notes:private",
+            "--allow-scope",
+            "notes:one",
+            "--allow-scope",
+            "notes:two",
+        ],
+        &[],
+    );
+
+    let query = |level| {
+        let mut args = vec![
+            "query",
+            "--scope",
+            "*",
+            "--text-contains",
+            "marker",
+            "--limit",
+            "1",
+        ];
+        if let Some(level) = level {
+            args.extend(["--privacy", level]);
+        }
+        server.ok(&args)
+    };
+    for (level, expected) in [
+        (None, &normal),
+        (Some("private"), &private),
+        (Some("confidential"), &confidential),
+        (None, &normal),
+    ] {
+        assert_eq!(query(level)["items"][0]["id"], expected.as_str());
+    }
+
+    let empty = server.ok(&[
+        "recall",
+        "--mode",
+        "keyword",
+        "--scope",
+        "*",
+        "--scope",
+        "notes:*",
+        "nonmatching",
+    ]);
+    assert_eq!(empty["results"], json!([]));
+    assert_eq!(empty["searched_scopes"], json!(["notes:normal"]));
+    let warnings = empty["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|warning| warning["code"] == "privacy")
+        .collect::<Vec<_>>();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(
+        warnings[0]["counts"],
+        json!({"private": 1, "confidential": 2})
+    );
+    let output = server.run(&[
+        "--text",
+        "recall",
+        "--mode",
+        "keyword",
+        "--scope",
+        "*",
+        "--scope",
+        "notes:*",
+        "nonmatching",
+    ]);
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let warning = "1 private scope and 2 confidential scopes not searched. Use --privacy private or --privacy confidential only if the task needs them.";
+    assert_eq!(text.lines().filter(|line| *line == warning).count(), 1);
+
+    let mixed = server.ok(&[
+        "recall",
+        "--mode",
+        "keyword",
+        "--scope",
+        "notes:*",
+        "--scope",
+        "notes:one",
+        "--privacy",
+        "private",
+        "marker",
+    ]);
+    assert_eq!(
+        mixed["searched_scopes"],
+        json!(["notes:normal", "notes:one", "notes:private"])
+    );
+    assert_eq!(mixed["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(mixed["warnings"][0]["counts"], json!({"confidential": 1}));
+    let mixed_ids = ids(&mixed["results"]);
+    assert_eq!(mixed_ids.len(), 3);
+    for id in [&normal, &private, &confidential] {
+        assert!(mixed_ids.contains(&id.as_str()));
+    }
+    assert!(!mixed.to_string().contains(&denied));
+    fault(
+        &server.run(&[
+            "recall",
+            "--mode",
+            "keyword",
+            "--scope",
+            "notes:*",
+            "--scope",
+            "notes:denied",
+            "--privacy",
+            "confidential",
+            "marker",
+        ]),
+        3,
+        "permission_denied",
+    );
+}
+
+#[test]
+fn persisted_privacy_recall_modes_and_similarity_share_the_scope_cut() {
+    let (server, fake) = semantic_fixture();
+    let scopes = ["fixture:normal", "fixture:private", "fixture:confidential"];
+    let levels = ["normal", "private", "confidential"];
+    fake.configure(|b| {
+        let mut query = vec![0.0; 768];
+        query[0] = 1.0;
+        b.vectors
+            .insert("task: search result | query: quartz".into(), query);
+        for (i, similarity) in [0.8_f32, 0.9, 1.0].into_iter().enumerate() {
+            let mut vector = vec![0.0; 768];
+            vector[0] = similarity;
+            vector[1] = (1.0 - similarity.powi(2)).sqrt();
+            b.vectors
+                .insert(format!("title: none | text: quartz fixture {i}"), vector);
+        }
+    });
+    let records = scopes.map(|scope| {
+        let i = scopes.iter().position(|name| *name == scope).unwrap();
+        let id = remember(&server, &format!("quartz fixture {i}"), &["--scope", scope]);
+        server.ok(&[
+            "maintenance",
+            "describe-scope",
+            scope,
+            "--privacy",
+            levels[i],
+        ]);
+        server.wait_embedding(&id, "embedded");
+        id
+    });
+    for (i, level) in levels.into_iter().enumerate() {
+        let mut expected = scopes[..=i].to_vec();
+        expected.sort_unstable();
+        for (mode, term) in [
+            ("keyword", "quartz"),
+            ("hybrid", "quartz"),
+            ("semantic", "quartz"),
+            ("hybrid", ""),
+        ] {
+            let result = server.ok(&[
+                "recall",
+                "--mode",
+                mode,
+                "--scope",
+                "fixture:*",
+                "--privacy",
+                level,
+                "--limit",
+                "1",
+                "--no-touch",
+                term,
+            ]);
+            assert_eq!(ids(&result["results"]), [&records[i]], "{mode} {level}");
+            assert_eq!(result["searched_scopes"], json!(expected));
+            assert!(result.get("degraded").is_none(), "{result}");
+        }
+        let similar = server.ok(&[
+            "similar",
+            "--scope",
+            "fixture:*",
+            "--privacy",
+            level,
+            "--limit",
+            "1",
+            "--query",
+            "quartz",
+        ]);
+        assert_eq!(ids(&similar["results"]), [&records[i]]);
+    }
+    let anchor = server.ok(&[
+        "similar",
+        &records[2],
+        "--scope",
+        "fixture:*",
+        "--limit",
+        "1",
+    ]);
+    assert_eq!(ids(&anchor["results"]), [&records[0]]);
+    assert_eq!(
+        anchor["warnings"][0]["counts"],
+        json!({"private":1,"confidential":1})
+    );
+}
+
+#[test]
+fn persisted_privacy_keeps_a_deliberate_default_but_not_its_global_fallback() {
+    let server = TestServer::new();
+    let global = remember(&server, "fixture marker", &["--scope", "global", "--pin"]);
+    let local = remember(&server, "fixture marker", &["--scope", "notes", "--pin"]);
+    for scope in ["global", "notes"] {
+        server.ok(&[
+            "maintenance",
+            "describe-scope",
+            scope,
+            "--privacy",
+            "confidential",
+        ]);
+    }
+    let run = |scope, args: &[&str]| {
+        let output = server
+            .home
+            .command(args)
+            .env("MEMI_SCOPE", scope)
+            .output()
+            .unwrap();
+        support::server::ok(&output)
+    };
+    let args = &["recall", "--mode", "keyword", "marker"];
+    assert_eq!(ids(&run("global", args)["results"]), [&global]);
+    let notes = run("notes", args);
+    assert_eq!(ids(&notes["results"]), [&local]);
+    assert_eq!(notes["searched_scopes"], json!(["notes"]));
+    assert_eq!(notes["warnings"][0]["counts"], json!({"confidential": 1}));
+    assert_eq!(run("notes", &["query", "--scope", "*"])["items"], json!([]));
+    assert_eq!(server.ok(&["query"])["items"][0]["id"], global.as_str());
+
+    let before = run("notes", &["context", "--scope", "*", "--budget", "100"]);
+    assert_eq!(before["items"], json!([]));
+    let exact = run("notes", &["context", "--budget", "100"]);
+    assert_eq!(exact["items"][0]["id"], local.as_str());
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+    assert_eq!(server.ok(&["stats", "--scope", "notes"])["total"], 1);
+    assert_eq!(
+        server.ok(&["stats", "--scope", "absent"])["scopes"],
+        json!({})
+    );
+    assert_eq!(
+        server.ok(&["stats", "--privacy", "confidential"])["total"],
+        2
+    );
 }
 
 #[test]

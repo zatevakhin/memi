@@ -574,6 +574,52 @@ fn catalog_protocol_and_cli_parity() {
 }
 
 #[test]
+fn persisted_privacy_is_validated_without_reencoding_numeric_arguments() {
+    let server = TestServer::new();
+    let row = server.ok(&[
+        "write",
+        "--scope",
+        "hidden",
+        "--importance",
+        "0.6",
+        "fixture marker",
+    ]);
+    let id = row["memory"]["id"].as_str().unwrap();
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "confidential",
+    ]);
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
+    )
+    .unwrap();
+    read(&mut stream);
+    let mut recall = |level: &str, number: &str| {
+        writeln!(stream.get_mut(), r#"{{"jsonrpc":"2.0","id":2,"method":"recall","params":{{"scopes":["*"],"mode":"keyword","query":"marker","privacy":"{level}","min_importance":{number}}}}}"#).unwrap();
+        read(&mut stream)
+    };
+    for number in ["0.6", "6e-1"] {
+        assert_eq!(
+            recall("confidential", number)["result"]["results"][0]["id"],
+            id
+        );
+        assert_eq!(
+            recall("private", number)["result"]["results"],
+            serde_json::json!([])
+        );
+    }
+    assert_eq!(
+        recall("unknown", "0.6")["error"]["data"]["code"],
+        "invalid_argument"
+    );
+}
+
+#[test]
 fn errors_use_json_rpc_error_objects() {
     let server = TestServer::new();
     let unknown = "00000000-0000-7000-8000-000000000000";

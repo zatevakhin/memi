@@ -80,7 +80,7 @@ fn scope_and_evidence_events_only_carry_identifiers() {
         "--references",
         r#"[{"locator":"notes/evidence"}]"#,
     ]);
-    let read = server.ok(&["get", "--no-touch", insight]);
+    let read = server.ok(&["get", "--no-touch", "--privacy", "confidential", insight]);
     assert_eq!(read["memories"][0]["support"], "needs_review");
     let result = server.ok(&["events", "--since", &since]);
     let events = result["events"].as_array().unwrap();

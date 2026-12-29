@@ -109,6 +109,8 @@ pub struct CatalogResult {
     pub scopes: Option<Vec<ScopeInfo>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<PackageCheckResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<super::read::Warning>,
 }
 
 impl Operation for CatalogRequest {
@@ -181,7 +183,10 @@ pub(crate) async fn catalog(server: &Server, request: CatalogRequest) -> Result<
     let scoped = server.scoped(false, None, None);
     server
         .store
-        .read(move |conn| catalog_on(conn, &scoped, request, false))
+        .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            catalog_on(&tx, &scoped, request, false)
+        })
         .await
 }
 
@@ -202,23 +207,35 @@ pub(crate) fn catalog_on(
                 "`check` previews a binding: it takes only `package`, `scope`, `scopes` and `limit`",
             ));
         }
+        use crate::retrieval::ScopeSelection;
         let mut scopes = request.scopes;
         scopes.extend(request.scope);
-        if script && !scopes.is_empty() {
-            crate::retrieval::ScopeSelection::new(server, &scopes, None, false)?;
-        }
+        let selection = if scopes.is_empty() {
+            ScopeSelection::broad(server)
+        } else {
+            ScopeSelection::new(server, &scopes, None, false)?
+        };
+        let eligible = selection.eligible(conn)?;
+        let visible = server.policy.intersect_literals(&eligible.names);
+        let (discoverable, filtered) = selection.neighbours(conn)?;
+        let package_visibility = if script {
+            Some(&visible)
+        } else {
+            filtered.then_some(&discoverable)
+        };
         let check = super::vocab::check_on(
             conn,
-            &server.policy,
+            &visible,
             PackageCheckRequest {
-                scopes,
+                scopes: Vec::new(),
                 name: request.package,
                 limit: request.limit,
             },
-            script,
+            package_visibility,
         )?;
         return Ok(CatalogResult {
             check: Some(check),
+            warnings: eligible.warning().into_iter().collect(),
             ..CatalogResult::default()
         });
     }
@@ -267,8 +284,19 @@ pub(crate) fn catalog_on(
         }
         server.policy.check(scope)?;
     }
-    let policy = &server.policy;
-    let catalog = Catalog::load(conn)?.discoverable(policy);
+    let mut warnings = Vec::new();
+    let policy = if request.scope.is_none() {
+        let eligible = crate::retrieval::ScopeSelection::broad(server).eligible(conn)?;
+        if let Some(warning) = eligible.warning() {
+            warnings.push(warning);
+            server.policy.intersect_literals(&eligible.names)
+        } else {
+            server.policy.clone()
+        }
+    } else {
+        server.policy.clone()
+    };
+    let catalog = Catalog::load(conn)?.discoverable(&policy);
     let scope = request.scope.clone();
     let search = request.search.as_ref().map(|s| s.to_lowercase());
     let searching = search.is_some();
@@ -289,6 +317,7 @@ pub(crate) fn catalog_on(
     let mut result = CatalogResult {
         scope: scope.clone(),
         scopes: scope_rows,
+        warnings,
         ..CatalogResult::default()
     };
     if request.operation.is_some() && (request.view.is_some() || request.type_name.is_some()) {

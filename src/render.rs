@@ -90,26 +90,28 @@ pub fn text(method: &str, result: &Value) -> String {
     if method == "context" && result["truncated"] == true {
         lines.push("truncated: eligible lines did not fit the context budget".into());
     }
-    // List, recall and context end with the searched scopes and any warnings.
-    let Some(searched) = result["searched_scopes"].as_array() else {
-        return lines.join("\n");
-    };
-    let names = searched
-        .iter()
-        .filter_map(Value::as_str)
-        .map(one_line)
-        .collect::<Vec<_>>();
-    lines.push(
-        format!("searched: {}", names.join(", "))
-            .trim_end()
-            .to_owned(),
-    );
+    if let Some(searched) = result["searched_scopes"].as_array() {
+        let names = searched
+            .iter()
+            .filter_map(Value::as_str)
+            .map(one_line)
+            .collect::<Vec<_>>();
+        lines.push(
+            format!("searched: {}", names.join(", "))
+                .trim_end()
+                .to_owned(),
+        );
+    }
     for warning in result["warnings"].as_array().into_iter().flatten() {
-        lines.push(format!(
-            "warning: {}: {}",
-            one_line(warning["code"].as_str().unwrap_or_default()),
-            one_line(warning["message"].as_str().unwrap_or_default())
-        ));
+        let message = one_line(warning["message"].as_str().unwrap_or_default());
+        if warning["code"] == "privacy" {
+            lines.push(message.replace("privacy ", "--privacy "));
+        } else {
+            lines.push(format!(
+                "warning: {}: {message}",
+                one_line(warning["code"].as_str().unwrap_or_default())
+            ));
+        }
     }
     lines.join("\n")
 }

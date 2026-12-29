@@ -81,6 +81,9 @@ struct Cli {
         help = "Scope (repeatable); reads also take patterns like 'fleet:*' (quote them), writes are literal"
     )]
     scope: Vec<String>,
+    /// Highest scope privacy level for this read (default: normal). Exact scopes still count.
+    #[arg(long, global = true)]
+    privacy: Option<Privacy>,
     #[arg(long, global = true)]
     no_touch: bool,
     #[arg(long, global = true)]
@@ -482,11 +485,8 @@ enum MaintenanceAction {
     DescribeScope {
         name: String,
         /// An empty string clears the description.
-        #[arg(long, required_unless_present = "privacy")]
-        description: Option<String>,
-        /// Set to normal to clear an override.
         #[arg(long)]
-        privacy: Option<Privacy>,
+        description: Option<String>,
     },
     /// Consolidate source memories into an insight.
     Consolidate(Box<ConsolidateArgs>),
@@ -746,9 +746,6 @@ struct CatalogArgs {
     /// List only scopes, including those whose non-forgotten memories are all non-live.
     #[arg(long)]
     all: bool,
-    /// Highest privacy level to show scope details for (default: normal).
-    #[arg(long)]
-    privacy: Option<Privacy>,
 }
 
 #[derive(Args)]
@@ -1267,6 +1264,10 @@ impl Cli {
 
     async fn run(&self) -> Result<Outcome> {
         let no_options = ServeOptions::default();
+        if self.privacy.is_some() && matches!(self.command, Cmd::Import { .. } | Cmd::Export { .. })
+        {
+            return Err(Error::usage("--privacy is not supported on transfers yet"));
+        }
         match &self.command {
             Cmd::Version => return Ok(Outcome::Version),
             Cmd::Doctor => return self.doctor(&no_options).await,
@@ -1567,7 +1568,7 @@ impl Cli {
                         section: args.scopes.then(|| "scopes".to_owned()),
                         prefix: args.prefix.clone(),
                         all: args.all,
-                        privacy: args.privacy,
+                        privacy: self.privacy,
                         ..CatalogRequest::default()
                     },
                 )
@@ -2239,18 +2240,14 @@ impl Cli {
         action: &MaintenanceAction,
     ) -> Result<(&'static str, Value)> {
         Ok(match action {
-            MaintenanceAction::DescribeScope {
-                name,
-                description,
-                privacy,
-            } => (
+            MaintenanceAction::DescribeScope { name, description } => (
                 DescribeScopeRequest::META.method,
                 self.operation(
                     config,
                     DescribeScopeRequest {
                         name: name.clone(),
                         description: description.clone(),
-                        privacy: *privacy,
+                        privacy: self.privacy,
                     },
                 )
                 .await?,
@@ -2436,10 +2433,12 @@ impl Cli {
             }
             Err(_) => match Paths::resolve(None, self.config.as_deref(), self.socket.as_deref()) {
                 Ok(paths) => {
+                    let mut params = json!({});
+                    self.apply_read_privacy("doctor", &mut params);
                     client::call(
                         &paths.socket,
                         "doctor",
-                        json!({}),
+                        params,
                         self.deadline.unwrap_or(Duration::from_secs(30)),
                         true,
                         false,
@@ -2467,6 +2466,9 @@ impl Cli {
                 "one or more health checks failed",
             ));
             error["checks"] = ops::encode(report.checks)?;
+            if !report.warnings.is_empty() {
+                error["warnings"] = ops::encode(report.warnings)?;
+            }
             Ok(Outcome::DiagnosticFailure("doctor", error))
         } else {
             Ok(Outcome::Result("doctor", ops::encode(report)?))
@@ -2987,6 +2989,7 @@ impl Cli {
                     .ok_or_else(|| Error::usage("wait timeout is out of range"))?,
             )
         };
+        self.apply_read_privacy(method, &mut params);
         params["_meta"] = json!({"no_touch":self.no_touch});
         let exchange = async {
             let (mut client, mut shared);
@@ -3045,13 +3048,22 @@ impl Cli {
         .await
     }
 
+    fn apply_read_privacy(&self, method: &str, params: &mut Value) {
+        if let Some(level) = self.privacy
+            && ops::accepts_read_privacy(method)
+        {
+            params["privacy"] = json!(level);
+        }
+    }
+
     async fn request(
         &self,
         config: &Config,
         method: &str,
-        params: Value,
+        mut params: Value,
         mutation: bool,
     ) -> Result<Value> {
+        self.apply_read_privacy(method, &mut params);
         if let Some(shared) = &self.batch {
             return shared
                 .lock()
