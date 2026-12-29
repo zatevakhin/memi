@@ -1013,6 +1013,7 @@ fn prefix_filter() {
     assert_eq!(scopes.len(), 2);
     for (row, scope) in scopes.iter().zip(["project:/a", "project:/b"]) {
         assert_eq!(row["scope"], scope);
+        assert_eq!(row["privacy"], "normal");
         assert_eq!(row["live"], 1);
         assert!(row["updated_at"].is_string());
     }
@@ -1372,6 +1373,13 @@ fn named_forgotten_only_scope_still_reports() {
 fn forgotten_only_scope_is_hidden() {
     let server = TestServer::new();
     forgotten(&server, "old", 2);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "old",
+        "--privacy",
+        "confidential",
+    ]);
     let [kept] = seed(|args| server.ok(args), &["kept"]).try_into().unwrap();
     server.ok(&[
         "write",
@@ -1714,6 +1722,26 @@ fn descriptions_do_not_create_scopes_or_change_scope_selection() {
     let rows = server.ok(&["catalog", "--scopes"]);
     assert_eq!(rows["scopes"][0]["description"], "Service manuals");
     assert_eq!(rows["scopes"][0]["live"], 1);
+    let privacy = [
+        "maintenance",
+        "describe-scope",
+        "docs:manuals",
+        "--privacy",
+        "private",
+    ];
+    let updated = server.ok(&privacy);
+    assert_eq!(updated["description"], "Service manuals");
+    assert_eq!(updated["privacy"], "private");
+    assert_eq!(updated["changed"], true);
+    assert_eq!(server.ok(&privacy)["changed"], false);
+    assert_eq!(
+        server.ok(&["catalog", "--scopes"])["scopes"],
+        serde_json::json!([{"scope":"docs:manuals","privacy":"private"}])
+    );
+    assert_eq!(
+        server.ok(&["catalog", "--scopes", "--scope", "docs:manuals"])["scopes"][0]["live"],
+        1
+    );
     let id = memory["memory"]["id"].as_str().unwrap();
     server.ok(&["maintenance", "invalidate", id]);
     assert_eq!(
@@ -1721,9 +1749,28 @@ fn descriptions_do_not_create_scopes_or_change_scope_selection() {
         serde_json::json!([])
     );
     assert_eq!(
-        server.ok(&["catalog", "--scopes", "--all"])["scopes"][0]["description"],
-        "Service manuals"
+        server.ok(&["catalog", "--scopes", "--all"])["scopes"],
+        serde_json::json!([{"scope":"docs:manuals","privacy":"private"}])
     );
+    assert!(server.stop().success());
+    server = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(server.ok(&privacy)["changed"], false);
+    let row = &server.ok(&["catalog", "--scopes", "--all", "--privacy", "private"])["scopes"][0];
+    assert_eq!(row["description"], "Service manuals");
+    assert_eq!(row["live"], 0);
+    assert_eq!(row["privacy"], "private");
+    for args in [
+        vec!["maintenance", "describe-scope", "docs:manuals"],
+        vec![
+            "maintenance",
+            "describe-scope",
+            "docs:manuals",
+            "--privacy",
+            "unknown",
+        ],
+    ] {
+        fault(&server.run(&args), 1, "invalid_argument");
+    }
     assert!(server.stop().success());
     let readonly = TestServer::start(home, &["--read-only"], &[]);
     fault(
@@ -1737,9 +1784,10 @@ fn descriptions_do_not_create_scopes_or_change_scope_selection() {
         3,
         "read_only",
     );
+    fault(&readonly.run(&privacy), 3, "read_only");
     assert_eq!(
-        readonly.ok(&["catalog", "--scopes", "--all"])["scopes"][0]["description"],
-        "Service manuals"
+        readonly.ok(&["catalog", "--scopes", "--all"])["scopes"],
+        serde_json::json!([{"scope":"docs:manuals","privacy":"private"}])
     );
 }
 
@@ -1766,16 +1814,8 @@ fn scope_without_live_memories_is_hidden() {
             .collect::<Vec<_>>()
     };
     let cli = server.ok(&["catalog", "--scopes"]);
-    let tool = mcp_call(
-        &server,
-        "memory_catalog",
-        serde_json::json!({"section":"scopes"}),
-    );
-    let tool_all = mcp_call(
-        &server,
-        "memory_catalog",
-        serde_json::json!({"section":"scopes","all":true}),
-    );
+    let tool = mcp_call(&server, "memory_catalog", serde_json::json!({}));
+    let tool_all = mcp_call(&server, "memory_catalog", serde_json::json!({"all":true}));
     for result in [&cli, &tool["structuredContent"]] {
         assert!(names(result).contains(&"s".to_owned()), "{result}");
         assert!(!names(result).contains(&"kept".to_owned()), "{result}");

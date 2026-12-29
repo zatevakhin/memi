@@ -2172,6 +2172,156 @@ async fn admin_can_set_and_clear_a_visible_scope_description() {
 }
 
 #[tokio::test]
+async fn scope_privacy_discovery_across_cli_mcp_and_resources() {
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[mcp.profiles.discovery]\nscopes = ['fixture:*']\ndefault_scope = 'fixture:closed'\nprivacy = 'private'\n",
+    )
+    .unwrap();
+    let mut server = TestServer::start(home.clone(), &["--mcp"], &[]);
+    for scope in [
+        "fixture:open",
+        "fixture:limited",
+        "fixture:closed",
+        "outside",
+    ] {
+        remember_in(&server, scope, "Fixture record", &["--pin"]);
+    }
+    let edit =
+        |scope, privacy| server.ok(&["maintenance", "describe-scope", scope, "--privacy", privacy]);
+    assert_eq!(edit("fixture:limited", "private")["privacy"], "private");
+    assert_eq!(
+        edit("fixture:closed", "confidential")["privacy"],
+        "confidential"
+    );
+    let description = server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "fixture:closed",
+        "--description",
+        "Fixture detail",
+    ]);
+    assert_eq!(description["privacy"], "confidential");
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &["--mcp", "--allow-scope", "fixture:*"], &[]);
+    let cli = server.ok(&["catalog", "--scopes", "--privacy", "private"]);
+    let rows = cli["scopes"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows[0],
+        json!({"scope":"fixture:closed","privacy":"confidential"})
+    );
+    for (row, privacy) in rows[1..].iter().zip(["private", "normal"]) {
+        assert_eq!(row["privacy"], privacy);
+        assert_eq!(row["live"], 1);
+        assert_eq!(row["description"], Value::Null);
+        assert!(row["updated_at"].is_string());
+    }
+    let reader = unix(&server.home, "/mcp/discovery").await;
+    let catalog = |args| async {
+        call(&reader, "memory_catalog", args)
+            .await
+            .structured_content
+            .unwrap()
+    };
+    assert_eq!(catalog(json!({"section":"scopes"})).await, cli);
+    assert_eq!(
+        catalog(json!({"section":"scopes","privacy":"private"})).await,
+        cli
+    );
+    let hidden = catalog(json!({"section":"scopes","privacy":"normal","all":true})).await;
+    assert_eq!(
+        hidden["scopes"][1],
+        json!({"scope":"fixture:limited","privacy":"private"})
+    );
+    let full = catalog(json!({"section":"scopes","privacy":"confidential"})).await;
+    assert_eq!(full["scopes"][0]["description"], "Fixture detail");
+    let exact = catalog(json!({"section":"scopes","scope":"fixture:closed"})).await;
+    assert_eq!(exact["scopes"], json!([full["scopes"][0]]));
+    assert_eq!(catalog(json!({"section":"scopes"})).await, cli);
+    let (list, _) = read_resource(&reader, "memi://scopes").await;
+    assert_eq!(serde_json::from_str::<Value>(&list).unwrap(), cli["scopes"]);
+    let resources = timeout(BOUND, reader.list_all_resources())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        resources
+            .iter()
+            .any(|r| r.uri == "memi://scopes/fixture%3Aclosed/context")
+    );
+    assert!(!resources.iter().any(|r| r.uri.contains("outside")));
+    assert!(
+        read_resource(&reader, "memi://scopes/fixture%3Aclosed/context")
+            .await
+            .0
+            .contains("Fixture record")
+    );
+    let admin = unix(&server.home, "/mcp/admin").await;
+    let invalid_levels = [
+        json!("unknown"),
+        json!(null),
+        json!({"private":null}),
+        serde_json::from_str("1.0").unwrap(),
+        serde_json::from_str("1e0").unwrap(),
+    ];
+    for privacy in invalid_levels {
+        tool_fault(
+            &admin,
+            "memory_describe_scope",
+            json!({"name":"fixture:closed","privacy":privacy}),
+            "invalid_argument",
+        )
+        .await;
+        tool_fault(
+            &reader,
+            "memory_catalog",
+            json!({"section":"scopes","privacy":privacy}),
+            "invalid_argument",
+        )
+        .await;
+    }
+    tool_fault(
+        &admin,
+        "memory_describe_scope",
+        json!({"name":"fixture:closed"}),
+        "invalid_argument",
+    )
+    .await;
+    for (name, code) in [
+        ("fixture:unknown", "not_found"),
+        ("outside", "permission_denied"),
+    ] {
+        tool_fault(
+            &admin,
+            "memory_describe_scope",
+            json!({"name":name,"privacy":"private"}),
+            code,
+        )
+        .await;
+    }
+    let reset = call(
+        &admin,
+        "memory_describe_scope",
+        json!({"name":"fixture:closed","privacy":"normal"}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(reset["changed"], true);
+    assert_eq!(reset["privacy"], "normal");
+    assert_eq!(reset["description"], "Fixture detail");
+    let db = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    let overrides: i64 = db
+        .query_row("SELECT count(*) FROM scope_privacy", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(overrides, 1);
+    cancel(reader).await;
+    cancel(admin).await;
+}
+
+#[tokio::test]
 async fn vocabulary_and_entity_changes_are_admin_tools() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     for (path, admin) in [("/mcp/default", false), ("/mcp/admin", true)] {

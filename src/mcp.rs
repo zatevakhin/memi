@@ -65,6 +65,7 @@ struct Profile {
     passive: bool,
     scopes: Option<Vec<String>>,
     default_scope: Option<String>,
+    privacy: crate::retrieval::Privacy,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -589,6 +590,10 @@ impl ServerHandler for Session {
             } else {
                 "Without selected scopes, recall and context discover across allowed scopes. "
             });
+            instructions.push_str(&format!(
+                "Scope discovery shows details up to {} by default. Name a scope to see its details within policy. ",
+                server.default_privacy.as_str()
+            ));
             if server.policy.restricted() {
                 instructions.push_str(&format!("Allowed scopes: {:?}. ", server.policy.patterns()));
             }
@@ -781,11 +786,13 @@ impl Session {
         self.server
             .upgrade()
             .map(|server| {
-                server.scoped(
+                let mut scoped = server.scoped(
                     self.profile.read_only,
                     self.profile.scopes.as_deref(),
                     self.profile.default_scope.as_deref(),
-                )
+                );
+                scoped.default_privacy = self.profile.privacy;
+                scoped
             })
             .ok_or_else(|| ErrorData::internal_error("server is stopping", None))
     }
@@ -848,7 +855,7 @@ fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
             "Start every session with this. Without a query it returns the pinned rules and preferences that always apply; with the task as query, what is known about it. A Markdown briefing; records no usage."
         }
         "memory_describe_scope" => {
-            "Set the description of an existing scope. Use an empty description to clear it."
+            "Set an existing scope's description, privacy, or both. An empty description clears it; normal clears the privacy override."
         }
         "memory_doctor" => "Check store, embedding endpoint, and worker health.",
         "memory_embeddings" => {
@@ -910,7 +917,7 @@ fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
         "memory_stats" => "Report memory counts and embedding coverage.",
         "memory_used" => "Mark memories that helped with a task, boosting them in future recall.",
         "memory_catalog" => {
-            "Discover what is active: packages, memory types with fields and accepted values, named views and operations with parameters and availability, scopes (section scopes). Use search, package, type, view, operation or scope. Definition detail includes source. With check: true, preview what a binding would break. Read-only; call it before writing typed records in a new scope."
+            "Discover scopes, packages, types, views and operations. Use section: scopes to list scope names and levels; details require sufficient privacy or an exact scope. Use search, package, type, view, operation or scope for definitions. With check: true, preview what a binding would break. Read-only; call it before writing typed records in a new scope."
         }
         "memory_package" => {
             "Change packages (action apply, bind, unbind): apply a definition, bind or unbind a scope pattern. Needs an unrestricted scope policy; narrowing is refused while stored data would break."

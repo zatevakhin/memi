@@ -44,7 +44,7 @@ use crate::{
     },
     paths::{Paths, absolute},
     render,
-    retrieval::{ContextRequest, Mode, RecallRequest, similar::SimilarRequest},
+    retrieval::{ContextRequest, Mode, Privacy, RecallRequest, similar::SimilarRequest},
     server,
 };
 
@@ -478,11 +478,15 @@ enum SavedAction {
 
 #[derive(Subcommand)]
 enum MaintenanceAction {
-    /// Set an existing scope's description, or clear it with an empty string.
+    /// Set an existing scope's description, privacy, or both.
     DescribeScope {
         name: String,
+        /// An empty string clears the description.
+        #[arg(long, required_unless_present = "privacy")]
+        description: Option<String>,
+        /// Set to normal to clear an override.
         #[arg(long)]
-        description: String,
+        privacy: Option<Privacy>,
     },
     /// Consolidate source memories into an insight.
     Consolidate(Box<ConsolidateArgs>),
@@ -739,9 +743,12 @@ struct CatalogArgs {
     /// With --scopes: only scopes starting with this prefix.
     #[arg(long)]
     prefix: Option<String>,
-    /// With --scopes: also scopes whose memories are all superseded, invalidated, expired or inactive.
+    /// List only scopes, including those whose non-forgotten memories are all non-live.
     #[arg(long)]
     all: bool,
+    /// Highest privacy level to show scope details for (default: normal).
+    #[arg(long)]
+    privacy: Option<Privacy>,
 }
 
 #[derive(Args)]
@@ -1560,6 +1567,7 @@ impl Cli {
                         section: args.scopes.then(|| "scopes".to_owned()),
                         prefix: args.prefix.clone(),
                         all: args.all,
+                        privacy: args.privacy,
                         ..CatalogRequest::default()
                     },
                 )
@@ -2231,13 +2239,18 @@ impl Cli {
         action: &MaintenanceAction,
     ) -> Result<(&'static str, Value)> {
         Ok(match action {
-            MaintenanceAction::DescribeScope { name, description } => (
+            MaintenanceAction::DescribeScope {
+                name,
+                description,
+                privacy,
+            } => (
                 DescribeScopeRequest::META.method,
                 self.operation(
                     config,
                     DescribeScopeRequest {
                         name: name.clone(),
                         description: description.clone(),
+                        privacy: *privacy,
                     },
                 )
                 .await?,

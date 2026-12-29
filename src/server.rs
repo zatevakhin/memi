@@ -33,6 +33,7 @@ pub struct Server {
     pub read_only: bool,
     pub default_scope: String,
     pub(crate) default_scope_supplied: bool,
+    pub(crate) default_privacy: crate::retrieval::Privacy,
     pub(crate) policy: ScopePolicy,
     shared: Arc<Shared>,
 }
@@ -206,6 +207,7 @@ impl Server {
             read_only: self.read_only || read_only,
             default_scope: default_scope.unwrap_or(&self.default_scope).to_owned(),
             default_scope_supplied: default_scope.is_some() || self.default_scope_supplied,
+            default_privacy: self.default_privacy,
             policy: self.policy.narrow(scopes),
             shared: self.shared.clone(),
         }
@@ -382,6 +384,7 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
         read_only,
         default_scope,
         default_scope_supplied,
+        default_privacy: Default::default(),
         policy,
         shared: Arc::new(Shared {
             store,

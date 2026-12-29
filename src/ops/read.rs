@@ -686,11 +686,20 @@ pub struct ScopesRequest {
     /// Also list scopes whose memories are all superseded, invalidated, expired or inactive.
     #[serde(default)]
     pub all: bool,
+    pub scope: Option<String>,
+    pub privacy: crate::retrieval::Privacy,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ScopeInfo {
     pub scope: String,
+    pub privacy: crate::retrieval::Privacy,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ScopeDetails>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ScopeDetails {
     pub description: Option<String>,
     pub live: i64,
     pub updated_at: String,
@@ -714,23 +723,47 @@ pub(crate) fn scopes_on(
     policy: &ScopePolicy,
     request: ScopesRequest,
 ) -> Result<ScopesResult> {
+    use crate::retrieval::Privacy;
+
+    if let Some(scope) = &request.scope {
+        model::validate_scope(scope)?;
+        policy.check(scope)?;
+    }
     let now = model::timestamp(model::now());
-    let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at, s.description FROM scopes s
+    let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at, s.description, p.privacy
+            FROM scopes s
+            LEFT JOIN scope_privacy p ON p.scope_id=s.id
             LEFT JOIN memories m ON m.scope_id=s.id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1)
-            WHERE (?2 IS NULL OR instr(s.name,?2)=1)
+            WHERE (?2 IS NULL OR instr(s.name,?2)=1) AND (?3 IS NULL OR s.name=?3)
               AND EXISTS(SELECT 1 FROM memories f WHERE f.scope_id=s.id AND f.status<>'forgotten')
-            GROUP BY s.id ORDER BY s.name")?;
-    let mut scopes = stmt
-        .query_map(rusqlite::params![now, request.prefix], |r| {
-            Ok(ScopeInfo {
-                scope: r.get(0)?,
-                live: r.get(1)?,
-                updated_at: r.get(2)?,
-                description: r.get(3)?,
+            GROUP BY s.id HAVING (?4 OR count(m.id)>0) ORDER BY s.name")?;
+    let mut rows = stmt.query(rusqlite::params![
+        now,
+        request.prefix,
+        request.scope,
+        request.all
+    ])?;
+    let mut scopes = Vec::new();
+    while let Some(row) = rows.next()? {
+        let scope: String = row.get(0)?;
+        if !policy.allows(&scope) {
+            continue;
+        }
+        let privacy = row.get::<_, Option<Privacy>>(4)?.unwrap_or_default();
+        let details = if privacy <= request.privacy || request.scope.is_some() {
+            Some(ScopeDetails {
+                live: row.get(1)?,
+                updated_at: row.get(2)?,
+                description: row.get(3)?,
             })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    // V0.6: scopes without a live memory are listed only with `all`.
-    scopes.retain(|row| policy.allows(&row.scope) && (request.all || row.live > 0));
+        } else {
+            None
+        };
+        scopes.push(ScopeInfo {
+            scope,
+            privacy,
+            details,
+        });
+    }
     Ok(ScopesResult { scopes })
 }

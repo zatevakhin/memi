@@ -286,7 +286,19 @@ impl Operation for RecallRequest {
 }
 
 /// Read visibility ceiling, not a permission or a record property.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    JsonSchema,
+    clap::ValueEnum,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Privacy {
     #[default]
@@ -295,20 +307,34 @@ pub enum Privacy {
     Confidential,
 }
 
+impl Privacy {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Private => "private",
+            Self::Confidential => "confidential",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "normal" => Some(Self::Normal),
+            "private" => Some(Self::Private),
+            "confidential" => Some(Self::Confidential),
+            _ => None,
+        }
+    }
+}
+
 // Derived enum decoding would also accept objects such as {"confidential":null}.
 impl<'de> Deserialize<'de> for Privacy {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        match String::deserialize(deserializer)?.as_str() {
-            "normal" => Ok(Self::Normal),
-            "private" => Ok(Self::Private),
-            "confidential" => Ok(Self::Confidential),
-            other => Err(serde::de::Error::unknown_variant(
-                other,
-                &["normal", "private", "confidential"],
-            )),
-        }
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value).ok_or_else(|| {
+            serde::de::Error::unknown_variant(&value, &["normal", "private", "confidential"])
+        })
     }
 }
 

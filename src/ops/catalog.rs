@@ -41,15 +41,22 @@ pub struct CatalogRequest {
     /// pattern to check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
-    /// `scopes` lists scopes with live memories and their descriptions.
+    /// `scopes` lists only scopes, with details when included by privacy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
     /// With `section: scopes`: only scopes starting with this prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
-    /// With `section: scopes`: also scopes whose memories are all non-live.
+    /// List only scopes, including scopes whose non-forgotten memories are all non-live.
     #[serde(default)]
     pub all: bool,
+    /// Highest level for scope listing details; allowed names and levels remain visible.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::read::present"
+    )]
+    pub privacy: Option<crate::retrieval::Privacy>,
     /// Preview what a binding would break, without changing anything: list stored entity
     /// strings, relations and typed fields that break the rules in effect. `package` checks as
     /// if it were also bound to the selected scopes.
@@ -218,28 +225,40 @@ pub(crate) fn catalog_on(
     if !request.scopes.is_empty() || request.limit.is_some() {
         return Err(Error::usage("`scopes` and `limit` belong to `check`"));
     }
-    match request.section.as_deref() {
-        None => {}
-        Some("scopes") => {
-            let result = super::read::scopes_on(
-                conn,
-                &server.policy,
-                ScopesRequest {
-                    prefix: request.prefix,
-                    all: request.all,
-                },
-            )?;
-            return Ok(CatalogResult {
-                scopes: Some(result.scopes),
-                ..CatalogResult::default()
-            });
-        }
+    let scopes_only = match request.section.as_deref() {
+        None => request.all,
+        Some("scopes") => true,
         Some(_) => return Err(Error::usage("section must be `scopes`")),
+    };
+    if request.prefix.is_some() && !scopes_only {
+        return Err(Error::usage("`prefix` belongs to `section: scopes`"));
     }
-    if request.prefix.is_some() || request.all {
-        return Err(Error::usage(
-            "`prefix` and `all` belong to `section: scopes`",
-        ));
+    let overview = request.scope.is_none()
+        && request.search.is_none()
+        && request.package.is_none()
+        && request.type_name.is_none()
+        && request.view.is_none()
+        && request.operation.is_none();
+    let scope_rows = if scopes_only || overview {
+        let scopes = super::read::scopes_on(
+            conn,
+            &server.policy,
+            ScopesRequest {
+                prefix: request.prefix,
+                all: request.all,
+                scope: request.scope.clone(),
+                privacy: request.privacy.unwrap_or(server.default_privacy),
+            },
+        )?;
+        Some(scopes.scopes)
+    } else {
+        None
+    };
+    if scopes_only {
+        return Ok(CatalogResult {
+            scopes: scope_rows,
+            ..CatalogResult::default()
+        });
     }
     if let Some(scope) = &request.scope {
         model::validate_scope(scope)?;
@@ -269,6 +288,7 @@ pub(crate) fn catalog_on(
     };
     let mut result = CatalogResult {
         scope: scope.clone(),
+        scopes: scope_rows,
         ..CatalogResult::default()
     };
     if request.operation.is_some() && (request.view.is_some() || request.type_name.is_some()) {

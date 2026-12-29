@@ -46,6 +46,8 @@ pub(super) async fn list_resources(server: &Server) -> Result<ListResourcesResul
         ops::read::ScopesRequest {
             prefix: None,
             all: false,
+            scope: None,
+            privacy: server.default_privacy,
         },
     )
     .await

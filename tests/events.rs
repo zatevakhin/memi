@@ -56,10 +56,21 @@ fn scope_and_evidence_events_only_carry_identifiers() {
         "describe-scope",
         "global",
         "--description",
-        "Private description",
+        "Fixture description",
+        "--privacy",
+        "private",
     ];
-    server.ok(&describe);
+    assert_eq!(server.ok(&describe)["changed"], true);
     assert_eq!(server.ok(&describe)["changed"], false);
+    let level_only = [
+        "maintenance",
+        "describe-scope",
+        "global",
+        "--privacy",
+        "confidential",
+    ];
+    assert_eq!(server.ok(&level_only)["changed"], true);
+    assert_eq!(server.ok(&level_only)["changed"], false);
     server.ok(&[
         "write",
         "--id",
@@ -73,14 +84,16 @@ fn scope_and_evidence_events_only_carry_identifiers() {
     assert_eq!(read["memories"][0]["support"], "needs_review");
     let result = server.ok(&["events", "--since", &since]);
     let events = result["events"].as_array().unwrap();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0]["kind"], "scope.updated");
-    assert_eq!(events[0]["scope"], "global");
-    assert_eq!(events[0]["ids"], json!([]));
-    assert_eq!(events[0]["data"], json!({}));
-    assert_eq!(events[1]["kind"], "memory.updated");
-    assert_eq!(events[1]["ids"], json!([id]));
-    assert_eq!(events[1]["data"], json!({"version":2}));
+    assert_eq!(events.len(), 3);
+    for event in &events[..2] {
+        assert_eq!(event["kind"], "scope.updated");
+        assert_eq!(event["scope"], "global");
+        assert_eq!(event["ids"], json!([]));
+        assert_eq!(event["data"], json!({}));
+    }
+    assert_eq!(events[2]["kind"], "memory.updated");
+    assert_eq!(events[2]["ids"], json!([id]));
+    assert_eq!(events[2]["data"], json!({"version":2}));
 }
 
 #[test]
