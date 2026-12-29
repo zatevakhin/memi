@@ -1,0 +1,37 @@
+## ADDED Requirements
+
+### Requirement: One Privacy button controls the tab
+
+The top bar beside the theme choice SHALL offer Privacy on desktop and phone. Show exactly two checkboxes, `Show private` and `Show confidential`. Send one `privacy` value on reads. Neither checked means `normal`, private alone means `private`, and both mean `confidential`. Highlight the button whenever either is checked. No UI action changes a stored level or authenticates the user.
+
+#### Scenario: Checkboxes keep the order
+- **WHEN** a user checks Show confidential, unchecks it, checks it again and unchecks Show private
+- **THEN** the tab goes from normal to both checked, private only, both checked, then both off, without an impossible confidential-only selection
+
+#### Scenario: A reload is not a new tab
+- **WHEN** a private tab reloads, a new tab opens from it or a user duplicates it
+- **THEN** the reload remains private; new and duplicated tabs start normal, independent of the original, even if the browser copied session storage. A missing, inaccessible or invalid saved value defaults to normal. Restored broad searches, pins and recent items are not explicit scope or ID choices.
+
+### Requirement: Every page respects the same read level
+
+All UI reads SHALL apply the tab's level, including pages without a scope picker. Display a small `private` or `confidential` label on every such scope and record shown, including direct IDs. When data is omitted, show one notice with distinct scope counts by level. Clicking it SHALL raise the tab to the highest omitted level needed to show the listed groups, never bypassing server policy.
+
+#### Scenario: From Home to a single record
+- **WHEN** Home, Search, Context, Views, Packages, things, Graph, Map, Activity, server details and record detail read a mixed store at each level
+- **THEN** only eligible records contribute to results, counts, status coverage, suggestions, layouts and links; included higher-level data is labeled, known IDs follow the CLI rule and usage remains unchanged
+
+#### Scenario: Show what the page left out
+- **WHEN** a phone or desktop page omits two private scopes and no confidential scopes, and the user clicks its notice
+- **THEN** the tab switches to private and refreshes the page, the button stays highlighted and the notice disappears; when both groups were omitted the same action selects confidential
+
+#### Scenario: An exact choice is local
+- **WHEN** a user with both boxes off ticks one confidential scope in the picker
+- **THEN** its records appear labeled, other confidential scopes remain excluded, the boxes stay off and a page using All still reads at normal
+
+#### Scenario: The picker does not turn a group into consent
+- **WHEN** someone selects All or a group, then unchecks one ordinary member
+- **THEN** only scopes eligible at the tab level or deliberately selected by name participate; expanding a group into names cannot silently opt in to higher levels
+
+#### Scenario: An open tab stays current
+- **WHEN** a user changes the tab setting or another client changes a scope's privacy while results or live updates are in flight
+- **THEN** refresh affected results and subscriptions, discard stale replies and clear newly excluded counts, plots, suggestions, cached detail and Activity; reconnect with the current level and restore eligible data when included again
