@@ -32,10 +32,52 @@ mod overview;
 mod selected;
 mod title;
 
+const DISPATCHED_READS: &[&str] = &[
+    "stats",
+    "catalog",
+    "query",
+    "get",
+    "history",
+    "recall",
+    "context",
+    "graph",
+    "entity.list",
+    "entity.show",
+    "embeddings.status",
+    "server.status",
+];
+
+// Register the dedicated handlers and expose their names from the same list.
+macro_rules! api_routes {
+    ($($name:literal => $handler:expr),+ $(,)?) => {
+        fn api_router(router: Router<Ui>) -> Router<Ui> {
+            router.route("/ui/api/{operation}", post(read))
+                $(.route(concat!("/ui/api/", $name), $handler))+
+        }
+
+        pub fn api_operations() -> impl Iterator<Item = &'static str> {
+            DISPATCHED_READS.iter().copied().chain([$($name),+])
+        }
+    };
+}
+
+api_routes! {
+    "activity" => get(activity::follow),
+    "changes" => post(entity::changes),
+    "entities" => post(entities::list),
+    "failed" => post(matching::failed),
+    "map" => post(map::project),
+    "overview" => post(overview::read),
+    "records" => post(matching::records),
+    "relations" => post(entity::relations),
+    "search" => post(matching::search),
+    "tally" => post(matching::tally),
+}
+
 /// The UI's routes on the shared HTTP listener: the page and its assets at `/` and `/assets`,
 /// and its read-only JSON operations under `/ui/api`.
 pub(crate) fn router(server: Weak<Server>, deadline: Duration) -> Router {
-    Router::new()
+    let assets = Router::new()
         .route(
             "/",
             get(|headers: HeaderMap| async move { asset("index.html", &headers) }),
@@ -45,18 +87,8 @@ pub(crate) fn router(server: Weak<Server>, deadline: Duration) -> Router {
             get(|Path(path): Path<String>, headers: HeaderMap| async move {
                 asset(&format!("assets/{path}"), &headers)
             }),
-        )
-        .route("/ui/api/{operation}", post(read))
-        .route("/ui/api/activity", get(activity::follow))
-        .route("/ui/api/changes", post(entity::changes))
-        .route("/ui/api/entities", post(entities::list))
-        .route("/ui/api/failed", post(matching::failed))
-        .route("/ui/api/map", post(map::project))
-        .route("/ui/api/overview", post(overview::read))
-        .route("/ui/api/records", post(matching::records))
-        .route("/ui/api/relations", post(entity::relations))
-        .route("/ui/api/search", post(matching::search))
-        .route("/ui/api/tally", post(matching::tally))
+        );
+    api_router(assets)
         // An unlisted operation is 404 whatever the method, not 405 with an `Allow` hint.
         .method_not_allowed_fallback(|| async { unknown_operation() })
         .layer(DefaultBodyLimit::max(protocol::MAX_FRAME))
@@ -126,21 +158,7 @@ async fn read(
     payload: std::result::Result<Json<Value>, JsonRejection>,
 ) -> std::result::Result<Json<Value>, ApiError> {
     // Do not infer this from catalog hints: `used` is marked read-only but changes usage.
-    if !matches!(
-        operation.as_str(),
-        "stats"
-            | "catalog"
-            | "query"
-            | "get"
-            | "history"
-            | "recall"
-            | "context"
-            | "graph"
-            | "entity.list"
-            | "entity.show"
-            | "embeddings.status"
-            | "server.status"
-    ) {
+    if !DISPATCHED_READS.contains(&operation.as_str()) {
         return Err(unknown_operation());
     }
     let mut params = payload

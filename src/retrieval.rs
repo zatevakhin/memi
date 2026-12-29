@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) mod semantic;
 pub mod similar;
@@ -285,6 +285,39 @@ impl Operation for RecallRequest {
     };
 }
 
+/// Read visibility ceiling, not a permission or a record property.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Privacy {
+    #[default]
+    Normal,
+    Private,
+    Confidential,
+}
+
+// Derived enum decoding would also accept objects such as {"confidential":null}.
+impl<'de> Deserialize<'de> for Privacy {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        match String::deserialize(deserializer)?.as_str() {
+            "normal" => Ok(Self::Normal),
+            "private" => Ok(Self::Private),
+            "confidential" => Ok(Self::Confidential),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["normal", "private", "confidential"],
+            )),
+        }
+    }
+}
+
+/// Selection before record predicates. Count each omitted, allowed scope once; no names.
+pub(crate) struct EligibleScopes {
+    pub(crate) names: Vec<String>,
+    pub(crate) omitted: BTreeMap<Privacy, usize>,
+}
+
 /// The scopes a read asked for, validated and checked against the access policy, before the
 /// patterns among them are resolved against the store (design D1, D2).
 ///
@@ -300,6 +333,7 @@ pub(crate) struct ScopeSelection {
     patterns: Vec<String>,
     policy: ScopePolicy,
     defaulted: bool,
+    implicit_global: bool,
 }
 
 impl ScopeSelection {
@@ -309,12 +343,34 @@ impl ScopeSelection {
         default_scope: Option<&str>,
         include_global: bool,
     ) -> Result<Self> {
-        let policy = server.policy.clone();
+        Self::from_request(
+            server.policy.clone(),
+            requested,
+            default_scope.or(Some(&server.default_scope)),
+            include_global,
+        )
+    }
+
+    fn from_request(
+        policy: ScopePolicy,
+        requested: &[String],
+        effective_default: Option<&str>,
+        include_global: bool,
+    ) -> Result<Self> {
         if requested.is_empty() {
-            let default = default_scope.unwrap_or(&server.default_scope);
+            let Some(default) = effective_default else {
+                return Ok(Self {
+                    literals: Vec::new(),
+                    patterns: vec!["*".into()],
+                    policy,
+                    defaulted: true,
+                    implicit_global: false,
+                });
+            };
             model::validate_scope(default)?;
             let mut literals = vec![default.to_owned()];
-            if include_global && default != "global" {
+            let implicit_global = include_global && default != "global";
+            if implicit_global {
                 literals.push("global".into());
             }
             literals.retain(|scope| policy.allows(scope));
@@ -326,6 +382,7 @@ impl ScopeSelection {
                 patterns: Vec::new(),
                 policy,
                 defaulted: true,
+                implicit_global,
             });
         }
         let (patterns, literals): (Vec<_>, Vec<_>) = requested
@@ -346,6 +403,7 @@ impl ScopeSelection {
             patterns,
             policy,
             defaulted: false,
+            implicit_global: false,
         })
     }
 
@@ -356,15 +414,12 @@ impl ScopeSelection {
         default_scope: Option<&str>,
         include_global: bool,
     ) -> Result<Self> {
-        if requested.is_empty() && default_scope.is_none() && !server.default_scope_supplied {
-            return Ok(Self {
-                literals: Vec::new(),
-                patterns: vec!["*".into()],
-                policy: server.policy.clone(),
-                defaulted: true,
-            });
-        }
-        Self::new(server, requested, default_scope, include_global)
+        let default = default_scope.or_else(|| {
+            server
+                .default_scope_supplied
+                .then_some(server.default_scope.as_str())
+        });
+        Self::from_request(server.policy.clone(), requested, default, include_global)
     }
 
     /// One literal scope, checked against the policy; never a pattern, even with a trailing `*`.
@@ -376,6 +431,7 @@ impl ScopeSelection {
             patterns: Vec::new(),
             policy: server.policy.clone(),
             defaulted: false,
+            implicit_global: false,
         })
     }
 
@@ -400,6 +456,44 @@ impl ScopeSelection {
     /// The selected scope names, sorted and deduplicated; possibly empty. Run it in the read
     /// transaction of the query so the pattern sees the same scopes as the query.
     pub(crate) fn resolve(&self, conn: &Connection) -> Result<Vec<String>> {
+        // Existing callers stay unfiltered until they supply a snapshot level lookup.
+        let resolved =
+            self.resolve_eligible(conn, Privacy::Confidential, |_| Ok(Privacy::Normal))?;
+        debug_assert!(resolved.omitted.is_empty());
+        Ok(resolved.names)
+    }
+
+    /// Apply a level lookup from the same read snapshot, after policy and deduplication.
+    pub(crate) fn resolve_eligible(
+        &self,
+        conn: &Connection,
+        ceiling: Privacy,
+        mut level: impl FnMut(&str) -> Result<Privacy>,
+    ) -> Result<EligibleScopes> {
+        let mut names = self.resolve_names(conn)?;
+        let mut omitted = BTreeMap::new();
+        if ceiling != Privacy::Confidential {
+            let mut selected = Vec::new();
+            for name in names {
+                let exact =
+                    !(self.implicit_global && name == "global") && self.literals.contains(&name);
+                if exact {
+                    selected.push(name);
+                    continue;
+                }
+                let stored = level(&name)?;
+                if stored <= ceiling {
+                    selected.push(name);
+                } else {
+                    *omitted.entry(stored).or_default() += 1;
+                }
+            }
+            names = selected;
+        }
+        Ok(EligibleScopes { names, omitted })
+    }
+
+    fn resolve_names(&self, conn: &Connection) -> Result<Vec<String>> {
         let mut names = self.literals.clone();
         if !self.patterns.is_empty() {
             let mut stmt = conn.prepare_cached("SELECT name FROM scopes")?;
@@ -1937,5 +2031,165 @@ impl ContextResult {
         self.text.push_str(&line);
         self.items.push(item);
         true
+    }
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+    use Privacy::{Confidential, Normal, Private};
+
+    fn fixture() -> (Connection, ScopePolicy) {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE scopes (id INTEGER PRIMARY KEY, name TEXT UNIQUE, level TEXT);
+             CREATE TABLE memories (scope_id INTEGER, sequence INTEGER);
+             INSERT INTO scopes VALUES (1,'global','normal'), (2,'notes:two','private'),
+                (3,'notes:one','confidential'), (4,'notes:three','confidential'),
+                (5,'notes:denied','confidential');
+             INSERT INTO memories VALUES (1,1), (2,2), (3,3), (4,4), (5,5);",
+        )
+        .unwrap();
+        let allowed = ["global", "notes:one", "notes:two", "notes:three"].map(str::to_owned);
+        (conn, ScopePolicy::unrestricted().narrow(Some(&allowed)))
+    }
+
+    fn eligible(conn: &Connection, selection: &ScopeSelection, ceiling: Privacy) -> EligibleScopes {
+        selection
+            .resolve_eligible(conn, ceiling, |name| {
+                // The lookup stands in for step 2's storage, not for selection or policy.
+                let level: String =
+                    conn.query_row("SELECT level FROM scopes WHERE name=?1", [name], |r| {
+                        r.get(0)
+                    })?;
+                assert_ne!(
+                    name, "notes:denied",
+                    "denied names must not reach level lookup"
+                );
+                Ok(serde_json::from_value(serde_json::Value::String(level)).unwrap())
+            })
+            .unwrap()
+    }
+
+    fn latest(conn: &Connection, scopes: &[String], min_sequence: i64) -> Option<String> {
+        let mut conditions = Conditions::default();
+        add_scopes(&mut conditions, scopes);
+        conditions.add("m.sequence>=?", [min_sequence.into()]);
+        conn.query_row(
+            &format!(
+                "SELECT s.name FROM memories m JOIN scopes s ON s.id=m.scope_id
+                      WHERE {} ORDER BY m.sequence DESC LIMIT 1",
+                conditions.where_sql()
+            ),
+            params_from_iter(conditions.values),
+            |r| r.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            _ => Err(e),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn privacy_latest_is_limited_after_selection() {
+        let (conn, policy) = fixture();
+        let selection =
+            ScopeSelection::from_request(policy, &["*".into()], Some("global"), false).unwrap();
+        for (ceiling, expected) in [
+            (Normal, "global"),
+            (Private, "notes:two"),
+            (Confidential, "notes:three"),
+        ] {
+            let scopes = eligible(&conn, &selection, ceiling);
+            assert_eq!(latest(&conn, &scopes.names, 0).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn privacy_overlaps_count_only_distinct_allowed_omissions_even_on_empty_pages() {
+        let (conn, policy) = fixture();
+        let broad = ["*", "notes:*"].map(str::to_owned);
+        let selection =
+            ScopeSelection::from_request(policy.clone(), &broad, Some("global"), true).unwrap();
+        let scopes = eligible(&conn, &selection, Normal);
+        assert_eq!(scopes.names, ["global"]);
+        assert_eq!(scopes.omitted, [(Private, 1), (Confidential, 2)].into());
+        assert_eq!(latest(&conn, &scopes.names, 2), None);
+
+        let mixed = ["notes:*", "notes:one", "notes:one"].map(str::to_owned);
+        let selection =
+            ScopeSelection::from_request(policy.clone(), &mixed, Some("global"), true).unwrap();
+        let scopes = eligible(&conn, &selection, Private);
+        assert_eq!(scopes.names, ["notes:one", "notes:two"]);
+        assert_eq!(scopes.omitted, [(Confidential, 1)].into());
+        let scopes = eligible(&conn, &selection, Normal);
+        assert_eq!(scopes.names, ["notes:one"]);
+        assert_eq!(scopes.omitted, [(Private, 1), (Confidential, 1)].into());
+
+        let denied = ["notes:*", "notes:denied"].map(str::to_owned);
+        let Err(error) =
+            ScopeSelection::from_request(policy.clone(), &denied, Some("global"), true)
+        else {
+            panic!("a policy-denied literal must fail")
+        };
+        assert_eq!(error.code, "permission_denied");
+
+        let higher_only =
+            ScopeSelection::from_request(policy, &["notes:*".into()], Some("global"), true)
+                .unwrap();
+        let scopes = eligible(&conn, &higher_only, Normal);
+        assert!(scopes.names.is_empty());
+        assert_eq!(latest(&conn, &scopes.names, 0), None);
+    }
+
+    #[test]
+    fn privacy_exact_default_is_not_discovery_or_global_fallback() {
+        let (conn, policy) = fixture();
+        conn.execute(
+            "UPDATE scopes SET level='confidential' WHERE name='global'",
+            [],
+        )
+        .unwrap();
+        let read = |default, include_global| {
+            let selection =
+                ScopeSelection::from_request(policy.clone(), &[], default, include_global).unwrap();
+            eligible(&conn, &selection, Normal)
+        };
+        let default = read(Some("notes:one"), true);
+        assert_eq!(default.names, ["notes:one"]);
+        assert_eq!(default.omitted, [(Confidential, 1)].into());
+        assert_eq!(read(Some("global"), true).names, ["global"]);
+        assert!(read(None, true).names.is_empty());
+    }
+
+    #[test]
+    fn privacy_levels_round_trip_and_reject_non_names() {
+        for (level, name) in [
+            (Normal, "normal"),
+            (Private, "private"),
+            (Confidential, "confidential"),
+        ] {
+            let json = format!("\"{name}\"");
+            assert_eq!(serde_json::to_string(&level).unwrap(), json);
+            assert_eq!(serde_json::from_str::<Privacy>(&json).unwrap(), level);
+        }
+        assert_eq!(Privacy::default(), Normal);
+        assert!(Normal < Private && Private < Confidential);
+        for invalid in [
+            "\"restricted\"",
+            "\"Private\"",
+            "null",
+            "1",
+            "1.0",
+            "1e0",
+            r#"{"confidential":null}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Privacy>(invalid).is_err(),
+                "accepted {invalid}"
+            );
+        }
     }
 }

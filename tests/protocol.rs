@@ -104,6 +104,156 @@ fn oversized_line() {
     assert_eq!(server.ok(&["server", "status"])["state"], "running");
 }
 
+#[tokio::test]
+async fn privacy_read_inventory() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use memi::retrieval::Privacy::{Confidential, Normal, Private};
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Rule {
+        Filter(memi::retrieval::Privacy),
+        Discover(memi::retrieval::Privacy),
+        Direct(memi::retrieval::Privacy),
+        ScopeUri,
+        Transfer,
+        Exempt,
+    }
+    use Rule::*;
+
+    // Direct IDs bypass the ceiling for the root only. Discover exposes allowed names and
+    // levels even when details are filtered. Transfer does not inherit the read ceiling.
+    // Columns: catalog methods (also MCP actions), UI operations, prompts, listed resources,
+    // and resource templates. Each row has a rule for normal, private, and confidential.
+    let matrix: [([&str; 5], [Rule; 3]); 6] = [
+        ([
+            "stats query recall similar context entity.list entity.show graph events events.follow
+             sources.list embeddings.status wait doctor lua.eval",
+            "stats query recall context entity.list entity.show graph embeddings.status server.status
+             activity changes entities failed map overview records relations search tally",
+            "capture consolidate recall_answer session_start",
+            "memi://health",
+            "",
+        ], [Filter(Normal), Filter(Private), Filter(Confidential)]),
+        (["catalog", "catalog", "", "memi://scopes", ""],
+         [Discover(Normal), Discover(Private), Discover(Confidential)]),
+        (["get history", "get history", "", "", "memi://memories/{id}"],
+         [Direct(Normal), Direct(Private), Direct(Confidential)]),
+        (["", "", "", "memi://scopes/global/context",
+          "memi://scopes/{scope}/context memi://scopes/{scope}/stats"], [ScopeUri; 3]),
+        (["export import", "", "", "", ""], [Transfer; 3]),
+        ([
+            "write maintenance.used maintenance.describe_scope maintenance.invalidate
+             maintenance.restore maintenance.forget maintenance.purge link.add link.remove
+             maintenance.consolidate sources.sync embeddings.retry embeddings.reindex saved.add
+             saved.remove package.apply package.bind package.unbind entity.add entity.set
+             entity.alias entity.unalias entity.remove lua.write",
+            "", "", "skill://memi/SKILL.md", "",
+        ], [Exempt; 3]),
+    ];
+
+    let check = |surface: usize, actual: BTreeSet<&str>| {
+        let mut classified = BTreeMap::new();
+        for (names, rules) in matrix {
+            for name in names[surface].split_whitespace() {
+                assert!(classified.insert(name, rules).is_none(), "duplicate {name}");
+            }
+        }
+        assert_eq!(classified.keys().copied().collect::<BTreeSet<_>>(), actual);
+        classified
+    };
+    let catalog = check(0, memi::ops::CATALOG.iter().map(|op| op.method).collect());
+    for op in memi::ops::CATALOG {
+        for rule in catalog[op.method] {
+            match rule {
+                Filter(_) | Discover(_) | Direct(_) => assert!(op.read_only, "{}", op.method),
+                Exempt if op.method != "maintenance.used" => {
+                    assert!(!op.read_only, "unjustified exemption: {}", op.method);
+                }
+                _ => {}
+            }
+        }
+    }
+    #[cfg(feature = "ui")]
+    check(1, memi::ui_api_operations().collect());
+
+    let home = TestHome::new();
+    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
+    let server = TestServer::start(home, &["--mcp"], &[]);
+    server.ok(&["write", "fixture record"]);
+    let client = mcp_client::connect(&server.home, "/mcp/admin").await;
+    let tools = mcp_client::tools(&client).await;
+    let mut expected = BTreeMap::<_, Vec<_>>::new();
+    for op in memi::ops::CATALOG {
+        match op.method {
+            "events.follow" => continue, // Control streaming only.
+            "lua.eval" | "lua.write" if !cfg!(feature = "lua") => continue,
+            _ => expected.entry(op.tool).or_default().push(op.method),
+        }
+    }
+    assert_eq!(tools.len(), expected.len());
+    for tool in &tools {
+        let methods = expected
+            .remove(tool.name.as_ref())
+            .expect("unclassified MCP tool");
+        let action = tool
+            .input_schema
+            .get("properties")
+            .and_then(|p| p.get("action"));
+        if methods.len() == 1 {
+            assert!(action.is_none(), "unexpected action on {}", tool.name);
+        } else {
+            let advertised = action.unwrap()["enum"].as_array().unwrap();
+            assert_eq!(advertised.len(), methods.len());
+            assert_eq!(
+                advertised
+                    .iter()
+                    .map(|v| v.as_str().unwrap())
+                    .collect::<BTreeSet<_>>(),
+                methods
+                    .iter()
+                    .map(|m| m.split_once('.').unwrap().1)
+                    .collect(),
+                "{}",
+                tool.name,
+            );
+        }
+    }
+    assert!(expected.is_empty());
+
+    let prompts = tokio::time::timeout(Duration::from_secs(8), client.list_all_prompts())
+        .await
+        .unwrap()
+        .unwrap();
+    check(2, prompts.iter().map(|p| p.name.as_str()).collect());
+    let resources = tokio::time::timeout(Duration::from_secs(8), client.list_all_resources())
+        .await
+        .unwrap()
+        .unwrap();
+    let templates =
+        tokio::time::timeout(Duration::from_secs(8), client.list_all_resource_templates())
+            .await
+            .unwrap()
+            .unwrap();
+    let skills = tokio::time::timeout(Duration::from_secs(8), client.list_all_skills())
+        .await
+        .unwrap()
+        .unwrap();
+    check(
+        3,
+        resources
+            .iter()
+            .map(|r| r.uri.as_str())
+            .chain(skills.iter().map(|s| s.uri.as_str()))
+            .collect(),
+    );
+    check(
+        4,
+        templates.iter().map(|r| r.uri_template.as_str()).collect(),
+    );
+    mcp_client::cancel(client).await;
+}
+
 #[test]
 fn catalog_protocol_and_cli_parity() {
     let home = TestHome::new();
