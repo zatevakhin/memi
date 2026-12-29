@@ -847,7 +847,9 @@ fn select_on(
     }
     if request.has_near_duplicates {
         conditions.add(
-            "EXISTS(SELECT 1 FROM near_duplicates d JOIN memories other
+            "(SELECT value FROM meta WHERE key='embedding.enabled')='true'
+             AND NOT EXISTS(SELECT 1 FROM meta WHERE key='embedding.replacement' AND value='true')
+             AND EXISTS(SELECT 1 FROM near_duplicates d JOIN memories other
                   ON other.public_id=CASE WHEN d.a_id=m.public_id THEN d.b_id ELSE d.a_id END
                   WHERE (d.a_id=m.public_id OR d.b_id=m.public_id) AND other.status='live'
                   AND (other.expires_at IS NULL OR other.expires_at>?))",

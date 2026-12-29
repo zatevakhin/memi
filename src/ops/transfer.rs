@@ -2,7 +2,7 @@ pub mod import;
 
 use std::collections::HashSet;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -65,14 +65,28 @@ impl Operation for ExportRequest {
     };
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, PartialEq)]
 struct EmbeddingIdentity {
     model: String,
     dims: usize,
     fingerprint: String,
 }
 
+impl EmbeddingIdentity {
+    fn vector_fingerprint(&self, input: &str) -> String {
+        // Keep the portable proof distinct from both the DB space identity and input hash.
+        crate::embed::fingerprint(&[
+            "memi-export/vector-input/v1".into(),
+            self.fingerprint.clone(),
+            self.dims.to_string(),
+            input.into(),
+        ])
+    }
+}
+
 fn identity(conn: &Connection) -> Result<Option<EmbeddingIdentity>> {
+    if crate::embed::worker::replacing(conn)? {
+        return Ok(None);
+    }
     let model = meta(conn, "embedding.model")?;
     let dims = meta(conn, "embedding.dims")?.and_then(|value| value.parse().ok());
     let fingerprint = meta(conn, "embedding.fingerprint")?;
@@ -430,6 +444,16 @@ fn write_export(
             result.versions += 1;
         }
         if let Some(config) = &config {
+            let metadata: Option<(Option<i64>, bool, String)> = tx
+                .prepare_cached(
+                    "SELECT chunk_chars,truncated,input_fingerprint FROM memory_embeddings
+                     WHERE memory_id=?1 AND state='embedded' AND input_fingerprint IS NOT NULL",
+                )?
+                .query_row([rowid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .optional()?;
+            let Some((size, truncated, input_fingerprint)) = metadata else {
+                continue;
+            };
             let mut query = tx.prepare_cached(
                 "SELECT embedding FROM memory_vectors WHERE memory_id=?1 ORDER BY chunk",
             )?;
@@ -445,14 +469,11 @@ fn write_export(
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             if !chunks.is_empty() {
-                let (size, truncated): (Option<i64>, Option<bool>) = tx.query_row(
-                    "SELECT chunk_chars,truncated FROM memory_embeddings WHERE memory_id=?1",
-                    [rowid],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )?;
+                let embedding = json!({"model":config.model,"dims":config.dims,
+                    "fingerprint":config.vector_fingerprint(&input_fingerprint)});
                 emit(
-                    json!({"type":"vectors","id":memory.id,"embedding":config,"chunks":chunks,
-                    "chunk_chars":size,"truncated":truncated.unwrap_or_default()}),
+                    json!({"type":"vectors","id":memory.id,"embedding":embedding,"chunks":chunks,
+                    "chunk_chars":size,"truncated":truncated}),
                 )?;
                 result.vectors += 1;
             }

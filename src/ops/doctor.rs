@@ -108,7 +108,7 @@ pub(crate) async fn doctor(server: &Server, _: DoctorRequest) -> DoctorResult {
         }),
         embeddings::status(server, embeddings::StatusRequest {}),
         async {
-            if let Some(embed) = &server.embed {
+            if let Some(embed) = server.embed.as_ref().filter(|embed| embed.settings.endpoint.is_some()) {
                 let input = [embed.settings.query("embedding dimension probe")];
                 Some(match tokio::time::timeout(Duration::from_secs(5), embed.request(&input)).await {
                     Ok(result) => result.map_err(|error| Error::new(error.code, error.message)),
@@ -128,8 +128,8 @@ pub(crate) async fn doctor(server: &Server, _: DoctorRequest) -> DoctorResult {
     let expected = queue.as_ref().ok().and_then(|queue| queue.dims);
     result.add(
         "embeddings",
-        match queue {
-            Ok(queue) if queue.worker == "disabled" => {
+        match &queue {
+            Ok(queue) if queue.provider == "disabled" => {
                 Check::warn("not_configured", "embedding queue is disabled")
             }
             Ok(queue) if queue.failed != 0 => Check {
@@ -137,9 +137,49 @@ pub(crate) async fn doctor(server: &Server, _: DoctorRequest) -> DoctorResult {
                 details: json!(queue),
             },
             Ok(queue) => Check::ok(json!(queue)),
-            Err(error) => Check::fail(error),
+            Err(error) => Check::fail(error.clone()),
         },
     );
+    // A queue read failure does not prevent inspecting the resident model.
+    let local = queue
+        .unwrap_or_else(|_| embeddings::status_snapshot(server, None, false, &Default::default()));
+    if let Some(state) = local.model_state.as_deref() {
+        let validated = matches!(state, "ready" | "unloaded");
+        result.add(
+            "model",
+            Check {
+                status: if state == "failed" {
+                    CheckStatus::Fail
+                } else if local.fallback_reason.is_some() || !validated {
+                    CheckStatus::Warn
+                } else {
+                    CheckStatus::Ok
+                },
+                details: json!({
+                    "provider":local.provider,
+                    "engine":local.engine,
+                    "model":local.model,
+                    "model_state":state,
+                    "requested_device":local.requested_device,
+                    "device":local.device,
+                    "backend":local.backend,
+                    "fallback_reason":local.fallback_reason,
+                    "last_error":local.last_error,
+                }),
+            },
+        );
+        result.add(
+            "dimension",
+            match expected.filter(|_| validated) {
+                Some(dims) => Check::ok(json!({"expected":dims,"received":dims})),
+                None => Check::warn(
+                    "not_checked",
+                    "the local model has not verified its dimension",
+                ),
+            },
+        );
+        return result;
+    }
     match probe {
         None => {
             for name in ["endpoint", "dimension"] {
@@ -168,7 +208,7 @@ pub(crate) async fn doctor(server: &Server, _: DoctorRequest) -> DoctorResult {
             result.add(
                 "endpoint",
                 Check::ok(
-                    json!({"url":crate::config::redacted_url(embed.settings.endpoint.as_str())}),
+                    json!({"url":embed.settings.endpoint.as_ref().map(|url| crate::config::redacted_url(url.as_str()))}),
                 ),
             );
             result.add(

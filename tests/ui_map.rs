@@ -196,6 +196,34 @@ async fn projection_follows_changed_embeddings() {
 }
 
 #[tokio::test]
+async fn projection_excludes_the_previous_model_during_replacement() {
+    let (home, endpoint) = fixture();
+    let mut server = TestServer::start(home.clone(), &["--ui"], &[]);
+    let ids = seed_axes(&server, &endpoint);
+    let before = project(&server, None).await;
+    assert_eq!(before["rows"].as_array().unwrap().len(), 3);
+    assert!(server.stop().success());
+
+    let replacement = FakeEmbedder::start();
+    replacement.configure(|b| {
+        b.dimensions = Some(3);
+        b.latency = Duration::from_millis(750);
+        b.vectors.insert("positive axis".into(), Y.to_vec());
+        b.vectors.insert("negative axis".into(), MINUS_X.to_vec());
+        b.vectors.insert("vertical axis".into(), Z.to_vec());
+    });
+    home.embedding_config(&replacement.url, "dims = 3");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    assert_eq!(project(&server, None).await["rows"], json!([]));
+    for id in &ids {
+        server.wait_embedding(id, "embedded");
+    }
+    let after = project(&server, None).await;
+    assert_eq!(after["rows"], before["rows"]);
+    assert_ne!(after["xy_f32le"], before["xy_f32le"]);
+}
+
+#[tokio::test]
 async fn empty_or_degenerate_projection_is_finite() {
     let (home, endpoint) = fixture();
     let server = TestServer::start(home, &["--ui"], &[]);
@@ -226,7 +254,12 @@ async fn query_projection_shares_the_displayed_basis() {
     let server = TestServer::start(home, &["--ui"], &[]);
     seed_axes(&server, &endpoint);
     set_vector(&endpoint, "map-query: beneath", [0.0, 0.0, -2.0]);
+    let events = server.ok(&["events"])["events"].clone();
+    // A write and an embedding completion for each of the three records.
+    assert_eq!(events.as_array().unwrap().len(), 6);
+    project(&server, None).await;
     let response = project(&server, Some("beneath")).await;
+    assert_eq!(server.ok(&["events"])["events"], events);
     assert!(response.get("query_unavailable").is_none());
     let third = 1.0 / 3.0;
     close(

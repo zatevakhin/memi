@@ -159,6 +159,56 @@ fn wait_times_out_after_a_committed_write() {
     );
 }
 
+#[cfg(all(feature = "fastembed", feature = "test-hooks"))]
+#[test]
+fn cold_start_exceeds_an_explicit_wait() {
+    use std::time::{Duration, Instant};
+
+    let home = TestHome::local_encoder("cpu");
+    let clock = home.path().join("idle-clock-ms");
+    fs::write(&clock, "0").unwrap();
+    let server = TestServer::start(
+        home,
+        &[],
+        &[
+            ("MEMI_TEST_EMBEDDING_CLOCK", clock.to_str().unwrap()),
+            ("MEMI_TEST_SCALE", "0.01"),
+            ("MEMI_TEST_EMBEDDING_HOLD_MS", "3000"),
+        ],
+    );
+    server.ok(&["write", "initial invoice", "--wait", "15s"]);
+    fs::write(&clock, "600000").unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while server.ok(&["embeddings", "status"])["model_state"] != "unloaded" {
+        assert!(Instant::now() < until, "{}", server.stderr());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::scope(|scope| {
+        let wake = scope.spawn(|| server.run(&["recall", "hold invoice"]));
+        let until = Instant::now() + Duration::from_secs(2);
+        while !server.stderr().contains("test local inference held") {
+            assert!(Instant::now() < until, "{}", server.stderr());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let result = fault(
+            &server.run(&["write", "--wait", "1s", "another invoice"]),
+            4,
+            "timeout",
+        );
+        let id = result["recovery"]["ids"][0].as_str().unwrap();
+        assert_eq!(
+            server.ok(&["embeddings", "status"])["model_state"],
+            "loading"
+        );
+        assert_eq!(
+            server.ok(&["get", id])["memories"][0]["text"],
+            "another invoice"
+        );
+        assert!(wake.join().unwrap().status.success());
+        server.wait_embedding(id, "embedded");
+    });
+}
+
 #[test]
 fn waiting_does_not_undo_an_atomic_capture() {
     let home = TestHome::new();
@@ -333,6 +383,10 @@ fn healthy_store() {
         serde_json::json!({"ok": true, "path": path, "exists": true})
     );
     assert_eq!(fake.requests().len(), 1);
+    assert_eq!(
+        result["checks"]["embeddings"]["details"]["provider"],
+        "http"
+    );
 }
 
 #[test]
@@ -486,16 +540,78 @@ fn init_with_the_embeddinggemma_2_preset() {
         "--url",
         url,
     ];
+    let error = fault(&home.run(&args), 1, "invalid_config");
+    assert!(error.to_string().contains("--model embeddinggemma-2"));
+    assert!(!home.path().join("config.toml").exists());
+}
+
+#[test]
+fn init_with_the_embeddinggemma_2_model() {
+    let home = TestHome::new();
+    let url = "http://127.0.0.1:1/v1";
+    let args = [
+        "config",
+        "init",
+        "--model",
+        "embeddinggemma-2",
+        "--url",
+        url,
+    ];
     let response = ok(&home.run(&args));
     let path = home.path().join("config.toml");
     assert_eq!(response["path"], path.to_str().unwrap());
     let original = fs::read_to_string(&path).unwrap();
     assert!(original.lines().any(|line| line.starts_with('#')));
     let shown = ok(&home.run(&["config", "show"]));
-    assert_eq!(shown["embedding"]["preset"]["value"], "embeddinggemma-2");
+    assert_eq!(shown["embedding"]["model"]["value"], "embeddinggemma-2");
     assert_eq!(shown["embedding"]["url"]["value"], url);
+    assert!(shown["embedding"].get("preset").is_none());
     fault(&home.run(&args), 1, "invalid_config");
     assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[test]
+fn minimal_local_setup() {
+    let home = TestHome::new();
+    let args = ["config", "init", "--provider", "fastembed"];
+    ok(&home.run(&args));
+    let path = home.path().join("config.toml");
+    let original = fs::read_to_string(&path).unwrap();
+    let shown = ok(&home.run(&["config", "show"]));
+    let embedding = &shown["embedding"];
+    assert_eq!(embedding["provider"]["value"], "fastembed");
+    assert_eq!(embedding["model"]["value"], "google/embeddinggemma-2");
+    assert_eq!(embedding["device"]["value"], "auto");
+    assert_eq!(embedding["auto_download"]["value"], true);
+    assert_eq!(embedding["idle_timeout"]["value"], "10m");
+    assert!(embedding.get("url").is_none());
+    fault(&home.run(&args), 1, "invalid_config");
+    assert_eq!(fs::read_to_string(path).unwrap(), original);
+}
+
+#[test]
+fn retired_presets_have_migration_guidance() {
+    let home = TestHome::new();
+    let flag = home.run(&["config", "init", "--preset", "synthetic-private-key"]);
+    let error = fault(&flag, 1, "invalid_config").to_string();
+    assert!(error.contains("--model") && !error.contains("synthetic-private-key"));
+    let env = home
+        .command(&["config", "show"])
+        .env("MEMI_EMBEDDING_PRESET", "embeddinggemma-2")
+        .output()
+        .unwrap();
+    assert!(
+        fault(&env, 1, "invalid_config")
+            .to_string()
+            .contains("MEMI_EMBEDDING_MODEL")
+    );
+    fs::write(
+        home.path().join("config.toml"),
+        "[embedding]\npreset = 'embeddinggemma-2'\nurl = 'http://127.0.0.1:1/v1'\n",
+    )
+    .unwrap();
+    let file = fault(&home.run(&["config", "show"]), 1, "invalid_config").to_string();
+    assert!(file.contains("embedding.model") && file.contains("templates"));
 }
 
 #[test]

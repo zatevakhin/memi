@@ -38,6 +38,7 @@
   });
 
   const current = $derived(pages.find((item) => item.path !== '/' && (place.path === item.path || place.path.startsWith(`${item.path}/`))) ?? (place.path === '/' ? pages[0] : undefined));
+  const visiblePages = $derived(pages.filter(({ path }) => path !== '/map' || status.semantic));
   /** What the page is called where the navigation has no entry for it. */
   const called = $derived(current?.name ?? (place.path.startsWith('/entity/') ? 'Entity' : place.path.startsWith('/reference') ? 'Packages' : 'Pages'));
   const apple = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -60,14 +61,14 @@
 <header>
   <a class="brand" href={to.home}><img src="/assets/memi.svg" alt="" width="22" height="22" />memi</a>
   <nav aria-label="Pages">
-    {#each pages as item (item.path)}<a href="#{item.path}" aria-current={current === item ? 'page' : undefined}>{item.name}</a>{/each}
+    {#each visiblePages as item (item.path)}<a href="#{item.path}" aria-current={current === item ? 'page' : undefined}>{item.name}</a>{/each}
   </nav>
   <div class="phone">
     <DropdownMenu.Root>
       <DropdownMenu.Trigger class="btn plain">{called}<Icon name="down" size={14} /></DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content class="popover menu" align="start" sideOffset={6}>
-          {#each pages as item (item.path)}<DropdownMenu.Item class="menu-item" onSelect={() => goto(`#${item.path}`)}>{item.name}{#if current === item}<span class="end"><Icon name="check" /></span>{/if}</DropdownMenu.Item>{/each}
+          {#each visiblePages as item (item.path)}<DropdownMenu.Item class="menu-item" onSelect={() => goto(`#${item.path}`)}>{item.name}{#if current === item}<span class="end"><Icon name="check" /></span>{/if}</DropdownMenu.Item>{/each}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

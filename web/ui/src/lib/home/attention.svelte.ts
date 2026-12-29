@@ -33,7 +33,7 @@ export class Attention {
       ...(failed ? [{ check: 'embedding' as const, tone: 'bad' as const, count: String(failed), text: failed === 1 ? 'record not embedded' : 'records not embedded', detail: embeddings.value?.last_error?.message ?? '' }] : []),
       ...some('evidence', evidence, 'record with changed evidence', 'records with changed evidence'),
       ...some('incomplete', incomplete, 'incomplete record', 'incomplete records'),
-      ...some('near-duplicates', near, 'record with near-duplicates', 'records with near-duplicates'),
+      ...(embeddings.value?.provider !== 'disabled' ? some('near-duplicates', near, 'record with near-duplicates', 'records with near-duplicates') : []),
     ];
   });
 }

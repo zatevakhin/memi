@@ -39,16 +39,7 @@ async fn perf_smoke() {
             "10s",
             "configuration probe",
         ]);
-        let seed = server.run(&["export", "--scope", "seed", "--include-vectors"]);
-        assert!(seed.status.success(), "{seed:?}");
-        let identity = String::from_utf8(seed.stdout)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .find(|record| record["type"] == "vectors")
-            .unwrap()["embedding"]
-            .clone();
-        assert_eq!(identity["dims"], dims);
+        let identity = server.fixture_embedding(dims);
 
         // Stage fake vectors through normal import to isolate recall from the worker's
         // all-neighbours duplicate detection while loading the corpus.
@@ -69,7 +60,7 @@ async fn perf_smoke() {
             writeln!(
                 file,
                 "{}",
-                json!({"type":"vectors","id":id,"embedding":identity,"chunks":[vector]})
+                json!({"type":"vectors","id":id,"embedding":identity(&text),"chunks":[vector]})
             )
             .unwrap();
         }
@@ -210,15 +201,7 @@ async fn map_labels_on_10k_memories() {
             "10s",
             "configuration probe",
         ]);
-        let seed = server.run(&["export", "--scope", "seed", "--include-vectors"]);
-        assert!(seed.status.success(), "{seed:?}");
-        let identity = String::from_utf8(seed.stdout)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .find(|record| record["type"] == "vectors")
-            .unwrap()["embedding"]
-            .clone();
+        let identity = server.fixture_embedding(DIMS);
         let path = server.home.path().join("map-labels.jsonl");
         let mut file = BufWriter::new(File::create(&path).unwrap());
         let timestamp = "2025-01-01T00:00:00Z";
@@ -254,7 +237,7 @@ async fn map_labels_on_10k_memories() {
             writeln!(
                 file,
                 "{}",
-                json!({"type":"vectors","id":id,"embedding":identity,"chunks":[vector]})
+                json!({"type":"vectors","id":id,"embedding":identity(&text),"chunks":[vector]})
             )
             .unwrap();
         }

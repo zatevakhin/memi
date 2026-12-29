@@ -216,6 +216,7 @@ pub(super) async fn failed(State(ui): State<Ui>, body: Body<FailedRequest>) -> A
             "SELECT m.public_id,s.name FROM memory_embeddings e JOIN memories m ON m.id=e.memory_id
             JOIN scopes s ON s.id=m.scope_id WHERE e.state='failed' AND m.status<>'forgotten'
             AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'
+            AND NOT EXISTS(SELECT 1 FROM meta WHERE key='embedding.replacement' AND value='true')
             ORDER BY e.updated_at DESC,m.public_id",
         )?;
         let rows = statement.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;

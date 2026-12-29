@@ -114,7 +114,7 @@ Make the two tokens first, one for agents and one for the command line:
 export MEMI_MCP_TOKEN=$(openssl rand -hex 32) MEMI_API_TOKEN=$(openssl rand -hex 32)
 ```
 
-Keep them: your clients need them too. Then start memi:
+Keep them: your clients need them too. These examples use the released 0.4 image, which still uses `MEMI_EMBEDDING_PRESET`. If you build an image from the unreleased source, use `MEMI_EMBEDDING_MODEL` instead (see [Migrating from presets](embeddings.md#migrating-from-presets)). Then start memi:
 
 ```sh
 docker run -d --name memi \

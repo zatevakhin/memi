@@ -89,7 +89,7 @@ A package lists Lua files with `lua_files = ["note-count.lua", "add-note.lua"]` 
 | `memi.get(id)`, `memi.history(id)` | One visible record or its ordinary history response |
 | `memi.query(filters)` | Iterator over exact matches; accepts `limit` but not `cursor` or `view` |
 | `memi.view(name, parameters)` | Iterator for a declarative view, JSON value for a computed view |
-| `memi.recall(request)`, `memi.context(request)`, `memi.similar(request)` | Ordinary ranked results, briefing or similarity response, including degradation |
+| `memi.recall(request)`, `memi.context(request)`, `memi.similar(request)` | Ordinary ranked results, briefing or similarity response, including [degradation and re-embedding](retrieval.md#degradation-and-re-embedding) from the configured provider |
 | `memi.graph(request)`, `memi.catalog(request)`, `memi.stats(request)` | Ordinary responses limited to visible data |
 | `memi.write(request)`, `memi.link(request)` | Ordinary record write or link addition, only in mutation mode |
 

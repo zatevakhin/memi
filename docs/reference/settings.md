@@ -110,26 +110,33 @@ Switches in the environment take `true`, `false`, `1` and `0`.
 
 | File | Default | Meaning |
 | --- | --- | --- |
-| `[retrieval] semantic_budget_ms` | 3000 | How long a search waits for the embedding endpoint |
+| `[retrieval] semantic_budget_ms` | 3000 | How long a search waits for a query embedding, including queueing, cold load and inference |
 | `[retrieval] near_duplicate_threshold` | 0.92 | How alike two records must be to count as near-duplicates, -1 to 1 |
 | `[retrieval] recall_counts_as_use` | `false` | Whether being found makes a record stronger |
 | `[retrieval] weights` | See the file above | What [ranking](retrieval.md#ranking) is made of |
 
 ## Embeddings
 
-Search by meaning is off until this section, or one of its variables, is there. [Embedding backends](embeddings.md) has complete examples.
+Without embedding configuration, search by meaning is off. An API key environment setting alone does not enable it. [Embedding backends](embeddings.md) has complete examples.
 
 | `[embedding]` | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `preset` | `MEMI_EMBEDDING_PRESET` | `plain` | Known values for a family of models |
-| `url` | `MEMI_EMBEDDING_URL` | Required | The base of the API, ending in `/v1` |
-| `model` | `MEMI_EMBEDDING_MODEL` | The preset's name; required without a preset | The name the service knows the model by |
-| `dims` | `MEMI_EMBEDDING_DIMS` | From the preset, else from the service | The length of a vector |
-| `api_key_env` | `MEMI_EMBEDDING_API_KEY_ENV` | Unset | The name of the variable that holds the key, never the key itself |
-| `query_template` | | From the preset | What is sent for a question; must contain `{text}` |
-| `document_template` | | From the preset | What is sent for a record; must contain `{text}` |
-| `chunk_chars` | | 1500; 2000 with `qwen3-embedding` | Longer records are embedded in parts of this size |
-| `batch_size` | | 16 | Texts per request, 1 to 16 |
+| `provider` | `MEMI_EMBEDDING_PROVIDER` | `http` with a URL; otherwise off when unconfigured | `http` or explicitly `fastembed` |
+| `url` | `MEMI_EMBEDDING_URL` | Required for HTTP | Base of the API, usually ending in `/v1`; forbidden for FastEmbed |
+| `model` | `MEMI_EMBEDDING_MODEL` | Required for HTTP; `google/embeddinggemma-2` for FastEmbed | HTTP model name or Hugging Face repository |
+| `dims` | `MEMI_EMBEDDING_DIMS` | From the model or its output | The length of a vector |
+| `api_key_env` | `MEMI_EMBEDDING_API_KEY_ENV` | Unset | HTTP only: name of the variable holding the key, never the key itself |
+| `file` | | Unset | FastEmbed: exact repository-relative Qwen3 GGUF filename; otherwise load safetensors |
+| `tokenizer` | | `model` | FastEmbed: repository containing `tokenizer.json` |
+| `device` | | `auto` | FastEmbed: `auto` prefers an available accelerator; `cpu` bypasses it |
+| `auto_download` | | `true` | FastEmbed: fetch missing assets; `false` forbids all model-host requests |
+| `idle_timeout` | | `"10m"` | FastEmbed: release the model after inactivity; `"0"` keeps it warm |
+| `cpu_threads` | | Automatic | FastEmbed: positive CPU thread limit |
+| `max_tokens` | | Model limit | FastEmbed: positive ceiling for rendered input, within model capacity |
+| `query_template` | | From the model | What is sent for a question; must contain `{text}` |
+| `document_template` | | From the model | What is sent for a record; must contain `{text}` |
+| `chunk_chars` | | 1500; 2000 with `qwen3-embedding` or `Qwen/Qwen3-Embedding-*` | Longer records are embedded in parts of this size |
+| `batch_size` | | 16 for HTTP; adaptive for FastEmbed | Input ceiling per batch, 1 to 16 |
 | `max_attempts` | | 8 | Tries before a record counts as failed |
 | `circuit_failures` | | 3 | Failures in a row after which memi pauses its requests |
 | `circuit_cooldown_secs` | | 30 | How long that pause is |

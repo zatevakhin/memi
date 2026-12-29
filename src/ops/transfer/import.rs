@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{EmbeddingIdentity, FORMAT_VERSION, INLINE_LIMIT, identity, inline_limit};
+use super::{FORMAT_VERSION, INLINE_LIMIT, identity, inline_limit};
 use crate::{
     embed::{EmbedClient, queue, worker::vector_blob},
     error::{Error, Result},
@@ -240,7 +240,8 @@ enum Record {
     Relation(Box<PortableRelation>),
     Vectors {
         id: String,
-        embedding: EmbeddingIdentity,
+        #[serde(default)]
+        embedding: Value,
         chunks: Vec<Vec<f32>>,
         chunk_chars: Option<usize>,
         #[serde(default)]
@@ -642,26 +643,36 @@ impl Batch<'_, '_> {
                 }
                 let (rowid, scope_id) = self.require_id(&id)?;
                 if let Some(embed) = self.embed
-                    && identity(tx)?.as_ref() == Some(&embedding)
+                    && let Some(proof) = embedding["fingerprint"].as_str()
+                    && let Some(space) = identity(tx)?
+                    && embedding["model"].as_str() == Some(space.model.as_str())
+                    && embedding["dims"].as_u64() == Some(space.dims as u64)
                 {
+                    let size = chunk_chars.unwrap_or(embed.settings.chunk_chars);
+                    if size == 0 {
+                        self.result.committed += 1;
+                        return Ok(());
+                    }
+                    let (text, title, updated_at): (String, Option<String>, String) = tx.query_row(
+                        "SELECT COALESCE(rendered_text,text),CASE WHEN NOT summary_defaulted THEN summary END,updated_at FROM memories WHERE id=?1", [rowid],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+                    let input = queue::inputs(&embed.settings, &text, title.as_deref(), size);
+                    let hash = input.hash(&embed.settings, title.as_deref());
+                    // The memory import already queued live records. Unverifiable sidecars
+                    // leave that work intact (or retain a current vector on a replay).
+                    if space.vector_fingerprint(&hash) != proof {
+                        self.result.committed += 1;
+                        return Ok(());
+                    }
                     if chunks.is_empty()
                         || chunks.iter().any(|chunk| {
-                            chunk.len() != embedding.dims || chunk.iter().any(|n| !n.is_finite())
+                            chunk.len() != space.dims || chunk.iter().any(|n| !n.is_finite())
                         })
                     {
                         return Err(Error::usage(
                             "vector chunks do not match the embedding dimension",
                         ));
                     }
-                    let size = chunk_chars.unwrap_or(embed.settings.chunk_chars);
-                    if size == 0 {
-                        return Err(Error::usage("chunk_chars must be positive"));
-                    }
-                    let (text, title, updated_at): (String, Option<String>, String) = tx.query_row(
-                        "SELECT COALESCE(rendered_text,text),CASE WHEN NOT summary_defaulted THEN summary END,updated_at FROM memories WHERE id=?1", [rowid],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-                    let input = queue::inputs(&embed.settings, &text, title.as_deref(), size);
-                    let hash = crate::embed::fingerprint(&input.items);
                     // New and pending memories have no vectors. Looking up absent vectors by
                     // memory ID in vec0 requires a scan, which grows with every imported record.
                     let embedded: Option<Option<String>> = tx

@@ -217,6 +217,9 @@ async fn observe(
     let mut last = None;
     let waiting = async {
         'waiting: loop {
+            // Reusing a probed index makes records visible without a completion event.
+            let reused = server.embedding_worker.reused.notified();
+            tokio::pin!(reused);
             let pending = request.pending;
             let request = request.clone();
             let policy = server.policy.clone();
@@ -234,10 +237,13 @@ async fn observe(
                     if request.pending {
                         if enabled {
                             let mut stmt = conn.prepare_cached(
-                                "SELECT s.name,e.state,count(*) FROM memory_embeddings e
-                            JOIN memories m ON m.id=e.memory_id JOIN scopes s ON s.id=m.scope_id
+                                "SELECT s.name,CASE WHEN EXISTS(SELECT 1 FROM meta
+                                WHERE key='embedding.replacement' AND value='true')
+                                THEN 'pending' ELSE COALESCE(e.state,'disabled') END,count(*)
+                            FROM memories m JOIN scopes s ON s.id=m.scope_id
+                            LEFT JOIN memory_embeddings e ON e.memory_id=m.id
                             WHERE m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1)
-                            GROUP BY s.name,e.state",
+                            GROUP BY s.name,2",
                             )?;
                             for row in stmt.query_map(params![now], |r| {
                                 Ok((
@@ -278,6 +284,7 @@ async fn observe(
             tokio::pin!(expiry_check);
             loop {
                 let change = tokio::select! {
+                    _ = &mut reused => continue 'waiting,
                     _ = &mut expiry_check, if pending => continue 'waiting,
                     change = changes.recv() => change,
                 };
