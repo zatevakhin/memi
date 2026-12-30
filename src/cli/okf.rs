@@ -5,7 +5,10 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    retrieval::Privacy,
+};
 
 mod files;
 
@@ -15,6 +18,7 @@ pub(super) struct Bundle {
     entities: BTreeMap<String, Value>,
     relations: Vec<Value>,
     at: String,
+    level: Option<Privacy>,
     custom_reference: bool,
     counts: BTreeMap<String, usize>,
 }
@@ -31,9 +35,17 @@ fn strings(value: &Value) -> impl Iterator<Item = &str> {
         .filter_map(Value::as_str)
 }
 
+pub(super) fn publication_refused(level: Privacy) -> Error {
+    Error::usage(format!(
+        "OKF is a public copy without privacy enforcement; publishing this scope requires explicit --privacy {}",
+        level.as_str(),
+    ))
+}
+
 impl Bundle {
-    pub(super) fn check(&self, result: &Value) -> Result<()> {
+    pub(super) fn check(&self, result: &Value, ceiling: Privacy) -> Result<Privacy> {
         if self.counts.get("header") != Some(&1)
+            || self.counts.get("scope") != Some(&1)
             || chrono::DateTime::parse_from_rfc3339(&self.at).is_err()
             || [
                 ("memory", "memories"),
@@ -50,7 +62,16 @@ impl Bundle {
         {
             return Err(Error::new("protocol_mismatch", "incomplete export stream"));
         }
-        Ok(())
+        let level = self.level.ok_or_else(|| {
+            Error::new(
+                "protocol_mismatch",
+                "export did not confirm the requested scope and its privacy",
+            )
+        })?;
+        if level > ceiling {
+            return Err(publication_refused(level));
+        }
+        Ok(level)
     }
 
     pub(super) fn record(&mut self, scope: &str, item: Value) {
@@ -62,6 +83,9 @@ impl Bundle {
                     && item["version"] == crate::ops::transfer::FORMAT_VERSION =>
             {
                 self.at = text(&item, "exported_at").into()
+            }
+            "scope" if item["name"] == scope => {
+                self.level = item["privacy"].as_str().and_then(Privacy::parse);
             }
             "memory" if item["scope"] == scope && item["state"] == "live" => {
                 self.memories.insert(text(&item, "id").into(), item);

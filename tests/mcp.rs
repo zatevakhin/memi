@@ -1582,8 +1582,10 @@ async fn output_schema_is_opt_in() {
                 assert!(value.get(name.as_str().unwrap()).is_some());
             }
             let properties = schema["properties"].as_object().unwrap();
-            assert_eq!(properties.len(), 5);
+            assert_eq!(properties.len(), 6);
             assert_eq!(properties["jsonl"]["type"], "string");
+            assert_eq!(properties["dropped_derivatives"]["type"], "integer");
+            assert_eq!(value["dropped_derivatives"], 0);
             assert_eq!(properties["partial"]["type"], "boolean");
             assert_eq!(properties["included"]["type"], "object");
             assert_eq!(properties["omitted"]["type"], "object");
@@ -1716,6 +1718,130 @@ async fn selected_inline_export_is_not_forwarded_to_legacy_peer() {
     assert!(output.stdout.is_empty());
     support::server::fault(&output, 2, "protocol_mismatch");
     timeout(BOUND, peer).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn subset_export_scans_mcp_text_and_structured_results() {
+    use support::server::SubsetFixture;
+
+    let embedder = fake_embedder::FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&embedder.url, "dims = 768");
+    let server = TestServer::start(home, &["--mcp"], &[]);
+    let fixture = SubsetFixture::seed(&server, true);
+    let client = reqwest::Client::builder()
+        .unix_socket(unix_path(&server.home))
+        .tls_certs_only([])
+        .no_proxy()
+        .timeout(BOUND)
+        .build()
+        .unwrap();
+    let post = |frame: Value| {
+        client
+            .post("http://localhost/mcp/admin")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-11-25")
+            .json(&frame)
+    };
+    let initialized = post(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+    }})).send().await.unwrap().error_for_status().unwrap();
+    let session = initialized.headers()["mcp-session-id"].clone();
+    post(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+        .header("mcp-session-id", &session)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let scanned = |args: Value, forgotten| {
+        let request = post(
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                "name":"memory_export","arguments":args
+            }}),
+        )
+        .header("mcp-session-id", &session);
+        let fixture = &fixture;
+        async move {
+            let raw = request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            fixture.scan(&raw, forgotten);
+            let body = std::str::from_utf8(&raw).unwrap();
+            let text = body
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("data:")
+                        .filter(|line| !line.trim().is_empty())
+                })
+                .unwrap_or(body);
+            fixture.scan(text.as_bytes(), forgotten);
+            let wire: Value = serde_json::from_str(text).unwrap();
+            let reply: CallToolResult = serde_json::from_value(wire["result"].clone()).unwrap();
+            assert!(!reply.content.is_empty());
+            for item in &reply.content {
+                if let Some(text) = item.as_text() {
+                    fixture.scan(text.text.as_bytes(), forgotten);
+                }
+            }
+            let structured = reply.structured_content.unwrap();
+            fixture.scan(&serde_json::to_vec(&structured).unwrap(), forgotten);
+            if let Some(jsonl) = structured["jsonl"].as_str() {
+                fixture.scan(jsonl.as_bytes(), forgotten);
+            }
+            structured
+        }
+    };
+    for forgotten in [false, true] {
+        let payload = scanned(
+            json!({"privacy":"normal","include_forgotten":forgotten,"include_vectors":true}),
+            forgotten,
+        )
+        .await;
+        assert_eq!(payload["ok"], true);
+        assert_eq!(
+            payload["dropped_derivatives"],
+            if forgotten { 5 } else { 6 }
+        );
+        let mut args = vec!["export", "--privacy", "normal", "--include-vectors"];
+        if forgotten {
+            args.push("--include-forgotten");
+        }
+        let cli = server.run(&args);
+        assert!(cli.status.success());
+        fixture.scan(&cli.stderr, forgotten);
+        assert_eq!(
+            std::str::from_utf8(&cli.stdout)
+                .unwrap()
+                .split_once('\n')
+                .unwrap()
+                .1,
+            payload["jsonl"]
+                .as_str()
+                .unwrap()
+                .split_once('\n')
+                .unwrap()
+                .1
+        );
+    }
+    let error = scanned(
+        json!({"scope":SubsetFixture::HIDDEN_SCOPE,"privacy":"normal"}),
+        false,
+    )
+    .await;
+    assert_eq!(error["error"]["code"], "invalid_argument");
+    assert!(error.get("jsonl").is_none());
+    let conn = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    conn.execute("UPDATE memory_versions SET snapshot_json=json_set(snapshot_json,'$.id',?1) WHERE memory_id=(SELECT id FROM memories WHERE public_id=?2)", [&fixture.hidden, &fixture.kept]).unwrap();
+    let error = scanned(json!({"privacy":"normal"}), false).await;
+    assert_eq!(error["error"]["code"], "store_unavailable");
+    assert!(error.get("jsonl").is_none());
 }
 
 #[tokio::test]

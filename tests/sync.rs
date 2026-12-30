@@ -1431,24 +1431,76 @@ fn restricted_export_omits_hidden_programs() {
     fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
     let server = TestServer::start(home, &[], &[]);
     let file = server.home.path().join("package.json");
-    for (name, scope) in [("hidden", "secret"), ("visible", "work")] {
-        fs::write(server.home.path().join("run.lua"), format!("return {{type='operation',name='run',description='Script',run=function() return '{scope}' end}}")).unwrap();
+    let lua = server.home.path().join("run.lua");
+    let copied = "copied phrase stays in admitted Lua";
+    let source = |text| {
+        format!(
+            "return {{type='operation',name='run',description='Script',run=function() return '{text}' end}}"
+        )
+    };
+    for (name, scope, text) in [
+        ("hidden", "secret", "sealed-package-source"),
+        ("visible", "work", copied),
+    ] {
+        server.ok(&["write", "fixture", "--scope", scope]);
+        fs::write(&lua, source(text)).unwrap();
         let definition = json!({"name":name,"description":"Programs","lua_files":["run.lua"]});
         fs::write(&file, definition.to_string()).unwrap();
         server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
         server.ok(&["package", "bind", name, scope]);
+        fs::write(
+            &lua,
+            source(if scope == "secret" {
+                "sealed-local-source"
+            } else {
+                copied
+            }),
+        )
+        .unwrap();
+        server.ok(&["saved", "add", lua.to_str().unwrap(), "--scope", scope]);
     }
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "secret",
+        "--privacy",
+        "confidential",
+    ]);
+    let verify = |server: &TestServer, extra: &[&str]| {
+        let mut args = vec!["export"];
+        args.extend_from_slice(extra);
+        let output = server.run(&args);
+        assert!(output.status.success(), "{output:?}");
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        let rows = lines(text);
+        assert!(
+            rows.iter()
+                .any(|r| r["type"] == "package" && r.to_string().contains(&source(copied)))
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r["type"] == "saved_view" && r.to_string().contains(&source(copied)))
+        );
+        for surface in [
+            text,
+            std::str::from_utf8(&output.stderr).unwrap(),
+            &json!(rows).to_string(),
+        ] {
+            for marker in [
+                "secret",
+                "hidden",
+                "sealed-package-source",
+                "sealed-local-source",
+            ] {
+                assert!(!surface.contains(marker), "{surface}");
+            }
+        }
+    };
+    verify(&server, &["--privacy", "normal"]);
     let home = server.home.clone();
     drop(server);
     let server = TestServer::start(home, &["--allow-scope", "work"], &[]);
-    server.ok(&["write", "visible fixture", "--scope", "work"]);
-    let records = export_all(&server, &["--scope", "work"]);
-    let text = json!(records).to_string();
-    assert!(text.contains("return 'work'"));
-    assert!(
-        !text.contains("secret") && !text.contains("hidden"),
-        "{text}"
-    );
+    verify(&server, &[]);
 }
 
 fn okf_export(server: &TestServer, scope: &str, path: &Path) -> std::process::Output {
@@ -1967,6 +2019,251 @@ fn export_selection_and_coverage() {
 }
 
 #[test]
+fn subset_export_closes_records_and_scans_all_cli_surfaces() {
+    use support::server::{SubsetFixture, ok};
+
+    let embedder = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&embedder.url, "dims = 768");
+    let server = TestServer::start(home, &[], &[]);
+    let fixture = SubsetFixture::seed(&server, true);
+    let full = export_all(&server, &["--include-vectors", "--include-forgotten"]);
+    assert!(
+        full.iter()
+            .any(|r| r["type"] == "relation" && r["to"]["memory"] == fixture.purged)
+    );
+    assert!(
+        full.iter()
+            .any(|r| r["type"] == "entity" && r["key"] == "host:sealcanary-curated")
+    );
+    assert!(
+        full.iter()
+            .any(|r| r["type"] == "vectors" && r["id"] == fixture.hidden)
+    );
+    let path = server.home.path().join("subset.jsonl");
+    for include_forgotten in [false, true] {
+        let mut args = vec!["export", "--privacy", "normal", "--include-vectors"];
+        if include_forgotten {
+            args.push("--include-forgotten");
+        }
+        let output = server.run(&args);
+        assert!(output.status.success(), "{output:?}");
+        fixture.scan(&output.stdout, include_forgotten);
+        fixture.scan(&output.stderr, include_forgotten);
+        let dropped = if include_forgotten { 5 } else { 6 };
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(&format!("{dropped} derived records"))
+        );
+        let rows = lines(std::str::from_utf8(&output.stdout).unwrap());
+        let memories = rows
+            .iter()
+            .filter(|r| r["type"] == "memory")
+            .collect::<Vec<_>>();
+        let mut owners = vec![fixture.kept.as_str(), &fixture.intact];
+        if include_forgotten {
+            owners.extend([fixture.forgotten.as_str(), &fixture.forget_claim]);
+        }
+        assert_eq!(memories.len(), owners.len());
+        assert!(
+            memories
+                .iter()
+                .all(|r| owners.contains(&r["id"].as_str().unwrap()))
+        );
+        assert!(
+            memories
+                .iter()
+                .any(|r| r["id"] == fixture.kept && r["state"] == "superseded")
+        );
+        let of = |kind: &str| {
+            rows.iter()
+                .filter(|r| r["type"] == kind)
+                .collect::<Vec<_>>()
+        };
+        for row in of("vectors") {
+            assert!(owners.contains(&row["id"].as_str().unwrap()));
+            assert!(full.contains(row), "wrong vector owner or payload");
+        }
+        assert_eq!(of("vectors").len(), owners.len());
+        let versions = of("version");
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0]["id"], fixture.kept);
+        assert_eq!(versions[0]["snapshot"]["id"], fixture.kept);
+        assert_eq!(versions[0]["snapshot"]["scope"], "work:a");
+        assert_eq!(versions[0]["snapshot"]["text"], "Visible old snapshot");
+        assert_eq!(of("binding").len(), 1);
+        assert_eq!(of("binding")[0]["pattern"], "work:a");
+        assert_eq!(of("package").len(), 1);
+        assert_eq!(of("package")[0]["definition"]["name"], "shared");
+        assert_eq!(of("saved_view").len(), 1);
+        assert_eq!(of("saved_view")[0]["name"], "keep-view");
+        let entities = of("entity");
+        assert_eq!(entities.len(), 3);
+        assert!(entities.iter().any(|r| r["key"] == "host:projection-only"));
+        assert!(
+            entities
+                .iter()
+                .any(|r| r["key"] == "host:shared" && r["aliases"] == json!(["host:shared-alias"]))
+        );
+        assert!(entities.iter().any(|r| r["key"] == "host:included-end"));
+        let relations = of("relation");
+        assert_eq!(relations.len(), if include_forgotten { 6 } else { 4 });
+        for edge in &relations {
+            assert_eq!(edge["scope"], "work:a");
+            for end in [&edge["from"], &edge["to"]] {
+                if let Some(id) = end["memory"].as_str() {
+                    assert!(owners.contains(&id));
+                } else {
+                    assert!(entities.iter().any(|r| r["key"] == end["entity"]));
+                }
+            }
+        }
+        assert!(relations.iter().any(|r| r["relation"] == "derived_from"
+            && r["from"]["memory"] == fixture.intact
+            && r["source_version"] == 1));
+        assert!(relations.iter().any(|r| r["relation"] == "depends_on"
+            && r["from"]["memory"] == fixture.kept
+            && r.get("evidence").is_none()));
+        assert!(relations.iter().any(|r| r["relation"] == "depends_on"
+            && r["from"]["memory"] == fixture.intact
+            && r["evidence"] == fixture.kept));
+        assert_eq!(
+            relations
+                .iter()
+                .any(|r| r["relation"] == "contradicts" && r["evidence"] == fixture.forgotten),
+            include_forgotten
+        );
+        assert!(of("event").is_empty());
+
+        args.extend(["--out", path.to_str().unwrap()]);
+        let result = server.run(&args);
+        fixture.scan(&result.stdout, include_forgotten);
+        fixture.scan(&result.stderr, include_forgotten);
+        assert_eq!(ok(&result)["dropped_derivatives"], dropped);
+        let file = fs::read(&path).unwrap();
+        fixture.scan(&file, include_forgotten);
+        assert_eq!(rows[1..], lines(std::str::from_utf8(&file).unwrap())[1..]);
+    }
+
+    let baseline = fs::read(&path).unwrap();
+    server.ok(&["write", "Literal star scope", "--scope", "work:*"]);
+    for extra in [
+        vec![
+            "--scope",
+            SubsetFixture::HIDDEN_SCOPE,
+            "--privacy",
+            "normal",
+        ],
+        vec!["--scope", "work:*"],
+    ] {
+        let mut args = vec!["export"];
+        args.extend(extra);
+        for file in [false, true] {
+            if file {
+                args.extend(["--out", path.to_str().unwrap()]);
+            }
+            let out = server.run(&args);
+            assert!(out.stdout.is_empty());
+            fixture.scan(&out.stdout, false);
+            fixture.scan(&out.stderr, false);
+            fault(&out, 1, "invalid_argument");
+            assert_eq!(fs::read(&path).unwrap(), baseline);
+        }
+    }
+
+    let conn = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    for (field, wrong) in [
+        ("$.id", fixture.hidden.as_str()),
+        ("$.scope", SubsetFixture::HIDDEN_SCOPE),
+    ] {
+        let original: String = conn.query_row("SELECT snapshot_json FROM memory_versions v JOIN memories m ON m.id=v.memory_id WHERE m.public_id=?1", [&fixture.kept], |r| r.get(0)).unwrap();
+        conn.execute("UPDATE memory_versions SET snapshot_json=json_set(snapshot_json,?1,?2) WHERE memory_id=(SELECT id FROM memories WHERE public_id=?3)", rusqlite::params![field,wrong,fixture.kept]).unwrap();
+        for out in [
+            server.run(&["export", "--scope", "work:a"]),
+            server.run(&[
+                "export",
+                "--scope",
+                "work:a",
+                "--out",
+                path.to_str().unwrap(),
+            ]),
+        ] {
+            fixture.scan(&out.stdout, false);
+            fixture.scan(&out.stderr, false);
+            assert_eq!(out.status.code(), Some(2));
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains("version snapshot owner does not match")
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), baseline);
+        conn.execute("UPDATE memory_versions SET snapshot_json=?1 WHERE memory_id=(SELECT id FROM memories WHERE public_id=?2)", rusqlite::params![original,fixture.kept]).unwrap();
+    }
+}
+
+#[test]
+fn subset_export_does_not_redact_authored_content() {
+    let server = TestServer::new();
+    let copied = "copied signed-off phrase / 01940000-0000-7000-8000-00eeeeeeeeee";
+    server.ok(&["write", "Only a private fixture", "--scope", "other"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "other",
+        "--privacy",
+        "private",
+    ]);
+    let metadata = json!({"copy":copied}).to_string();
+    let refs = json!([{"locator":"invented/local.md","description":copied}]).to_string();
+    let field = json!({"place":copied}).to_string();
+    let memory = server.ok(&[
+        "write",
+        "--scope",
+        "work:a",
+        "--type",
+        "reference",
+        "--fields",
+        &field,
+        "--metadata",
+        &metadata,
+        "--references",
+        &refs,
+        copied,
+    ]);
+    server.ok(&[
+        "write",
+        "--id",
+        memory["memory"]["id"].as_str().unwrap(),
+        "Later wording",
+    ]);
+    let package = server.home.path().join("copied-definition.json");
+    fs::write(
+        &package,
+        json!({"name":"shared","description":copied}).to_string(),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", package.to_str().unwrap()]);
+    server.ok(&["package", "bind", "shared", "*"]);
+    let rows = export_all(&server, &["--privacy", "normal"]);
+    for (kind, path) in [
+        ("package", "/definition/description"),
+        ("version", "/snapshot/text"),
+        ("version", "/snapshot/metadata/copy"),
+        ("memory", "/metadata/copy"),
+        ("memory", "/references/0/description"),
+        ("memory", "/fields/place"),
+    ] {
+        assert_eq!(
+            rows.iter()
+                .find(|r| r["type"] == kind)
+                .unwrap()
+                .pointer(path)
+                .unwrap(),
+            copied
+        );
+    }
+}
+
+#[test]
 fn export_full_and_empty_filtered_selection() {
     let server = TestServer::new();
     server.ok(&["write", "confidential fixture", "--scope", "cabinet"]);
@@ -2110,7 +2407,10 @@ fn export_holds_vocabularies_entities_and_relations() {
     let bindings = of("binding");
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0]["package"], "software");
-    assert_eq!(bindings[0]["pattern"], "project:*");
+    assert_eq!(bindings[0]["pattern"], "project:a");
+    assert!(export_all(&server, &[]).iter().any(|r| {
+        r["type"] == "binding" && r["package"] == "software" && r["pattern"] == "project:*"
+    }));
     let entities = of("entity");
     let node = entities
         .iter()

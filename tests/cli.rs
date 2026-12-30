@@ -38,11 +38,12 @@ fn okf_requires_one_explicit_literal_scope_and_a_folder() {
 
 #[test]
 fn okf_interrupted_stream_leaves_destination_untouched() {
-    incomplete_export(false);
-    incomplete_export(true);
+    incomplete_export(true, false);
+    incomplete_export(true, true);
+    incomplete_export(false, false);
 }
 
-fn incomplete_export(early_success: bool) {
+fn incomplete_export(supports_selection: bool, early_success: bool) {
     use std::{
         io::{BufRead, BufReader, Write},
         os::unix::net::UnixListener,
@@ -67,15 +68,19 @@ fn incomplete_export(early_success: bool) {
         );
         writeln!(
             stream.get_mut(),
-            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2}}}}"#
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2,"features":{{"export_selection":{supports_selection}}}}}}}"#
         )
         .unwrap();
         line.clear();
-        stream.read_line(&mut line).unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&line).unwrap()["method"],
-            "export"
-        );
+        let read = stream.read_line(&mut line).unwrap();
+        if !supports_selection {
+            assert_eq!(read, 0, "legacy peer must not receive the export request");
+            return;
+        }
+        let export: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(export["method"], "export");
+        assert_eq!(export["params"]["scope"], "demo");
+        assert_eq!(export["params"]["privacy"], "normal");
         writeln!(stream.get_mut(), r#"{{"jsonrpc":"2.0","method":"stream","params":{{"id":2,"item":{{"type":"memory","scope":"demo","state":"live","kind":"note","id":"01940000-0000-7000-8000-000000000001","summary":"Incomplete"}}}}}}"#).unwrap();
         if early_success {
             writeln!(
@@ -97,8 +102,11 @@ fn incomplete_export(early_success: bool) {
         folder.to_str().unwrap(),
     ]);
     worker.join().unwrap();
-    if early_success {
-        fault(&output, 2, "protocol_mismatch");
+    if !supports_selection || early_success {
+        let error = fault(&output, 2, "protocol_mismatch");
+        if !supports_selection {
+            assert!(error["message"].as_str().unwrap().contains("upgrade"));
+        }
     } else {
         fault(&output, 2, "connection_lost");
     }

@@ -1264,16 +1264,7 @@ impl Cli {
 
     async fn run(&self) -> Result<Outcome> {
         let no_options = ServeOptions::default();
-        if self.privacy.is_some()
-            && matches!(
-                self.command,
-                Cmd::Import { .. }
-                    | Cmd::Export {
-                        format: ExportFormat::Okf,
-                        ..
-                    }
-            )
-        {
+        if self.privacy.is_some() && matches!(self.command, Cmd::Import { .. }) {
             return Err(Error::usage("--privacy is not supported on transfers yet"));
         }
         match &self.command {
@@ -2726,9 +2717,10 @@ impl Cli {
         scope: &str,
     ) -> Result<Outcome> {
         let deadline = tokio::time::Instant::now() + config.deadline.value;
+        let ceiling = self.privacy.unwrap_or(Privacy::Normal);
         let mut params = ops::request(ExportRequest {
             scope: Some(scope.to_owned()),
-            privacy: None,
+            privacy: Some(ceiling),
             include_forgotten: false,
             include_vectors: false,
         })?;
@@ -2743,20 +2735,40 @@ impl Cli {
                 client = self.connect(config).await?;
                 &mut client
             };
+            crate::protocol::require_export_selection(connection.export_selection)?;
             connection
                 .exchange("export", params, false, |item| {
                     bundle.record(scope, item);
                     Ok(())
                 })
                 .await
+                .map_err(|error| {
+                    let required = error
+                        .details
+                        .as_ref()
+                        .and_then(|details| details["required_privacy"].as_str())
+                        .and_then(Privacy::parse);
+                    match required {
+                        Some(level) if error.code == "invalid_argument" && level > ceiling => {
+                            okf::publication_refused(level)
+                        }
+                        _ => error,
+                    }
+                })
         };
         let result = tokio::select! {
             biased;
             _ = tokio::signal::ctrl_c() => return Err(Error::new("interrupted", "export interrupted")),
             result = tokio::time::timeout_at(deadline, exchange) => result.map_err(|_| crate::protocol::deadline_error())??,
         };
-        bundle.check(&result)?;
+        let level = bundle.check(&result, ceiling)?;
         let report = okf::publish(path, scope, bundle)?;
+        if level > Privacy::Normal {
+            eprintln!(
+                "warning: OKF is a public copy without privacy enforcement ({} scope).",
+                level.as_str()
+            );
+        }
         Ok(Outcome::Result("export", report))
     }
 
@@ -2870,6 +2882,15 @@ impl Cli {
             _ = terminate.recv() => return Err(Error::new("interrupted", "export interrupted")),
             result = tokio::time::timeout_at(deadline, exchange) => result.map_err(|_| crate::protocol::deadline_error())??,
         };
+        if (path.is_none() || self.text)
+            && let Some(count) = result["dropped_derivatives"]
+                .as_u64()
+                .filter(|count| *count > 0)
+        {
+            eprintln!(
+                "warning: {count} derived records omitted because required premises are unavailable."
+            );
+        }
         if path.is_some() {
             Ok(Outcome::Result("export", result))
         } else {
