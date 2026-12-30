@@ -2582,13 +2582,14 @@ async fn cancelled_wait() {
 }
 
 async fn read_resource(client: &Client, uri: &str) -> (String, String) {
-    let reply = timeout(
-        BOUND,
-        client.read_resource(ReadResourceRequestParams::new(uri)),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    resource_request(client, ReadResourceRequestParams::new(uri)).await
+}
+
+async fn resource_request(client: &Client, request: ReadResourceRequestParams) -> (String, String) {
+    let reply = timeout(BOUND, client.read_resource(request))
+        .await
+        .unwrap()
+        .unwrap();
     let [
         ResourceContents::TextResourceContents {
             text, mime_type, ..
@@ -2986,6 +2987,159 @@ async fn documented_connections() {
                 .unwrap()
                 .success()
         );
+    }
+}
+
+#[tokio::test]
+async fn outer_privacy_defaults_and_overrides_on_both_mcp_transports() {
+    let server = with_config(
+        "[mcp.profiles.fixture]\nscopes = ['fixture:*']\nprivacy = 'private'\nread_only = true\n\
+         [mcp.profiles.editor]\ntoolset = 'admin'\nprivacy = 'confidential'\n",
+    );
+    for (scope, text, level) in [
+        ("fixture:a", "ordinary-canary", "normal"),
+        ("fixture:b", "private-canary", "private"),
+        ("fixture:c", "confidential-canary", "confidential"),
+        ("outside", "denied-canary", "confidential"),
+    ] {
+        remember_in(&server, scope, text, &["--pin"]);
+        server.ok(&["maintenance", "describe-scope", scope, "--privacy", level]);
+    }
+    let admin = unix(&server.home, "/mcp/editor").await;
+    for (tool, args) in [
+        (
+            "memory_saved",
+            json!({"action":"add","scope":"fixture:c","view":{"name":"hidden-view","description":"Hidden view canary","query":{}}}),
+        ),
+        (
+            "memory_package",
+            json!({"action":"apply","definition":{"name":"hidden_package","description":"Hidden binding canary"}}),
+        ),
+        (
+            "memory_package",
+            json!({"action":"bind","package":"hidden_package","pattern":"fixture:c"}),
+        ),
+    ] {
+        let result = call(&admin, tool, args).await;
+        assert_eq!(result.is_error, Some(false), "{result:?}");
+    }
+    let revised = call(
+        &admin,
+        "memory_describe_scope",
+        json!({"name":"fixture:c","description":"hidden-description-canary"}),
+    )
+    .await;
+    assert_eq!(
+        revised.structured_content.unwrap()["privacy"],
+        "confidential"
+    );
+    cancel(admin).await;
+    let mut child = bridge(&server.home, &["mcp", "--profile", "fixture"]);
+    for client in [
+        tcp(&address(&server), "/mcp/fixture", None).await,
+        stdio(&mut child).await,
+    ] {
+        let info = client.peer_info().unwrap();
+        let instructions = info.instructions.as_deref().unwrap();
+        assert!(instructions.contains("Read privacy defaults to private"));
+        let tool_names = tools(&client).await;
+        assert!(
+            tool_names
+                .iter()
+                .all(|tool| tool.annotations.as_ref().unwrap().read_only_hint == Some(true))
+        );
+        for (level, visible, counts) in [
+            (None, 2, json!({"confidential":1})),
+            (Some("confidential"), 3, Value::Null),
+            (Some("normal"), 1, json!({"private":1,"confidential":1})),
+            (None, 2, json!({"confidential":1})),
+        ] {
+            let mut args = json!({"scopes":["*"]});
+            if let Some(level) = level {
+                args["privacy"] = json!(level);
+            }
+            let result = call(&client, "memory_query", args).await;
+            let text = text_block(&result);
+            let data = result.structured_content.unwrap();
+            assert_eq!(data["items"].as_array().unwrap().len(), visible, "{data}");
+            assert!(!data.to_string().contains("denied-canary"));
+            let warnings = data["warnings"].as_array().unwrap();
+            assert_eq!(warnings.len(), usize::from(!counts.is_null()));
+            if let Some(warning) = warnings.first() {
+                assert_eq!(warning["code"], "privacy");
+                assert_eq!(warning["counts"], counts);
+                assert!(text.contains("privacy confidential") && !text.contains("--privacy"));
+            }
+        }
+        for search in ["hidden-view", "Hidden binding canary"] {
+            let response = call(&client, "memory_catalog", json!({"search":search})).await;
+            assert!(!text_block(&response).contains(search));
+            let data = response.structured_content.unwrap();
+            for field in ["packages", "views", "operations"] {
+                assert!(data[field].as_array().is_none_or(Vec::is_empty), "{data}");
+            }
+        }
+        let briefing = prompt(&client, "session_start", json!({})).await;
+        assert!(briefing.contains("ordinary-canary") && briefing.contains("private-canary"));
+        assert!(!briefing.contains("confidential-canary") && !briefing.contains("denied-canary"));
+        let full = prompt(&client, "session_start", json!({"privacy":"confidential"})).await;
+        assert!(full.contains("confidential-canary") && !full.contains("denied-canary"));
+        let normal = prompt(&client, "session_start", json!({"privacy":"normal"})).await;
+        assert!(normal.contains("ordinary-canary") && !normal.contains("private-canary"));
+        assert_eq!(prompt(&client, "session_start", json!({})).await, briefing);
+        let (health, _) = read_resource(&client, "memi://health").await;
+        assert!(!health.contains("fixture:c") && !health.contains("outside"));
+        let (scopes, _) = read_resource(&client, "memi://scopes").await;
+        let rows: Value = serde_json::from_str(&scopes).unwrap();
+        let hidden = json!({"scope":"fixture:c","privacy":"confidential"});
+        assert_eq!(rows[2], hidden);
+        let mut meta = RequestMetaObject::new();
+        meta.insert("privacy".to_owned(), json!("confidential"));
+        let expanded = ReadResourceRequestParams::new("memi://scopes").with_meta(meta);
+        let (expanded, _) = resource_request(&client, expanded).await;
+        assert!(expanded.contains("hidden-description-canary") && !expanded.contains("outside"));
+        assert_eq!(read_resource(&client, "memi://scopes").await.0, scopes);
+        let exact = read_resource(&client, "memi://scopes/fixture%3Ac/context").await;
+        assert!(exact.0.contains("confidential-canary"));
+        let denied = ReadResourceRequestParams::new("memi://scopes/outside/context");
+        assert!(client.read_resource(denied).await.is_err());
+        for level in [r#""bad""#, "1.0", "1e0"] {
+            let privacy: Value = serde_json::from_str(level).unwrap();
+            tool_fault(
+                &client,
+                "memory_query",
+                json!({"scopes":["*"],"privacy":privacy}),
+                "invalid_argument",
+            )
+            .await;
+        }
+        tool_fault(
+            &client,
+            "memory_query",
+            json!({"scopes":["outside"],"privacy":"confidential"}),
+            "permission_denied",
+        )
+        .await;
+        assert_eq!(tools(&client).await, tool_names);
+        cancel(client).await;
+    }
+    let everything = server.ok(&["query", "--scope", "fixture:*", "--privacy", "confidential"]);
+    for row in everything["items"].as_array().unwrap() {
+        assert_eq!(row["usage"]["access_count"], 0);
+        assert_eq!(row["usage"]["recall_count"], 0);
+    }
+}
+
+#[test]
+fn malformed_profile_privacy_is_invalid_config() {
+    for value in ["'unknown'", "1.0", "1e0"] {
+        let home = TestHome::new();
+        fs::write(
+            home.path().join("config.toml"),
+            format!("[mcp.profiles.fixture]\nprivacy = {value}\n"),
+        )
+        .unwrap();
+        support::server::fault(&home.run(&["serve", "--mcp"]), 1, "invalid_config");
     }
 }
 

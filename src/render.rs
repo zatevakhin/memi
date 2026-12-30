@@ -46,6 +46,20 @@ pub fn error_text(error: &Error) -> String {
 
 /// The concise text rendering of a result, shared by `--text`, MCP tool text blocks and prompts.
 pub fn text(method: &str, result: &Value) -> String {
+    // Change only the outer warning, never strings in a program's returned value.
+    if let Some((index, message)) = result["warnings"].as_array().and_then(|warnings| {
+        warnings.iter().enumerate().find_map(|(index, warning)| {
+            (warning["code"] == "privacy").then_some((index, warning["message"].as_str()?))
+        })
+    }) {
+        let mut rendered = result.clone();
+        rendered["warnings"][index]["message"] = message.replace("privacy ", "--privacy ").into();
+        return mcp_text(method, &rendered);
+    }
+    mcp_text(method, result)
+}
+
+pub(crate) fn mcp_text(method: &str, result: &Value) -> String {
     if matches!(method, "lua.eval" | "lua.write")
         || (method == "query" && result.get("value").is_some())
         || (method == "write" && result.get("operation").is_some())
@@ -105,7 +119,7 @@ pub fn text(method: &str, result: &Value) -> String {
     for warning in result["warnings"].as_array().into_iter().flatten() {
         let message = one_line(warning["message"].as_str().unwrap_or_default());
         if warning["code"] == "privacy" {
-            lines.push(message.replace("privacy ", "--privacy "));
+            lines.push(message);
         } else {
             lines.push(format!(
                 "warning: {}: {message}",

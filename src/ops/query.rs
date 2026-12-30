@@ -139,10 +139,26 @@ impl Operation for QueryRequest {
     };
 }
 
-fn restart() -> Error {
+pub(crate) fn restart() -> Error {
     Error::usage(
-        "the cursor belongs to a different query, scope set, policy or definition revision; restart paging without a cursor",
+        "the cursor belongs to a different query, privacy level, scope set, policy or definition revision; restart paging without a cursor",
     )
+}
+
+pub(crate) fn cursor_binding(binding: Value) -> String {
+    let digest = Sha256::digest(binding.to_string().as_bytes());
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub(crate) fn cursor_position<'a>(cursor: &'a str, binding: &str) -> Result<&'a str> {
+    let (found, position) = cursor.split_once('.').ok_or_else(restart)?;
+    if found != binding {
+        return Err(restart());
+    }
+    Ok(position)
 }
 
 fn sql_value(value: &Value) -> Sql {
@@ -661,8 +677,21 @@ fn select_on(
         map.remove("cursor");
         map.remove("limit");
     }
-    let catalog = Catalog::load(conn)?.discoverable(&policy);
     let eligible = selection.eligible(conn)?;
+    let definition_policy = if eligible.omitted.is_empty() {
+        policy.clone()
+    } else {
+        policy.intersect_literals(&eligible.names)
+    };
+    let all_definitions = Catalog::load(conn)?;
+    let catalog = all_definitions.clone().discoverable(&definition_policy);
+    let stale = |error| {
+        if request.cursor.is_some() {
+            restart()
+        } else {
+            error
+        }
+    };
     let privacy_warning = eligible.warning();
     let mut searched_scopes = eligible.names;
     let mut warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
@@ -673,11 +702,11 @@ fn select_on(
     let mut bound = Value::Null;
     if let Some(name) = request.view.take() {
         let parameters = request.parameters.take().unwrap_or_default();
-        let located = locate(conn, &catalog, &name, &parameters, literal_scope)?;
+        let located = locate(conn, &catalog, &name, &parameters, literal_scope).map_err(stale)?;
         if let Some(package) = &located.package {
             // Only scopes where the package is bound take part.
             let bound = selection.eligible_where(conn, |scope| {
-                catalog
+                all_definitions
                     .in_effect(scope, None)
                     .iter()
                     .any(|stored| stored.definition.name == *package)
@@ -745,7 +774,7 @@ fn select_on(
     }
     // The type and its revision, from what this caller may discover.
     let typed = match &request.type_name {
-        Some(name) => Some(active_type(&catalog, &searched_scopes, name)?),
+        Some(name) => Some(active_type(&catalog, &searched_scopes, name).map_err(stale)?),
         None => None,
     };
     let type_revision = typed.map(|(_, revision)| revision);
@@ -778,6 +807,7 @@ fn select_on(
     let mut binding = json!({
         "request": summary,
         "scopes": searched_scopes,
+        "privacy": server.default_privacy,
         "policy": policy.fingerprint(),
         "view": shown.as_ref().map(|v| json!([v.name, v.revision])),
         "bound": bound,
@@ -786,11 +816,7 @@ fn select_on(
     if request.by_change {
         binding["by_change"] = true.into();
     }
-    let digest = Sha256::digest(binding.to_string().as_bytes());
-    let hash = digest[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let hash = cursor_binding(binding);
     let entity_matches = if request.filters.entities.is_empty() {
         Vec::new()
     } else {
@@ -907,10 +933,7 @@ fn select_on(
         Order::LastUsed => ("DESC", "<", last_use.as_str()),
     };
     if let Some(cursor) = &request.cursor {
-        let (found, position) = cursor.split_once('.').ok_or_else(restart)?;
-        if found != hash {
-            return Err(restart());
-        }
+        let position = cursor_position(cursor, &hash)?;
         let position: Vec<Value> = serde_json::from_str(position).map_err(|_| restart())?;
         match (&typed_order, position.as_slice()) {
             (Some((_, x, descending)), [Value::Number(null), value, Value::String(id)]) => {

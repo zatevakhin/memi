@@ -358,12 +358,22 @@ pub(crate) async fn list(server: &Server, request: EntityListRequest) -> Result<
         ScopeSelection::new(server, &request.scopes, None, false)?
     };
     let policy = server.policy.clone();
+    let privacy = server.default_privacy;
     server
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
             let conn = &tx;
             let eligible = selection.eligible(conn)?;
+            let binding = super::query::cursor_binding(json!({
+                "privacy": privacy, "scopes": eligible.names, "policy": policy.fingerprint(),
+                "selectors": request.scopes, "types": request.types, "match": request.match_text,
+            }));
+            let after = request
+                .cursor
+                .as_deref()
+                .map(|cursor| super::query::cursor_position(cursor, &binding))
+                .transpose()?;
             let policy = policy.intersect_literals(&eligible.names);
             let rows = {
                 let mut statement = conn.prepare(&format!("{SELECT} ORDER BY type||':'||key"))?;
@@ -381,7 +391,7 @@ pub(crate) async fn list(server: &Server, request: EntityListRequest) -> Result<
             let mut next_cursor = None;
             for row in rows {
                 let key = format!("{}:{}", row.type_name, row.key);
-                if request.cursor.as_ref().is_some_and(|cursor| key <= *cursor)
+                if after.is_some_and(|cursor| key.as_str() <= cursor)
                     || (!types.is_empty() && !types.contains(&row.type_name))
                 {
                     continue;
@@ -410,7 +420,9 @@ pub(crate) async fn list(server: &Server, request: EntityListRequest) -> Result<
                     }
                 }
                 if entities.len() == limit {
-                    next_cursor = entities.last().map(|e: &EntityView| e.key.clone());
+                    next_cursor = entities
+                        .last()
+                        .map(|e: &EntityView| format!("{binding}.{}", e.key));
                     break;
                 }
                 entities.push(view);

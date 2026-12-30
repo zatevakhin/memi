@@ -37,7 +37,10 @@ impl Selected {
         selection: &ScopeSelection,
         policy: &ScopePolicy,
     ) -> Result<Self> {
-        let chosen = selection.resolve(conn)?;
+        Self::from_names(conn, &selection.resolve(conn)?, policy)
+    }
+
+    pub fn from_names(conn: &Connection, chosen: &[String], policy: &ScopePolicy) -> Result<Self> {
         let mut names = BTreeMap::new();
         let mut allowed = Vec::new();
         let mut statement = conn.prepare_cached("SELECT id,name FROM scopes")?;

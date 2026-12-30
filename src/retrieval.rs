@@ -424,7 +424,7 @@ impl ScopeSelection {
         .map(|selection| selection.with_privacy(server.default_privacy))
     }
 
-    fn with_privacy(mut self, privacy: Privacy) -> Self {
+    pub(crate) fn with_privacy(mut self, privacy: Privacy) -> Self {
         self.privacy = privacy;
         self
     }

@@ -591,7 +591,7 @@ impl ServerHandler for Session {
                 "Without selected scopes, recall and context discover across allowed scopes. "
             });
             instructions.push_str(&format!(
-                "Scope discovery shows details up to {} by default. Name a scope to see its details within policy. ",
+                "Read privacy defaults to {}. Override it for one request using privacy (resource reads: _meta.privacy). Literal and effective default scopes count as exact choices within policy. ",
                 server.default_privacy.as_str()
             ));
             if server.policy.restricted() {
@@ -659,9 +659,13 @@ impl ServerHandler for Session {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _: McpContext<RoleServer>,
+        context: McpContext<RoleServer>,
     ) -> std::result::Result<ReadResourceResponse, ErrorData> {
-        workflows::read_resource(&self.scoped()?, request.uri, self.profile.passive).await
+        let mut server = self.scoped()?;
+        if let Some(level) = context.meta.get("privacy") {
+            server.default_privacy = ops::parse_read_privacy(level).map_err(workflows::fault)?;
+        }
+        workflows::read_resource(&server, request.uri, self.profile.passive).await
     }
 
     async fn list_prompts(
@@ -1307,7 +1311,7 @@ fn render_tool(method: &str, value: &Value) -> String {
     if method == "export" {
         return "Exported JSONL is in structuredContent.jsonl".into();
     }
-    crate::render::text(method, value)
+    crate::render::mcp_text(method, value)
 }
 
 pub(crate) async fn attach_client(

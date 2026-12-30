@@ -118,6 +118,9 @@ pub(crate) struct NamedWriteRequest {
     /// Preview the named transaction without committing.
     #[serde(default)]
     pub dry_run: bool,
+    /// Read level for the program; does not change write authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privacy: Option<crate::retrieval::Privacy>,
     /// Maximum JSON bytes in a Lua answer, from 1 to 1048576.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_answer_bytes: Option<u32>,

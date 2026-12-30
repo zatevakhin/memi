@@ -567,6 +567,67 @@ fn cursor_pages_through_results() {
 }
 
 #[test]
+fn privacy_invalidates_record_and_saved_view_cursors() {
+    let server = TestServer::new();
+    starter(&server, "commitments");
+    for (scope, due) in [
+        ("fixture:a", "2027-01-02"),
+        ("fixture:a", "2027-01-03"),
+        ("fixture:b", "2027-01-04"),
+    ] {
+        promise(&server, scope, "person:fixture", Some(due), "open");
+    }
+    let commands = [
+        vec!["query", "--scope", "fixture:*", "--limit", "1"],
+        vec![
+            "query",
+            "--scope",
+            "fixture:*",
+            "--view",
+            "commitments.open-promises",
+            "--limit",
+            "1",
+        ],
+    ];
+    for command in commands {
+        let first = server.ok(&command);
+        let cursor = first["next_cursor"].as_str().unwrap();
+        let mut resume = command.clone();
+        resume.extend(["--cursor", cursor]);
+        let second = server.ok(&resume);
+        assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
+        let mut higher = resume.clone();
+        higher.extend(["--privacy", "private"]);
+        let error = fault(&server.run(&higher), 1, "invalid_argument");
+        assert!(error["message"].as_str().unwrap().contains("restart"));
+        server.ok(&[
+            "maintenance",
+            "describe-scope",
+            "fixture:b",
+            "--privacy",
+            "private",
+        ]);
+        let error = fault(&server.run(&resume), 1, "invalid_argument");
+        assert!(error["message"].as_str().unwrap().contains("restart"));
+        let fresh = server.ok(&command);
+        let mut resume = command;
+        resume.extend(["--cursor", fresh["next_cursor"].as_str().unwrap()]);
+        let tail = server.ok(&resume);
+        assert_eq!(fresh["items"][0]["scope"], "fixture:a");
+        assert_eq!(tail["items"][0]["scope"], "fixture:a");
+        assert_ne!(fresh["items"][0]["id"], tail["items"][0]["id"]);
+        assert!(tail["next_cursor"].is_null());
+        server.ok(&[
+            "maintenance",
+            "describe-scope",
+            "fixture:b",
+            "--privacy",
+            "normal",
+        ]);
+    }
+}
+
+#[test]
 fn imported_submicrosecond_boundary() {
     let server = TestServer::new();
     let path = server.home.path().join("cursor.jsonl");

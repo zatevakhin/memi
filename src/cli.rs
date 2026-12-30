@@ -1619,6 +1619,7 @@ impl Cli {
                                 scopes,
                                 parameters,
                                 max_answer_bytes: *max_answer_bytes,
+                                privacy: self.privacy,
                                 dry_run: mode == lua::Mode::Preview,
                             },
                         )
@@ -1633,6 +1634,7 @@ impl Cli {
                                 scopes,
                                 parameters,
                                 max_answer_bytes: *max_answer_bytes,
+                                privacy: self.privacy,
                             },
                         )
                         .await?,
@@ -1996,6 +1998,7 @@ impl Cli {
                 scope: scope.clone(),
                 operation: operation.clone(),
                 parameters: args.parameters.clone().unwrap_or_default(),
+                privacy: self.privacy,
                 dry_run: args.dry_run,
                 max_answer_bytes: args.max_answer_bytes,
             });
@@ -3050,7 +3053,8 @@ impl Cli {
 
     fn apply_read_privacy(&self, method: &str, params: &mut Value) {
         if let Some(level) = self.privacy
-            && ops::accepts_read_privacy(method)
+            && (ops::accepts_read_privacy(method)
+                || (method == "write" && params.get("operation").is_some()))
         {
             params["privacy"] = json!(level);
         }

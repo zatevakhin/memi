@@ -225,20 +225,26 @@ pub(crate) fn accepts_read_privacy(method: &str) -> bool {
             | "doctor"
             | "wait"
             | "server.status"
+            | "lua.eval"
+            | "lua.write"
     )
 }
 
 pub(crate) fn read_scope_override(server: &Server, params: &Value) -> Result<Option<Server>> {
-    let Some(level) = params.get("privacy").filter(|level| !level.is_null()) else {
+    let Some(level) = params.get("privacy") else {
         return Ok(None);
     };
-    let level = level
-        .as_str()
-        .and_then(retrieval::Privacy::parse)
-        .ok_or_else(|| Error::usage("privacy must be normal, private or confidential"))?;
+    let level = parse_read_privacy(level)?;
     let mut scoped = server.scoped(false, None, None);
     scoped.default_privacy = level;
     Ok(Some(scoped))
+}
+
+pub(crate) fn parse_read_privacy(level: &Value) -> Result<retrieval::Privacy> {
+    level
+        .as_str()
+        .and_then(retrieval::Privacy::parse)
+        .ok_or_else(|| Error::usage("privacy must be normal, private or confidential"))
 }
 
 pub async fn dispatch(
@@ -257,7 +263,9 @@ pub async fn dispatch(
     if server.read_only && !metadata.read_only {
         return Err(Error::new("read_only", "server is read-only"));
     }
-    let scoped = if accepts_read_privacy(method) {
+    let scoped = if accepts_read_privacy(method)
+        || (method == "write" && params.get("operation").is_some())
+    {
         read_scope_override(server, &params)?
     } else {
         None

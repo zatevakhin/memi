@@ -433,7 +433,7 @@ async fn overview_cuts_pairs_of_topics_and_completes_those_of_one() {
 }
 
 #[tokio::test]
-async fn entities_are_ordered_by_use_filtered_and_paged() {
+async fn entities_are_ordered_by_use_filtered_and_paged_with_privacy_cursors() {
     let server = TestServer::start(TestHome::new(), &["--ui"], &[]);
     install(&server, "*");
     let url = server.ui_url();
@@ -516,6 +516,52 @@ async fn entities_are_ordered_by_use_filtered_and_paged() {
     assert_eq!((&past["live"], &past["memories"]), (&json!(0), &json!(1)));
     let named = read(&url, "entities", json!({"keys":["vorpal:past","no:body"]})).await;
     assert_eq!(named["entities"], json!([past]));
+
+    for operation in ["entities", "entity.list", "query"] {
+        let scopes = if operation == "query" {
+            vec!["*"]
+        } else {
+            vec![]
+        };
+        let mut args = json!({"limit":1,"scopes":scopes});
+        let first = read(&url, operation, args.clone()).await;
+        args["cursor"] = first["next_cursor"].clone();
+        assert!(args["cursor"].is_string());
+        assert_ne!(read(&url, operation, args.clone()).await, first);
+        let mut higher = args.clone();
+        higher["privacy"] = json!("private");
+        let (status, error) = call(&url, operation, higher).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{operation}: {error}");
+        assert!(error.to_string().contains("restart"), "{error}");
+        let set_global = |level| {
+            server.ok(&[
+                "maintenance",
+                "describe-scope",
+                "global",
+                "--privacy",
+                level,
+            ]);
+        };
+        set_global("private");
+        let (status, error) = call(&url, operation, args).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{operation}: {error}");
+        assert!(error.to_string().contains("restart"), "{error}");
+        let fresh = read(&url, operation, json!({"limit":1,"scopes":scopes})).await;
+        if operation == "query" {
+            assert_eq!(fresh["items"], json!([]));
+        } else {
+            assert_eq!(fresh["entities"][0]["memories"], 0, "{fresh}");
+            let next = read(
+                &url,
+                operation,
+                json!({"limit":1,"cursor":fresh["next_cursor"]}),
+            )
+            .await;
+            assert_ne!(fresh["entities"][0]["id"], next["entities"][0]["id"]);
+            assert_eq!(next["entities"][0]["memories"], 0, "{next}");
+        }
+        set_global("normal");
+    }
     for bad in [
         json!({"limit":0}),
         json!({"limit":101}),

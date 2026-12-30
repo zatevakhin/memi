@@ -39,6 +39,7 @@ pub(super) struct EntitiesRequest {
     order: Order,
     limit: Option<u32>,
     cursor: Option<String>,
+    privacy: Option<crate::retrieval::Privacy>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize)]
@@ -57,6 +58,8 @@ pub(super) struct EntitiesResult {
     /// Entities that match, over all pages.
     total: usize,
     next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<crate::ops::read::Warning>,
 }
 
 /// An entity visible in the selected scopes.
@@ -210,23 +213,31 @@ async fn run(server: &Server, request: EntitiesRequest) -> Result<EntitiesResult
     if !(1..=100).contains(&limit) {
         return Err(Error::usage("limit must be from 1 to 100"));
     }
-    // The position of the last row of the previous page in the result order.
-    let after: Option<Place> = request
-        .cursor
-        .as_deref()
-        .map(|cursor| {
-            serde_json::from_str(cursor).map_err(|_| Error::usage("invalid entities cursor"))
-        })
-        .transpose()?;
+    use crate::ops::query::{cursor_binding, cursor_position, restart};
+    let privacy = request.privacy.unwrap_or(server.default_privacy);
     let needle = request.match_text.as_deref().map(str::to_lowercase);
-    let selection = selection(server, &request.scopes)?;
+    let selection = selection(server, &request.scopes)?.with_privacy(privacy);
     let policy = server.policy.clone();
     let now = model::timestamp(model::now());
     server
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
-            let selected = Selected::resolve(&tx, &selection, &policy)?;
+            let eligible = selection.eligible(&tx)?;
+            let binding = cursor_binding(json!({
+                "privacy": privacy, "scopes": eligible.names, "policy": policy.fingerprint(),
+                "selectors": request.scopes, "types": request.types, "keys": request.keys,
+                "match": needle, "order": matches!(request.order, Order::Connections),
+            }));
+            let after: Option<Place> = request
+                .cursor
+                .as_deref()
+                .map(|cursor| {
+                    serde_json::from_str(cursor_position(cursor, &binding)?).map_err(|_| restart())
+                })
+                .transpose()?;
+            let policy = policy.intersect_literals(&eligible.names);
+            let selected = Selected::from_names(&tx, &eligible.names, &policy)?;
             let mut aliases = aliases(&tx)?;
             let matches = |entry: &Entry| {
                 (request.types.is_empty() || request.types.contains(&entry.type_name))
@@ -254,7 +265,7 @@ async fn run(server: &Server, request: EntitiesRequest) -> Result<EntitiesResult
             let mut entities: Vec<_> = found.into_iter().skip(start).take(limit + 1).collect();
             let next_cursor = (entities.len() > limit).then(|| {
                 entities.truncate(limit);
-                json!(entities[limit - 1].place()).to_string()
+                format!("{binding}.{}", json!(entities[limit - 1].place()))
             });
             for entry in entities.iter_mut().filter(|e| e.live < e.memories) {
                 entry.not_live = not_live(&tx, entry.rowid, &selected, &now)?;
@@ -263,6 +274,7 @@ async fn run(server: &Server, request: EntitiesRequest) -> Result<EntitiesResult
                 entities,
                 total,
                 next_cursor,
+                warnings: eligible.warning().into_iter().collect(),
             })
         })
         .await

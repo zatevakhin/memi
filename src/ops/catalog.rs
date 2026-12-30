@@ -285,7 +285,10 @@ pub(crate) fn catalog_on(
         server.policy.check(scope)?;
     }
     let mut warnings = Vec::new();
-    let policy = if request.scope.is_none() {
+    let policy = if let Some(scope) = &request.scope {
+        let selection = crate::retrieval::ScopeSelection::literal(server, scope)?;
+        selection.neighbours(conn)?.0
+    } else {
         let eligible = crate::retrieval::ScopeSelection::broad(server).eligible(conn)?;
         if let Some(warning) = eligible.warning() {
             warnings.push(warning);
@@ -293,8 +296,6 @@ pub(crate) fn catalog_on(
         } else {
             server.policy.clone()
         }
-    } else {
-        server.policy.clone()
     };
     let catalog = Catalog::load(conn)?.discoverable(&policy);
     let scope = request.scope.clone();
