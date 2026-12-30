@@ -3,6 +3,11 @@
 ## Unreleased
 
 - The web UI now checks `Host` and `Origin` to protect against websites that point their names at memi. If you open it under another name, add it to `[server] ui_hosts` and restart. This is not a login; MCP and the CLI API are unchanged.
+- Scopes can be `normal`, `private`, or `confidential`. Broad reads omit private and confidential scopes by default.
+- Use the web UI's Privacy boxes to include private or confidential scopes in the current tab. The boxes filter results, not access.
+- `memi export` backs up all allowed scopes and levels by default in JSONL. Use `--privacy` to include scopes up to and including that level, or `--scope` to select one literal scope. Repeated selectors and nonexistent scope names now fail instead of silently selecting the wrong data.
+- `memi import` processes the whole file and never lowers scope privacy. When restoring a partial backup, it refuses changes that would damage unrelated local data.
+- Querying a view with no eligible scope returns `not_found` instead of an empty page.
 
 ## 0.5.0
 
