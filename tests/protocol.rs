@@ -1,12 +1,18 @@
 mod support;
 
+#[path = "support/fake_embedder.rs"]
+mod fake_embedder;
 #[path = "support/mcp_client.rs"]
 mod mcp_client;
+#[cfg(feature = "ui")]
+#[path = "support/sse.rs"]
+mod sse;
 
 use std::{
     io::{BufRead, BufReader, Write},
-    net::Shutdown,
+    net::{Shutdown, TcpStream},
     os::unix::net::{UnixListener, UnixStream},
+    process::Stdio,
     time::Duration,
 };
 
@@ -24,7 +30,7 @@ fn connect(server: &TestServer) -> BufReader<UnixStream> {
     BufReader::new(stream)
 }
 
-fn read(stream: &mut BufReader<UnixStream>) -> Value {
+fn read(stream: &mut impl BufRead) -> Value {
     let mut line = String::new();
     assert!(stream.read_line(&mut line).unwrap() > 0);
     serde_json::from_str(&line).unwrap()
@@ -210,7 +216,7 @@ async fn privacy_read_inventory() {
          [Discover(Normal), Discover(Private), Discover(Confidential)]),
         (["get history", "get history", "", "", "memi://memories/{id}"],
          [Direct(Normal), Direct(Private), Direct(Confidential)]),
-        (["", "", "", "memi://scopes/global/context",
+        (["", "", "", "memi://scopes/global/context memi://scopes/ambervault/context memi://scopes/indigovault/context",
           "memi://scopes/{scope}/context memi://scopes/{scope}/stats"], [ScopeUri; 3]),
         (["export import", "", "", "", ""], [Transfer; 3]),
         ([
@@ -248,11 +254,8 @@ async fn privacy_read_inventory() {
     #[cfg(feature = "ui")]
     check(1, memi::ui_api_operations().collect());
 
-    let home = TestHome::new();
-    std::fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
-    let server = TestServer::start(home, &["--mcp"], &[]);
-    server.ok(&["write", "fixture record"]);
-    let client = mcp_client::connect(&server.home, "/mcp/admin").await;
+    let (_embedder, server, rows) = privacy_fixture();
+    let client = mcp_client::connect(&server.home, "/mcp/normal").await;
     let tools = mcp_client::tools(&client).await;
     let mut expected = BTreeMap::<_, Vec<_>>::new();
     for op in memi::ops::CATALOG {
@@ -323,6 +326,715 @@ async fn privacy_read_inventory() {
         templates.iter().map(|r| r.uri_template.as_str()).collect(),
     );
     mcp_client::cancel(client).await;
+
+    for (level, privacy) in PRIVACY_LEVELS.into_iter().enumerate() {
+        let address = server.ok(&["server", "status"])["http"]["address"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let unix = mcp_client::connect(&server.home, &format!("/mcp/{privacy}")).await;
+        let tcp = privacy_mcp_http(&address, privacy).await;
+        let (stdio, mut child) = privacy_mcp_stdio(&server.home, privacy).await;
+        let mut control = connect(&server);
+        let mut upgraded = privacy_http_upgrade(&address);
+        for reply in [
+            privacy_rpc(&mut control, "hello", serde_json::json!({"protocol":2})),
+            privacy_rpc(&mut upgraded, "hello", serde_json::json!({"protocol":2})),
+        ] {
+            assert_eq!(reply.0["protocol"], 2);
+        }
+        for (surface, label, mcp) in [
+            (0, "control socket", None),
+            (0, "control HTTP", None),
+            (1, "web", None),
+            (2, "Unix MCP prompt", Some(&unix)),
+            (3, "Unix MCP resource", Some(&unix)),
+            (4, "Unix MCP template", Some(&unix)),
+            (5, "Unix MCP tool", Some(&unix)),
+            (2, "HTTP MCP prompt", Some(&tcp)),
+            (3, "HTTP MCP resource", Some(&tcp)),
+            (4, "HTTP MCP template", Some(&tcp)),
+            (5, "HTTP MCP tool", Some(&tcp)),
+            (2, "stdio MCP prompt", Some(&stdio)),
+            (3, "stdio MCP resource", Some(&stdio)),
+            (4, "stdio MCP template", Some(&stdio)),
+            (5, "stdio MCP tool", Some(&stdio)),
+        ] {
+            if surface == 1 && !cfg!(feature = "ui") {
+                continue;
+            }
+            let expected: BTreeSet<_> = matrix
+                .iter()
+                .filter(|(_, rules)| !matches!(rules[level], Transfer | Exempt))
+                .flat_map(|(names, _)| {
+                    names[if surface == 5 { 0 } else { surface }].split_whitespace()
+                })
+                .filter(|name| *name != "lua.eval" || cfg!(feature = "lua"))
+                .filter(|name| surface != 5 || *name != "events.follow")
+                // The built-in status method is outside the operation catalog, not outside the protocol.
+                .chain((surface == 0).then_some("server.status"))
+                .collect();
+            let mut covered = BTreeSet::new();
+            for &name in &expected {
+                let case = match surface {
+                    2..=4 => privacy_workflow(mcp.unwrap(), name, &rows, level).await,
+                    _ => {
+                        let (mut args, witness) = privacy_call(name, &rows, level);
+                        args["privacy"] = serde_json::json!(privacy);
+                        let (body, raw) = match surface {
+                            0 => {
+                                let (body, pushed) = if label == "control HTTP" {
+                                    privacy_rpc(&mut upgraded, name, args)
+                                } else {
+                                    privacy_rpc(&mut control, name, args)
+                                };
+                                let raw = format!("{body}{pushed:?}");
+                                (
+                                    if name == "events.follow" {
+                                        serde_json::json!(pushed)
+                                    } else {
+                                        body
+                                    },
+                                    raw,
+                                )
+                            }
+                            1 => privacy_web(&server, name, args).await,
+                            5 => {
+                                let op = memi::ops::CATALOG
+                                    .iter()
+                                    .find(|op| op.method == name)
+                                    .unwrap();
+                                if tools
+                                    .iter()
+                                    .find(|tool| tool.name == op.tool)
+                                    .unwrap()
+                                    .input_schema["properties"]
+                                    .get("action")
+                                    .is_some()
+                                {
+                                    args["action"] =
+                                        serde_json::json!(name.split_once('.').unwrap().1);
+                                }
+                                let reply = mcp_client::call(mcp.unwrap(), op.tool, args).await;
+                                assert_ne!(
+                                    reply.is_error,
+                                    Some(true),
+                                    "{name}/{privacy}: {reply:?}"
+                                );
+                                let raw = serde_json::to_string(&reply).unwrap();
+                                (reply.structured_content.expect(name), raw)
+                            }
+                            _ => unreachable!(),
+                        };
+                        (body, raw, witness)
+                    }
+                };
+                assert_privacy_response(label, name, &rows, level, case);
+                assert!(covered.insert(name));
+            }
+            assert_eq!(
+                covered, expected,
+                "{label}/{privacy}: missing successful privacy call"
+            );
+        }
+        for client in [unix, tcp, stdio] {
+            mcp_client::cancel(client).await;
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_secs(8), child.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+const PRIVACY_LEVELS: [&str; 3] = ["normal", "private", "confidential"];
+const PRIVACY_SCOPES: [&str; 4] = ["global", "ambervault", "indigovault", "lockedvault"];
+const PRIVACY_MARKERS: [&str; 4] = ["quillwren", "quilltern", "quillfinch", "quillibis"];
+const SHARED_THING: &str = "person:watchmaker";
+
+struct PrivacyRow {
+    id: String,
+    failed: String,
+}
+
+fn privacy_fixture() -> (fake_embedder::FakeEmbedder, TestServer, [PrivacyRow; 4]) {
+    let fake = fake_embedder::FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&fake.url, "[lua]\nenabled = true\n");
+    let seed = TestServer::start(home.clone(), &[], &[]);
+    let mut rows: Vec<PrivacyRow> = Vec::new();
+    for (index, (scope, marker)) in PRIVACY_SCOPES.into_iter().zip(PRIVACY_MARKERS).enumerate() {
+        let text = format!("mosaic {marker}");
+        let note = seed.ok(&[
+            "write",
+            "--scope",
+            scope,
+            "--entity",
+            SHARED_THING,
+            "--pin",
+            &text,
+        ]);
+        let id = note["memory"]["id"].as_str().unwrap().to_owned();
+        seed.ok(&["write", "--id", &id, &format!("{text} restored")]);
+        seed.wait_embedding(&id, "embedded");
+        if let Some(first) = rows.first() {
+            seed.ok(&["link", "add", &first.id, &id, "--relation", "related"]);
+        }
+        seed.ok(&[
+            "link",
+            "add",
+            SHARED_THING,
+            &format!("person:{marker}"),
+            "--relation",
+            "related",
+            "--scope",
+            scope,
+        ]);
+        let folder = home.path().join(marker);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join("note.md"),
+            format!("# Managed {marker}\n\nManaged diagnostic fixture"),
+        )
+        .unwrap();
+        fake.configure(|behavior| {
+            behavior
+                .errors
+                .push_back((400, format!("input refused: {marker}")))
+        });
+        seed.ok(&[
+            "sources",
+            "sync",
+            folder.to_str().unwrap(),
+            "--source",
+            marker,
+            "--scope",
+            scope,
+        ]);
+        let failed = seed.ok(&["query", "--scope", scope, "--managed-source", marker])["items"][0]
+            ["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        seed.wait_embedding(&failed, "failed");
+        if index != 0 {
+            seed.ok(&[
+                "maintenance",
+                "describe-scope",
+                scope,
+                "--description",
+                &format!("details-{marker}"),
+                "--privacy",
+                PRIVACY_LEVELS[index.min(2)],
+            ]);
+        } else {
+            seed.ok(&[
+                "maintenance",
+                "describe-scope",
+                scope,
+                "--description",
+                &format!("details-{marker}"),
+            ]);
+        }
+        rows.push(PrivacyRow { id, failed });
+    }
+    for neighbour in [1, 3] {
+        seed.ok(&[
+            "link",
+            "add",
+            &rows[neighbour].id,
+            &rows[2].id,
+            "--relation",
+            "related",
+        ]);
+    }
+    drop(seed);
+    let config = PRIVACY_LEVELS
+        .map(|level| format!("[mcp.profiles.{level}]\ntoolset = 'all'\nprivacy = '{level}'\n"))
+        .join("");
+    home.embedding_config(&fake.url, &format!("[lua]\nenabled = true\n{config}"));
+    let mut args = vec!["--mcp"];
+    if cfg!(feature = "ui") {
+        args.push("--ui");
+    }
+    // Status can echo configuration, so the policy itself must not contain record canaries.
+    for scope in ["global", "amber*", "indigo*"] {
+        args.extend(["--allow-scope", scope]);
+    }
+    (
+        fake,
+        TestServer::start(home, &args, &[]),
+        rows.try_into().ok().unwrap(),
+    )
+}
+
+fn privacy_http_upgrade(address: &str) -> BufReader<TcpStream> {
+    let stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    stream
+        .set_write_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let mut stream = BufReader::new(stream);
+    write!(stream.get_mut(), "GET /api HTTP/1.1\r\nHost: {address}\r\nConnection: upgrade\r\nUpgrade: memi-control\r\n\r\n").unwrap();
+    let mut line = String::new();
+    stream.read_line(&mut line).unwrap();
+    assert!(line.starts_with("HTTP/1.1 101 "), "{line}");
+    loop {
+        line.clear();
+        assert!(stream.read_line(&mut line).unwrap() > 0);
+        if line == "\r\n" {
+            break;
+        }
+    }
+    stream
+}
+
+async fn privacy_mcp_http(address: &str, privacy: &str) -> mcp_client::Client {
+    use rmcp::{
+        ServiceExt,
+        transport::{
+            StreamableHttpClientTransport,
+            streamable_http_client::StreamableHttpClientTransportConfig,
+        },
+    };
+    let config =
+        StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp/{privacy}"));
+    let http = reqwest::Client::builder()
+        .tls_certs_only([])
+        .no_proxy()
+        .build()
+        .unwrap();
+    let transport = StreamableHttpClientTransport::with_client(http, config);
+    tokio::time::timeout(Duration::from_secs(8), ().serve(transport))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn privacy_mcp_stdio(
+    home: &TestHome,
+    privacy: &str,
+) -> (mcp_client::Client, tokio::process::Child) {
+    use rmcp::{ServiceExt, transport::async_rw::AsyncRwTransport};
+    let mut child = tokio::process::Command::from(home.command(&["mcp", "--profile", privacy]))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let transport =
+        AsyncRwTransport::new(child.stdout.take().unwrap(), child.stdin.take().unwrap());
+    let client = tokio::time::timeout(Duration::from_secs(8), ().serve(transport))
+        .await
+        .unwrap()
+        .unwrap();
+    (client, child)
+}
+
+fn privacy_rpc(
+    stream: &mut BufReader<impl std::io::Read + Write>,
+    method: &str,
+    params: Value,
+) -> (Value, Vec<Value>) {
+    writeln!(
+        stream.get_mut(),
+        "{}",
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":method,"params":params})
+    )
+    .unwrap();
+    let mut items = Vec::new();
+    loop {
+        let reply = read(stream);
+        if reply["id"] == 1 {
+            assert!(reply.get("error").is_none(), "{method}: {reply}");
+            return (reply["result"].clone(), items);
+        }
+        assert_eq!(reply["method"], "stream", "{method}: {reply}");
+        assert_eq!(reply["params"]["id"], 1, "{method}: {reply}");
+        items.push(reply["params"]["item"].clone());
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PrivacyWitness {
+    Records,
+    FailedIds,
+    Scopes,
+    Sources,
+    Direct(usize),
+    Get { root: usize, diagnostic: bool },
+    Literal(usize),
+    Count(&'static str, usize),
+    ArrayLen(&'static str, usize),
+}
+
+fn privacy_call(name: &str, rows: &[PrivacyRow; 4], level: usize) -> (Value, PrivacyWitness) {
+    use PrivacyWitness::*;
+    use serde_json::json;
+    let count = level + 1;
+    match name {
+        "stats" => (json!({}), Count("/total", 2 * count)),
+        "query" | "context" | "records" => (json!({"scopes":["*"]}), Records),
+        "recall" | "search" => (
+            json!({"scopes":["*"],"query":"mosaic","mode":"keyword"}),
+            Records,
+        ),
+        "similar" => (
+            json!({"scopes":["*"],"text":"mosaic","min_similarity":-1}),
+            Records,
+        ),
+        "entity.list" => (json!({"scopes":["*"]}), ArrayLen("/entities", count + 1)),
+        "entities" => (json!({"scopes":["*"]}), Count("/total", count + 1)),
+        "entity.show" => (json!({"entity":SHARED_THING}), Count("/memories", count)),
+        "graph" => (json!({"node":SHARED_THING,"scopes":["*"]}), Records),
+        "events" | "activity" => (json!({}), Records),
+        "events.follow" => (json!({"since":0,"timeout_ms":100}), Records),
+        "changes" => (json!({"entity":SHARED_THING}), Records),
+        "relations" => (json!({"entity":SHARED_THING}), Count("/total", count)),
+        "map" => (json!({"scopes":["*"]}), Records),
+        "overview" | "tally" => (json!({"scopes":["*"]}), Count("/records", 2 * count)),
+        "sources.list" => (json!({}), Sources),
+        "embeddings.status" | "wait" => (
+            if name == "wait" {
+                json!({"pending":true,"timeout_ms":500})
+            } else {
+                json!({})
+            },
+            Count("/failed", count),
+        ),
+        "doctor" => (json!({}), Count("/checks/embeddings/details/failed", count)),
+        "server.status" => (json!({}), Count("/embedding/failed", count)),
+        "failed" => (json!({}), FailedIds),
+        "lua.eval" => (
+            json!({"scopes":["*"],"lua":"local ids = {} for row in memi.query({}) do table.insert(ids, row.id) end return ids"}),
+            Records,
+        ),
+        "catalog" => (json!({"section":"scopes"}), Scopes),
+        "get" => (
+            json!({"ids":[rows[0].id,rows[0].failed],"_meta":{"no_touch":true}}),
+            Get {
+                root: 0,
+                diagnostic: true,
+            },
+        ),
+        "history" => (json!({"id": rows[2].id}), Direct(2)),
+        _ => panic!("missing dispatched privacy case for {name}"),
+    }
+}
+
+async fn privacy_web(server: &TestServer, name: &str, args: Value) -> (Value, String) {
+    let url = format!("{}/ui/api/{name}", server.ui_url());
+    #[cfg(feature = "ui")]
+    if name == "activity" {
+        let url = format!("{url}?privacy={}", args["privacy"].as_str().unwrap());
+        let mut stream = sse::TestSse::open(&url, None).await;
+        let frame = stream.recv().await.expect("Activity opening frame");
+        assert_eq!(frame.name, "recent");
+        assert!(frame.id.is_some());
+        let raw = frame.data.to_string();
+        return (frame.data, raw);
+    }
+    let http = reqwest::Client::builder()
+        .tls_certs_only([])
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    let response = http.post(&url).json(&args).send().await.unwrap();
+    let status = response.status();
+    let raw = response.text().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::OK, "{name}: {raw}");
+    (serde_json::from_str(&raw).expect(name), raw)
+}
+
+async fn privacy_workflow(
+    client: &mcp_client::Client,
+    name: &str,
+    rows: &[PrivacyRow; 4],
+    level: usize,
+) -> (Value, String, PrivacyWitness) {
+    use rmcp::model::{GetPromptRequestParams, ReadResourceRequestParams, ResourceContents};
+    use serde_json::json;
+    let (uri, witness) = match name {
+        "memi://health" => (
+            name.to_owned(),
+            PrivacyWitness::Count("/embedding/failed", level + 1),
+        ),
+        "memi://scopes" => (name.to_owned(), PrivacyWitness::Scopes),
+        "memi://scopes/global/context" => (name.to_owned(), PrivacyWitness::Literal(0)),
+        "memi://scopes/ambervault/context" => (name.to_owned(), PrivacyWitness::Literal(1)),
+        "memi://scopes/indigovault/context" => (name.to_owned(), PrivacyWitness::Literal(2)),
+        "memi://scopes/{scope}/context" => (
+            format!("memi://scopes/{}/context", PRIVACY_SCOPES[2]),
+            PrivacyWitness::Literal(2),
+        ),
+        "memi://scopes/{scope}/stats" => (
+            format!("memi://scopes/{}/stats", PRIVACY_SCOPES[2]),
+            PrivacyWitness::Count("/total", 2),
+        ),
+        "memi://memories/{id}" => (
+            format!("memi://memories/{}", rows[2].id),
+            PrivacyWitness::Get {
+                root: 2,
+                diagnostic: false,
+            },
+        ),
+        "capture" | "consolidate" | "recall_answer" | "session_start" => {
+            // The briefing prompts search broadly by default; the other two use a literal scope.
+            let args = match name {
+                "capture" => json!({"text":"An invented observation"}),
+                "recall_answer" => json!({"question":"What about mosaic?"}),
+                _ => json!({}),
+            };
+            let request =
+                GetPromptRequestParams::new(name).with_arguments(args.as_object().unwrap().clone());
+            let result = tokio::time::timeout(Duration::from_secs(8), client.get_prompt(request))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(!result.messages.is_empty(), "{name}");
+            let text = result
+                .messages
+                .iter()
+                .map(|message| message.content.as_text().unwrap().text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            let witness = if matches!(name, "capture" | "session_start") {
+                PrivacyWitness::Records
+            } else {
+                PrivacyWitness::Literal(0)
+            };
+            return (Value::Null, text, witness);
+        }
+        _ => panic!("missing dispatched privacy workflow for {name}"),
+    };
+    let result = tokio::time::timeout(
+        Duration::from_secs(8),
+        client.read_resource(ReadResourceRequestParams::new(&uri)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(result.contents.len(), 1, "{uri}");
+    let ResourceContents::TextResourceContents {
+        text, uri: actual, ..
+    } = &result.contents[0]
+    else {
+        panic!("expected a text resource for {uri}")
+    };
+    assert_eq!(actual, &uri);
+    let body = if name.ends_with("/context") {
+        Value::Null
+    } else {
+        serde_json::from_str(text).expect(name)
+    };
+    (body, text.to_owned(), witness)
+}
+
+fn assert_privacy_response(
+    label: &str,
+    name: &str,
+    rows: &[PrivacyRow; 4],
+    level: usize,
+    (body, raw, witness): (Value, String, PrivacyWitness),
+) {
+    use PrivacyWitness::*;
+    let context = format!("{label}/{name}/{}", PRIVACY_LEVELS[level]);
+    for (index, row) in rows.iter().enumerate() {
+        let admitted = match witness {
+            Literal(root) => index == root,
+            Direct(root) | Get { root, .. } => index == root || index <= level,
+            _ if name == "memi://scopes/{scope}/stats" => index == 2,
+            _ => index <= level,
+        };
+        if !admitted {
+            for marker in [&row.id, &row.failed, PRIVACY_MARKERS[index]] {
+                assert!(!raw.contains(marker), "{context} leaked {marker}: {raw}");
+            }
+        }
+        if index == 3 || (!admitted && !matches!(witness, Scopes)) {
+            assert!(
+                !raw.contains(PRIVACY_SCOPES[index]),
+                "{context} leaked a scope: {raw}"
+            );
+        }
+    }
+    match witness {
+        Records | FailedIds | Sources => {
+            for (index, row) in rows.iter().enumerate().take(level + 1) {
+                let marker = match witness {
+                    FailedIds => &row.failed,
+                    Sources => PRIVACY_MARKERS[index],
+                    _ => &row.id,
+                };
+                assert!(
+                    raw.contains(marker),
+                    "{context} omitted eligible {marker}: {raw}"
+                );
+            }
+        }
+        Count(path, count) => assert_eq!(
+            body.pointer(path).and_then(Value::as_u64),
+            Some(count as u64),
+            "{context}: {body}"
+        ),
+        ArrayLen(path, count) => assert_eq!(
+            body.pointer(path).and_then(Value::as_array).map(Vec::len),
+            Some(count),
+            "{context}: {body}"
+        ),
+        Direct(index) => {
+            assert_eq!(body["id"], rows[index].id, "{context}");
+            assert_eq!(
+                body["versions"][0]["snapshot"]["summary"],
+                format!("mosaic {}", PRIVACY_MARKERS[index]),
+                "{context}: {body}"
+            );
+        }
+        Get { root, diagnostic } => {
+            let record = if diagnostic {
+                &body["memories"][0]
+            } else {
+                &body
+            };
+            assert_eq!(record["id"], rows[root].id, "{context}: {raw}");
+            let links = &record["links"];
+            let endpoints = links["incoming"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|link| &link["from"])
+                .chain(
+                    links["outgoing"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|link| &link["to"]),
+                )
+                .collect::<Vec<_>>();
+            assert_eq!(
+                endpoints.len(),
+                level + usize::from(root > level),
+                "{context}: {links}"
+            );
+            for (index, row) in rows.iter().enumerate().take(level + 1) {
+                if index != root {
+                    assert!(
+                        endpoints.iter().any(|id| **id == row.id),
+                        "{context} omitted eligible neighbour: {links}"
+                    );
+                }
+            }
+            if diagnostic {
+                let embedding = &body["memories"][1]["embedding"];
+                assert_eq!(embedding["state"], "failed", "{context}: {body}");
+                assert!(
+                    embedding["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains(PRIVACY_MARKERS[0]),
+                    "{context}: {embedding}"
+                );
+            }
+            assert!(!raw.contains("not searched"), "{context}: {raw}");
+            assert!(
+                !body["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|warning| warning["code"] == "privacy"),
+                "{context}: {body}"
+            );
+        }
+        Literal(index) => assert!(raw.contains(&rows[index].id), "{context}: {raw}"),
+        Scopes => {
+            let scopes = if body.is_array() {
+                &body
+            } else {
+                &body["scopes"]
+            };
+            let scopes = scopes.as_array().unwrap();
+            assert_eq!(scopes.len(), 3, "{context}: {body}");
+            for (index, scope) in PRIVACY_SCOPES[..3].iter().enumerate() {
+                let row = scopes.iter().find(|r| r["scope"] == *scope).unwrap();
+                assert_eq!(row["privacy"], PRIVACY_LEVELS[index], "{context}: {row}");
+                if index <= level {
+                    assert_eq!(
+                        row["description"],
+                        format!("details-{}", PRIVACY_MARKERS[index]),
+                        "{context}: {row}"
+                    );
+                } else {
+                    assert_eq!(row.as_object().unwrap().len(), 2, "{context}: {row}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn privacy_named_view_distinguishes_ineligible_scopes_from_no_matches() {
+    use serde_json::json;
+    let server = TestServer::new();
+    server.ok(&["write", "ordinary view owner"]);
+    std::fs::write(
+        server.home.path().join("view.json"),
+        json!({"name":"fixture","description":"Invented package","views":{"empty":{"description":"Invented filter","query":{"topics":["absent-needle"]}}}}).to_string(),
+    ).unwrap();
+    server.ok(&["package", "apply", "--in", "view.json"]);
+    server.ok(&["package", "bind", "fixture", "global"]);
+
+    let check = |scopes: &str| {
+        let miss = |view| {
+            let reply = fault(
+                &server.run(&["query", "--scope", scopes, "--view", view]),
+                3,
+                "not_found",
+            );
+            assert!(
+                reply["message"].as_str().unwrap().contains("--privacy"),
+                "{reply}"
+            );
+            reply
+        };
+        let ineligible = miss("fixture.empty");
+        let nonexistent = miss("fixture.missing");
+        assert_eq!(
+            ineligible
+                .to_string()
+                .replace("fixture.empty", "fixture.missing"),
+            nonexistent.to_string()
+        );
+    };
+    check("no-eligible-*"); // A normal-only store also rejects a named view with no eligible scope.
+    let empty = server.ok(&["query", "--scope", "*", "--view", "fixture.empty"]);
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["view"]["name"], "fixture.empty");
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "global",
+        "--privacy",
+        "private",
+    ]);
+    check("*");
+    assert_eq!(
+        server.ok(&[
+            "query",
+            "--scope",
+            "*",
+            "--privacy",
+            "private",
+            "--view",
+            "fixture.empty"
+        ])["items"],
+        json!([])
+    );
 }
 
 #[test]

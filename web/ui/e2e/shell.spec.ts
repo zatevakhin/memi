@@ -83,6 +83,37 @@ test('Native Chromium duplication resets tab privacy without changing the origin
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });
 
+for (const storage of ['invalid saved level', 'storage denied'] as const) {
+  test(`Privacy starts normal on reload with ${storage}`, async ({ page, memi }) => {
+    await memi.write({ scope: 'samples', text: 'Painted glass heron' });
+    await memi.write({ scope: 'ordinary', text: 'Painted glass plover' });
+    await memi.run('maintenance', 'describe-scope', 'samples', '--privacy', 'private');
+    await open(page, memi, 'search');
+    const button = page.getByRole('button', { name: 'Privacy', exact: true });
+    const hidden = page.getByRole('link', { name: /Painted glass heron/ });
+    await button.click();
+    await page.getByRole('checkbox', { name: 'Show private' }).check();
+    await expect(hidden).toBeVisible();
+    if (storage === 'invalid saved level') {
+      await page.evaluate(() => sessionStorage.setItem('memi.privacy', 'unknown-level'));
+    } else {
+      await page.addInitScript(() => {
+        Object.defineProperty(window, 'sessionStorage', { get() {
+          throw new DOMException('Storage is disabled', 'SecurityError');
+        } });
+      });
+    }
+    await page.reload();
+    await expect(page.getByRole('link', { name: /Painted glass plover/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /1 private scope not searched/ })).toBeVisible();
+    await expect(hidden).toHaveCount(0);
+    await expect(button).not.toHaveClass(/active/);
+    await button.click();
+    await expect(page.getByRole('checkbox', { name: 'Show private' })).not.toBeChecked();
+    await expect(page.getByRole('checkbox', { name: 'Show confidential' })).not.toBeChecked();
+  });
+}
+
 test('Saved choice wins before first paint', async ({ page, memi }) => {
   await page.emulateMedia({ colorScheme: 'light' });
   await open(page, memi);
