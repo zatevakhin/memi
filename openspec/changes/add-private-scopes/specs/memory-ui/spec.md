@@ -43,3 +43,15 @@ Only the web API MAY accept optional `exclude_scopes`, `get.scopes` and `query.p
 #### Scenario: Restoring a pin is not a deliberate choice
 - **WHEN** a normal tab restores a previously visible confidential item through `query.pin` and requests detail with `get.scopes`
 - **THEN** neither read opens the item or its neighbours or reveals their content in counts or previews; explicitly choosing its allowed exact scope still works. A policy-denied scope remains inaccessible either way.
+
+### Requirement: Web detail uses the original selection
+
+Only the web Graph response SHALL add `memories` for exactly the admitted record nodes. Only the web overview SHALL add `scope` to each record member. Use each response's filtered snapshot without a second lookup. Neither response may expose omitted IDs, scope names or counts anywhere except the existing grouped omission counts. Neither addition changes CLI or MCP output.
+
+#### Scenario: Mixed graph at every level
+- **WHEN** a web graph has a shared thing linked to one record per level and a policy-denied neighbour
+- **THEN** raw JSON at normal, private and confidential contains respectively one, two and three matching record nodes and `memories` entries. No omitted ID or scope name appears anywhere. Only the omission notice counts skipped scopes; it never counts the denied neighbour.
+
+#### Scenario: Overview labels without a second read
+- **WHEN** the same records appear in the web overview at each level
+- **THEN** raw JSON gives each admitted record member its own `scope`, with no omitted ID, name or contribution to totals beyond the permitted notice. An explicit allowed scope still works without admitting its denied neighbour.

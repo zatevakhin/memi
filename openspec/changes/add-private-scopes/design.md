@@ -50,6 +50,7 @@ Transfers keep the existing literal scope syntax; no pattern expansion. A name a
 
 - DEV-5: Ctrl-C before follow completion leaves omission counts unknown. Resume from the last delivered cursor, or the start. Lowering a scope meanwhile can reveal skipped events beyond it.
 - DEV-7: Web-only `exclude_scopes`, `get.scopes` and `query.pin` narrow results or identify restored choices. They never raise privacy or bypass policy.
+- DEV-14: Web Graph `memories` and overview record `scope` reuse each response's filtered snapshot.
 
 ## Implementation boundaries
 
