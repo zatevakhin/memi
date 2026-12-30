@@ -84,6 +84,10 @@ Importing a partial file into a larger store SHALL retain ordinary `skip` and `r
 - **WHEN** a partial file collides with an ID in a different scope or has a version, vector, relation or evidence row whose required owner is absent from the file
 - **THEN** reject the conflict with exit 3 without attaching anything to an unrelated local ID. Accept a matching in-file owner across batches, including an identical record skipped on replay.
 
+#### Scenario: A wider binding already covers the imported scope
+- **WHEN** a partial file binds a compatible package to `work:a` and the destination already binds it to `work:*`
+- **THEN** both `skip` and `replace` SHALL reuse that binding without adding a literal binding, changing the wildcard or refusing the import
+
 #### Scenario: Compare the destination before and after
 - **WHEN** the same partial file is imported into a larger store under `skip` and `replace`
 - **THEN** compatible shared definitions are reused, incoming records follow the chosen conflict mode and missing local records and their links stay intact. Refuse changes that would overwrite shared aliases or packages, widen bindings, steal an identity or discard unsupplied local history or evidence.

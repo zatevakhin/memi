@@ -78,9 +78,17 @@ After policy and binding checks, reads SHALL include selected scopes at or below
 - **WHEN** a broad `memi context`, `memory_context` or start briefing would include pins or insights above its level
 - **THEN** exclude them before selection; the same remaining candidates produce identical items, order, budget use and truncation with no usage recorded; literal and defaulted briefings keep their scope
 
+### Requirement: Withheld records cannot influence word ranking
+
+Word statistics SHALL exclude policy-denied scopes and scopes above the read level not deliberately selected by literal or effective default. Other unselected scopes may affect statistics, never supply hits. Use the shared index when nothing is withheld. Otherwise reuse an index of all non-withheld scopes for the same visibility, keeping it current across writes and level changes without rebuilding per read.
+
+#### Scenario: Repeat a scoped search across writes
+- **WHEN** keyword and hybrid searches and a task briefing repeat at a fixed time while matching text is added only to withheld scopes
+- **THEN** scores, order, candidate cuts and briefing items stay identical. Repeated reads reuse the index; edits to visible text and changes to policy, privacy or exact choices reflect the read snapshot, never a broader cached selection.
+
 ### Requirement: Explain an omission once
 
-Content reads SHALL add one `warnings` entry with `code: privacy` only for omissions. Its `counts` groups distinct allowed scopes by level after scope and view selection but before record predicates. Omit names and zero groups. The message names the needed `privacy` values (`--privacy` on CLI) with "only if the task needs them". Preserve other warnings and the briefing budget.
+Successful scope searches SHALL add one `warnings` entry with `code: privacy` only for omissions. Its `counts` groups distinct allowed scopes by level after scope and view selection but before record predicates. Omit names and zero groups. The message names the needed `privacy` values (`--privacy` on CLI) with "only if the task needs them". Preserve other warnings and the briefing budget.
 
 #### Scenario: Overlapping patterns and empty pages
 - **WHEN** `*` and `notes:*` overlap, no normal records match and one private and two confidential scopes are skipped
@@ -97,6 +105,10 @@ Within access policy, get, history, a memory resource and a graph root by ID SHA
 #### Scenario: Follow only visible connections
 - **WHEN** a visible record is linked to a private record and a visible relation cites private evidence
 - **THEN** normal reads omit the link and evidence, without IDs, snippets or a placeholder; `memi get`, `memory_history`, `memi://memories/{id}` and graph by known private ID still work without opening other private records
+
+#### Scenario: Direct get is not a scope search
+- **WHEN** `memi get <id>` or `memory_get` reads a record with withheld neighbours
+- **THEN** the record is returned without those neighbours and without a privacy omission notice; unrelated warnings remain
 
 #### Scenario: Omission is not proof
 - **WHEN** an insight or typed claim has excluded evidence, or its only evidence is a purged ID of uncertain scope

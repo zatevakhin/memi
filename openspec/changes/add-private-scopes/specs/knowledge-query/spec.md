@@ -16,6 +16,10 @@ Declarative views, computed views, ad hoc Lua and nested calls SHALL inherit the
 - **WHEN** `memi catalog` and `memory_catalog` search a name found only in omitted bindings, local views, operation descriptions or Lua source
 - **THEN** no hidden definition, diagnostic, suggestion or code is returned. Scope discovery still shows allowed names and levels. Shared definitions may describe any topic. The same outer rule holds for reads inside previews and named writes without blocking legitimate mutation checks.
 
+#### Scenario: A view has no eligible scope
+- **WHEN** a named view has no eligible scope after selection, policy, privacy and binding checks, even in a store with only normal scopes
+- **THEN** return `not_found` with the same scope and privacy guidance as for a nonexistent view, not an empty page with a warning. A view with an eligible scope but no matching records still succeeds.
+
 #### Scenario: Paging across a privacy change
 - **WHEN** a query, saved view or thing list resumes with a different read level or a changed visible scope set
 - **THEN** reject the stale cursor with `invalid_argument` and restart guidance; a fresh query uses the new selection without skipping or repeating eligible records
