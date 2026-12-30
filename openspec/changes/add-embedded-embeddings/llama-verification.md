@@ -1,6 +1,6 @@
 # llama.cpp verification
 
-## Operator measurements at `0a2e635`
+## Measurements
 
 The default EmbeddingGemma 2 Q8_0 runs indexed 260 short texts, used two CPU threads, returned all expected results, and completed 30 stops per machine without a crash. Each pair is GPU / CPU. Warm recall is the median of five distinct whole memi recall commands after startup; startup is time to model ready, not process launch alone.
 
@@ -15,7 +15,7 @@ RTX 3090 was ready in about 1 s on the third start; an RTX 5080 laptop took 16â€
 
 For DEV-11, 1,874 real texts with the default Q8_0 file had minimum normalized dot products of 0.99865 (AMD vs CPU; the next lowest was 0.99943), 0.99957 (NVIDIA vs CPU), and 0.99946 (AMD vs NVIDIA). The activation sample scored 0.99984â€“0.99987. At least 249 of 250 top results overlapped over 25 queries. Retain the `>= 0.999` sample threshold, not a full-corpus or component cutoff. File digests are never compared as a device move.
 
-## Five-file live cases at `0a2e635`
+## Five-file live cases
 
 All five files passed the live cases on all four machines without a crash, with the CPU timeout exceptions below. The run used 260 records, two CPU threads and a 64-token cap. Each cell is GPU and CPU, respectively, in `warm ms / records per second`. NVIDIA rates can include shader compilation; use the separate warm-default figures above for the default model.
 
@@ -45,7 +45,7 @@ Build from a complete checkout with the [platform flags and tools](../../../docs
 
 The locked source default, `llama` and `lua,vulkan` builds passed at Rust 1.89.0 on Linux. Default source resolves the Git pin on a fresh Cargo cache (about 660 MB) without compiling llama.cpp. An unpacked crate built with default features; optional registry builds remain blocked pending `llama-cpp-2` 0.1.162 (0.1.161 lacks EmbeddingGemma 2 and the required device signatures). Earlier native amd64 Docker source build passed; native ARM64 Docker, hosted CI and a new release were not run.
 
-The x86_64-linux Nix builds and two-node NixOS test passed serially with `--cores 8 --max-jobs 1` at `329de46` plus the review fixes. The table gives file sizes from `stat` and closure sizes from `nix path-info -S`. The system node ran `.#full`, served a local `stats` request, and the test verified both environment variables and service-user ownership and writability of `/var/cache/memi`. The user-mode API and socket checks still passed.
+The x86_64-linux Nix builds and two-node NixOS test passed serially with `--cores 8 --max-jobs 1` on #29 with the review fixes. The table gives file sizes from `stat` and closure sizes from `nix path-info -S`. The system node ran `.#full`, served a local `stats` request, and the test verified both environment variables and service-user ownership and writability of `/var/cache/memi`. The user-mode API and socket checks still passed.
 
 | Nix build | `bin/memi` bytes | Runtime closure bytes |
 | --- | ---: | ---: |
@@ -53,4 +53,4 @@ The x86_64-linux Nix builds and two-node NixOS test passed serially with `--core
 | `.#lua` | 41,167,704 | 90,420,080 |
 | `.#full` | 86,752,976 | 136,790,728 |
 
-Separately from the `0a2e635` benchmarks, an earlier x86_64-linux `.#full` smoke test reported `local`, `llama.cpp`, `gpu`, `vulkan` and `NVIDIA GeForce RTX 3090`. With a temporary home, writable driver cache and pre-staged offline BGE Small, it embedded a record, found it by semantic-only recall, and stopped successfully. No timing comparison is implied.
+Separately from the measurements above, an earlier x86_64-linux `.#full` smoke test reported `local`, `llama.cpp`, `gpu`, `vulkan` and `NVIDIA GeForce RTX 3090`. With a temporary home, writable driver cache and pre-staged offline BGE Small, it embedded a record, found it by semantic-only recall, and stopped successfully. No timing comparison is implied.

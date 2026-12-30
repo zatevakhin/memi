@@ -50,7 +50,7 @@ Superseded engine-only entries were removed with their implementation. Their ide
 - Decision: user
 - Status: resolved
 - Decided by: user
-  > **Keep the existing JSONL record shape.** Bind the space and the input identity into the existing per-vector fingerprint, and re-embed records that cannot be verified on import. Reason: the approved proposal retains the JSONL format (Impact section). The work that was set aside for this is in result `62e6daa1`; take from it what fits this ruling.
+  > **Keep the existing JSONL record shape.** Bind the space and the input identity into the existing per-vector fingerprint, and re-embed records that cannot be verified on import. Reason: the approved proposal retains the JSONL format (Impact section). The earlier transfer draft with a separate `input_fingerprint` field was set aside; take from it what fits this ruling.
 
 ## DEV-9: Adaptive local batches added without a red-first regression
 - Ref: task 3.3; dispatch red-first instruction
@@ -89,7 +89,7 @@ Superseded engine-only entries were removed with their implementation. Their ide
 - Decided by: operator
   > DEV-11 dot >= 0.999 only, no component cutoff production and tests/live.rs, near-boundary tests above/below, tasks.md DEV-11 and backend paragraph docs/reference/embeddings.md; retain prior ruling deviations-archive.md mark replaced 2026-12-30 decision operator not owner. Record rationale: stock llama.cpp 1.2.0 EmbeddingGemma 2 1762 private-store texts minima Q8_0 AMD integrated vs CPU 0.999375, NVIDIA vs CPU 0.999637, AMD vs NVIDIA 0.999628, BF16 vs Q8_0 same NVIDIA 0.999621, BF16 NVIDIA vs Q8_0 CPU 0.999067. 260 short texts four platforms incl Jetson/Mac CPU/GPU 0.99978–0.99988. None real reached 0.99999 between devices; 0.9995 excludes two AMD/CPU even though 20 longest >=0.99975 (comparison samples three longest). Search overlap top-10 >=159 of 160 over 16 questions; 1479–1491 of 1500 over 150 others. Digest always separates files; preserve different_gguf_digest_rebuilds_without_device_comparison. Never change checkpoint-verification.md.
 
-- Current sample and diagnostic results: [operator verification at `0a2e635`](llama-verification.md#operator-measurements-at-0a2e635).
+- Current sample and diagnostic results: [Measurements](llama-verification.md#measurements).
 
 ## DEV-14: Rebuild unverifiable HTTP indexes from 0.3.0
 - Ref: design.md, One semantic space; task 5.1
@@ -145,7 +145,7 @@ Superseded engine-only entries were removed with their implementation. Their ide
 - Ref: `tasks.md`, tasks 1.1, 2.1–3.4 and 5.2.
 - Planned: Recheck device selection, cache, lifecycle, retrieval and transfer against the replacement local engine.
 - Implemented: Ported offline and live checks. [D1 evidence](llama-verification.md) covers CPU and RTX 3090 Vulkan, the BF16-to-Q8_0 digest rebuild and release reruns.
-- Why: At that checkpoint, some full-index comparisons fell below 0.999 and some platform cases were incomplete. Later operator runs supersede that hardware evidence; see [verification at `0a2e635`](llama-verification.md).
+- Why: At that checkpoint, some full-index comparisons fell below 0.999 and some platform cases were incomplete. Later operator runs supersede that hardware evidence; see [measurements from later runs](llama-verification.md#measurements).
 - Decision: arbiter
 - Status: accepted
 - Decided by: arbiter
@@ -165,7 +165,7 @@ Superseded engine-only entries were removed with their implementation. Their ide
 - Ref: `tasks.md`, tasks 2.3 and 5.2; D1 RTX 3090 release rerun.
 - Planned: Exercise the full CPU/Vulkan lifecycle and both backend switches on the optimized build.
 - Implemented: Both optimized runs passed CPU indexing and recall, rebuilt on CPU to Vulkan at 0.99811894, found the recall targets, reported `unloaded`, and dropped VRAM from 2,486 to 63 MiB. Both children exited unsuccessfully. The optimized unchanged Vulkan restart, reverse switch and failed replacement remain unverified.
-- Why: The reviewer reproduced the exit assertion failure after the first Vulkan pass. The assertion was retained. Later Vulkan shutdown fixes and the operator's `0a2e635` stop results supersede this historical result.
+- Why: The reviewer reproduced the exit assertion failure after the first Vulkan pass. The assertion was retained. Later Vulkan shutdown fixes and the operator's [repeat-stop measurements](llama-verification.md#measurements) supersede this historical result.
 - Decision: user
 - Status: accepted
 - Decided by: user
