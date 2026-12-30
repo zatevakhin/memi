@@ -1778,6 +1778,7 @@ mod local {
                 ("MEMI_TEST_EMBEDDING_CLOCK", clock.to_str().unwrap()),
                 ("MEMI_TEST_SCALE", "0.01"),
                 ("MEMI_TEST_EMBEDDING_HOLD_MS", "1000"),
+                ("RUST_LOG", "info,memi::embed::local=debug"),
             ],
         );
         let id = remember(&server, "invoice");
@@ -1866,6 +1867,7 @@ mod local {
             id
         );
         assert_eq!(preparations(&server), 2);
+        assert_eq!(gguf_metadata_reads(&server), 1);
         let status = server.ok(&["embeddings", "status"]);
         assert_eq!(status["embedded"], 1);
         assert_eq!(status["model_state"], "ready");
@@ -1942,7 +1944,6 @@ mod local {
             &[],
             &[
                 ("RAYON_NUM_THREADS", "4"),
-                ("CANDLE_NUM_THREADS", "4"),
                 ("MEMI_TEST_EMBEDDING_EXPECT_CPU_THREADS", "2"),
                 ("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "runtime"),
             ],
@@ -2004,6 +2005,75 @@ mod local {
         });
         assert_eq!(server.ok(&["embeddings", "status"])["model_state"], "ready");
         assert_eq!(preparations(&server), 1);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn failed_gguf_replacement_after_idle_keeps_index() {
+        let (home, path) = TestHome::local_gguf("cpu");
+        let clock = home.path().join("idle-clock-ms");
+        set_idle_clock(&clock, 0);
+        let env = [
+            ("MEMI_TEST_EMBEDDING_CLOCK", clock.to_str().unwrap()),
+            ("MEMI_TEST_SCALE", "0.01"),
+            ("RUST_LOG", "info,memi::embed::local=debug"),
+        ];
+        let mut server = TestServer::start(home.clone(), &[], &env);
+        let id = remember(&server, "backed up invoice");
+        server.wait_embedding(&id, "embedded");
+        let fingerprint = server.space_fingerprint();
+        set_idle_clock(&clock, 600_000);
+        let until = Instant::now() + Duration::from_secs(3);
+        while server.ok(&["embeddings", "status"])["model_state"] != "unloaded" {
+            assert!(Instant::now() < until, "{}", server.stderr());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let original = path.with_extension("backup");
+        let bad = path.with_extension("bad");
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[..4].fill(0);
+        fs::write(&bad, bytes).unwrap();
+        // Replace the inode, keeping both size and mtime identical.
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::File::open(&bad)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+        fs::rename(&path, &original).unwrap();
+        fs::rename(&bad, &path).unwrap();
+        let output = server.run(&["recall", "--mode", "semantic", "archived bill"]);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(
+            server.ok(&["embeddings", "status"])["model_state"],
+            "failed"
+        );
+        assert_eq!(server.space_fingerprint(), fingerprint);
+        assert_eq!(gguf_metadata_reads(&server), 2);
+        assert!(server.stop().success());
+        fs::rename(&original, &path).unwrap();
+        let restarted = TestServer::start(home, &[], &env);
+        restarted.wait_embedding(&id, "embedded");
+        assert_eq!(restarted.space_fingerprint(), fingerprint);
+        assert_eq!(gguf_metadata_reads(&restarted), 1);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn gguf_metadata_reads(server: &TestServer) -> usize {
+        server
+            .stderr()
+            .matches("reading GGUF metadata and digest")
+            .count()
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn stop_during_native_model_load() {
+        let (home, _) = TestHome::local_gguf("cpu");
+        let mut server = TestServer::start(home, &[], &[("MEMI_TEST_NATIVE_LOAD_STOP", "1")]);
+        wait_for_log(&server, "test native model load held");
+        let status = server.stop();
+        assert_eq!(status.code(), Some(0), "{}", server.stderr());
+        assert!(!server.home.socket().exists());
     }
 
     #[cfg(feature = "test-hooks")]

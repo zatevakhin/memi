@@ -3,7 +3,11 @@
 use std::{
     num::NonZeroU32,
     path::Path,
-    sync::{OnceLock, mpsc},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU8, Ordering::Relaxed},
+        mpsc,
+    },
     thread::{self, JoinHandle},
 };
 
@@ -20,7 +24,65 @@ use llama_cpp_2::{
     token::LlamaToken,
 };
 
+use tracing::{Event, Level, Metadata, Subscriber, callsite::Callsite, field::Visit};
+use tracing_subscriber::{EnvFilter, Layer, Registry, filter::filter_fn, layer, prelude::*};
+
 pub(super) type Result<T> = std::result::Result<T, &'static str>;
+
+// The pinned binding sends native logs to tracing but does not let callers
+// change its level mapping. Match only its warning events, not memi warnings.
+fn native_warning(meta: &Metadata<'_>) -> bool {
+    *meta.level() == Level::WARN
+        && meta.name() == "llama.cpp log event"
+        && matches!(meta.target(), "llama.cpp" | "ggml")
+}
+
+pub(crate) fn log_subscriber(
+    logger: impl Layer<Registry> + Send + Sync + 'static,
+    filter: EnvFilter,
+) -> impl Subscriber + Send + Sync {
+    Registry::default()
+        .with(
+            logger
+                .with_filter(filter_fn(|meta| !native_warning(meta)))
+                .with_filter(filter),
+        )
+        .with(DemoteNativeWarnings.with_filter(filter_fn(native_warning)))
+}
+
+struct DemoteNativeWarnings;
+
+impl<S: Subscriber> Layer<S> for DemoteNativeWarnings {
+    fn on_event(&self, event: &Event<'_>, ctx: layer::Context<'_, S>) {
+        let meta = match event.metadata().target() {
+            "llama.cpp" => tracing::callsite! {
+                name: "llama.cpp log event", kind: tracing::metadata::Kind::EVENT,
+                target: "llama.cpp", level: Level::DEBUG, fields: message
+            },
+            "ggml" => tracing::callsite! {
+                name: "llama.cpp log event", kind: tracing::metadata::Kind::EVENT,
+                target: "ggml", level: Level::DEBUG, fields: message
+            },
+            _ => return,
+        }
+        .metadata();
+        if !ctx.enabled(meta) {
+            return;
+        }
+        struct Message(String);
+        impl Visit for Message {
+            fn record_debug(&mut self, _: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                self.0 = format!("{value:?}");
+            }
+        }
+        let mut message = Message(String::new());
+        event.record(&mut message);
+        let field = meta.fields().field("message").unwrap();
+        let value = tracing::field::display(message.0);
+        let fields = [(&field, Some(&value as &dyn tracing::field::Value))];
+        ctx.event(&Event::new(meta, &meta.fields().value_set(&fields)));
+    }
+}
 
 pub(super) const ACCELERATOR: Option<&str> = if cfg!(all(feature = "vulkan", target_os = "linux")) {
     Some("vulkan")
@@ -29,6 +91,85 @@ pub(super) const ACCELERATOR: Option<&str> = if cfg!(all(feature = "vulkan", tar
 } else {
     None
 };
+
+#[test]
+fn native_warnings_follow_debug_filter_without_changing_errors() {
+    for (directive, expected) in [("info", false), ("info,llama.cpp=debug,ggml=debug", true)] {
+        let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = output.clone();
+        let logger = tracing_subscriber::fmt::layer()
+            .json()
+            .with_writer(move || TestLog(writer.clone()));
+        tracing::subscriber::with_default(
+            log_subscriber(logger, EnvFilter::new(directive)),
+            || {
+                tracing::warn!(name: "llama.cpp log event", target: "llama.cpp", "native warning");
+                tracing::warn!(name: "llama.cpp log event", target: "ggml", "ggml warning");
+                tracing::error!(name: "llama.cpp log event", target: "llama.cpp", "native error");
+                tracing::warn!("application warning");
+            },
+        );
+        let output = output.lock().unwrap();
+        let events: Vec<serde_json::Value> = std::str::from_utf8(&output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let emitted = |message, level| {
+            events
+                .iter()
+                .any(|e| e["fields"]["message"] == message && e["level"] == level)
+        };
+        assert_eq!(events.len(), if expected { 4 } else { 2 }, "{events:?}");
+        assert_eq!(emitted("native warning", "DEBUG"), expected);
+        assert_eq!(emitted("ggml warning", "DEBUG"), expected);
+        assert!(emitted("native error", "ERROR"));
+        assert!(emitted("application warning", "WARN"));
+    }
+
+    struct TestLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for TestLog {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+}
+
+const NOT_STARTED: u8 = 0;
+const STARTED: u8 = 1;
+const CLOSED: u8 = 2;
+static NATIVE: AtomicU8 = AtomicU8::new(NOT_STARTED);
+
+pub(crate) fn native_started_at_shutdown() -> bool {
+    // Close the first-entry gate atomically with the exit decision: detached
+    // preparation may still be reading files and have yet to enter native code.
+    NATIVE.compare_exchange(NOT_STARTED, CLOSED, Relaxed, Relaxed) == Err(STARTED)
+}
+
+fn start_native() -> Result<()> {
+    if NATIVE.compare_exchange(NOT_STARTED, STARTED, Relaxed, Relaxed) == Err(CLOSED) {
+        return Err("local embedding engine is shutting down");
+    }
+    Ok(())
+}
+
+#[cfg(feature = "test-hooks")]
+fn hold_native_load() {
+    extern "C" fn check_exit() {
+        // Distinguish ordinary process teardown from bounded native-server exit.
+        unsafe { libc::_exit(99) }
+    }
+    // SAFETY: this test daemon owns the callback for its entire lifetime.
+    assert_eq!(unsafe { libc::atexit(check_exit) }, 0);
+    tracing::info!("test native model load held");
+    loop {
+        std::thread::park();
+    }
+}
 
 /// Must be called only at single-threaded process startup, before any ggml API.
 pub(crate) unsafe fn configure_backend(cpu_only: bool) {
@@ -50,6 +191,7 @@ pub(crate) unsafe fn configure_backend(cpu_only: bool) {
 }
 
 fn backend() -> Result<&'static LlamaBackend> {
+    start_native()?;
     static BACKEND: OnceLock<Result<LlamaBackend>> = OnceLock::new();
     BACKEND
         // This revision installs the tracing callback before initializing llama.cpp.
@@ -204,6 +346,7 @@ impl Tokens {
 
 impl Model {
     pub fn check_file(path: &Path) -> Result<()> {
+        start_native()?;
         // llama.cpp can open sibling shards even for vocab-only loads. Only the
         // configured file is authenticated by the embedding identity.
         let metadata = llama_cpp_2::gguf::GgufContext::from_file(path)
@@ -227,7 +370,13 @@ impl Model {
             .map_err(|_| "could not select llama.cpp model device")?
             .with_n_gpu_layers(if accelerator { u32::MAX } else { 0 })
             .with_vocab_only(vocab_only)
-            .with_progress_callback(|_| true);
+            .with_progress_callback(move |_| {
+                #[cfg(feature = "test-hooks")]
+                if !vocab_only && std::env::var_os("MEMI_TEST_NATIVE_LOAD_STOP").is_some() {
+                    hold_native_load();
+                }
+                true
+            });
         if !vocab_only {
             tracing::info!(backend = device.name, device = %device.inner.description, "selected local embedding device");
         }

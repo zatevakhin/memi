@@ -108,6 +108,83 @@ BF16's release baseline and profiled run both failed teardown. The optimized BF1
 
 The reviewer reproduced the optimized 4B failure using `delta.3966e0/final-{cpu,vulkan,live-harness}`. CPU and RTX 3090 Vulkan warm means were 808 and 25 ms; fresh rates were 1.86 and 59.11 records/s. CPU to Vulkan rebuilt at 0.99811894; the diagnostic minimum was 0.99773363. Both active targets ranked first and all four warm targets were in the top five. After 8,049 ms idle, VRAM fell from 2,486 to 63 MiB, but the same exit assertion failed. The unchanged Vulkan restart, reverse switch and failed replacement were again not reached. Log: `/tmp/memi-llama/review.WLK0Hu/4b.log`.
 
+## Operator measurements on `7715727`
+
+On the RTX 3090, the retained `final-vulkan` build with default settings indexed 260 short texts at **395–426 records/s** once warm. Memi using stock `llama-server` 1.2.0 over HTTP on the same card reached **339–385 records/s**. Embedded CPU with two threads reached **21–26 records/s**. The roughly **27 records/s** reported in the earlier default-model live run includes mostly first-use shader compilation; it is not warm throughput.
+
+With a cold driver cache, the first two embedded Vulkan starts each took **11 s** to reach ready, and the third and subsequent starts took **1 s**. Stock llama.cpp's first two starts took **5.9 s** and **5.8 s**. The first search after idle unload took **1 s**. These are operator measurements from before the shutdown change; no throughput tuning was done in this follow-up.
+
+## Historical GPU-only shutdown follow-up
+
+This was the first mitigation. It does not explain or fix the CPU shutdown race; see the native shutdown follow-up below for the superseding behavior and verification.
+
+The operator reported five post-`main` NVIDIA crashes with EmbeddingGemma 2 BF16 or Qwen3 4B on Vulkan: `libEGL_nvidia` exit handlers raced a `libnvidia-glvkspirv` compiler thread. Before running the fix, the unchanged release harness with the retained `7715727` binaries reproduced the Qwen3 4B failure after the unchanged Vulkan restart and fresh reindex. It reached `unloaded` (2,486 to 63 MiB), then failed the child exit-status assertion. `coredumpctl` showed `final-vulkan` PID 1417246, `SIGSEGV`, at 2026-12-30 04:02:35 WET. The retained BF16 run passed on that attempt. See `red-live-{gguf,gemma}.log` under `/tmp/memi-llama/shutdown.4UGXyt/`.
+
+Fresh locked release builds (`llama` CPU control, `vulkan` accelerator) and the unchanged release `tests/live.rs` harness used `-C target-cpu=x86-64-v3`, staged offline weights, temporary homes, 260 records, two CPU threads, a 64-token cap, and an 8 s idle timeout. Each case unloaded and stopped its model before the next. The six cases ran serially on an RTX 3090 (NVIDIA 620.85.02, NVIDIA Vulkan ICD), with per-process allocations on GPU and zero on CPU. No GPU pass fell back to CPU. Qwen3 4B retained the fixture's `batch_size=1` and 50 s semantic budget.
+
+| Consecutive round | Qwen3 4B full case | EmbeddingGemma 2 BF16 full case |
+| --- | --- | --- |
+| 1 | Pass (383.85 s) | Pass (109.67 s) |
+| 2 | Pass (370.73 s) | Pass (117.65 s) |
+| 3 | Pass (369.14 s) | Pass (110.12 s) |
+
+In every round both models reused the index on the unchanged Vulkan restart before the explicit fresh reindex. Qwen3 4B rebuilt on both CPU/Vulkan switches (minimum dot 0.99811894 each way), and BF16 kept its vectors on both switches (0.99999182 to Vulkan, 0.99999409 back to CPU). Every Vulkan child unloaded and exited 0: Qwen3 4B dropped from 2,486 to 63 MiB on both passes; BF16 dropped from 372 to 71 MiB on the switch and 433 to 73 MiB on the fresh pass. The original recall, failed-replacement preservation and restoration checks passed; the BF16-to-Q8_0 digest switch rebuilt without a backend comparison.
+
+Core-dump window: `2026-12-30T04:09:15+00:00` through `2026-12-30T04:33:42+00:00`. `core_pattern` used `systemd-coredump`, the core limit was unlimited, and the known baseline SIGSEGV was visible before and after the matrix. `coredumpctl list --since` for `memi` found four entries for a different executable outside this matrix. Filtering by each fresh `COREDUMP_EXE` (`bin/cpu/memi` and `bin/vulkan/memi`) returned `No coredumps found.` for both. Logs and binary digests: `/tmp/memi-llama/shutdown.4UGXyt/{live-round,live-*,core-*,program-digests}.log`.
+
+## Native shutdown and GGUF idle reload follow-up
+
+The operator also reproduced crashes on CPU. `shutdown_background` deliberately does not join `spawn_blocking` and the dedicated native embedding thread can outlive the Rust tasks waiting for it. Ordinary process teardown can then free state still used by llama.cpp or its drivers. The CLI server now skips process-exit handlers after its existing cleanup and error reporting if any llama.cpp call has started, including GGUF metadata parsing and early Metal registration. This applies to every backend and to server errors or listener failure, keeps the original exit code, and does not change library callers or non-native commands. A single atomic gate prevents first native entry after a decision to exit normally.
+
+The CPU child regression holds in the native full-model progress callback. Before the fix it reached `stopped` and then ran a test exit handler (code 99). With the fix the same child exits 0 and removes its socket with the native callback still blocked. The existing stop-during-inference test also passed. The idle regression failed before the metadata cache (two reads instead of one), then passed with the vocabulary handle and digest reused. Replacing the GGUF inode while preserving size and mtime triggers preparation; a failed replacement leaves the index intact and a restarted server reads the restored GGUF afresh.
+
+The live harness treats Jetson's `[N/A], [N/A]` compute-process output as unknown. Only a healthy CPU indexing deadline is optional when GPU passes are configured. Its partial database is replaced with the pre-pass snapshot after the daemon exits. GPU passes must still complete without fallback, and comparisons use only completed indexes. These Jetson paths are covered by offline tests; no Jetson hardware was used in this round.
+
+### First search after idle, default Q8_0
+
+Five distinct semantic queries per backend, one embedded record, and a fresh `unloaded` observation before every query. Both old and new builds used two CPU threads, 64 input tokens, a 2 s idle timeout and offline weights. Times are end-to-end CLI wall time including reload, in milliseconds. Vulkan selected the RTX 3090 with no CPU fallback. These are local observations, not a throughput-tuning claim.
+
+| Backend | Prior release, five samples (median) | New release, five samples (median) |
+| --- | --- | --- |
+| CPU | 1151.3, 1044.0, 918.5, 785.8, 943.9 (943.9) | 463.6, 346.1, 326.5, 320.5, 319.3 (326.5) |
+| RTX 3090 Vulkan | 895.7, 792.5, 798.1, 836.5, 1168.9 (836.5) | 494.0, 487.3, 419.6, 422.5, 534.0 (487.3) |
+
+Logs and reproduction script: `/tmp/memi-llama/exit-cache.RXzOpL/{before-*,after-*,q8-proof.py}`. The prior release programs are under `/tmp/memi-llama/shutdown.4UGXyt/bin`.
+
+### Release stop stress, default Q8_0
+
+The fresh locked `llama` CPU and `vulkan` binaries were built with `-C target-cpu=x86-64-v3`, no test hooks, and run in isolated homes with staged weights. The 260-record workload used two threads and a 64-token cap. Every load stop followed a native log from the full model load (20 staggered offsets after native metadata output and 20 after tensor loading began), before context creation. Every indexing stop observed completed records and a live backlog on the intended backend. The test sent SIGTERM, waited for real exit code 0, and checked that the daemon logged `stopped` and removed the control socket.
+
+| Program | Stops during loading | Stops during indexing | Signal to exit |
+| --- | ---: | ---: | ---: |
+| CPU | 40/40 | 20/20 | 15.4-163.7 ms |
+| RTX 3090 Vulkan | 40/40 | 20/20 | 31.4-214.1 ms |
+
+All 120 stops passed. Raw logs include the observed indexing coverage, load marker, offset and process ID per run: `/tmp/memi-llama/exit-cache.RXzOpL/stress-*.log`.
+
+### Full release Qwen3 4B and BF16 cases
+
+The release harness ran serially on an RTX 3090 (NVIDIA 620.85.02, NVIDIA Vulkan ICD), with one model at a time, 260 records, two CPU threads, 64 input tokens and an 8 s idle timeout. Qwen3 4B kept the existing `batch_size=1` and 50 s semantic budget. Real Vulkan was selected without fallback and showed per-process GPU allocations; CPU reported none.
+
+| Full case | Result | Switch-time vectors | VRAM after unload, switch / fresh |
+| --- | --- | --- | --- |
+| Qwen3 Embedding 4B Q4_K_M | Pass (390.08 s) | Rebuilt both ways (minimum dot 0.99811894) | 2,486 to 63 MiB / 2,486 to 63 MiB |
+| EmbeddingGemma 2 BF16, run 1 | Pass (121.29 s) | Retained both ways (0.99999182 to Vulkan; 0.99999409 back to CPU) | 372 to 71 MiB / 433 to 73 MiB |
+| EmbeddingGemma 2 BF16, run 2 | Pass (124.49 s) | Same | 372 to 71 MiB / 433 to 73 MiB |
+| EmbeddingGemma 2 BF16, run 3 | Pass (123.82 s) | Same | 372 to 71 MiB / 433 to 73 MiB |
+
+Every unchanged Vulkan restart preserved the existing vectors before a fresh GPU reindex. The reverse CPU switch, active and warm recall, idle unload, child exit, and failed-replacement preservation and restoration checks all passed. BF16 to Q8_0 rebuilt without a backend comparison. The Qwen3 4B full-index comparison was diagnostic only (minimum dot 0.99773363); the activation threshold remained 0.999.
+
+`coredumpctl list --since` returned `No coredumps found.` from `2026-12-30T04:58:31+00:00` through `2026-12-30T05:18:08+00:00`, both unfiltered and by each fresh executable. `systemd-coredump` was active, the core limit was unlimited, and the known baseline crash was visible. Logs and binary digests: `/tmp/memi-llama/exit-cache.RXzOpL/{live-gguf,live-bf16-*,hardware-*,core-*,program-digests}.log`.
+
+### Native shutdown follow-up workspace checks
+
+Tree `26ef7cb611af570c80791dfd8791ca9005b53b33` (excluding OpenSpec change records). `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` passed for the requested matrix. `cargo test --locked --no-fail-fast` with `test-hooks` passed: 749 default, 802 `llama`, and 882 combined `lua,vulkan`. See `/tmp/memi-llama/exit-cache.RXzOpL/{matrix-final,fmt,clippy-*,test-*,tree-id}.log`.
+
+## Historical GPU-only shutdown workspace checks
+
+Tree `c20133d4f62686c296673602cc2d8dae4d109bb0` (excluding OpenSpec change records). `cargo fmt --check` passed. `cargo clippy --locked --all-targets -- -D warnings` passed for default, `llama`, and combined `lua,vulkan`. `cargo test --locked --no-fail-fast` with `test-hooks` passed: 749 default, 798 `llama`, and 878 combined `lua,vulkan`. The focused log-level and stop-during-inference tests also passed. Logs: `/tmp/memi-llama/shutdown.4UGXyt/{workspace-round,focused3,fmt,clippy-*,test-*}.log`.
+
 ## Final workspace checks
 
 Tree `0acaa536bb9987a3ad85141d161dba714de8e195` (excluding OpenSpec change records). `cargo fmt --check` and `cargo clippy --locked --all-targets -- -D warnings` passed for the requested feature matrix. `cargo test --locked --no-fail-fast` with `test-hooks` passed: 749 default, 797 `llama`, and 877 combined `lua,vulkan`. Both `llama` test variants include the synthetic `MTL` device registry selection test without platform gating. The live-device results are separate. See `/tmp/memi-llama/delta.3966e0/matrix.log` and the per-command logs in the same directory.

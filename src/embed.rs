@@ -18,7 +18,7 @@ pub(crate) mod queue;
 pub(crate) mod worker;
 
 #[cfg(feature = "llama")]
-pub(crate) use local::llama::configure_backend;
+pub(crate) use local::llama::{configure_backend, log_subscriber, native_started_at_shutdown};
 
 pub const MAX_BATCH: usize = 16;
 const MAX_CHUNKS: usize = 16;

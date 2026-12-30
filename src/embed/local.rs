@@ -6,9 +6,10 @@ pub(super) mod llama;
 use std::{
     fs::{self, File},
     io::{self, BufReader},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex as StatusLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use sha2::{Digest, Sha256};
@@ -49,6 +50,7 @@ impl Drop for InteractiveWaiter<'_> {
 
 #[derive(Default)]
 struct Resident {
+    metadata: Option<GgufMetadata>,
     model: Option<EmbedResult<Loaded>>,
     last_used: Option<Duration>,
 }
@@ -345,16 +347,21 @@ impl Engine {
                 // A complete transfer is not necessarily a usable checkpoint. Publish only
                 // after the same load and normalized probe used for offline snapshots.
                 let source = staged.as_ref().map_or(root.as_path(), |dir| dir.path());
-                slot.model = Some(
-                    Loaded::prepare(source, &config, &settings, &mut fallback).and_then(|loaded| {
+                let cached = slot.metadata.take();
+                let prepared = Loaded::prepare(source, &config, &settings, &mut fallback, cached)
+                    .and_then(|(loaded, mut metadata)| {
                         if let Some(dir) = staged {
+                            let relative = metadata.path.strip_prefix(dir.path()).unwrap();
+                            let published = root.join(relative);
                             fs::rename(dir.path(), &root).map_err(|_| {
                                 unavailable("could not publish the model cache snapshot")
                             })?;
+                            metadata.path = published;
                         }
+                        slot.metadata = Some(metadata);
                         Ok(loaded)
-                    }),
-                );
+                    });
+                slot.model = Some(prepared);
             }
             let mut result = slot
                 .model
@@ -390,7 +397,13 @@ impl Engine {
                     status.state = "loading";
                 }
                 fallback = Some("accelerator inference failed");
-                slot.model = Some(Loaded::prepare(&root, &config, &settings, &mut fallback));
+                let cached = slot.metadata.take();
+                let prepared = Loaded::prepare(&root, &config, &settings, &mut fallback, cached)
+                    .map(|(loaded, metadata)| {
+                        slot.metadata = Some(metadata);
+                        loaded
+                    });
+                slot.model = Some(prepared);
                 result = match slot.model.as_ref().unwrap() {
                     // Preparation probes CPU without replaying the triggering query or batch.
                     // The worker must activate the new identity before accepting CPU vectors.
@@ -464,40 +477,66 @@ fn awaiting_activation() -> Failure {
     )
 }
 
-impl Loaded {
-    fn prepare(
-        root: &Path,
-        config: &EmbeddingConfig,
-        settings: &Settings,
-        fallback: &mut Option<&'static str>,
-    ) -> EmbedResult<Self> {
-        #[cfg(feature = "test-hooks")]
-        tracing::info!("test local model preparation started");
-        #[cfg(feature = "test-hooks")]
-        if *fallback == Some("accelerator inference failed")
-            && std::env::var_os("MEMI_TEST_EMBEDDING_CPU_FAILURE").is_some()
-        {
-            return Err(unavailable("CPU could not load or probe this model"));
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp {
+    size: u64,
+    modified: SystemTime,
+    device: u64,
+    inode: u64,
+}
+
+impl FileStamp {
+    fn new(metadata: fs::Metadata) -> EmbedResult<Self> {
+        Ok(Self {
+            size: metadata.len(),
+            modified: metadata
+                .modified()
+                .map_err(|_| unavailable("could not stat cached GGUF"))?,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    }
+
+    fn at(path: &Path) -> EmbedResult<Self> {
+        let metadata =
+            fs::symlink_metadata(path).map_err(|_| unavailable("could not stat cached GGUF"))?;
+        if !metadata.is_file() {
+            return Err(unavailable("unsafe cached GGUF"));
         }
-        let file = config.file_name();
-        let path = asset(root, &settings.model, file)?;
-        llama::Model::check_file(&path).map_err(unavailable)?;
-        let mut reader = BufReader::new(
-            File::open(&path).map_err(|_| unavailable("could not read cached GGUF"))?,
-        );
+        Self::new(metadata)
+    }
+}
+
+struct GgufMetadata {
+    path: PathBuf,
+    stamp: FileStamp,
+    digest: String,
+    chunker: Arc<DocumentChunker>,
+}
+
+impl GgufMetadata {
+    fn read(
+        path: PathBuf,
+        stamp: FileStamp,
+        cpu: &llama::Device,
+        config: &EmbeddingConfig,
+    ) -> EmbedResult<Self> {
+        tracing::debug!("reading GGUF metadata and digest");
+        let file = File::open(&path).map_err(|_| unavailable("could not read cached GGUF"))?;
+        if FileStamp::new(
+            file.metadata()
+                .map_err(|_| unavailable("could not stat cached GGUF"))?,
+        )? != stamp
+        {
+            return Err(unavailable("cached GGUF changed during preparation"));
+        }
+        let mut reader = BufReader::new(file);
         let mut hash = Sha256::new();
         io::copy(&mut reader, &mut hash).map_err(|_| unavailable("could not read cached GGUF"))?;
         let digest = format!("{:x}", hash.finalize());
-        #[cfg(feature = "test-hooks")]
-        let fault = std::env::var("MEMI_TEST_EMBEDDING_DEVICE_FAILURE").ok();
-        #[cfg(not(feature = "test-hooks"))]
-        let fault: Option<String> = None;
-
-        let cpu = llama::Device::select(false)
-            .map_err(unavailable)?
-            .ok_or_else(|| unavailable("no llama.cpp CPU device"))?;
-        // The small vocabulary-only handle survives idle unload without retaining weights.
-        let tokenizer = llama::Model::load(&path, &cpu, true).map_err(unavailable)?;
+        llama::Model::check_file(&path).map_err(unavailable)?;
+        // A vocabulary-only handle holds no weights and can outlive idle unload.
+        let tokenizer = llama::Model::load(&path, cpu, true).map_err(unavailable)?;
         let capacity = tokenizer.capacity();
         let cap = config.max_tokens.unwrap_or(capacity);
         if cap == 0 || cap > capacity {
@@ -506,6 +545,58 @@ impl Loaded {
             )));
         }
         let chunker = Arc::new(DocumentChunker { tokenizer, cap });
+        Ok(Self {
+            path,
+            stamp,
+            digest,
+            chunker,
+        })
+    }
+}
+
+impl Loaded {
+    fn prepare(
+        root: &Path,
+        config: &EmbeddingConfig,
+        settings: &Settings,
+        fallback: &mut Option<&'static str>,
+        cached: Option<GgufMetadata>,
+    ) -> EmbedResult<(Self, GgufMetadata)> {
+        #[cfg(feature = "test-hooks")]
+        tracing::info!("test local model preparation started");
+        #[cfg(feature = "test-hooks")]
+        if *fallback == Some("accelerator inference failed")
+            && std::env::var_os("MEMI_TEST_EMBEDDING_CPU_FAILURE").is_some()
+        {
+            return Err(unavailable("CPU could not load or probe this model"));
+        }
+        let path = asset(root, &settings.model, config.file_name())?;
+        let stamp = FileStamp::at(&path)?;
+        let cpu = llama::Device::select(false)
+            .map_err(unavailable)?
+            .ok_or_else(|| unavailable("no llama.cpp CPU device"))?;
+        let metadata = match cached {
+            Some(metadata) if metadata.path == path && metadata.stamp == stamp => metadata,
+            _ => GgufMetadata::read(path, stamp, &cpu, config)?,
+        };
+        let loaded = Self::load(&metadata, &cpu, config, settings, fallback)?;
+        if FileStamp::at(&metadata.path)? != metadata.stamp {
+            return Err(unavailable("cached GGUF changed during preparation"));
+        }
+        Ok((loaded, metadata))
+    }
+
+    fn load(
+        metadata: &GgufMetadata,
+        cpu: &llama::Device,
+        config: &EmbeddingConfig,
+        settings: &Settings,
+        fallback: &mut Option<&'static str>,
+    ) -> EmbedResult<Self> {
+        #[cfg(feature = "test-hooks")]
+        let fault = std::env::var("MEMI_TEST_EMBEDDING_DEVICE_FAILURE").ok();
+        #[cfg(not(feature = "test-hooks"))]
+        let fault: Option<String> = None;
         let threads = config.cpu_threads.unwrap_or_else(|| {
             std::thread::available_parallelism().map_or(1, |count| count.get().min(2))
         });
@@ -521,7 +612,7 @@ impl Loaded {
             let model = if backend != "cpu" && fault.as_deref() == Some("load") {
                 Err(unavailable("accelerator could not load this model"))
             } else {
-                llama::Model::load(&path, device, false).map_err(unavailable)
+                llama::Model::load(&metadata.path, device, false).map_err(unavailable)
             }
             .map_err(|error| diagnostic("load", error))?;
             let identity_for = |backend: &str| {
@@ -529,14 +620,14 @@ impl Loaded {
                     "llama.cpp/6edb00f/local-v1".into(),
                     backend.into(),
                     settings.model.clone(),
-                    file.into(),
-                    digest.clone(),
+                    config.file_name().into(),
+                    metadata.digest.clone(),
                     model.pooling().into(),
                     settings.dims.map(|d| d.to_string()).unwrap_or_default(),
                     settings.query_template.clone(),
                     settings.document_template.clone(),
                     settings.chunk_chars.to_string(),
-                    cap.to_string(),
+                    metadata.chunker.cap.to_string(),
                     "l2".into(),
                 ])
             };
@@ -546,7 +637,7 @@ impl Loaded {
                 .map(identity_for)
                 .collect();
             let loaded = Self {
-                chunker: chunker.clone(),
+                chunker: metadata.chunker.clone(),
                 inference: llama::Inference::start(model, threads).map_err(unavailable)?,
                 identity,
                 backend_identities,
@@ -580,12 +671,12 @@ impl Loaded {
         };
         if fallback.is_none() && config.device.as_deref() != Some("cpu") {
             if fault.as_deref() == Some("runtime") {
-                return prepare(&cpu, "vulkan");
+                return prepare(cpu, "vulkan");
             }
             if matches!(fault.as_deref(), Some("load" | "probe")) {
-                return prepare(&cpu, "vulkan").or_else(|_| {
+                return prepare(cpu, "vulkan").or_else(|_| {
                     *fallback = Some("accelerator could not load or probe this model");
-                    prepare(&cpu, "cpu")
+                    prepare(cpu, "cpu")
                 });
             }
             let selected = match fault.as_deref() {
@@ -609,7 +700,7 @@ impl Loaded {
                 Err(reason) => *fallback = Some(reason),
             }
         }
-        prepare(&cpu, "cpu")
+        prepare(cpu, "cpu")
     }
 
     fn embed(&self, inputs: &[String]) -> EmbedResult<Vec<Vec<f32>>> {

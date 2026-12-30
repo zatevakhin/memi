@@ -301,21 +301,107 @@ mod checkpoints {
         server: &TestServer,
         timeout: Duration,
         failed: bool,
-        mut condition: impl FnMut(&Value) -> bool,
+        condition: impl FnMut(&Value) -> bool,
     ) -> Value {
+        poll_status(server, timeout, failed, condition).unwrap_or_else(|state| {
+            panic!(
+                "checkpoint timed out: {state}; server log: {}",
+                server.stderr()
+            )
+        })
+    }
+
+    fn poll_status(
+        server: &TestServer,
+        timeout: Duration,
+        allow_failed: bool,
+        mut condition: impl FnMut(&Value) -> bool,
+    ) -> Result<Value, Value> {
         let start = Instant::now();
         loop {
             let state = status(server);
-            if condition(&state) {
-                return state;
-            }
             assert!(
-                start.elapsed() < timeout && (failed || state["model_state"] != "failed"),
-                "checkpoint state: {state}; server log: {}",
+                allow_failed || state["model_state"] != "failed",
+                "checkpoint failed: {state}; server log: {}",
                 server.stderr()
             );
+            if condition(&state) {
+                return Ok(state);
+            }
+            if start.elapsed() >= timeout {
+                return Err(state);
+            }
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn restore_after_cpu_timeout(
+        expected: &str,
+        state: &Value,
+        backup: Option<&[u8]>,
+        db: &std::path::Path,
+    ) -> bool {
+        // A healthy CPU index still doing work is optional when a GPU pass is planned.
+        let Some(backup) = backup else {
+            return false;
+        };
+        if expected != "cpu"
+            || state["backend"] != "cpu"
+            || state["model_state"] != "ready"
+            || state["worker"] != "running"
+            || state["consecutive_failures"] != 0
+            || !state["last_error"].is_null()
+            || !state["fallback_reason"].is_null()
+            || state["failed"] != 0
+            || state["pending"].as_u64().is_none_or(|pending| pending == 0)
+        {
+            return false;
+        }
+        for file in ["memi.db-wal", "memi.db-shm"] {
+            assert!(!db.with_file_name(file).exists(), "store was not closed");
+        }
+        fs::write(db, backup).unwrap();
+        true
+    }
+
+    #[test]
+    fn healthy_cpu_drain_timeout_restores_the_seed_but_not_other_errors() {
+        let home = TestHome::embedding_home();
+        let db = home.path().join("memi.db");
+        let seed: &[u8] = b"seed";
+        let healthy = serde_json::json!({
+            "backend":"cpu", "model_state":"ready", "pending":120, "failed":0,
+            "worker":"running", "consecutive_failures":0, "last_error":null
+        });
+        fs::write(&db, b"partial CPU index").unwrap();
+        assert!(!restore_after_cpu_timeout(
+            "vulkan",
+            &healthy,
+            Some(seed),
+            &db
+        ));
+        assert!(!restore_after_cpu_timeout("cpu", &healthy, None, &db));
+        for (key, value) in [
+            ("model_state", "failed".into()),
+            ("worker", "backoff".into()),
+            ("worker", "idle".into()),
+            ("consecutive_failures", 1.into()),
+            (
+                "last_error",
+                serde_json::json!({"code":"model_unavailable"}),
+            ),
+            ("failed", 1.into()),
+            ("pending", 0.into()),
+            ("fallback_reason", "accelerator failed".into()),
+            ("backend", "vulkan".into()),
+        ] {
+            let mut failed = healthy.clone();
+            failed[key] = value;
+            assert!(!restore_after_cpu_timeout("cpu", &failed, Some(seed), &db));
+        }
+        assert_eq!(fs::read(&db).unwrap(), b"partial CPU index");
+        assert!(restore_after_cpu_timeout("cpu", &healthy, Some(seed), &db));
+        assert_eq!(fs::read(&db).unwrap(), seed);
     }
 
     fn recall(server: &TestServer, mode: &str, query: &str) -> Value {
@@ -438,13 +524,32 @@ mod checkpoints {
         if !output.status.success() {
             return None;
         }
-        String::from_utf8_lossy(&output.stdout)
+        parse_vram(&String::from_utf8_lossy(&output.stdout), pid)
+    }
+
+    fn parse_vram(output: &str, pid: u32) -> Option<u64> {
+        output
             .lines()
-            .filter_map(|line| {
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
                 let (owner, mib) = line.split_once(',')?;
-                (owner.trim().parse::<u32>().ok()? == pid).then(|| mib.trim().parse::<u64>().ok())
+                let owner = owner.trim().parse::<u32>().ok()?;
+                if owner == pid {
+                    mib.trim().parse::<u64>().ok()
+                } else {
+                    Some(0)
+                }
             })
             .sum()
+    }
+
+    #[test]
+    fn jetson_unavailable_process_telemetry_is_not_zero() {
+        assert_eq!(parse_vram("[N/A], [N/A]\n", 42), None);
+        assert_eq!(parse_vram("42, [N/A]\n", 42), None);
+        assert_eq!(parse_vram("", 42), Some(0));
+        assert_eq!(parse_vram("17, [N/A]\n", 42), Some(0));
+        assert_eq!(parse_vram("17, 332\n42, 70\n42, 30\n", 42), Some(100));
     }
 
     fn cache_asset(home: &TestHome, checkpoint: (&str, &str, &str, usize)) {
@@ -711,7 +816,16 @@ mod checkpoints {
         let mut previous_backend = None;
         let mut previous_index: Option<StoredIndex> = None;
         let mut problems = Vec::new();
+        let mut cpu_too_slow = false;
+        let mut verified_server = None;
+        let db = home.path().join("memi.db");
         for (index, (bin, device, expected)) in passes.into_iter().enumerate() {
+            if expected == "cpu" && cpu_too_slow {
+                eprintln!("pass {index}: skipped CPU follow-up after the CPU indexing deadline");
+                continue;
+            }
+            let backup =
+                (expected == "cpu" && accelerator.is_some()).then(|| fs::read(&db).unwrap());
             let mut unchanged_backend = false;
             let mut measured_reindex = false;
             let start_load = Instant::now();
@@ -719,7 +833,7 @@ mod checkpoints {
             let mut server = start(bin);
             let pid = server.pid();
             let monitor = std::sync::atomic::AtomicBool::new(true);
-            let peak = thread::scope(|scope| {
+            let (peak, timeout, pending_queries) = thread::scope(|scope| {
                 let sampler = scope.spawn(|| {
                     let mut peak = None;
                     while monitor.load(std::sync::atomic::Ordering::Relaxed) {
@@ -751,19 +865,23 @@ mod checkpoints {
                         eprintln!("{selected}");
                     }
                     let actual = ready["backend"].as_str().unwrap();
-                    if actual != expected {
-                        problems.push(format!("pass {index}: expected {expected}, got {ready}"));
-                    }
+                    assert_eq!(actual, expected, "pass {index}: {ready}");
                     assert_eq!(ready["model"], checkpoint.0);
                     assert_eq!(ready["requested_device"], device);
                     assert_eq!(ready["device"], if actual == "cpu" { "cpu" } else { "gpu" });
                     assert!(ready["endpoint"].is_null());
-                    if actual == expected {
-                        assert!(ready["fallback_reason"].is_null(), "{ready}");
-                    }
-                    let drained = |s: &Value| s["pending"] == 0 && s["embedded"] == names.len();
+                    assert!(ready["fallback_reason"].is_null(), "{ready}");
+                    let drained = |s: &Value| {
+                        assert_eq!(
+                            s["failed"],
+                            0,
+                            "indexing failed: {s}; server log: {}",
+                            server.stderr()
+                        );
+                        s["pending"] == 0 && s["embedded"] == names.len()
+                    };
                     let mut reused = false;
-                    if let Some(prior) = previous_backend.replace(actual.to_owned()) {
+                    if let Some(prior) = previous_backend.as_deref() {
                         unchanged_backend = prior == actual;
                         if unchanged_backend {
                             wait_for_restart_reuse(&server, names.len());
@@ -808,16 +926,18 @@ mod checkpoints {
                         }
                     }
                     let mut rate = None;
+                    let mut pending_queries = Vec::new();
                     if !reused || measured_reindex {
                         let (batch_start, at_start) = if measured_reindex {
                             (Instant::now(), status(&server))
                         } else {
                             (observed_ready, ready.clone())
                         };
-                        let (observed_drain, end) = thread::scope(|scope| {
+                        let drain = thread::scope(|scope| {
                             let drain = scope.spawn(|| {
-                                let end = until(&server, Duration::from_secs(300), false, drained);
-                                (Instant::now(), end)
+                                let end =
+                                    poll_status(&server, Duration::from_secs(300), false, drained);
+                                end.map(|end| (Instant::now(), end))
                             });
                             // Both targets were queued first. Wait for them, not the whole queue.
                             let has_targets = |s: &Value| s["embedded"].as_u64().unwrap() >= 2;
@@ -842,6 +962,11 @@ mod checkpoints {
                                         "active {label} pending={before}->{after} elapsed_ms={} hit_rank_chunk={hit:?} backend={} degraded={degraded}",
                                         elapsed.as_millis(), state["backend"]
                                     );
+                                    let deadline = before > 0 && after > 0 && state["backend"] == expected
+                                        && degraded.as_array().is_some_and(|signals| {
+                                            signals.iter().any(|s| s["reason"] == "endpoint_timeout")
+                                                && signals.iter().all(|s| matches!(s["reason"].as_str(), Some("endpoint_timeout" | "reembedding")))
+                                        });
                                     (before == 0
                                         || after == 0
                                         || hit.is_none()
@@ -849,7 +974,7 @@ mod checkpoints {
                                         || degraded.as_array().is_some_and(|signals| {
                                             signals.iter().any(|s| s["reason"] != "reembedding")
                                         }))
-                                    .then(|| format!("pass {index}: {label} active recall failed (pending {before}->{after}, hit_rank_chunk={hit:?}, backend={}, degraded={degraded})", state["backend"]))
+                                    .then(|| (deadline, format!("pass {index}: {label} active recall failed (pending {before}->{after}, hit_rank_chunk={hit:?}, backend={}, degraded={degraded})", state["backend"])))
                                 })
                             });
                             // Repeat an existing write without adding inference demand.
@@ -867,9 +992,14 @@ mod checkpoints {
                                 ],
                             );
                             assert!(!keyword["results"].as_array().unwrap().is_empty());
-                            problems.extend(queries.into_iter().filter_map(|q| q.join().unwrap()));
+                            pending_queries
+                                .extend(queries.into_iter().filter_map(|q| q.join().unwrap()));
                             drain.join().unwrap()
                         });
+                        let (observed_drain, end) = match drain {
+                            Ok(done) => done,
+                            Err(state) => return (Some(state), pending_queries),
+                        };
                         let elapsed = observed_drain.duration_since(batch_start);
                         let from = at_start["embedded"].as_u64().unwrap();
                         let to = end["embedded"].as_u64().unwrap();
@@ -949,7 +1079,7 @@ mod checkpoints {
                                 );
                             }
                         }
-                    } else {
+                    } else if actual == "cpu" && (!reused || measured_reindex) {
                         baseline = Some((vectors, ranks));
                     }
                     let (_, warm_rss) = ram(pid);
@@ -983,14 +1113,14 @@ mod checkpoints {
                         "idle_ms={} ram_kib={hwm:?}/{warm_rss:?}/{idle_rss:?} vram_mib={warm_vram:?}->{idle_vram:?}",
                         unload_elapsed.as_millis()
                     );
+                    (None, pending_queries)
                 }));
                 monitor.store(false, std::sync::atomic::Ordering::Relaxed);
                 let peak = sampler.join().unwrap();
                 eprintln!("peak_vram_mib={peak:?}");
-                if let Err(panic) = result {
-                    std::panic::resume_unwind(panic);
-                }
-                peak
+                let (timeout, pending_queries) =
+                    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                (peak, timeout, pending_queries)
             });
             if expected == "vulkan" && peak == Some(0) {
                 problems.push(format!("pass {index}: no per-PID Vulkan allocations"));
@@ -998,7 +1128,29 @@ mod checkpoints {
             if expected == "cpu" && peak.unwrap_or_default() != 0 {
                 problems.push(format!("pass {index}: CPU run allocated GPU memory"));
             }
-            assert!(server.stop().success());
+            assert!(server.stop().success(), "{}", server.stderr());
+            if let Some(state) = timeout {
+                assert!(
+                    restore_after_cpu_timeout(expected, &state, backup.as_deref(), &db),
+                    "indexing timed out: {state}; server log: {}",
+                    server.stderr()
+                );
+                eprintln!(
+                    "pass {index}: CPU indexing exceeded 300s, remaining work not verified: {state}"
+                );
+                // The query budget is also a latency measurement. Only disregard
+                // its expiry on this already unverified CPU pass, not other errors.
+                problems.extend(
+                    pending_queries
+                        .into_iter()
+                        .filter_map(|(deadline, problem)| (!deadline).then_some(problem)),
+                );
+                cpu_too_slow = true;
+                continue;
+            }
+            problems.extend(pending_queries.into_iter().map(|(_, problem)| problem));
+            verified_server = Some((bin, device, expected));
+            previous_backend = Some(expected.to_owned());
             let stored = tokio.block_on(stored_index(&home));
             if unchanged_backend && !measured_reindex {
                 assert_restart_reused(previous_index.as_ref().unwrap(), &stored, &server.stderr());
@@ -1006,9 +1158,10 @@ mod checkpoints {
             previous_index = Some(stored);
         }
 
+        let (last_bin, last_device, last_backend) = verified_server.expect("no verified backend");
         let before = tokio.block_on(snapshot(&home));
-        config(&home, checkpoint, "cpu", false, 1);
-        let mut rejected = start(&cpu);
+        config(&home, checkpoint, last_device, false, 1);
+        let mut rejected = start(last_bin);
         let failed = until(&rejected, Duration::from_secs(180), true, |s| {
             s["model_state"] == "failed"
         });
@@ -1033,9 +1186,12 @@ mod checkpoints {
             tokio.block_on(snapshot(&home)),
             "a failed probe replaced the existing vectors"
         );
-        config(&home, checkpoint, "cpu", false, 64);
-        let mut restored = start(&cpu);
+        config(&home, checkpoint, last_device, false, 64);
+        let mut restored = start(last_bin);
         wait_for_restart_reuse(&restored, names.len());
+        until(&restored, IDLE + Duration::from_secs(4), false, |s| {
+            s["model_state"] == "unloaded"
+        });
         assert!(restored.stop().success());
         assert_restart_reused(
             previous_index.as_ref().unwrap(),
@@ -1049,10 +1205,13 @@ mod checkpoints {
         );
         if checkpoint == GEMMA {
             cache_asset(&home, GEMMA_Q8);
-            config(&home, GEMMA_Q8, "cpu", false, 64);
-            let mut switched = start(&cpu);
+            config(&home, GEMMA_Q8, last_device, false, 64);
+            let mut switched = start(last_bin);
             until(&switched, Duration::from_secs(300), false, |s| {
-                s["backend"] == "cpu" && s["pending"] == 0 && s["embedded"] == names.len()
+                s["backend"] == last_backend
+                    && s["fallback_reason"].is_null()
+                    && s["pending"] == 0
+                    && s["embedded"] == names.len()
             });
             until(&switched, IDLE + Duration::from_secs(4), false, |s| {
                 s["model_state"] == "unloaded"
