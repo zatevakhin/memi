@@ -802,7 +802,9 @@ fn export_stream() {
         r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
     )
     .unwrap();
-    assert_eq!(read(&mut stream)["result"]["protocol"], 2);
+    let hello = read(&mut stream);
+    assert_eq!(hello["result"]["protocol"], 2);
+    assert_eq!(hello["result"]["features"]["export_selection"], true);
     writeln!(
         stream.get_mut(),
         r#"{{"jsonrpc":"2.0","id":2,"method":"export","params":{{"scope":"s"}}}}"#
@@ -818,7 +820,7 @@ fn export_stream() {
     assert_eq!(reply["id"], 2);
     assert_eq!(
         reply["result"],
-        serde_json::json!({"packages":0,"bindings":0,"scopes":1,"saved_views":0,"entities":0,"memories":3,"versions":0,"relations":1,"vectors":0})
+        serde_json::json!({"packages":0,"bindings":0,"scopes":1,"saved_views":0,"entities":0,"memories":3,"versions":0,"relations":1,"vectors":0,"partial":true,"included":{"normal":1},"omitted":{}})
     );
     writeln!(
         stream.get_mut(),
@@ -826,6 +828,45 @@ fn export_stream() {
     )
     .unwrap();
     assert_eq!(read(&mut stream)["id"], 3);
+}
+
+#[test]
+fn export_rejects_malformed_selectors_before_streaming() {
+    let server = TestServer::new();
+    server.ok(&["write", "fixture", "--scope", "orchard"]);
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
+    )
+    .unwrap();
+    assert_eq!(read(&mut stream)["id"], 1);
+    for params in [
+        r#"{"scope":null}"#,
+        r#"{"scope":["orchard"]}"#,
+        r#"{"scopes":["orchard"]}"#,
+        r#"{"scope":"orchard","sc\u006fpe":"orchard"}"#,
+        r#"{"privacy":"private","privacy":"normal"}"#,
+        r#"{"privacy":1.0}"#,
+        r#"{"privacy":1e0}"#,
+        r#"{"privacy":{"$serde_json::private::Number":"1e0"}}"#,
+        r#"{"privacy":{"normal":null}}"#,
+        r#"{"include_vectors":0e0}"#,
+        r#"{"scope":"orchard","_meta":{"timeout_ms":1.0}}"#,
+        r#"{"scope":"orchard","_meta":{"timeout_ms":1e3}}"#,
+    ] {
+        writeln!(
+            stream.get_mut(),
+            r#"{{"jsonrpc":"2.0","id":2,"method":"export","params":{params}}}"#
+        )
+        .unwrap();
+        let reply = read(&mut stream);
+        assert_eq!(reply["id"], 2, "{params}: {reply}");
+        assert_eq!(
+            reply["error"]["data"]["code"], "invalid_argument",
+            "{params}"
+        );
+    }
 }
 
 #[test]

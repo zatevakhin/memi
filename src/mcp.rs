@@ -369,6 +369,46 @@ pub(crate) fn protect_keys(input: &[u8]) -> Option<Vec<u8>> {
     Some(result)
 }
 
+fn export_arguments(input: &[u8]) -> Option<&serde_json::value::RawValue> {
+    use serde_json::value::RawValue;
+    #[derive(Deserialize)]
+    struct Message<'a> {
+        method: String,
+        #[serde(borrow)]
+        params: &'a RawValue,
+    }
+    #[derive(Deserialize)]
+    struct Call<'a> {
+        name: String,
+        #[serde(borrow)]
+        arguments: &'a RawValue,
+    }
+    let message: Message<'_> = serde_json::from_slice(input).ok()?;
+    if message.method != "tools/call" {
+        return None;
+    }
+    let call: Call<'_> = serde_json::from_str(message.params.get()).ok()?;
+    (call.name == "memory_export").then_some(call.arguments)
+}
+
+fn protect_mcp_input(input: &[u8]) -> Option<Vec<u8>> {
+    if let Some(args) = export_arguments(input)
+        && ops::transfer::unique_selectors(args).is_err()
+        && let Ok(crate::package_file::JsonValue::<false>(mut request)) =
+            serde_json::from_slice(input)
+    {
+        // rmcp decodes arguments into a map. Make the duplicated selector fail
+        // operation validation instead of allowing the last value to win.
+        request["params"]["arguments"] = json!({"scope": false});
+        let mut bytes = serde_json::to_vec(&request).ok()?;
+        if input.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
+        return Some(bytes);
+    }
+    protect_keys(input)
+}
+
 pub(crate) fn restore_keys(object: JsonObject) -> JsonObject {
     fn restore(value: Value) -> Value {
         match value {
@@ -420,7 +460,7 @@ impl hyper::body::Body for ProtectedBody {
             }
         }
         let bytes = this.bytes.take().unwrap();
-        let data = protect_keys(&bytes).unwrap_or(bytes);
+        let data = protect_mcp_input(&bytes).unwrap_or(bytes);
         Poll::Ready(Some(Ok(hyper::body::Frame::data(data.into()))))
     }
 }
@@ -496,7 +536,7 @@ async fn protect_stream_keys(
             }
             writer.write_all(b"\n").await?;
         } else {
-            let protected = protect_keys(&line);
+            let protected = protect_mcp_input(&line);
             writer
                 .write_all(protected.as_deref().unwrap_or(&line))
                 .await?;
@@ -766,6 +806,14 @@ impl ServerHandler for Session {
                 let content = ContentBlock::text(render_tool(method, &value));
                 let mut result = CallToolResult::structured(value);
                 result.content = vec![content];
+                if method == "export"
+                    && let Err(mut error) = protocol::check_export_frame(&serde_json::json!({
+                        "jsonrpc":"2.0", "id":context.id, "result":&result,
+                    }))
+                {
+                    error.message.push_str(" or stream the export with the CLI");
+                    return Ok(CallToolResponse::Complete(tool_error(&error)));
+                }
                 result
             }
             Err(error) => tool_error(&error),
@@ -1340,7 +1388,22 @@ pub(crate) async fn attach_client(
     Ok(client)
 }
 
+async fn forward_legacy_mcp(line: &[u8], writer: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
+    if let Some(args) = export_arguments(line)
+        && let Ok(crate::package_file::JsonValue::<false>(args)) = serde_json::from_str(args.get())
+    {
+        protocol::require_export_selection(
+            args.get("scope").is_none() && args.get("privacy").is_none(),
+        )?;
+    }
+    writer
+        .write_all(line)
+        .await
+        .map_err(|_| protocol::unavailable())
+}
+
 pub(crate) async fn bridge(client: Client) -> Result<()> {
+    let export_selection = client.export_selection;
     let (mut reader, mut writer) = client.into_streams();
     let (send, mut input) = mpsc::channel(4);
     // Tokio stdin keeps its runtime alive during a blocked terminal read, even after a socket EOF.
@@ -1367,10 +1430,31 @@ pub(crate) async fn bridge(client: Client) -> Result<()> {
         .map_err(|_| protocol::unavailable())?;
     let mut stdout = tokio::io::stdout();
     let pipe_in = async {
+        let unavailable = |_| protocol::unavailable();
+        let mut line = Vec::new();
         while let Some(bytes) = input.recv().await {
-            writer.write_all(&bytes?).await?;
+            let bytes = bytes.map_err(unavailable)?;
+            if export_selection {
+                writer.write_all(&bytes).await.map_err(unavailable)?;
+                continue;
+            }
+            for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
+                if line.len() + chunk.len() > protocol::MAX_FRAME + 1 {
+                    return Err(Error::usage(
+                        "MCP request exceeds the 8 MiB protocol frame limit",
+                    ));
+                }
+                line.extend_from_slice(chunk);
+                if chunk.ends_with(b"\n") {
+                    forward_legacy_mcp(&line, &mut writer).await?;
+                    line.clear();
+                }
+            }
         }
-        writer.shutdown().await
+        if !line.is_empty() {
+            forward_legacy_mcp(&line, &mut writer).await?;
+        }
+        writer.shutdown().await.map_err(unavailable)
     };
     let pipe_out = async {
         // Forward complete frames only; a disconnected server may have sent a partial line.
@@ -1385,7 +1469,7 @@ pub(crate) async fn bridge(client: Client) -> Result<()> {
     tokio::select! {
         biased;
         result = pipe_in => {
-            result.map_err(|_| protocol::unavailable())?;
+            result?;
             timeout(Duration::from_secs(30), pipe_out).await.map_err(|_| protocol::unavailable())?.map_err(|_| protocol::unavailable())
         }
         _ = &mut pipe_out => Err(protocol::unavailable()),

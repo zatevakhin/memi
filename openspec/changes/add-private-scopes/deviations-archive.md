@@ -109,3 +109,14 @@ RULING DEV-13: (Defer remaining Graph enrichment to the next coder) Overflow and
 - Decided by: user
 
 RULING DEV-14: (Approve existing implementation) “The architect has approved DEV-14 without objection.” “Exact 1/2/3 raw nodes and memories; denied never counted; no second lookup; tests/ui_reads.rs tests/cli.rs tests/mcp.rs. Resolve ledger and tick amended task 6 preserving exact ed89360 wording. Do not edit design/spec.”
+
+## DEV-9: Stop at the JSONL export boundary
+- Ref: tasks 7–10; memory-sync: Select exports deliberately, Import always takes the whole file (5ad16c1)
+- Planned: Originally select on both export and restore. The amendment selects on export only.
+- Implemented: JSONL export and existing batch recovery verification. Subset closure and OKF publication checks remain task 8; whole-file restore remains task 9. Missing OKF source scopes fail before destination checks; an existing scope still faces ownership checks.
+- Why: Preserve destination bytes on selector errors. JSONL export errors use stderr even with `--out`.
+- Decision: user
+- Status: accepted
+- Decided by: user
+
+“DEV-9: a missing literal scope is refused before output is touched; OKF ownership protection stays; the error precedence is recorded.”

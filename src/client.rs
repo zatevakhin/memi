@@ -42,6 +42,7 @@ pub struct Client {
     reader: Reader,
     writer: Writer,
     next_id: u64,
+    pub(crate) export_selection: bool,
 }
 
 impl Client {
@@ -136,12 +137,14 @@ impl Client {
             reader: BufReader::new(Box::new(reader)),
             writer: Box::new(writer),
             next_id: 1,
+            export_selection: false,
         };
         let params = json!({"protocol": protocol::VERSION,"client":{"name":"memi","version":crate::VERSION}});
         let result = client.exchange("hello", params, false, |_| Ok(())).await?;
         if result["protocol"] != protocol::VERSION {
             return Err(protocol::protocol_mismatch(&result["protocol"]));
         }
+        client.export_selection = result["features"]["export_selection"].as_bool() == Some(true);
         Ok(client)
     }
 

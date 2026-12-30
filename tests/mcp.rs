@@ -1582,8 +1582,11 @@ async fn output_schema_is_opt_in() {
                 assert!(value.get(name.as_str().unwrap()).is_some());
             }
             let properties = schema["properties"].as_object().unwrap();
-            assert_eq!(properties.len(), 2);
+            assert_eq!(properties.len(), 5);
             assert_eq!(properties["jsonl"]["type"], "string");
+            assert_eq!(properties["partial"]["type"], "boolean");
+            assert_eq!(properties["included"]["type"], "object");
+            assert_eq!(properties["omitted"]["type"], "object");
             assert_eq!(properties["ok"]["type"], "boolean");
             assert_eq!(properties["ok"]["const"], value["ok"]);
         }
@@ -1647,6 +1650,12 @@ async fn inline_export() {
         .unwrap();
     let jsonl = result["jsonl"].as_str().unwrap();
     assert!(jsonl.lines().any(|line| line.contains("portable data")));
+    let header: Value = serde_json::from_str(jsonl.lines().next().unwrap()).unwrap();
+    assert_eq!(header["partial"], true);
+    assert_eq!(header["included"], json!({"normal":1}));
+    for key in ["partial", "included", "omitted"] {
+        assert_eq!(result[key], header[key]);
+    }
     assert_eq!(files(), before);
     let target_client = unix(&target.home, "/mcp/admin").await;
     let result = call(&target_client, "memory_import", json!({"jsonl":jsonl}))
@@ -1666,6 +1675,128 @@ async fn inline_export() {
         "invalid_argument"
     );
     cancel(target_client).await;
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn selected_inline_export_is_not_forwarded_to_legacy_peer() {
+    let home = TestHome::new().with_socket("legacy.sock");
+    let listener = tokio::net::UnixListener::bind(home.socket()).unwrap();
+    let peer = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        assert!(line.contains("hello"));
+        stream
+            .get_mut()
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocol\":2}}\n")
+            .await
+            .unwrap();
+        line.clear();
+        stream.read_line(&mut line).await.unwrap();
+        assert!(line.contains("mcp.attach"));
+        stream
+            .get_mut()
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n")
+            .await
+            .unwrap();
+        line.clear();
+        assert_eq!(stream.read_line(&mut line).await.unwrap(), 0, "{line}");
+    });
+    let mut child = bridge(&home, &["mcp"]);
+    child.stdin.take().unwrap().write_all(
+        br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_export","arguments":{"privacy":"normal"}}}
+"#,
+    ).await.unwrap();
+    let output = timeout(BOUND, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.stdout.is_empty());
+    support::server::fault(&output, 2, "protocol_mismatch");
+    timeout(BOUND, peer).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn inline_export_selection_and_bounds() {
+    let server = with_config(
+        "[mcp.profiles.backup]\ntoolset = 'admin'\nprivacy = 'normal'\ndefault_scope = 'outbox'\n",
+    );
+    server.ok(&["write", "normal fixture", "--scope", "outbox"]);
+    let added = server.ok(&["write", "higher-level fixture", "--scope", "cabinet"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "cabinet",
+        "--privacy",
+        "confidential",
+    ]);
+    let client = unix(&server.home, "/mcp/backup").await;
+    let tool = tools(&client)
+        .await
+        .into_iter()
+        .find(|t| t.name == "memory_export")
+        .unwrap();
+    assert!(tool.input_schema["properties"].get("privacy").is_some());
+    let full = call(&client, "memory_export", json!({}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(full["partial"], false);
+    assert_eq!(full["included"], json!({"normal":1,"confidential":1}));
+    let selected = call(&client, "memory_export", json!({"privacy":"normal"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(selected["omitted"], json!({"confidential":1}));
+    let output = server.run(&["export", "--privacy", "normal"]);
+    let cli = String::from_utf8(output.stdout).unwrap();
+    let tail = |text: &str| text.split_once('\n').unwrap().1.to_owned();
+    assert_eq!(tail(&cli), tail(selected["jsonl"].as_str().unwrap()));
+    for params in [
+        json!({"privacy":1.0}),
+        json!({"scope":null}),
+        json!({"privacy":"private","scope":"cabinet"}),
+    ] {
+        let error = call(&client, "memory_export", params)
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(error["error"]["code"], "invalid_argument");
+        assert!(error.get("jsonl").is_none());
+    }
+    server.ok(&[
+        "write",
+        "new revision",
+        "--id",
+        added["memory"]["id"].as_str().unwrap(),
+    ]);
+    let db = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    for (padding, expected) in [
+        ("x".repeat(5 * 1024 * 1024), "5 MiB"),
+        ("\"".repeat(2 * 1024 * 1024 + 128), "8 MiB"),
+    ] {
+        assert_eq!(
+            db.execute(
+                "UPDATE memory_versions SET snapshot_json=json_set(snapshot_json, '$.text', ?1)",
+                [padding]
+            )
+            .unwrap(),
+            1
+        );
+        let error = call(&client, "memory_export", json!({}))
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(error["error"]["code"], "invalid_argument");
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(expected) && message.contains("CLI"),
+            "{error}"
+        );
+        assert!(error.get("jsonl").is_none());
+    }
     cancel(client).await;
 }
 

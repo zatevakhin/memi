@@ -1264,7 +1264,15 @@ impl Cli {
 
     async fn run(&self) -> Result<Outcome> {
         let no_options = ServeOptions::default();
-        if self.privacy.is_some() && matches!(self.command, Cmd::Import { .. } | Cmd::Export { .. })
+        if self.privacy.is_some()
+            && matches!(
+                self.command,
+                Cmd::Import { .. }
+                    | Cmd::Export {
+                        format: ExportFormat::Okf,
+                        ..
+                    }
+            )
         {
             return Err(Error::usage("--privacy is not supported on transfers yet"));
         }
@@ -1423,12 +1431,16 @@ impl Cli {
                     }
                     return self.export_okf(&config, path, scope).await;
                 }
+                if self.inherited_scope || self.scope.len() > 1 {
+                    return Err(Error::usage("export accepts one explicit literal --scope"));
+                }
                 return self
                     .export(
                         &config,
                         out.as_deref(),
                         ExportRequest {
-                            scope: self.scope.last().cloned(),
+                            scope: self.scope.first().cloned(),
+                            privacy: self.privacy,
                             include_forgotten: *include_forgotten,
                             include_vectors: *include_vectors,
                         },
@@ -2676,8 +2688,9 @@ impl Cli {
                 return Err(recovery(interrupted(), total.committed));
             }
             #[cfg(feature = "test-hooks")]
-            if total.committed == 3000
-                && std::env::var("MEMI_TEST_FAULT").as_deref() == Ok("pause_after_3000:import")
+            if total.committed == BATCH_SIZE
+                && std::env::var("MEMI_TEST_FAULT").as_deref()
+                    == Ok("pause_after_first_batch:import")
             {
                 tokio::select! {
                     _ = interrupt.recv() => return Err(recovery(interrupted(), total.committed)),
@@ -2715,6 +2728,7 @@ impl Cli {
         let deadline = tokio::time::Instant::now() + config.deadline.value;
         let mut params = ops::request(ExportRequest {
             scope: Some(scope.to_owned()),
+            privacy: None,
             include_forgotten: false,
             include_vectors: false,
         })?;
@@ -2757,7 +2771,13 @@ impl Cli {
                 "export to stdout requires NDJSON output outside a batch",
             ));
         }
-        let deadline = tokio::time::Instant::now() + config.deadline.value;
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(wait_signal_error)?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(wait_signal_error)?;
+        let deadline = tokio::time::Instant::now()
+            .checked_add(config.deadline.value)
+            .ok_or_else(|| Error::usage("export deadline is out of range"))?;
+        let selected = request.selected();
         let mut params = ops::request(request)?;
         params["_meta"] = json!({"timeout_ms":wait_millis(config.deadline.value)?});
         let exchange = async {
@@ -2769,38 +2789,86 @@ impl Cli {
                 client = self.connect(config).await?;
                 &mut client
             };
+            if selected {
+                crate::protocol::require_export_selection(connection.export_selection)?;
+            }
+            let io_error =
+                |e: io::Error| Error::new("io_error", format!("cannot write export file: {e}"));
             let mut file = None;
+            let mut first = true;
+            let mut output_error = None;
             let result = connection
                 .exchange("export", params, false, |item| {
-                    if let Some(path) = path {
-                        if file.is_none() {
-                            file = Some(io::BufWriter::new(std::fs::File::create(path).map_err(
-                                |error| {
-                                    Error::new(
-                                        "io_error",
-                                        format!("cannot create export file: {error}"),
-                                    )
-                                },
-                            )?));
+                    if first {
+                        first = false;
+                        if item["type"] != "header" {
+                            return Err(Error::new(
+                                "protocol_mismatch",
+                                "export did not begin with a header",
+                            ));
                         }
-                        let file = file.as_mut().unwrap();
-                        serde_json::to_writer(&mut *file, &item)
-                            .map_err(|e| Error::new("io_error", e.to_string()))?;
-                        writeln!(file).map_err(|e| Error::new("io_error", e.to_string()))
+                    }
+                    if let Some(path) = path {
+                        if output_error.is_none() {
+                            let mut write = || -> Result<()> {
+                                if file.is_none() {
+                                    let parent = path
+                                        .parent()
+                                        .filter(|p| !p.as_os_str().is_empty())
+                                        .unwrap_or_else(|| std::path::Path::new("."));
+                                    let temp = tempfile::Builder::new()
+                                        .prefix(".memi-export-")
+                                        .tempfile_in(parent)
+                                        .map_err(io_error)?;
+                                    file = Some(io::BufWriter::new(temp));
+                                }
+                                let file = file.as_mut().unwrap();
+                                serde_json::to_writer(&mut *file, &item)
+                                    .map_err(|e| io_error(e.into()))?;
+                                writeln!(file).map_err(io_error)
+                            };
+                            // Consume the reply even after a local write error, so a batch can
+                            // continue using the connection.
+                            output_error = write().err();
+                        }
+                        Ok(())
                     } else {
                         write_ndjson(&item)
                     }
                 })
                 .await?;
-            if let Some(mut file) = file {
-                file.flush()
-                    .map_err(|e| Error::new("io_error", e.to_string()))?;
+            if let Some(error) = output_error {
+                return Err(error);
+            }
+            if first {
+                return Err(Error::new("protocol_mismatch", "export returned no header"));
+            }
+            if let (Some(file), Some(path)) = (file, path) {
+                use std::os::fd::IntoRawFd;
+                let (file, temp_path) = file
+                    .into_inner()
+                    .map_err(|e| io_error(e.into_error()))?
+                    .into_parts();
+                file.sync_all().map_err(io_error)?;
+                // Close before publishing and surface any late error instead of
+                // relying on File::drop, which ignores close errors.
+                if unsafe { libc::close(file.into_raw_fd()) } != 0 {
+                    return Err(io_error(io::Error::last_os_error()));
+                }
+                // Sync and close can block past the deadline or a pending signal.
+                tokio::task::yield_now().await;
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(crate::protocol::deadline_error());
+                }
+                temp_path.persist(path).map_err(|e| io_error(e.error))?;
             }
             Ok::<_, Error>(result)
         };
         let result = tokio::select! {
+            biased;
+            _ = interrupt.recv() => return Err(Error::new("interrupted", "export interrupted")),
+            _ = terminate.recv() => return Err(Error::new("interrupted", "export interrupted")),
             result = tokio::time::timeout_at(deadline, exchange) => result.map_err(|_| crate::protocol::deadline_error())??,
-            _ = tokio::signal::ctrl_c() => return Err(Error::new("interrupted", "export interrupted")),
         };
         if path.is_some() {
             Ok(Outcome::Result("export", result))
@@ -2908,6 +2976,19 @@ impl Cli {
                     | Cmd::Import { input: None, .. }
             ) {
                 return Err(invalid("command is unavailable in a batch"));
+            }
+            if matches!(
+                parsed.command,
+                Cmd::Export {
+                    format: ExportFormat::Jsonl,
+                    ..
+                }
+            ) && ((!self.scope.is_empty() && parsed.scope.is_empty())
+                || (self.privacy.is_some() && parsed.privacy.is_none()))
+            {
+                return Err(invalid(
+                    "export selectors must be explicit on the batch line",
+                ));
             }
             lines.push((index + 1, parsed));
         }
@@ -3213,8 +3294,34 @@ fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
                 || render_flag(sub)
         })
     }
-    let matches = group_help(add_render_flag(Cli::command())).try_get_matches_from(args)?;
+    let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    let matches = group_help(add_render_flag(Cli::command())).try_get_matches_from(&args)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
+    if let Cmd::Export { format, .. } = &cli.command {
+        // Clap can shadow a global argument supplied on both sides of the subcommand.
+        for flag in ["--scope", "--privacy"] {
+            if args
+                .iter()
+                .skip(1)
+                .take_while(|arg| *arg != "--")
+                .filter_map(|arg| arg.to_str())
+                .filter(|arg| {
+                    *arg == flag || arg.strip_prefix(flag).is_some_and(|s| s.starts_with('='))
+                })
+                .count()
+                > 1
+            {
+                let command = match format {
+                    ExportFormat::Okf => "OKF export",
+                    ExportFormat::Jsonl => "export",
+                };
+                return Err(clap::Error::raw(
+                    ErrorKind::ArgumentConflict,
+                    format!("{command} accepts only one {flag}"),
+                ));
+            }
+        }
+    }
     cli.text |= render_flag(&matches);
     if cli.text && cli.pretty {
         return Err(clap::Error::raw(
@@ -3241,15 +3348,20 @@ pub async fn main() -> ExitCode {
             return ExitCode::from(code as u8);
         }
         Err(error) => {
-            // Keep redirected files clean even when `saved show` fails before dispatch.
-            let show = Cli::command()
+            // Keep redirected files clean even when a streaming command fails before dispatch.
+            let streaming = Cli::command()
                 .ignore_errors(true)
                 .try_get_matches()
                 .is_ok_and(|args| {
                     args.subcommand_matches("saved")
                         .is_some_and(|saved| saved.subcommand_name() == Some("show"))
+                        || args.subcommand_matches("export").is_some_and(|export| {
+                            !export
+                                .get_one::<ExportFormat>("format")
+                                .is_some_and(|format| matches!(format, ExportFormat::Okf))
+                        })
                 });
-            return fail(&Error::usage(error.to_string()), false, show);
+            return fail(&Error::usage(error.to_string()), false, streaming);
         }
     };
     // Load logging only after clap has handled help/version; enable no logging on quiet clients.
@@ -3289,6 +3401,10 @@ pub async fn main() -> ExitCode {
                 || matches!(
                     cli.command,
                     Cmd::Mcp { .. }
+                        | Cmd::Export {
+                            format: ExportFormat::Jsonl,
+                            ..
+                        }
                         | Cmd::Saved {
                             action: SavedAction::Show { .. }
                         }

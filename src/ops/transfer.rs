@@ -1,6 +1,6 @@
 pub mod import;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::Connection;
 use schemars::JsonSchema;
@@ -13,6 +13,7 @@ use crate::{
     error::{Error, Result},
     model,
     protocol::RequestContext,
+    retrieval::Privacy,
     server::{ScopePolicy, Server},
     store::{
         SCHEMA,
@@ -24,9 +25,24 @@ use crate::{
 pub(crate) const INLINE_LIMIT: usize = 5 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ExportRequest {
-    /// Scope to export; omit for all allowed scopes.
+    /// One literal scope to export. Never interpreted as a pattern.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
     pub scope: Option<String>,
+    /// Highest level to export; omit for all allowed levels.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Privacy")]
+    pub privacy: Option<Privacy>,
     /// Include forgotten records, which are normally omitted.
     #[serde(default)]
     pub include_forgotten: bool,
@@ -35,8 +51,43 @@ pub struct ExportRequest {
     pub include_vectors: bool,
 }
 
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+/// Check selector keys before transports reduce arguments to a map.
+pub(crate) fn unique_selectors(raw: &serde_json::value::RawValue) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Selectors {
+        #[serde(default, rename = "scope")]
+        _scope: Option<serde::de::IgnoredAny>,
+        #[serde(default, rename = "privacy")]
+        _privacy: Option<serde::de::IgnoredAny>,
+    }
+    serde_json::from_str::<Selectors>(raw.get())
+        .map_err(|_| Error::usage("export accepts one literal scope and one privacy level"))?;
+    Ok(())
+}
+
+impl ExportRequest {
+    pub(crate) fn selected(&self) -> bool {
+        self.scope.is_some() || self.privacy.is_some()
+    }
+}
+
+#[derive(Default, Serialize, Deserialize, JsonSchema)]
+struct Coverage {
+    partial: bool,
+    included: BTreeMap<Privacy, usize>,
+    omitted: BTreeMap<Privacy, usize>,
+}
+
 #[derive(Default, Serialize, Deserialize, JsonSchema)]
 pub struct ExportResult {
+    #[serde(flatten)]
+    coverage: Coverage,
     packages: usize,
     bindings: usize,
     scopes: usize,
@@ -54,6 +105,8 @@ pub(crate) const FORMAT_VERSION: u32 = 4;
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct InlineExport {
     jsonl: String,
+    #[serde(flatten)]
+    coverage: Coverage,
 }
 
 impl Operation for ExportRequest {
@@ -86,12 +139,65 @@ fn identity(conn: &Connection) -> Result<Option<EmbeddingIdentity>> {
     })
 }
 
-fn check_scope(server: &Server, req: &ExportRequest) -> Result<()> {
-    if let Some(scope) = &req.scope {
-        model::validate_scope(scope)?;
-        server.policy.check(scope)?;
+struct ExportPlan {
+    scopes: HashMap<String, Privacy>,
+    coverage: Coverage,
+}
+
+impl ExportPlan {
+    fn resolve(tx: &Connection, request: &ExportRequest, policy: &ScopePolicy) -> Result<Self> {
+        if let Some(scope) = &request.scope {
+            model::validate_scope(scope)?;
+            policy.check(scope)?;
+        }
+        let mut coverage = Coverage {
+            partial: request.selected() || policy.restricted(),
+            ..Coverage::default()
+        };
+        let mut scopes = HashMap::new();
+        let mut stmt = tx.prepare(
+            "SELECT s.name, p.privacy FROM scopes s LEFT JOIN scope_privacy p ON p.scope_id=s.id",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let scope: String = row.get(0)?;
+            if !policy.allows(&scope) {
+                continue;
+            }
+            let level = match row.get::<_, Option<String>>(1)? {
+                None => Privacy::Normal,
+                Some(level) => Privacy::parse(&level)
+                    .ok_or_else(|| Error::new("internal_error", "invalid stored scope privacy"))?,
+            };
+            let matches_scope = request.scope.as_ref().is_none_or(|name| name == &scope);
+            let matches_level = request.privacy.is_none_or(|limit| level <= limit);
+            if let Some(limit) = request.privacy
+                && request.scope.is_some()
+                && matches_scope
+                && !matches_level
+            {
+                return Err(Error::usage(format!(
+                    "literal scope has privacy {}; requested limit is {}",
+                    level.as_str(),
+                    limit.as_str()
+                )));
+            }
+            if matches_scope && matches_level {
+                scopes.insert(scope, level);
+                *coverage.included.entry(level).or_default() += 1;
+            } else {
+                *coverage.omitted.entry(level).or_default() += 1;
+            }
+        }
+        if scopes.is_empty() && request.selected() {
+            return Err(Error::usage(if request.scope.is_some() {
+                "literal scope does not exist; export does not expand patterns"
+            } else {
+                "privacy selection includes no scopes"
+            }));
+        }
+        Ok(Self { scopes, coverage })
     }
-    Ok(())
 }
 
 pub(crate) async fn export(
@@ -99,7 +205,6 @@ pub(crate) async fn export(
     request: ExportRequest,
     mut context: RequestContext,
 ) -> Result<ExportResult> {
-    check_scope(server, &request)?;
     let policy = server.policy.clone();
     let (sender, mut receiver) = tokio::sync::mpsc::channel(4);
     let read = server.store.read(move |conn| {
@@ -120,13 +225,12 @@ pub(crate) async fn export(
 }
 
 pub(crate) async fn inline_export(server: &Server, request: ExportRequest) -> Result<InlineExport> {
-    check_scope(server, &request)?;
     let policy = server.policy.clone();
     server
         .store
         .read(move |conn| {
             let mut jsonl = String::new();
-            write_export(conn, &request, &policy, |record| {
+            let result = write_export(conn, &request, &policy, |record| {
                 let line = serde_json::to_string(&record)
                     .map_err(|_| Error::new("internal_error", "cannot encode export record"))?;
                 if jsonl.len() + line.len() + 1 > INLINE_LIMIT {
@@ -136,7 +240,10 @@ pub(crate) async fn inline_export(server: &Server, request: ExportRequest) -> Re
                 jsonl.push('\n');
                 Ok(())
             })?;
-            Ok(InlineExport { jsonl })
+            Ok(InlineExport {
+                jsonl,
+                coverage: result.coverage,
+            })
         })
         .await
 }
@@ -274,7 +381,7 @@ fn entity_records(
     while let Some(row) = rows.next()? {
         let public_id: String = row.get(1)?;
         let curated: bool = row.get(3)?;
-        if !(wanted.contains(&public_id) || (curated && request.scope.is_none())) {
+        if !(wanted.contains(&public_id) || (curated && !request.selected())) {
             continue;
         }
         let alias_list = aliases
@@ -300,17 +407,20 @@ fn write_export(
 ) -> Result<ExportResult> {
     let tx = conn.unchecked_transaction()?;
     let now = model::timestamp(model::now());
-    let mut result = ExportResult::default();
-    emit(
-        json!({"type":"header","format":"memi-export","version":FORMAT_VERSION,"schema":SCHEMA,"exported_at":now}),
-    )?;
-    let visible = |scope: &str| {
-        request
-            .scope
-            .as_deref()
-            .is_none_or(|selected| selected == scope)
-            && policy.allows(scope)
+    let ExportPlan {
+        scopes: selected,
+        coverage,
+    } = ExportPlan::resolve(&tx, request, policy)?;
+    let mut result = ExportResult {
+        coverage,
+        ..ExportResult::default()
     };
+    emit(
+        json!({"type":"header","format":"memi-export","version":FORMAT_VERSION,"schema":SCHEMA,
+        "exported_at":now, "partial":result.coverage.partial, "included":result.coverage.included,
+        "omitted":result.coverage.omitted}),
+    )?;
+    let visible = |scope: &str| selected.contains_key(scope);
     // Export every discoverable package except core. Filtering only the bindings
     // would still disclose definitions and source from disallowed scopes.
     let catalog = Catalog::load(&tx)?.discoverable(policy);
@@ -331,11 +441,11 @@ fn write_export(
     let mut rows = bindings.query([])?;
     while let Some(row) = rows.next()? {
         let pattern: String = row.get(1)?;
-        let selected = request
-            .scope
-            .as_deref()
-            .is_none_or(|scope| model::scope_matches(&pattern, scope));
-        if selected && policy.may_match(&pattern) {
+        let matches_selection = !request.selected()
+            || selected
+                .keys()
+                .any(|scope| model::scope_matches(&pattern, scope));
+        if matches_selection && policy.may_match(&pattern) {
             emit(
                 json!({"type":"binding","package":row.get::<_, String>(0)?,"pattern":pattern,
                 "created_at":row.get::<_, String>(2)?}),
@@ -348,12 +458,12 @@ fn write_export(
     let mut rows = scopes.query([])?;
     while let Some(row) = rows.next()? {
         let scope: String = row.get(0)?;
-        if visible(&scope) {
+        if let Some(privacy) = selected.get(&scope) {
             let created_at: String = row.get(1)?;
             let updated_at: String = row.get(2)?;
             let description: Option<String> = row.get(3)?;
             emit(
-                json!({"type":"scope","name":scope,"description":description,
+                json!({"type":"scope","name":scope,"description":description,"privacy":privacy,
                 "created_at":created_at,"updated_at":updated_at}),
             )?;
             result.scopes += 1;

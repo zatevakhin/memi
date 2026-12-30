@@ -65,12 +65,13 @@ rust-stemmers = "1"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 # Keep integer tokens outside i64/u64 distinct from floats across JSON transports and storage.
-serde_json = { version = "1", features = ["arbitrary_precision", "float_roundtrip"] }
+serde_json = { version = "1", features = ["arbitrary_precision", "float_roundtrip", "raw_value"] }
 sha2 = "0.10"
 shlex = "2"
 sqlite-vec = "=0.1.9"
 stop-words = "0.10"
 subtle = "2.6"
+tempfile = "3"
 tokio-stream = { version = "0.1", optional = true }
 tokio-util = "0.7"
 tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
@@ -87,4 +88,3 @@ serde_json = "1"
 
 [dev-dependencies]
 rmcp = { version = "3.12", features = ["client", "transport-streamable-http-client-unix-socket", "transport-streamable-http-client-reqwest"] }
-tempfile = "3"

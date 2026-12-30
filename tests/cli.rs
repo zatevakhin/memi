@@ -782,6 +782,176 @@ fn export_file_is_written_by_the_cli() {
     assert!(content.contains("exported memory"));
 }
 
+#[test]
+fn export_preserves_file_on_write_failure() {
+    use std::{os::unix::process::CommandExt, process::Stdio};
+
+    let server = TestServer::new();
+    server.ok(&["write", &"fixture text ".repeat(300)]);
+    let path = server.home.path().join("backup.jsonl");
+    fs::write(&path, "previous backup").unwrap();
+    let mut command = server.home.command(&["export", "--out", "backup.jsonl"]);
+    // Set the limit in the child only. Ignore SIGXFSZ so the write returns EFBIG.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 512,
+                rlim_max: 512,
+            };
+            if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    fault(&output, 3, "io_error");
+    assert_eq!(fs::read(path).unwrap(), b"previous backup");
+    assert!(!export_temp_exists(&server.home));
+}
+
+fn export_temp_exists(home: &TestHome) -> bool {
+    fs::read_dir(home.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".memi-export-")
+    })
+}
+
+#[test]
+fn selected_export_requires_advertised_support() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixListener,
+        time::Duration,
+    };
+
+    let home = TestHome::new().with_socket("legacy.sock");
+    let path = home.path().join("backup.jsonl");
+    fs::write(&path, "previous backup").unwrap();
+    let listener = UnixListener::bind(home.socket()).unwrap();
+    let worker = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            assert!(line.contains("hello"));
+            writeln!(
+                stream.get_mut(),
+                r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2}}}}"#
+            )
+            .unwrap();
+            line.clear();
+            assert_eq!(stream.read_line(&mut line).unwrap(), 0, "{line}");
+        }
+    });
+    for args in [
+        &["export", "--privacy", "normal"][..],
+        &["export", "--scope", "orchard", "--out", "backup.jsonl"],
+    ] {
+        let result = home.run(args);
+        assert!(result.stdout.is_empty());
+        let error = fault(&result, 2, "protocol_mismatch");
+        assert!(error["message"].as_str().unwrap().contains("upgrade"));
+    }
+    assert_eq!(fs::read(path).unwrap(), b"previous backup");
+    worker.join().unwrap();
+}
+
+#[test]
+fn export_interrupt_removes_temporary_file() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixListener,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    use support::server::wait_bounded;
+
+    let home = TestHome::new().with_socket("export.sock");
+    let path = home.path().join("backup.jsonl");
+    fs::write(&path, "previous backup").unwrap();
+    let listener = UnixListener::bind(home.socket()).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).unwrap();
+        writeln!(
+            stream.get_mut(),
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2}}}}"#
+        )
+        .unwrap();
+        line.clear();
+        stream.read_line(&mut line).unwrap();
+        assert!(line.contains("export"));
+        writeln!(stream.get_mut(), r#"{{"jsonrpc":"2.0","method":"stream","params":{{"id":2,"item":{{"type":"header"}}}}}}"#).unwrap();
+        line.clear();
+        assert_eq!(stream.read_line(&mut line).unwrap(), 0);
+    });
+    let mut child = home
+        .command(&["--deadline", "6s", "export", "--out", "backup.jsonl"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(4);
+    while !export_temp_exists(&home) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let created = export_temp_exists(&home);
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    if wait_bounded(&mut child, Duration::from_secs(4)).is_none() {
+        let _ = child.kill();
+        panic!("interrupted export did not exit");
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(created);
+    fault(&output, 4, "interrupted");
+    assert_eq!(fs::read(path).unwrap(), b"previous backup");
+    assert!(!export_temp_exists(&home));
+    peer.join().unwrap();
+}
+
+#[test]
+fn export_preserves_file_on_frame_overflow() {
+    let server = TestServer::new();
+    let record = server.ok(&["write", "before edit"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    server.ok(&["write", "after edit", "--id", id]);
+    let db = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE memory_versions SET snapshot_json=json_set(snapshot_json, '$.text', ?1)",
+            ["x".repeat(8 * 1024 * 1024)]
+        )
+        .unwrap(),
+        1
+    );
+    let path = server.home.path().join("backup.jsonl");
+    fs::write(&path, "previous backup").unwrap();
+    let result = server.run(&["export", "--out", "backup.jsonl"]);
+    let error = fault(&result, 1, "invalid_argument");
+    assert!(error["message"].as_str().unwrap().contains("8 MiB"));
+    assert_eq!(fs::read(path).unwrap(), b"previous backup");
+    assert!(!export_temp_exists(&server.home));
+}
+
 #[cfg(feature = "test-hooks")]
 #[test]
 fn interrupted_import_keeps_committed_batches() {
@@ -805,7 +975,7 @@ fn interrupted_import_keeps_committed_batches() {
     let mut child = server
         .home
         .command(&["import", "--in", "big.jsonl"])
-        .env("MEMI_TEST_FAULT", "pause_after_3000:import")
+        .env("MEMI_TEST_FAULT", "pause_after_first_batch:import")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -813,7 +983,7 @@ fn interrupted_import_keeps_committed_batches() {
     let until = Instant::now() + Duration::from_secs(25);
     loop {
         let stats = server.ok(&["stats"]);
-        if stats["total"] == 3000 {
+        if stats["total"] == 1000 {
             break;
         }
         if child.try_wait().unwrap().is_some() {
@@ -824,7 +994,7 @@ fn interrupted_import_keeps_committed_batches() {
         }
         if Instant::now() >= until {
             let _ = child.kill();
-            panic!("the third import batch did not commit: {stats}");
+            panic!("the first import batch did not commit: {stats}");
         }
         thread::sleep(Duration::from_millis(5));
     }
@@ -836,16 +1006,16 @@ fn interrupted_import_keeps_committed_batches() {
     let output = child.wait_with_output().unwrap();
     assert_eq!(
         fault(&output, 4, "interrupted")["recovery"]["committed"],
-        3000
+        1000
     );
-    assert_eq!(server.ok(&["stats"])["total"], 3000);
+    assert_eq!(server.ok(&["stats"])["total"], 1000);
     let replay = server
         .home
         .run_bounded(&["import", "--in", "big.jsonl"], Duration::from_secs(25))
         .expect("import replay timed out");
     let result = ok(&replay);
-    assert_eq!(result["skipped"], 3000);
-    assert_eq!(result["imported"], 2000);
+    assert_eq!(result["skipped"], 1000);
+    assert_eq!(result["imported"], 4000);
     assert_eq!(server.ok(&["stats"])["total"], 5000);
 }
 

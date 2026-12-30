@@ -1441,6 +1441,7 @@ fn restricted_export_omits_hidden_programs() {
     let home = server.home.clone();
     drop(server);
     let server = TestServer::start(home, &["--allow-scope", "work"], &[]);
+    server.ok(&["write", "visible fixture", "--scope", "work"]);
     let records = export_all(&server, &["--scope", "work"]);
     let text = json!(records).to_string();
     assert!(text.contains("return 'work'"));
@@ -1690,6 +1691,21 @@ fn okf_conflicts_do_not_overwrite_or_prune() {
     let original = fs::read(&manifest).unwrap();
     let root = fs::read(path.join("index.md")).unwrap();
     let bytes = fs::read(path.join(page)).unwrap();
+    let missing = fault(
+        &okf_export(&server, "wrong-scope", &path),
+        1,
+        "invalid_argument",
+    );
+    assert!(
+        missing["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not exist")
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), original);
+    assert_eq!(fs::read(path.join("index.md")).unwrap(), root);
+    assert_eq!(fs::read(path.join(page)).unwrap(), bytes);
+    server.ok(&["write", "Another scope's page", "--scope", "wrong-scope"]);
     fault(&okf_export(&server, "wrong-scope", &path), 3, "conflict");
     let outside = server.home.path().join("outside");
     fs::create_dir(&outside).unwrap();
@@ -1772,6 +1788,202 @@ fn export_to_standard_output_or_a_file() {
     assert_eq!(stdout[0]["type"], "header");
     assert_eq!(stdout[1..], records[1..]);
     assert_eq!(stdout.len(), 3); // no extra `done` record
+}
+
+#[test]
+fn export_selection_and_coverage() {
+    use std::os::unix::fs::PermissionsExt;
+    use support::server::ok;
+
+    let server = TestServer::new();
+    let scopes = [
+        ("orchard:north", "normal"),
+        ("orchard:south", "normal"),
+        ("annex", "private"),
+        ("vault-a", "confidential"),
+        ("vault-b", "confidential"),
+        ("blocked", "private"),
+    ];
+    for (scope, privacy) in scopes {
+        server.ok(&["write", "fixture text", "--scope", scope]);
+        server.ok(&["maintenance", "describe-scope", scope, "--privacy", privacy]);
+    }
+    let home = server.home.clone();
+    drop(server);
+    let server = TestServer::start(
+        home,
+        &[
+            "--allow-scope",
+            "orchard:*",
+            "--allow-scope",
+            "annex",
+            "--allow-scope",
+            "vault-*",
+        ],
+        &[],
+    );
+    let run = |args: &[&str]| {
+        server
+            .home
+            .command(args)
+            .env("MEMI_SCOPE", "annex")
+            .output()
+            .unwrap()
+    };
+    let decode = |bytes: &[u8]| {
+        std::str::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let records = |args: &[&str]| {
+        let output = run(args);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        decode(&output.stdout)
+    };
+    for (extra, included, omitted, count) in [
+        (
+            vec![],
+            json!({"normal":2,"private":1,"confidential":2}),
+            json!({}),
+            5,
+        ),
+        (
+            vec!["--privacy", "normal"],
+            json!({"normal":2}),
+            json!({"private":1,"confidential":2}),
+            2,
+        ),
+        (
+            vec!["--privacy", "private"],
+            json!({"normal":2,"private":1}),
+            json!({"confidential":2}),
+            3,
+        ),
+        (
+            vec!["--privacy", "confidential"],
+            json!({"normal":2,"private":1,"confidential":2}),
+            json!({}),
+            5,
+        ),
+        (
+            vec!["--scope", "annex"],
+            json!({"private":1}),
+            json!({"normal":2,"confidential":2}),
+            1,
+        ),
+        (
+            vec!["--scope", "annex", "--privacy", "private"],
+            json!({"private":1}),
+            json!({"normal":2,"confidential":2}),
+            1,
+        ),
+    ] {
+        let mut args = vec!["export"];
+        args.extend(extra);
+        let rows = records(&args);
+        assert_eq!(rows[0]["version"], 4);
+        assert_eq!(rows[0]["schema"], 4);
+        assert_eq!(rows[0]["partial"], true); // policy alone is partial
+        assert_eq!(rows[0]["included"], included);
+        assert_eq!(rows[0]["omitted"], omitted);
+        assert_eq!(rows.len(), 1 + 2 * count);
+        for row in rows.iter().filter(|row| row["type"] == "scope") {
+            let (_, privacy) = scopes
+                .iter()
+                .find(|(name, _)| row["name"] == *name)
+                .unwrap();
+            assert_eq!(row["privacy"], *privacy);
+            assert_ne!(row["name"], "blocked");
+        }
+        args.extend(["--out", "backup.jsonl"]);
+        let report = ok(&run(&args));
+        for key in ["included", "omitted", "partial"] {
+            assert_eq!(report[key], rows[0][key]);
+        }
+        let path = server.home.path().join("backup.jsonl");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let file = decode(&fs::read(path).unwrap());
+        assert_eq!(file[1..], rows[1..]);
+    }
+    let path = server.home.path().join("backup.jsonl");
+    let original = fs::read(&path).unwrap();
+    for (mut args, code, error) in [
+        (
+            vec!["export", "--scope", "orchard:*"],
+            1,
+            "invalid_argument",
+        ),
+        (
+            vec!["export", "--scope", "annex", "--privacy", "normal"],
+            1,
+            "invalid_argument",
+        ),
+        (
+            vec!["export", "--scope", "orchard:north", "--scope", "annex"],
+            1,
+            "invalid_argument",
+        ),
+        (
+            vec!["--scope", "annex", "export", "--scope=orchard:north"],
+            1,
+            "invalid_argument",
+        ),
+        (
+            vec!["export", "--privacy", "unknown"],
+            1,
+            "invalid_argument",
+        ),
+        (vec!["export", "--scope", "blocked"], 3, "permission_denied"),
+    ] {
+        let output = run(&args);
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        fault(&output, code, error);
+        args.extend(["--out", "backup.jsonl"]);
+        let output = run(&args);
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        fault(&output, code, error);
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    server.ok(&["write", "literal asterisk", "--scope", "orchard:*"]);
+    let rows = records(&["export", "--scope", "orchard:*"]);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1]["name"], "orchard:*");
+    fs::write(
+        server.home.path().join("batch"),
+        "export --out backup.jsonl\n",
+    )
+    .unwrap();
+    for selector in [["--scope", "annex"], ["--privacy", "normal"]] {
+        let output = run(&[selector[0], selector[1], "exec", "--in", "batch"]);
+        fault(&output, 1, "invalid_argument");
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn export_full_and_empty_filtered_selection() {
+    let server = TestServer::new();
+    server.ok(&["write", "confidential fixture", "--scope", "cabinet"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "cabinet",
+        "--privacy",
+        "confidential",
+    ]);
+    let full = export_all(&server, &[]);
+    assert_eq!(full[0]["partial"], false);
+    assert_eq!(full[0]["included"], json!({"confidential":1}));
+    assert_eq!(full[0]["omitted"], json!({}));
+    let none = server.run(&["export", "--privacy", "private"]);
+    assert!(none.stdout.is_empty());
+    fault(&none, 1, "invalid_argument");
 }
 
 #[test]
@@ -2770,7 +2982,8 @@ fn saved_views_round_trip_with_their_scope() {
         1,
         "{records:?}"
     );
-    // A restricted scope sees none of it.
+    // A different existing scope sees none of it.
+    to.ok(&["write", "unrelated fixture", "--scope", "elsewhere"]);
     let other = export_all(&to, &["--scope", "elsewhere"]);
     assert!(!other.iter().any(|r| r["type"] == "saved_view"));
     // A saved view that is not a view definition, or has a bad short name, is rejected.
