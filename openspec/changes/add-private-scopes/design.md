@@ -22,7 +22,7 @@ This prevents accidents, not access. The boxes keep nobody out. Put authenticati
 
 | Read | Rule |
 | --- | --- |
-| Recall, latest, query, similar, context, MCP prompts | Filter hits before ranking. Keep the start briefing rules and budget. |
+| Recall, latest, query, similar, context, MCP prompts | Filter candidates before every cut. Keep the start briefing rules and budget. |
 | Scope lists, catalog, MCP resources | Allowed names and levels visible; details, counts and definitions only when included. Scope URIs name scopes. |
 | Get, history, record URI, graph root by ID | Filter neighbours without placeholders. Direct get gives no omission notice. |
 | Things, graph, suggestions | Filter before traversal and counts. Keep independently described things. |
@@ -61,7 +61,7 @@ Selective import may come later.
 ## Implementation boundaries
 
 - Resolve levels in one snapshot after permission and binding checks. Store non-normal levels by scope ID as for `local_references`. No upstream knowledge-layer code copied or adapted.
-- Reuse word statistics across reads. Unselected but readable scopes may influence ranking; withheld scopes may not.
+- Document shared search: hidden records take no slots, but their words can change which visible hits qualify.
 - Select dependencies before streaming. Verify peer support. Reuse an existing wider binding on partial import.
 - Check ownership and shared dependencies on import. Refuse partial files on servers without these safeguards.
 - One release. Estimate: 500-750 backend/CLI lines for reads, 550-800 for transfers and 200-350 for the UI, excluding tests and docs.

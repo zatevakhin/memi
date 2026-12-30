@@ -21,9 +21,7 @@
 ## DEV-3: Lexical candidate scores and the shared FTS corpus
 - Ref: task 3; memory-records / Broad reads include levels up to the request
 - Planned: Filter before ranking and candidate limits.
-- Implemented: Selective reads score an eligible-only disposable FTS corpus from the same snapshot. The persisted regression failed with shared scoring and passed after the change.
-- Rule: Adding or changing excluded documents must not affect eligible scores, candidate cuts, keyword or hybrid ordering, or briefing selection, budget use and truncation.
-- Why: Excluded documents affected shared BM25 statistics.
+- Outcome: Use the shared FTS index for word statistics to avoid rebuilding a separate corpus per read, and filter hidden records before every cut so they never appear or take candidate or briefing places.
 - Decision: arbiter
 - Status: resolved
 - Decided by: arbiter
