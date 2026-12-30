@@ -483,6 +483,49 @@ fn help_without_a_server() {
 }
 
 #[test]
+fn privacy_help_distinguishes_scope_edits_from_reads() {
+    let home = TestHome::new();
+    let help = |args: &[&str]| {
+        let output = home.run(&[args, &["--help"]].concat());
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let describe = help(&["maintenance", "describe-scope"]);
+    let words = describe.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("Set the scope's stored privacy level"),
+        "{describe}"
+    );
+    assert!(words.contains("normal clears the override"), "{describe}");
+    assert!(!words.contains("for this read"), "{describe}");
+
+    let write = help(&["write"]);
+    assert!(
+        write.contains("Only applies to reads inside a named operation"),
+        "{write}"
+    );
+    let lua = help(&["lua", "eval"]);
+    assert!(lua.contains("for reads inside the program"), "{lua}");
+    for command in [
+        &["maintenance", "consolidate"][..],
+        &["maintenance", "forget"],
+        &["sources", "sync"],
+        &["embeddings", "reindex"],
+        &["package", "bind"],
+        &["saved", "add"],
+        &["link", "add"],
+        &["entity", "set"],
+    ] {
+        let help = help(command);
+        assert!(!help.contains("--privacy"), "{help}");
+    }
+    for command in [&["recall"][..], &["package", "check"], &["sources", "list"]] {
+        let help = help(command);
+        assert!(help.contains("for this read"), "{help}");
+    }
+}
+
+#[test]
 fn transfer_help_and_import_selector_rejection() {
     let home = TestHome::new();
     let help = |args: &[&str]| {

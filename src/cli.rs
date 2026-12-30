@@ -3471,7 +3471,61 @@ fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
     };
     let scope = global("scope");
     let privacy = global("privacy");
+    let mut command = command
+        .mut_subcommand("maintenance", |sub| {
+            sub.mut_subcommand("describe-scope", |sub| {
+                sub.arg(privacy.clone().help(
+                    "Set the scope's stored privacy level; normal clears the override",
+                ))
+            })
+        })
+        .mut_subcommand("write", |sub| {
+            sub.arg(
+                privacy
+                    .clone()
+                    .help("Only applies to reads inside a named operation"),
+            )
+        })
+        .mut_subcommand("lua", |sub| {
+            sub.mut_subcommand("eval", |sub| {
+                sub.arg(privacy.clone().help(
+                    "Highest scope privacy level for reads inside the program (default: normal). Exact scopes still count",
+                ))
+            })
+        });
+    // Keep global argument parsing unchanged, but don't advertise privacy on writes that ignore it.
+    let hidden = privacy.clone().hide(true);
+    for (group, actions) in [
+        ("config", &["init"][..]),
+        ("embeddings", &["reindex", "retry"]),
+        ("entity", &["add", "set", "alias", "unalias", "remove"]),
+        ("link", &["add", "remove"]),
+        (
+            "maintenance",
+            &[
+                "consolidate",
+                "used",
+                "invalidate",
+                "restore",
+                "forget",
+                "purge",
+            ],
+        ),
+        ("package", &["apply", "bind", "unbind"]),
+        ("saved", &["add", "remove"]),
+        ("server", &["start", "restart", "stop"]),
+        ("sources", &["sync"]),
+    ] {
+        command = command.mut_subcommand(group, |mut sub| {
+            for action in actions {
+                sub = sub.mut_subcommand(*action, |leaf| leaf.arg(hidden.clone()));
+            }
+            sub
+        });
+    }
     let matches = command
+        .mut_subcommand("serve", |sub| sub.arg(hidden.clone()))
+        .mut_subcommand("link", |sub| sub.arg(hidden))
         .mut_subcommand("export", |sub| {
             sub.arg(
                 scope

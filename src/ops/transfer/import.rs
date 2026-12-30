@@ -1790,8 +1790,19 @@ impl Batch<'_, '_> {
             self.refuse("binding", package, "permission_denied", Some(pattern));
             return Ok(());
         }
-        if !exists {
-            if self.partial {
+        let mut reuse = exists;
+        if !exists && self.partial {
+            let cannot_expand =
+                || unsafe_merge("partial import cannot expand local package bindings");
+            if model::is_scope_pattern(&pattern) || !self.binding_scopes.contains(&pattern) {
+                return Err(cannot_expand());
+            }
+            // A covered literal needs no new binding, even when the scope has local data.
+            reuse = stored
+                .bindings
+                .iter()
+                .any(|bound| model::scope_matches(bound, &pattern));
+            if !reuse {
                 let local_data: bool = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM scopes s WHERE s.name=?1 AND (
                         EXISTS(SELECT 1 FROM memories m WHERE m.scope_id=s.id)
@@ -1800,19 +1811,12 @@ impl Batch<'_, '_> {
                     [&pattern],
                     |row| row.get(0),
                 )?;
-                if model::is_scope_pattern(&pattern)
-                    || !self.binding_scopes.contains(&pattern)
-                    || local_data
-                    || stored
-                        .bindings
-                        .iter()
-                        .any(|bound| model::scope_matches(bound, &pattern))
-                {
-                    return Err(unsafe_merge(
-                        "partial import cannot expand local package bindings",
-                    ));
+                if local_data {
+                    return Err(cannot_expand());
                 }
             }
+        }
+        if !reuse {
             let version = stored.version;
             tx.execute(
                 "INSERT INTO package_bindings (package,pattern,created_at) VALUES (?1,?2,?3)",

@@ -3063,6 +3063,64 @@ fn partial_restore_keeps_an_interior_asterisk_literal() {
 }
 
 #[test]
+fn partial_restore_reuses_wider_binding_on_skip() {
+    partial_restore_binding_coverage("skip");
+}
+
+#[test]
+fn partial_restore_reuses_wider_binding_on_replace() {
+    partial_restore_binding_coverage("replace");
+}
+
+fn partial_restore_binding_coverage(mode: &str) {
+    let from = TestServer::new();
+    from.ok(&["package", "apply", "--in", SOFTWARE]);
+    from.ok(&["package", "bind", "software", "project:*"]);
+    from.ok(&["write", "Imported fixture", "--scope", "project:a"]);
+    let subset = export_all(&from, &["--scope", "project:a"]);
+    assert_eq!(subset[0]["partial"], true);
+    let binding = subset.iter().find(|row| row["type"] == "binding").unwrap();
+    assert_eq!(binding["pattern"], "project:a");
+
+    let to = TestServer::new();
+    to.ok(&["package", "apply", "--in", SOFTWARE]);
+    to.ok(&["package", "bind", "software", "project:*"]);
+    for scope in ["project:a", "project:b"] {
+        to.ok(&["write", "Local fixture", "--scope", scope]);
+    }
+    let package_rows = || {
+        export_all(&to, &[])
+            .into_iter()
+            .filter(|row| matches!(row["type"].as_str(), Some("package" | "binding")))
+            .collect::<Vec<_>>()
+    };
+    let db = rusqlite::Connection::open(to.home.path().join("memi.db")).unwrap();
+    let change_count = || {
+        db.query_row(
+            "SELECT count(*) FROM package_changes WHERE package='software'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let (before, changes) = (package_rows(), change_count());
+    let result = restore_rows(&to, mode, &subset);
+    assert!(result.status.success(), "{mode}: {result:?}");
+    assert_eq!(value(&result)["imported"], 1);
+    assert_eq!(package_rows(), before);
+    assert_eq!(change_count(), changes);
+
+    // Without a covering binding, applying the literal would configure existing local data.
+    let uncovered = TestServer::new();
+    uncovered.ok(&["package", "apply", "--in", SOFTWARE]);
+    uncovered.ok(&["package", "bind", "software", "project:b"]);
+    uncovered.ok(&["write", "Uncovered local fixture", "--scope", "project:a"]);
+    let before = export_all(&uncovered, &[]);
+    fault(&restore_rows(&uncovered, mode, &subset), 3, "conflict");
+    assert_eq!(&export_all(&uncovered, &[])[1..], &before[1..]);
+}
+
+#[test]
 fn export_holds_vocabularies_entities_and_relations() {
     let server = TestServer::new();
     let id = software_store(&server);
