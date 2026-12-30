@@ -509,6 +509,7 @@ pub(crate) async fn configure(store: &Store, client: Option<Arc<EmbedClient>>) -
             let identity = http_identity(settings);
             let prior = meta(tx, "embedding.fingerprint")?;
             if prior.as_deref() == Some(identity.as_str()) {
+                record_selection(tx, settings)?;
                 set_meta(tx, "embedding.replacement", "false")?;
                 queue_missing(tx, &now)?;
                 Ok(false)
@@ -553,6 +554,19 @@ pub(crate) fn vectors_active(conn: &Connection) -> Result<bool> {
     Ok(meta(conn, "embedding.enabled")?.as_deref() == Some("true") && !replacing(conn)?)
 }
 
+// This describes the retained index, not the configuration still being prepared.
+fn record_selection(tx: &Transaction<'_>, settings: &Settings) -> Result<()> {
+    set_meta(tx, "embedding.model", &settings.model)?;
+    if let Some(file) = &settings.local_file {
+        set_meta(tx, "embedding.provider", "local")?;
+        set_meta(tx, "embedding.file", file)?;
+    } else {
+        set_meta(tx, "embedding.provider", "http")?;
+        tx.execute("DELETE FROM meta WHERE key='embedding.file'", [])?;
+    }
+    Ok(())
+}
+
 fn activate(
     tx: &Transaction<'_>,
     settings: &Settings,
@@ -562,7 +576,7 @@ fn activate(
 ) -> Result<()> {
     reset(tx, dims, now)?;
     set_meta(tx, "embedding.fingerprint", identity)?;
-    set_meta(tx, "embedding.model", &settings.model)?;
+    record_selection(tx, settings)?;
     set_meta(tx, "embedding.query_template", &settings.query_template)?;
     set_meta(
         tx,
@@ -654,6 +668,7 @@ async fn prepare_replacement(store: &Store, client: &EmbedClient) -> Result<Prep
             }
             if reuse {
                 set_meta(tx, "embedding.fingerprint", &identity)?;
+                record_selection(tx, &settings)?;
                 set_meta(tx, "embedding.replacement", "false")?;
                 queue_missing(tx, &now)?;
                 return Ok(Preparation::Reused);

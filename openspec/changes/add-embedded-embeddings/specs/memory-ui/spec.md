@@ -28,7 +28,7 @@ The existing Home status and server details SHALL distinguish provider, model st
 
 #### Scenario: Loading is not a broken endpoint
 - **WHEN** the local model is downloading, loading, unloaded or failed
-- **THEN** the UI names the reported state, shows an actionable error only on failure, and an idle model is not reported as disabled or disconnected; loading with retained vectors reports real counts without claiming a rebuild or usable semantic results
+- **THEN** the UI names the reported state, shows an actionable error only on failure, and an idle model is not reported as disabled or disconnected; while downloading or loading, counts include retained vectors only for a potentially reusable local index, without claiming a rebuild or usable semantic results
 
 ### Requirement: Off means no unusable semantic controls
 

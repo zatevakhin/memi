@@ -30,6 +30,8 @@
 - [x] 4.2 Cover Health resource, Local status without a URL, Habits come first, No embedding endpoint, Local semantic search is discoverable and Reader guidance matches the available tools in `tests/mcp.rs` without changing tool count.
 - [x] 4.3 Adapt Home, server details, Search and Map. Exercise All is well, The embedding endpoint is down, Embeddings are switched off, Accelerator to CPU fallback, Loading is not a broken endpoint, Intentional keyword-only deployment and Temporary unavailability is not off in `tests/ui_browser_fixture.rs` and `web/ui/e2e/server.spec.ts`, `web/ui/e2e/search.spec.ts`, `web/ui/e2e/map.spec.ts`.
 
+- [x] 4.4 Verify status during held local loads after HTTP-to-local, GGUF file changes and a restart without stored provider metadata. Check CLI status, stats, MCP health and UI status; preserve retained coverage on unchanged restarts and the previous index after a failed switch.
+
 ## 5. Verify the delivered choices
 
 - [x] 5.1 Document local configuration and source/Nix installation, prerequisites, file sizes and licenses, tested performance, migration, driver cache and offline reuse, real status, and CPU fallback. Update README, guides, reference, skill, changelog and OpenSpec context/purpose. The offline configuration and status examples pass in `tests/docs.rs`.

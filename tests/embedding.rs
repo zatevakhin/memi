@@ -2157,6 +2157,153 @@ mod local {
 
     #[cfg(feature = "test-hooks")]
     #[test]
+    fn held_local_load_after_http_switch_reports_all_live_pending() {
+        let (home, _) = TestHome::local_gguf("cpu");
+        let endpoint = super::FakeEmbedder::start();
+        home.embedding_config(&endpoint.url, "");
+        let mut original = TestServer::start(home.clone(), &[], &[]);
+        let id = remember(&original, "invoice");
+        original.wait_embedding(&id, "embedded");
+        let fingerprint = original.space_fingerprint();
+        assert!(original.stop().success());
+
+        home.write_local_gguf_config("cpu");
+        assert_held_local_coverage(home, &fingerprint);
+    }
+
+    #[test]
+    #[cfg(feature = "test-hooks")]
+    fn held_local_load_after_gguf_file_switch_reports_all_live_pending() {
+        let (home, weights) = TestHome::local_gguf("cpu");
+        let mut original = TestServer::start(home.clone(), &[], &[]);
+        let id = remember(&original, "invoice");
+        original.wait_embedding(&id, "embedded");
+        let fingerprint = original.space_fingerprint();
+        assert!(original.stop().success());
+
+        let repo = "fixtures/encoder";
+        let file = "other.gguf";
+        write_asset(
+            &snapshot(&home, repo, file).join(repo),
+            file,
+            fs::read(weights).unwrap(),
+        );
+        configure_home(
+            &home,
+            false,
+            "model = 'fixtures/encoder'\nfile = 'other.gguf'\n",
+        );
+        assert_held_local_coverage(home, &fingerprint);
+    }
+
+    #[test]
+    #[cfg(feature = "test-hooks")]
+    fn held_local_load_without_stored_provider_reports_all_live_pending() {
+        let (home, _) = TestHome::local_gguf("cpu");
+        let mut original = TestServer::start(home.clone(), &[], &[]);
+        let id = remember(&original, "invoice");
+        original.wait_embedding(&id, "embedded");
+        let fingerprint = original.space_fingerprint();
+        assert!(original.stop().success());
+
+        let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+        assert_eq!(
+            conn.execute("DELETE FROM meta WHERE key='embedding.provider'", [])
+                .unwrap(),
+            1
+        );
+        drop(conn);
+        assert_held_local_coverage(home, &fingerprint);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    fn assert_held_local_coverage(home: TestHome, fingerprint: &str) {
+        use rmcp::{
+            ServiceExt, model::ReadResourceRequestParams, transport::StreamableHttpClientTransport,
+        };
+
+        let args = if cfg!(feature = "ui") {
+            &["--mcp", "--ui"][..]
+        } else {
+            &["--mcp"][..]
+        };
+        let mut server = TestServer::start(home, args, &[("MEMI_TEST_NATIVE_LOAD_STOP", "1")]);
+        wait_for_log(&server, "test native model load held");
+        remember(&server, "new record");
+        let status = server.ok(&["embeddings", "status"]);
+        assert_eq!(status["model_state"], "loading");
+        assert_eq!(status["embedded"], 0);
+        assert_eq!(status["pending"], 2);
+        assert_eq!(status["failed"], 0);
+        assert_eq!(status["reembedding"], false);
+        let stats = server.ok(&["stats"]);
+        assert_eq!(stats["embedding"]["embedded"], status["embedded"]);
+        assert_eq!(stats["embedding"]["pending"], status["pending"]);
+        let assert_status = |observed: &serde_json::Value| {
+            for field in [
+                "provider",
+                "embedded",
+                "pending",
+                "failed",
+                "reembedding",
+                "model_state",
+            ] {
+                assert_eq!(observed["embedding"][field], status[field], "{field}");
+            }
+        };
+        assert_status(&server.ok(&["server", "status"]));
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(3), async {
+                    let socket = server.home.socket().with_file_name("mcp.sock");
+                    let transport = StreamableHttpClientTransport::from_unix_socket(
+                        socket.to_str().unwrap(),
+                        "http://localhost/mcp",
+                    );
+                    let client = ().serve(transport).await.unwrap();
+                    let health = client
+                        .read_resource(ReadResourceRequestParams::new("memi://health"))
+                        .await
+                        .unwrap();
+                    let [rmcp::model::ResourceContents::TextResourceContents { text, .. }] =
+                        health.contents.as_slice()
+                    else {
+                        panic!("expected one text resource");
+                    };
+                    assert_status(&serde_json::from_str(text).unwrap());
+                    client.cancel().await.unwrap();
+
+                    #[cfg(feature = "ui")]
+                    {
+                        let url = server.ui_url();
+                        let http = reqwest::Client::builder()
+                            .tls_certs_only([])
+                            .no_proxy()
+                            .build()
+                            .unwrap();
+                        let response = http
+                            .post(format!("{url}/ui/api/server.status"))
+                            .json(&serde_json::json!({}))
+                            .send()
+                            .await
+                            .unwrap()
+                            .error_for_status()
+                            .unwrap();
+                        assert_status(&response.json().await.unwrap());
+                    }
+                })
+                .await
+                .unwrap();
+            });
+        assert_eq!(server.space_fingerprint(), fingerprint);
+        assert!(server.stop().success());
+    }
+
+    #[test]
+    #[cfg(feature = "test-hooks")]
     fn restarted_local_status_reports_retained_coverage_without_serving_old_vectors() {
         let (home, _) = TestHome::local_gguf("cpu");
         let mut original = TestServer::start(home.clone(), &[], &[]);

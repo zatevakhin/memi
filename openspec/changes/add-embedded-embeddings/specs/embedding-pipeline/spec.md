@@ -238,7 +238,7 @@ Use one compatible vector generation. Include provider, model, selected weights 
 
 ### Requirement: Embedding status reports coverage
 
-`memi embeddings status` and `memi server status` SHALL identify provider (`disabled`, `http`, `local`), model, dimension, embedded, pending and failed counts excluding forgotten records, `reembedding`, last error, worker (`running`, `idle`, `backoff` or `disabled`) and HTTP endpoint and circuit when applicable. For local inference report engine `llama.cpp`, requested and active device, backend, optional device name, fallback reason and model state independently of the worker. Retained counts while local preparation is underway SHALL NOT imply semantic readiness or vector transfer eligibility. `reembedding` SHALL be true only for an actual rebuild.
+`memi embeddings status` and `memi server status` SHALL identify provider (`disabled`, `http`, `local`), model, dimension, embedded, pending and failed counts excluding forgotten records, `reembedding`, last error, worker (`running`, `idle`, `backoff` or `disabled`) and HTTP endpoint and circuit when applicable. For local inference report engine `llama.cpp`, requested and active device, backend, optional device name, fallback reason and model state independently of the worker. Memi SHALL persist the provider and, for local inference, the repository and GGUF file atomically with the activated index, including on verified reuse. While a local model downloads or loads, status and stats SHALL count retained vectors only if those stored values identify the same local repository and file, regardless of device. Missing metadata SHALL NOT establish a local match. Otherwise, status and stats SHALL report all live records as pending with none embedded. Retained counts SHALL NOT imply semantic readiness or vector transfer eligibility. `reembedding` SHALL be true only for an actual rebuild.
 
 #### Scenario: Status after failures
 - **WHEN** 10 memories are embedded, 2 are pending and 1 failed
@@ -247,6 +247,14 @@ Use one compatible vector generation. Include provider, model, selected weights 
 #### Scenario: Forgotten memories are not covered
 - **WHEN** 5 memories are embedded, 2 are then forgotten and `memi embeddings status` and `memi server status` run
 - **THEN** both report 3 embedded memories, and `memi stats` reports `embedding.embedded` 3 and `states.forgotten` 2
+
+#### Scenario: Prepare a different local selection
+- **WHEN** the server switches from HTTP to local inference or selects a different GGUF repository or file and the local model is still downloading or loading
+- **THEN** CLI, stats, MCP health and UI status report all live records as pending and none as embedded, and `reembedding` is false until a rebuild actually starts
+
+#### Scenario: Verify a potentially reusable local selection
+- **WHEN** a local model is still downloading or loading after a restart with the same stored repository and file, even if the device preference changed
+- **THEN** status and stats report retained coverage while the semantic read and transfer guards still apply and `reembedding` remains false during preparation
 
 #### Scenario: Distinguish idle from unavailable
 - **WHEN** a local model downloads, loads, becomes ready, unloads or fails

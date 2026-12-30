@@ -81,6 +81,7 @@ impl ModelProfile {
 #[derive(Clone)]
 pub struct Settings {
     pub model: String,
+    pub(crate) local_file: Option<String>,
     pub dims: Option<usize>,
     pub query_template: String,
     pub document_template: String,
@@ -151,6 +152,7 @@ impl Settings {
         }
         Ok(Self {
             model,
+            local_file: config.is_local().then(|| config.file_name().to_owned()),
             dims,
             chunk_chars,
             batch_size,

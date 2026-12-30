@@ -162,7 +162,7 @@ pub(crate) async fn status(server: &Server, _: StatusRequest) -> Result<StatusRe
         return Ok(status_snapshot(server, None, false, &Default::default()));
     }
     let policy = server.policy.clone();
-    let local = super::read::local_embeddings(server);
+    let embed = server.embed.clone();
     let (dims, rebuilding, preparing, counts) = server
         .store
         .read(move |conn| {
@@ -175,7 +175,7 @@ pub(crate) async fn status(server: &Server, _: StatusRequest) -> Result<StatusRe
             };
             let rebuilding =
                 !preparing && meta(&tx, "embedding.reembedding")?.as_deref() == Some("true");
-            let counts = super::read::stats_on(&tx, &policy, None, local)?
+            let counts = super::read::stats_on(&tx, &policy, None, embed.as_deref())?
                 .counts
                 .embedding;
             Ok((dims, rebuilding, preparing, counts))

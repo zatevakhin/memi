@@ -129,7 +129,6 @@ impl EmbeddingConfig {
             .or_else(|| self.is_local().then_some(DEFAULT_LOCAL_MODEL))
     }
 
-    #[cfg(feature = "llama")]
     pub(crate) fn file_name(&self) -> &str {
         self.file.as_deref().unwrap_or(DEFAULT_LOCAL_FILE)
     }
