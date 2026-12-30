@@ -187,6 +187,145 @@ fn stale_socket_after_a_crash() {
     server.ok(&["server", "stop"]);
 }
 
+#[cfg(not(feature = "llama"))]
+#[test]
+fn distinguish_absent_support_from_unavailable_hardware() {
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[embedding]\nprovider = 'local'\n",
+    )
+    .unwrap();
+    let error = fault(&home.run(&["serve"]), 1, "invalid_config");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("Cargo feature `llama`")
+    );
+    assert!(!home.path().join("memi.db").exists());
+    assert!(!home.socket().exists());
+}
+
+#[test]
+fn invalid_local_configuration_never_sends_data() {
+    let fake = fake_embedder::FakeEmbedder::start();
+    for (setting, value) in [
+        ("url", format!("'{}'", fake.url)),
+        ("api_key_env", "'TEST_HTTP_SECRET'".into()),
+        ("cpu_threads", "0".into()),
+        ("max_tokens", "0".into()),
+        ("idle_timeout", "'-1s'".into()),
+        ("file", "'../escape.gguf'\nmodel = 'fixtures/model'".into()),
+    ] {
+        let home = TestHome::new();
+        fs::write(
+            home.path().join("config.toml"),
+            format!("[embedding]\nprovider = 'local'\n{setting} = {value}\n"),
+        )
+        .unwrap();
+        let error = fault(&home.run(&["serve"]), 1, "invalid_config");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("embedding.{setting}"))
+        );
+        assert!(!home.path().join("memi.db").exists());
+    }
+    let model_only = TestHome::new();
+    fs::write(
+        model_only.path().join("config.toml"),
+        "[embedding]\nprovider = 'local'\nmodel = 'fixtures/model'\n",
+    )
+    .unwrap();
+    let error = fault(&model_only.run(&["serve"]), 1, "invalid_config");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("embedding.file")
+    );
+    assert!(!model_only.socket().exists());
+
+    for device in ["invalid", "gpu"] {
+        let home = TestHome::new();
+        fs::write(
+            home.path().join("config.toml"),
+            format!("[embedding]\nprovider = 'local'\ndevice = '{device}'\n"),
+        )
+        .unwrap();
+        // Validate without starting a service even if a bad preference is accepted.
+        let error = fault(&home.run(&["config", "show"]), 1, "invalid_config");
+        assert_eq!(error["message"], "embedding.device must be auto or cpu");
+        let startup_error = fault(&home.run(&["serve"]), 1, "invalid_config");
+        assert_eq!(startup_error["message"], error["message"]);
+        assert!(!home.path().join("memi.db").exists());
+    }
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[embedding]\nprovider = 'local'\n",
+    )
+    .unwrap();
+    let output = home
+        .command(&["serve"])
+        .env("MEMI_EMBEDDING_API_KEY_ENV", "TEST_HTTP_SECRET")
+        .env("TEST_HTTP_SECRET", "synthetic-private-key")
+        .output()
+        .unwrap();
+    let error = fault(&output, 1, "invalid_config").to_string();
+    assert!(error.contains("embedding.api_key_env"));
+    assert!(!error.contains("synthetic-private-key"));
+    assert!(fake.requests().is_empty());
+}
+
+#[cfg(all(feature = "llama", feature = "test-hooks"))]
+#[test]
+fn different_gguf_digest_rebuilds_without_device_comparison() {
+    let (home, file) = TestHome::local_gguf("cpu");
+    let mut before = TestServer::start(home.clone(), &[], &[]);
+    let written = before.ok(&["write", "invoice"]);
+    let id = written["memory"]["id"].as_str().unwrap();
+    before.wait_embedding(id, "embedded");
+    let vector = || -> ((i64, i64), Vec<u8>) {
+        // Opening a Store registers sqlite-vec for subsequent SQLite connections.
+        let _store = memi::store::Store::open(&home.path().join("memi.db")).unwrap();
+        let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+        conn.query_one(
+            "SELECT memory_id, chunk, embedding FROM memory_vectors",
+            [],
+            |row| Ok(((row.get(0)?, row.get(1)?), row.get(2)?)),
+        )
+        .unwrap()
+    };
+    let (key, original) = vector();
+    assert!(before.stop().success());
+
+    // A non-semantic trailing byte changes the digest, but no tensor or tokenizer.
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(file)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    home.write_local_gguf_config("auto");
+    let after = TestServer::start(
+        home.clone(),
+        &[],
+        &[("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "runtime")],
+    );
+    after.wait_embedding(id, "embedded");
+    assert_eq!(after.ok(&["embeddings", "status"])["backend"], "vulkan");
+    let (rebuilt_key, rebuilt) = vector();
+    assert_eq!(key, rebuilt_key);
+    support::server::assert_computed_vectors_close(&original, &rebuilt, key);
+    let logs = after.stderr();
+    assert!(logs.contains("live memories queued"), "{logs}");
+    assert!(!logs.contains("embedding backend comparison"), "{logs}");
+}
+
 #[test]
 fn unsupported_store_schema_is_refused_untouched() {
     for schema in [3, 900] {

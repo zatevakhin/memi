@@ -751,6 +751,134 @@ fn guide_troubleshooting() {
 }
 
 #[test]
+fn embedding_docs_minimal_local_setup() {
+    use support::server::{fault, ok};
+
+    let home = TestHome::new();
+    let command = tested("docs/guides/search-by-meaning.md", "local-init");
+    let args: Vec<_> = command
+        .trim()
+        .strip_prefix("memi ")
+        .expect("a memi command")
+        .split_whitespace()
+        .collect();
+    ok(&home.run(&args));
+    let path = home.path().join("config.toml");
+    let original = std::fs::read_to_string(&path).unwrap();
+    let shown = ok(&home.run(&["config", "show"]));
+    let embedding = &shown["embedding"];
+    assert_eq!(embedding["provider"]["value"], "local");
+    assert_eq!(
+        embedding["model"]["value"],
+        "ggml-org/embeddinggemma-2-GGUF"
+    );
+    assert_eq!(embedding["file"]["value"], "embeddinggemma-2-Q8_0.gguf");
+    assert_eq!(embedding["device"]["value"], "auto");
+    assert_eq!(embedding["auto_download"]["value"], true);
+    assert_eq!(embedding["idle_timeout"]["value"], "10m");
+    assert!(embedding.get("url").is_none());
+    fault(&home.run(&args), 1, "invalid_config");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+    assert!(!home.path().join("models").exists());
+}
+
+#[test]
+fn embedding_docs_exact_file_and_cpu_only() {
+    use support::server::ok;
+
+    let home = TestHome::new();
+    let config = tested("docs/reference/embeddings.md", "local-cpu-offline");
+    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    let shown = ok(&home.run(&["config", "show"]));
+    let embedding = &shown["embedding"];
+    assert_eq!(embedding["provider"]["value"], "local");
+    assert_eq!(
+        embedding["model"]["value"],
+        "ggml-org/embeddinggemma-2-GGUF"
+    );
+    assert_eq!(embedding["file"]["value"], "embeddinggemma-2-Q8_0.gguf");
+    assert_eq!(embedding["device"]["value"], "cpu");
+    assert_eq!(embedding["auto_download"]["value"], false);
+    assert!(embedding.get("url").is_none());
+    assert!(!home.path().join("models").exists());
+}
+
+#[cfg(feature = "llama")]
+#[test]
+fn embedding_docs_inspect_local_status() {
+    let (home, _) = TestHome::local_gguf("cpu");
+    let server = TestServer::start(home, &[], &[]);
+    server.ok(&["write", "A fixture record", "--wait", "5s"]);
+    let commands = tested("docs/reference/embeddings.md", "local-status");
+    for (line, nested) in commands.lines().zip([false, true]) {
+        let args: Vec<_> = line
+            .strip_prefix("memi ")
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        let shown = server.ok(&args);
+        let status = if nested { &shown["embedding"] } else { &shown };
+        assert_eq!(status["provider"], "local");
+        assert_eq!(status["engine"], "llama.cpp");
+        assert_eq!(status["model_state"], "ready");
+        assert_eq!(status["requested_device"], "cpu");
+        assert_eq!(status["device"], "cpu");
+        assert_eq!(status["backend"], "cpu");
+        assert_eq!(status["embedded"], 1);
+        assert_eq!(status["reembedding"], false);
+        assert!(status["fallback_reason"].is_null());
+    }
+    assert_eq!(commands.lines().count(), 2);
+}
+
+#[test]
+fn embedding_docs_retired_presets_have_migration_guidance() {
+    use support::server::{fault, ok};
+
+    let home = TestHome::new();
+    let reference = "docs/reference/embeddings.md";
+    let migrated = tested(reference, "migrated-http-alias");
+    let path = home.path().join("config.toml");
+    std::fs::write(&path, &migrated).unwrap();
+    let shown = ok(&home.run(&["config", "show"]));
+    let embedding = &shown["embedding"];
+    assert_eq!(embedding["provider"]["value"], "http");
+    assert_eq!(embedding["model"]["value"], "my-embedder");
+    assert_eq!(
+        embedding["query_template"]["value"],
+        "task: search result | query: {text}"
+    );
+    assert_eq!(
+        embedding["document_template"]["value"],
+        "title: {title} | text: {text}"
+    );
+    assert_eq!(embedding["dims"]["value"], 768);
+    assert_eq!(embedding["chunk_chars"]["value"], 1500);
+    assert!(embedding.get("preset").is_none());
+
+    let flag = home.run(&["config", "init", "--preset", "embeddinggemma-2", "--force"]);
+    assert!(
+        fault(&flag, 1, "invalid_config")
+            .to_string()
+            .contains("--model")
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), migrated);
+    let env = home
+        .command(&["config", "show"])
+        .env("MEMI_EMBEDDING_PRESET", "embeddinggemma-2")
+        .output()
+        .unwrap();
+    assert!(
+        fault(&env, 1, "invalid_config")
+            .to_string()
+            .contains("MEMI_EMBEDDING_MODEL")
+    );
+    std::fs::write(path, format!("{migrated}preset = 'embeddinggemma-2'\n")).unwrap();
+    let file = fault(&home.run(&["config", "show"]), 1, "invalid_config").to_string();
+    assert!(file.contains("embedding.model") && file.contains("templates"));
+}
+
+#[test]
 fn documented_lua_expression_is_not_an_installation() {
     let home = TestHome::new();
     let page = "docs/reference/lua.md";

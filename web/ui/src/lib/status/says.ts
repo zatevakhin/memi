@@ -34,15 +34,46 @@ const lastSuccess = (status: EmbeddingStatus, now: number) => (status.last_succe
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
+export function execution(status: EmbeddingStatus): string | undefined {
+  if (!status.device) return undefined;
+  if (status.device === 'cpu') return 'CPU';
+  const backend = status.backend === 'metal' ? 'Metal' : status.backend === 'vulkan' ? 'Vulkan' : undefined;
+  return [backend ? `GPU (${backend})` : 'GPU', status.device_name].filter(Boolean).join(' · ');
+}
+
+export const modelState = { downloading: 'Downloading', loading: 'Loading', ready: 'Ready', unloaded: 'Idle (unloaded)', failed: 'Failed' };
+export const activeCpuFallback = (status: EmbeddingStatus) => status.provider === 'local'
+  && status.model_state === 'ready' && status.device === 'cpu' && Boolean(status.fallback_reason);
+
 export function embeddingLine(status: EmbeddingStatus, now: number): Line {
-  const { embedded, pending, failed, last_error } = status;
+  const { pending, failed, last_error } = status;
   const waiting = pending ? `${pending} waiting` : '';
-  if (!status.endpoint) return { tone: 'off', text: 'Embeddings switched off' };
+  if (status.provider === 'disabled') return { tone: 'off', text: 'Embeddings switched off' };
+  if (status.provider === 'local') {
+    const engine = status.engine ?? 'llama.cpp';
+    const running = execution(status);
+    const summary = (...pieces: (string | undefined)[]) => [engine, running, ...pieces, waiting].filter(Boolean).join(' · ');
+    const embedded = status.embedded ? `${status.embedded} embedded` : undefined;
+    if (status.model_state === 'failed') return { tone: 'bad', text: 'Embedding model failed', detail: `${summary(embedded)}: ${[last_error?.message, lastSuccess(status, now)].filter(Boolean).join('; ')}` };
+    if (status.model_state === 'downloading' || status.model_state === 'loading') return { tone: 'busy', text: `${modelState[status.model_state]} embedding model`, detail: summary(embedded) };
+    if (status.model_state === 'unloaded') return { tone: 'ok', text: 'Embedding model idle', detail: `${engine} loads on demand` };
+    const progress = coverage(status, waiting);
+    if (activeCpuFallback(status)) return {
+      tone: 'warn', text: `${progress.text} (CPU fallback)`,
+      detail: [`GPU not used: ${status.fallback_reason}`, progress.detail].filter(Boolean).join('; '),
+    };
+    return { ...progress, detail: [summary(), failed ? last_error?.message : undefined].filter(Boolean).join('; ') };
+  }
   if (status.consecutive_failures) {
     const since = capital([waiting, lastSuccess(status, now)].filter(Boolean).join(', '));
     return silent(status) ? { tone: 'bad', text: 'Embeddings: no answer', detail: since }
       : { tone: 'bad', text: 'Embeddings: errors', detail: last_error ? `${since}: ${last_error.message}` : since };
   }
+  return coverage(status, waiting);
+}
+
+function coverage(status: EmbeddingStatus, waiting: string): Line {
+  const { embedded, pending, failed, last_error } = status;
   if (failed) return { tone: 'warn', text: `Embeddings: ${failed} failed`, detail: capital([waiting, last_error?.message].filter(Boolean).join(', ')) || undefined };
   if (status.reembedding) return { tone: 'busy', text: 'Embeddings being redone', detail: capital(waiting) };
   if (pending) return { tone: 'busy', text: `Embeddings: ${waiting}` };
@@ -55,7 +86,7 @@ export function sign(status: ServerStatus | undefined): string | undefined {
   const found = troubles(status);
   const other = found.find(({ key }) => key !== 'embedding');
   if (other) return `${partName(other.key)}: problem`;
-  return found.length ? 'Embeddings down' : undefined;
+  return found.length ? (status.embedding.provider === 'local' ? 'Embedding model failed' : 'Embeddings down') : undefined;
 }
 
 export function bytes(value: number) {
@@ -73,7 +104,7 @@ const labels: Record<string, string> = {
   default_scope: 'Default scope', socket: 'Control socket', db: 'Store file', read_only: 'Read-only', max_text_bytes: 'Longest text', semantic_budget_ms: 'Time for search by meaning',
   near_duplicate_threshold: 'Near-duplicates from', recall_counts_as_use: 'Search counts as use', weights: 'Weights in search', allowed_scopes: 'Scopes allowed', events: 'History kept',
   http: 'HTTP', http_host: 'HTTP host', http_port: 'HTTP port', mcp: 'MCP', api: 'CLI API', ui: 'UI', mcp_token: 'MCP token', api_token: 'CLI API token', mcp_output_schema: 'MCP output schemas',
-  'embedding.preset': 'Embedding preset', 'embedding.url': 'Embedding endpoint', 'embedding.model': 'Embedding model', 'embedding.dims': 'Embedding dimensions', 'embedding.api_key_env': 'Embedding API key',
+  'embedding.provider': 'Embedding provider', 'embedding.url': 'Embedding endpoint', 'embedding.model': 'Embedding model', 'embedding.dims': 'Embedding dimensions', 'embedding.api_key_env': 'Embedding API key',
   'embedding.batch_size': 'Texts per embedding request', 'embedding.query_template': 'Embedding text of a search', 'embedding.document_template': 'Embedding text of a record', 'embedding.chunk_chars': 'Characters per embedding',
   'embedding.max_attempts': 'Embedding attempts', 'embedding.circuit_failures': 'Failures before a pause', 'embedding.circuit_cooldown_secs': 'Length of the pause',
 };

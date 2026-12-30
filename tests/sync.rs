@@ -245,9 +245,15 @@ fn okf_sync_resolves_path_before_place_and_never_merges() {
         "x.md",
         "---\ntype: Metric\nid: same\ntitle: Second\n---\n",
     );
+    // A default macOS volume treats x.md and X.md as the same file.
+    let third_path = if cfg!(target_os = "macos") {
+        "Y.md"
+    } else {
+        "X.md"
+    };
     write(
         &root,
-        "X.md",
+        third_path,
         "---\ntype: Metric\nid: same\ntitle: Third\n---\n",
     );
     let args = ["--format", "okf", "--base-url", "https://example.org/"];
@@ -1291,6 +1297,187 @@ fn re_import_skips_existing_memories() {
     assert_eq!(listed(&to)[0]["text"], "movable memory");
 }
 
+fn assert_import_embedding(server: &TestServer, id: &str, state: &str) {
+    assert_eq!(
+        server.ok(&["--no-touch", "get", id])["memories"][0]["embedding"]["state"],
+        state,
+        "unexpected embedding state for {id}"
+    );
+}
+
+#[test]
+fn transfer_reuses_only_unchanged_embedding_inputs() {
+    let embedder = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&embedder.url, "dims = 256");
+    let from = TestServer::start(home, &[], &[]);
+    let ids = ["original fixture", "unchanged fixture"].map(|body| {
+        from.ok(&["write", "--scope", "myapp", "--wait", "10s", body])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let mut records = export_records(&from, &["--include-vectors"]);
+    let edited = records
+        .iter_mut()
+        .find(|r| r["type"] == "memory" && r["id"] == ids[0])
+        .unwrap();
+    edited["text"] = json!("different searchable input");
+    let home = TestHome::new();
+    home.embedding_config(&embedder.url, "dims = 256");
+    let to = TestServer::start(home, &[], &[]);
+    let file = write_jsonl(&to, "mixed.jsonl", &records);
+    embedder.configure(|behavior| behavior.latency = Duration::from_secs(5));
+    assert_eq!(
+        to.ok(&["import", "--in", file.to_str().unwrap()])["imported"],
+        2
+    );
+    assert_import_embedding(&to, &ids[0], "pending");
+    assert_import_embedding(&to, &ids[1], "embedded");
+}
+
+fn transfer_with_unverifiable_vector_fingerprint(change: impl FnOnce(&mut Value, &TestServer)) {
+    let embedder = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&embedder.url, "dims = 256");
+    let from = TestServer::start(home, &[], &[]);
+    let write = from.ok(&["write", "--scope", "myapp", "--wait", "10s", "fixture"]);
+    let id = write["memory"]["id"].as_str().unwrap();
+    let mut records = export_records(&from, &["--include-vectors"]);
+    let vectors = records.iter_mut().find(|r| r["type"] == "vectors").unwrap();
+    change(&mut vectors["embedding"], &from);
+    let home = TestHome::new();
+    home.embedding_config(&embedder.url, "dims = 256");
+    let to = TestServer::start(home, &[], &[]);
+    let file = write_jsonl(&to, "unverified.jsonl", &records);
+    embedder.configure(|behavior| behavior.latency = Duration::from_secs(5));
+    assert_eq!(
+        to.ok(&["import", "--in", file.to_str().unwrap()])["imported"],
+        1
+    );
+    assert_import_embedding(&to, id, "pending");
+    embedder.configure(|behavior| behavior.latency = Duration::ZERO);
+    to.wait_embedding(id, "embedded");
+}
+
+#[test]
+fn transfer_re_embeds_with_a_legacy_space_only_fingerprint() {
+    transfer_with_unverifiable_vector_fingerprint(|embedding, from| {
+        embedding["fingerprint"] = json!(from.space_fingerprint());
+    });
+}
+
+#[test]
+fn transfer_re_embeds_with_an_absent_fingerprint() {
+    transfer_with_unverifiable_vector_fingerprint(|embedding, _| {
+        embedding.as_object_mut().unwrap().remove("fingerprint");
+    });
+}
+
+#[test]
+fn transfer_re_embeds_with_an_invalid_fingerprint() {
+    transfer_with_unverifiable_vector_fingerprint(|embedding, _| {
+        embedding["fingerprint"] = json!({"invalid": true});
+    });
+}
+
+#[cfg(all(feature = "llama", feature = "test-hooks"))]
+mod local_transfer {
+    use super::*;
+
+    const MODEL: &str = "fixtures/encoder";
+
+    fn local_home() -> TestHome {
+        TestHome::local_gguf("cpu").0
+    }
+
+    fn local_target() -> TestServer {
+        let server = TestServer::start(
+            local_home(),
+            &[],
+            &[("MEMI_TEST_EMBEDDING_HOLD_MS", "5000")],
+        );
+        // Ensure the destination has resolved its local identity before import. The test hook
+        // only delays inference of "hold invoice", not preparation or this warmup write.
+        server.ok(&["write", "--wait", "10s", "warmup invoice"]);
+        server
+    }
+
+    #[test]
+    fn matching_dimensions_are_insufficient_for_transfer() {
+        let embedder = FakeEmbedder::start();
+        embedder.configure(|behavior| behavior.dimensions = Some(4));
+        let home = TestHome::new();
+        fs::write(
+            home.path().join("config.toml"),
+            format!(
+                "[embedding]\nmodel='{MODEL}'\nurl='{}'\ndims=4\n",
+                embedder.url
+            ),
+        )
+        .unwrap();
+        let from = TestServer::start(home, &[], &[]);
+        let write = from.ok(&["write", "--scope", "myapp", "--wait", "10s", "hold invoice"]);
+        let id = write["memory"]["id"].as_str().unwrap();
+        let mut records = export_records(&from, &["--include-vectors"]);
+        let to = local_target();
+        let file = write_jsonl(&to, "http.jsonl", &records);
+        assert_eq!(
+            to.ok(&["import", "--in", file.to_str().unwrap()])["imported"],
+            1
+        );
+        assert_import_embedding(&to, id, "pending");
+
+        // A legacy sidecar with the destination's raw model-space fingerprint still cannot
+        // prove these HTTP vectors are valid local vectors. Replay while the worker is held.
+        let row = records.iter_mut().find(|r| r["type"] == "vectors").unwrap();
+        assert_eq!(row["embedding"]["model"], MODEL);
+        assert_eq!(row["embedding"]["dims"], 4);
+        row["embedding"]["fingerprint"] = json!(to.space_fingerprint());
+        let file = write_jsonl(&to, "relabeled.jsonl", &records);
+        assert_eq!(
+            to.ok(&["import", "--in", file.to_str().unwrap()])["skipped"],
+            1
+        );
+        assert_import_embedding(&to, id, "pending");
+    }
+
+    #[test]
+    fn transfer_reuses_an_identical_local_space() {
+        let from = TestServer::start(local_home(), &[], &[]);
+        let ids = ["hold invoice", "unchanged invoice"].map(|text| {
+            from.ok(&["write", "--scope", "myapp", "--wait", "10s", text])["memory"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        });
+        let records = export_records(&from, &["--include-vectors"]);
+        let to = local_target();
+        let file = write_jsonl(&to, "local.jsonl", &records);
+        assert_eq!(
+            to.ok(&["import", "--in", file.to_str().unwrap()])["imported"],
+            2
+        );
+        for id in &ids {
+            assert_import_embedding(&to, id, "embedded");
+        }
+        let proofs = records
+            .iter()
+            .filter(|r| r["type"] == "vectors")
+            .collect::<Vec<_>>();
+        let round_trip = export_records(&to, &["--include-vectors"]);
+        for proof in &proofs {
+            assert!(round_trip.contains(proof));
+            assert_eq!(proof.as_object().unwrap().len(), 6);
+            assert_eq!(proof["embedding"].as_object().unwrap().len(), 3);
+        }
+        assert_ne!(
+            proofs[0]["embedding"]["fingerprint"],
+            proofs[1]["embedding"]["fingerprint"]
+        );
+    }
+}
+
 #[test]
 fn different_model_re_embeds() {
     let embedder = FakeEmbedder::start();
@@ -1345,9 +1532,12 @@ fn different_model_re_embeds() {
     let result = waiting.ok(&["import", "--in", file.to_str().unwrap(), "--wait", "10s"]);
     assert_eq!(result["imported"], 1);
     assert_eq!(result["embeddings"]["embedded"], 1);
-    assert_eq!(
-        waiting.ok(&["--no-touch", "get", id])["memories"][0]["embedding"]["state"],
-        "embedded"
+    assert_import_embedding(&waiting, id, "embedded");
+    let records = export_records(&from, &["--include-vectors"]);
+    let vectors = records.iter().find(|r| r["type"] == "vectors").unwrap();
+    assert_ne!(
+        vectors["embedding"]["fingerprint"],
+        from.space_fingerprint()
     );
 }
 
@@ -1679,6 +1869,30 @@ fn okf_refresh_keeps_paths_and_prunes_only_unchanged_owned_files() {
 }
 
 #[test]
+fn okf_publishes_to_linked_output_paths() {
+    use std::os::unix::fs::symlink;
+
+    let server = TestServer::new();
+    server.ok(&["write", "--scope", "release", "A page"]);
+    let target = server.home.path().join("target");
+    fs::create_dir(&target).unwrap();
+    let alias = server.home.path().join("alias");
+    symlink(&target, &alias).unwrap();
+
+    for suffix in ["new/published", ""] {
+        let output = okf_export(&server, "release", &alias.join(suffix));
+        assert_eq!(support::server::ok(&output)["memories"], 1);
+        let published = target.join(suffix);
+        assert!(published.join("index.md").is_file());
+        assert!(published.join("memories/note/a-page.md").is_file());
+        assert_eq!(
+            support::server::ok(&okf_export(&server, "release", &published))["written"],
+            0
+        );
+    }
+}
+
+#[test]
 fn okf_conflicts_do_not_overwrite_or_prune() {
     use std::os::unix::fs::symlink;
     let server = TestServer::new();
@@ -1695,11 +1909,16 @@ fn okf_conflicts_do_not_overwrite_or_prune() {
     fs::create_dir(&outside).unwrap();
     write(&outside, "a-page.md", "keep outside");
     let alias = server.home.path().join("alias");
-    symlink(&outside, &alias).unwrap();
-    assert_eq!(
-        okf_export(&server, "release", &alias).status.code(),
-        Some(3)
+    symlink(&path, &alias).unwrap();
+    let missing = server.home.path().join("missing");
+    let dangling = server.home.path().join("dangling");
+    symlink(&missing, &dangling).unwrap();
+    fault(
+        &okf_export(&server, "release", &dangling.join("nested")),
+        3,
+        "io_error",
     );
+    assert!(!missing.exists());
     assert_eq!(
         okf_export(&server, "release", &path.join("../outside"))
             .status
@@ -1732,11 +1951,11 @@ fn okf_conflicts_do_not_overwrite_or_prune() {
     fs::write(&manifest, &original).unwrap();
     fs::remove_file(path.join(page)).unwrap();
     symlink(outside.join("a-page.md"), path.join(page)).unwrap();
-    fault(&okf_export(&server, "release", &path), 3, "conflict");
+    fault(&okf_export(&server, "release", &alias), 3, "conflict");
     fs::remove_file(path.join(page)).unwrap();
     fs::rename(path.join("memories/note"), path.join("saved")).unwrap();
     symlink(&outside, path.join("memories/note")).unwrap();
-    fault(&okf_export(&server, "release", &path), 3, "conflict");
+    fault(&okf_export(&server, "release", &alias), 3, "conflict");
     fs::remove_file(path.join("memories/note")).unwrap();
     fs::rename(path.join("saved"), path.join("memories/note")).unwrap();
     write(&path, page, "User edited");

@@ -594,7 +594,18 @@ impl ServerHandler for Session {
             }
             if let Some(embed) = &server.embed {
                 let health = embed.health();
-                if health.consecutive_failures > 0 {
+                if let Some(local) = embed.local_status() {
+                    match local.state {
+                        "downloading" => instructions.push_str("Local semantic recall is waiting for the model download; keyword recall remains available. "),
+                        "loading" => instructions.push_str("Local semantic recall is waiting for the model to load; keyword recall remains available. "),
+                        "failed" => {
+                            let reason = health.last_error.as_ref().map_or("model_unavailable", |error| error.code);
+                            instructions.push_str(&format!("Local semantic recall is degraded ({reason}) because the model failed; keyword recall remains available. "));
+                        }
+                        "unloaded" => instructions.push_str("Local semantic recall is available; the idle model loads on demand. "),
+                        _ => instructions.push_str("Local semantic recall is available. "),
+                    }
+                } else if health.consecutive_failures > 0 {
                     let reason = health
                         .last_error
                         .as_ref()
@@ -605,7 +616,7 @@ impl ServerHandler for Session {
                 }
             } else {
                 instructions.push_str(
-                    "Recall is keyword-only because no embedding endpoint is configured. ",
+                    "Recall is keyword-only because no embedding provider is configured. ",
                 );
             }
             if self.profile.passive {
@@ -850,7 +861,7 @@ fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
         "memory_describe_scope" => {
             "Set the description of an existing scope. Use an empty description to clear it."
         }
-        "memory_doctor" => "Check store, embedding endpoint, and worker health.",
+        "memory_doctor" => "Check store, embedding provider, and worker health.",
         "memory_embeddings" => {
             "Inspect embedding coverage, retry failed embeddings, or re-embed all memories."
         }

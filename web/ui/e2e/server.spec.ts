@@ -1,10 +1,10 @@
 import type { Page } from '@playwright/test';
-import { everyPage, expect, noSideways, open, search, test } from './fixture';
+import { resolve } from 'node:path';
+import { everyPage, expect, localStatus, noSideways, open, search, test } from './fixture';
 
 const section = (page: Page) => page.getByRole('main').getByRole('region', { name: 'Server', exact: true });
 const details = (page: Page) => page.getByRole('dialog', { name: 'Server' });
 const sign = (page: Page) => page.getByRole('banner').getByRole('status');
-const DEAD = "[embedding]\npreset = 'embeddinggemma-2'\nurl = 'http://127.0.0.1:9/v1'\n";
 
 test('All is well, and the panel opens by link, reload and Back', async ({ page, memi }) => {
   await memi.write({ text: 'A record' });
@@ -14,6 +14,7 @@ test('All is well, and the panel opens by link, reload and Back', async ({ page,
   await page.setViewportSize({ width: 1440, height: 900 });
   await open(page, memi);
   await expect(section(page)).toContainText(/Running for .*Embeddings up to date.*memi \d.* [KM]B/s);
+  await expect(page.getByText('Nothing needs attention', { exact: true })).toBeVisible();
   await expect(section(page)).toBeInViewport({ ratio: 1 });
   await expect(sign(page)).toBeEmpty();
   expect(asked).toHaveLength(1);
@@ -57,15 +58,17 @@ test('All is well, and the panel opens by link, reload and Back', async ({ page,
 test('The embedding endpoint is down', async ({ page, memi }) => {
   await memi.write({ text: 'A record' });
   await memi.run('wait', '--pending');
-  await memi.configure(DEAD);
+  await memi.configure(`[embedding]\nmodel = 'embeddinggemma-2'\nurl = '${await memi.refusedEndpoint()}'\n`);
   await memi.write({ text: 'Another record' });
   await page.setViewportSize({ width: 1440, height: 900 });
   await open(page, memi, 'activity');
   await sign(page).getByRole('link', { name: 'Embeddings down' }).click({ timeout: 20_000 });
   await expect(details(page)).toContainText('could not reach the embedding endpoint');
-  await expect(details(page)).toContainText(/Waiting\s*1/);
+  // The endpoint changed, so the first record's old vector is not current coverage.
+  await expect(details(page)).toContainText(/Waiting\s*2/);
   await open(page, memi);
-  await expect(section(page)).toContainText(/Running for .*Embeddings: no answer.*1 waiting, no success since memi started/s);
+  await expect(section(page)).toContainText(/Running for .*Embeddings: no answer.*2 waiting, no success since memi started/s);
+  await expect(page.getByText('Nothing needs attention', { exact: true })).toHaveCount(0);
 });
 
 test('Embeddings are switched off', async ({ page, memi }) => {
@@ -76,6 +79,73 @@ test('Embeddings are switched off', async ({ page, memi }) => {
   await expect(sign(page)).toBeEmpty();
   await section(page).getByRole('link').click();
   await expect(details(page)).toContainText('Search goes by words only.');
+});
+
+async function captureLocalStatus(page: Page, state: 'loading' | 'ready' | 'cpu-fallback') {
+  const shots = process.env.MEMI_UI_SHOTS;
+  if (!shots) return;
+  await page.screenshot({ path: resolve(shots, `local-${state}-home-dark.png`), animations: 'disabled' });
+  await section(page).getByRole('link').click();
+  await details(page).getByRole('region', { name: 'Embeddings' }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: resolve(shots, `local-${state}-details-dark.png`), animations: 'disabled' });
+  await page.keyboard.press('Escape');
+}
+
+test('Vulkan to CPU fallback preserves local model and coverage', async ({ page, memi }) => {
+  await memi.write({ text: 'Clay tiles dry slowly in the shade.' });
+  await memi.run('wait', '--pending');
+  let fallback = false;
+  await localStatus(page, () => ({ model_state: 'ready', device: fallback ? 'cpu' : 'gpu', backend: fallback ? 'cpu' : 'vulkan', device_name: fallback ? undefined : 'Radeon 840M', fallback_reason: fallback ? 'Accelerator inference failed' : undefined }));
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.clock.install();
+  await open(page, memi);
+  await expect(section(page)).toContainText(/Embeddings up to date.*llama\.cpp.*GPU \(Vulkan\).*Radeon 840M/);
+  await captureLocalStatus(page, 'ready');
+  await section(page).getByRole('link').click();
+  const embed = details(page).getByRole('region', { name: 'Embeddings' });
+  await expect(embed).toContainText(/Provider\s*Local.*Engine\s*llama\.cpp.*Model state\s*Ready.*Device preference\s*Automatic/s);
+  await expect(embed).toContainText('GPU (Vulkan) · Radeon 840M');
+  await page.keyboard.press('Escape');
+  fallback = true;
+  await page.clock.fastForward(16_000);
+  await expect(page.getByText('Nothing needs attention', { exact: true })).toHaveCount(0);
+  await expect(section(page)).toContainText(/Embeddings up to date \(CPU fallback\).*GPU not used: Accelerator inference failed/);
+  await captureLocalStatus(page, 'cpu-fallback');
+  await section(page).getByRole('link').click();
+  await expect(embed.getByText('Embeddings up to date (CPU fallback)', { exact: true })).toBeVisible();
+  await expect(embed).toContainText(/Device preference\s*Automatic/);
+  await expect(embed).toContainText(/Running on\s*CPU/);
+  await expect(embed).toContainText(/GPU not used\s*Accelerator inference failed/);
+  await expect(embed.getByText('Accelerator inference failed', { exact: true })).toHaveCount(1);
+  await expect(embed).toContainText(/Model\s*fixtures\/encoder.*Dimensions\s*768.*Embedded\s*1/s);
+  await expect(embed.getByText('Endpoint', { exact: true })).toHaveCount(0);
+});
+
+test('Loading is not a broken endpoint', async ({ page, memi }) => {
+  await memi.write({ text: 'Keep seeds in a paper envelope.' });
+  await memi.run('wait', '--pending');
+  let model_state = 'downloading' as 'downloading' | 'loading' | 'unloaded' | 'failed';
+  await localStatus(page, () => ({ model_state, last_error: model_state === 'failed' ? { code: 'model_unavailable', message: 'Prepare the model cache before restarting.' } : null }));
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.clock.install();
+  await open(page, memi);
+  for (const [next, text] of [['downloading', 'Downloading embedding model'], ['loading', 'Loading embedding model'], ['unloaded', 'Embedding model idle']] as const) {
+    model_state = next;
+    if (next !== 'downloading') await page.clock.fastForward(16_000);
+    await expect(section(page)).toContainText(text);
+    await expect(sign(page)).toBeEmpty();
+    if (next === 'loading') {
+      await expect(section(page)).toContainText('llama.cpp · 1 embedded');
+      await expect(page.getByText('Nothing needs attention', { exact: true })).toBeVisible();
+      await expect(section(page)).not.toContainText('being redone');
+      await captureLocalStatus(page, 'loading');
+    }
+  }
+  model_state = 'failed';
+  await page.clock.fastForward(16_000);
+  await expect(section(page)).toContainText('llama.cpp · 1 embedded: Prepare the model cache before restarting.');
+  await expect(page.getByText('Nothing needs attention', { exact: true })).toHaveCount(0);
+  await expect(sign(page).getByRole('link', { name: 'Embedding model failed', exact: true })).toBeVisible();
 });
 
 test('The server stops and starts again', async ({ page, memi }) => {

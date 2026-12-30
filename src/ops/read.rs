@@ -619,9 +619,10 @@ pub(crate) async fn stats_in(
     selection: Option<ScopeSelection>,
 ) -> Result<super::StatsResult> {
     let policy = server.policy.clone();
+    let embed = server.embed.clone();
     server
         .store
-        .read(move |conn| stats_on(conn, &policy, selection))
+        .read(move |conn| stats_on(conn, &policy, selection, embed.as_deref()))
         .await
 }
 
@@ -629,6 +630,7 @@ pub(crate) fn stats_on(
     conn: &Connection,
     policy: &ScopePolicy,
     selection: Option<ScopeSelection>,
+    embed: Option<&crate::embed::EmbedClient>,
 ) -> Result<super::StatsResult> {
     let now = model::timestamp(model::now());
     let selected = selection.as_ref().map(|s| s.resolve(conn)).transpose()?;
@@ -642,15 +644,33 @@ pub(crate) fn stats_on(
         None => scopes.retain(|name, _| policy.allows(name)),
     }
     let mut counts = Counts::default();
+    let local = embed.and_then(|client| {
+        let file = client.settings.local_file.as_deref()?;
+        Some((client.settings.model.as_str(), file))
+    });
+    let (repo, file) = local.unzip();
+    // Failed local switches still report the preserved index. During preparation, count
+    // retained rows only when the selected local artifact might keep that index.
+    let local_failed = embed
+        .and_then(|client| client.local_status())
+        .is_some_and(|status| status.state == "failed");
     let mut stmt = conn.prepare("SELECT s.name, CASE WHEN m.status='live' AND m.expires_at <= ?1 THEN 'expired' ELSE m.status END AS effective_state,
-            m.kind,e.state,count(*),sum(CASE WHEN m.kind <> 'insight' AND m.consolidated_at IS NULL AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1) THEN 1 ELSE 0 END),
+            m.kind,CASE
+              WHEN NOT EXISTS(SELECT 1 FROM meta WHERE key='embedding.replacement' AND value='true') THEN e.state
+              WHEN m.status<>'live' OR m.expires_at<=?1 THEN NULL
+              WHEN ?3 OR ((SELECT value FROM meta WHERE key='embedding.provider')='local'
+                AND (SELECT value FROM meta WHERE key='embedding.model')=?4
+                AND (SELECT value FROM meta WHERE key='embedding.file')=?5)
+              THEN coalesce(e.state,'pending')
+              ELSE 'pending' END AS embedding_state,count(*),sum(CASE WHEN m.kind <> 'insight' AND m.consolidated_at IS NULL AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1) THEN 1 ELSE 0 END),
             sum(m.pinned),sum(CASE WHEN m.access_count=0 AND m.use_count=0 THEN 1 ELSE 0 END),max(m.created_at)
             FROM memories m JOIN scopes s ON s.id=m.scope_id LEFT JOIN memory_embeddings e ON e.memory_id=m.id
               AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'
-            WHERE ?2 IS NULL OR s.name=?2 GROUP BY s.name,effective_state,m.kind,e.state")?;
+            WHERE ?2 IS NULL OR s.name=?2 GROUP BY s.name,effective_state,m.kind,embedding_state")?;
     // A literal scope narrows the query; a pattern counts every scope, then keeps the selected.
     let literal = selection.as_ref().and_then(ScopeSelection::single_literal);
-    for group in stmt.query_map(rusqlite::params![now, literal], |r| {
+    let params = rusqlite::params![now, literal, local_failed, repo, file];
+    for group in stmt.query_map(params, |r| {
         Ok(CountGroup {
             scope: r.get(0)?,
             state: r.get(1)?,

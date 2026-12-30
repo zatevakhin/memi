@@ -3,6 +3,13 @@
 ## Unreleased
 
 - The web UI now checks `Host` and `Origin` to protect against websites that point their names at memi. If you open it under another name, add it to `[server] ui_hosts` and restart. This is not a login; MCP and the CLI API are unchanged.
+- breaking: embedding configuration uses `model` instead of `preset`. HTTP vectors from 0.5.0 and earlier are re-embedded because their fingerprint cannot verify compatibility. See [Migrating from presets](docs/reference/embeddings.md#migrating-from-presets).
+- opt-in local GGUF embeddings with llama.cpp: build with `llama` (CPU and Apple Silicon Metal) or `vulkan` (Linux Vulkan plus CPU) and set `embedding.provider = "local"`. Select an exact Hugging Face repository and GGUF file, or omit both to use EmbeddingGemma 2 Q8_0. Default builds and keyword-only setup remain engine-free. Status and the UI identify local llama.cpp, loading, actual device, any CPU fallback reason and index coverage. Local Cargo builds use the checkout until the required `llama-cpp-2` release is available on crates.io.
+- Nix `.#full` adds Lua and the local engine (Linux Vulkan or Apple Silicon Metal, x86-64-v3 on x86_64). The NixOS system service gives the GPU driver a writable cache in `/var/cache/memi`. The default package and Docker features are unchanged.
+- Nix packages no longer retain the Rust toolchain as a runtime dependency.
+- a failed replacement embedding probe no longer discards the previous vector index; changing local backend or GPU name keeps the index only if the device comparison passes. Switching provider or GGUF file re-embeds records.
+- JSONL vector imports now verify both the embedding space and the record input with the existing fingerprint field; unverifiable vectors are re-embedded
+- OKF exports accept symlinks in `--out` paths while still refusing symlinked publication files and directories.
 
 ## 0.5.0
 

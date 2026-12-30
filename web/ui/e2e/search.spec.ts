@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, kept, open, panel, pick, test } from './fixture';
+import { expect, kept, localStatus, open, panel, pick, test } from './fixture';
 
 const rows = (page: Page) => page.locator('main .rows .line > a');
 const ids = (page: Page) => rows(page).evaluateAll((links) => links.map((link) => new URLSearchParams(link.getAttribute('href')!.split('?')[1]).get('record')));
@@ -8,6 +8,44 @@ async function ask(page: Page, text: string) {
   await page.getByRole('searchbox', { name: 'Search records' }).fill(text);
   await page.keyboard.press('Enter');
 }
+
+test('Partial semantic coverage is not a words-only search', async ({ page, memi }) => {
+  await memi.write({ text: 'Keep the paper lanterns dry.' });
+  await memi.run('wait', '--pending');
+  await page.route('**/ui/api/{search,context}', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.degraded = [{ signal: 'semantic', reason: 'reembedding' }];
+    await route.fulfill({ response, json });
+  });
+  await open(page, memi, 'search');
+  await ask(page, 'lanterns');
+  await expect(page.getByText('Search by meaning may be incomplete')).toBeVisible();
+  await expect(page.getByText(/Searched by words only/)).toHaveCount(0);
+  await open(page, memi, 'context');
+  const task = page.getByRole('textbox', { name: 'Task' });
+  await task.fill('lanterns');
+  await task.press('Enter');
+  await expect(page.getByText('Search by meaning may be incomplete')).toBeVisible();
+  await expect(page.getByText(/Searched by words only/)).toHaveCount(0);
+});
+
+test('Temporary unavailability in Search is not off', async ({ page, memi }) => {
+  await memi.configure('');
+  await memi.write({ text: 'Keep the paper lanterns dry.' });
+  await localStatus(page, () => ({ model_state: 'loading', pending: 1 }));
+  await page.route('**/ui/api/search', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.degraded = [{ signal: 'semantic', reason: 'model_loading', message: 'the local embedding model is loading' }];
+    await route.fulfill({ response, json });
+  });
+  await open(page, memi, 'search');
+  await ask(page, 'lanterns');
+  await expect(rows(page)).toHaveCount(1);
+  await expect(page.getByText(/Searched by words only, not by meaning.*local embedding model is loading/)).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Pages' }).getByRole('link', { name: 'Map' })).toBeVisible();
+});
 
 test('Filters come from the catalog', async ({ page, memi }) => {
   await memi.install('home');

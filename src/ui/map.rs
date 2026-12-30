@@ -116,7 +116,7 @@ fn snapshot(conn: &Connection, policy: &ScopePolicy) -> Result<Snapshot> {
         keys: HashSet::new(),
         vectors: Vec::new(),
     };
-    if dims == 0 || !table_exists(&tx)? {
+    if dims == 0 || !crate::embed::worker::vectors_active(&tx)? || !table_exists(&tx)? {
         return Ok(snapshot);
     }
     let now = model::timestamp(model::now());

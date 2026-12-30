@@ -3,6 +3,7 @@ import { ask } from '../api';
 import { live } from '../live.svelte';
 import { Read } from '../read.svelte';
 import { searches } from '../search/searches.svelte';
+import { status } from '../status/status.svelte';
 import type { Change } from '../types';
 import { carry, into, layOut, type Layout } from './layout';
 import { decodeMap, umapUnavailable, type MapResponse, type Point, type Projection, type View } from './projection';
@@ -54,7 +55,8 @@ class MapState {
   total = $derived(this.layout?.rows.length ?? 0);
 
   use() {
-    this.read.use(() => this.#asked);
+    // A verified restart can make retained vectors available without an indexing event.
+    this.read.use(() => `${status.value?.embedding.model_state ?? ''}:${this.#asked}`);
     $effect(() => { this.#shown = true; return () => { this.#shown = false; }; });
     // For as long as the tab lives: a held picture has to know what changed while another page was open.
     if (!this.#listening) live.listen((change) => {

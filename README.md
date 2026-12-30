@@ -11,7 +11,7 @@ memi is a memory for your AI agents: they save what you tell them once, and find
 - **You say it once.** Your agents save preferences, decisions and facts by themselves, and find them again in the next session. The skill in step 3 tells them how.
 - **One memory for all your agents.** [QueryMT](https://github.com/querymt/querymt), Claude Code, Codex, Cursor and others can use it: every agent that supports MCP, the common way to give tools to an agent.
 - **You see what they remember**, what changed and why a search found it. One command in the terminal corrects a memory, another removes it.
-- **It stays with you.** One program and one file on your machine. No account, and no AI model inside.
+- **It stays with you.** One program and one file on your machine. No account, and no AI model needed.
 
 memi 0.5 is young: commands and settings can still change. Before an update, [make a backup](docs/guides/back-up-and-import.md) and read the [changelog](CHANGELOG.md).
 
@@ -52,7 +52,7 @@ No agent yet? Run `memi write 'I like small commits.'`, or [look around with mad
 
 ## A closer look
 
-**Search** finds memories by their words as soon as memi runs, and says why it found them. To search by meaning too, add an [embedding service](docs/guides/search-by-meaning.md) of your own.
+**Search** finds memories by their words as soon as memi runs, and says why it found them. To search by meaning too, [add an embedding model](docs/guides/search-by-meaning.md): memi can run it itself on your GPU or CPU, or ask a service of your choice. The normal installation leaves that part out.
 
 ![Search for "why was the payment page slow": the first result has the answer, with the reasons why it is first](docs/images/search.png)
 

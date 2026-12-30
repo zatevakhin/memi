@@ -13,9 +13,10 @@ context: |
   Keyword search uses SQLite FTS5. Vectors live in the same database through the sqlite-vec extension,
   linked statically.
 
-  memi never runs an embedding or language model in-process. Embeddings come from an external
-  OpenAI-compatible endpoint (`POST <base>/embeddings`), typically llama.cpp `llama-server --embeddings`
-  serving EmbeddingGemma 2 GGUF. Agents decide what to remember and how to consolidate; memi stores,
+  Embeddings are off unless configured. The server uses one embedding provider: an external
+  OpenAI-compatible HTTP endpoint (`POST <base>/embeddings`) or explicit in-process llama.cpp
+  inference with GGUF in a build with local support. Model files are cached separately from SQLite. memi does
+  not generate language. Agents decide what to remember and how to consolidate; memi stores,
   indexes and retrieves.
 
   memi is a generic, global memory. Agents decide what to keep and in which scope. Scopes are opaque
@@ -47,11 +48,9 @@ context: |
   Targets: Linux and macOS. Rust edition 2024. The toolchain comes from rust-toolchain.toml (stable)
   through the flake's devShell, which was generated from a Rust flake template.
 
-  Tests never touch a real memi home, server or socket.
-  Each test starts its own `memi serve` in a temporary `MEMI_HOME` and uses an in-process fake
-  embedding server. Live embedding tests are ignored by
-  default and run only when `MEMI_LIVE_EMBEDDINGS_URL` points at a running llama.cpp server with
-  `ggml-org/embeddinggemma-2-GGUF`.
+  Tests never touch a real memi home, server or socket. Server fixtures use temporary homes,
+  fake HTTP services and synthetic local model assets. Live embedding cases are ignored by default;
+  opt-in HTTP and local checkpoint exercises use isolated servers and are separate from offline checks.
 
   Diagrams are ```mermaid blocks.
 

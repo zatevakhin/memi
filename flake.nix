@@ -39,7 +39,14 @@
             runHook postInstall
           '';
         };
-        memi = features: rustPlatform.buildRustPackage {
+        platform = pkgs.stdenv.hostPlatform;
+        haveFull = (platform.isLinux && (platform.isx86_64 || platform.isAarch64)) || (platform.isDarwin && platform.isAarch64);
+        vulkanBuild = [pkgs.vulkan-headers pkgs.vulkan-loader pkgs.spirv-headers];
+        glslc = pkgs.lib.getBin pkgs.shaderc;
+        memi = features: let
+          local = builtins.elem "llama" features || vulkan;
+          vulkan = builtins.elem "vulkan" features;
+        in rustPlatform.buildRustPackage ({
           buildFeatures = features;
           checkFeatures = features;
           pname = "memi";
@@ -47,28 +54,49 @@
           src = pkgs.lib.cleanSource ./.;
           # The build script embeds this prebuilt directory instead of running npm.
           MEMI_UI_DIST = "${ui}/dist";
-          cargoLock.lockFile = ./Cargo.lock;
+          cargoLock = {
+            lockFile = ./Cargo.lock;
+            # Both crates come from the same git tree, including the llama.cpp submodule.
+            outputHashes."llama-cpp-2-0.1.162" = "sha256-kIwdo7EOB7Vpo35CK8+9bWsHC6EgHj+7mZ7IuIjKhFE=";
+          };
           MEMI_BUILD_SHA = inputs.self.shortRev or inputs.self.dirtyShortRev or "unknown";
           # Keep SQLite and reqwest's AWS-LC provider bundled as in Cargo builds.
           dontCargoUseSystemLibs = true;
-          nativeBuildInputs = [pkgs.pkg-config pkgs.cmake];
+          nativeBuildInputs = [pkgs.pkg-config pkgs.cmake pkgs.removeReferencesTo] ++ pkgs.lib.optional vulkan glslc;
+          postFixup = ''
+            remove-references-to -t ${rustToolchain} "$out/bin/memi"
+          '';
+          disallowedReferences = [rustToolchain];
           dontUseCmakeConfigure = true;
-          buildInputs = [pkgs.openssl];
+          buildInputs = [pkgs.openssl] ++ pkgs.lib.optionals vulkan vulkanBuild;
           # sqlite3: the store-copy rehearsal test runs the documented `sqlite3 .backup`.
           # ps: the lifecycle tests read a server's command line, on Linux from /proc.
           nativeCheckInputs = [pkgs.jq pkgs.sqlite] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [pkgs.unixtools.ps];
           meta.mainProgram = "memi";
-        };
+        } // pkgs.lib.optionalAttrs local {
+          LIBCLANG_PATH = "${pkgs.lib.getLib pkgs.llvmPackages.libclang}/lib";
+        } // pkgs.lib.optionalAttrs (local && platform.isx86_64) {
+          # The binding also forwards this baseline and its CPU features to llama.cpp.
+          RUSTFLAGS = "-C target-cpu=x86-64-v3";
+        } // pkgs.lib.optionalAttrs vulkan {
+          # Sandbox checks are CPU-only. Installed binaries use NixOS's usual driver lookup.
+          preCheck = ''export VK_DRIVER_FILES=/dev/null'';
+        });
 
       in {
-        packages.default = memi [];
-        packages.lua = memi ["lua"];
+        packages = {
+          default = memi [];
+          lua = memi ["lua"];
+        } // pkgs.lib.optionalAttrs haveFull {
+          full = memi ["lua" (if platform.isLinux then "vulkan" else "llama")];
+        };
 
         checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           memi-nixos = import ./nix/tests/memi.nix {
             inherit pkgs;
             module = inputs.self.nixosModules.memi;
             package = inputs.self.packages.${system}.default;
+            fullPackage = inputs.self.packages.${system}.full or null;
           };
         };
 
@@ -85,6 +113,13 @@
           shellHook = ''
             export PS1="(dev:rust) $PS1"
           '';
+        };
+
+        devShells.local = pkgs.mkShell {
+          inputsFrom = [inputs.self.devShells.${system}.default];
+          packages = [pkgs.cmake]
+            ++ pkgs.lib.optionals platform.isLinux ([glslc] ++ vulkanBuild);
+          LIBCLANG_PATH = "${pkgs.lib.getLib pkgs.llvmPackages.libclang}/lib";
         };
       };
     };

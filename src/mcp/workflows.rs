@@ -134,21 +134,11 @@ pub(super) async fn read_resource(
 }
 
 async fn health(server: &Server) -> Result<Value, ErrorData> {
-    let mut embedding = run(server, "embeddings.status", json!({}), true).await?;
-    let state = if server.embed.is_none() {
-        "disabled"
-    } else if embedding["consecutive_failures"]
-        .as_u64()
-        .unwrap_or_default()
-        > 0
-    {
-        "degraded"
-    } else if embedding["reembedding"] == true {
-        "reembedding"
-    } else {
-        "ok"
-    };
-    embedding["state"] = json!(state);
+    let status = ops::embeddings::status(server, ops::embeddings::StatusRequest {})
+        .await
+        .map_err(fault)?;
+    let mut embedding = ops::encode(&status).map_err(fault)?;
+    embedding["state"] = json!(status.readiness());
     embedding.as_object_mut().unwrap().remove("endpoint");
     Ok(
         json!({"version":crate::VERSION,"uptime_secs":server.started.elapsed().as_secs(),"store":"ok","embedding":embedding}),

@@ -1226,17 +1226,31 @@ async fn reader_guidance_matches_the_available_tools() {
         "Profile: reader",
         "Write default scope: global",
         "Read-only: true",
+        "recall and context discover across allowed scopes",
     ] {
         assert!(instructions.contains(text), "{instructions}");
     }
-    for tool in ["memory_write", "memory_used"] {
+    for tool in ["memory_write", "memory_used", "memory_consolidate"] {
         assert!(!instructions.contains(tool), "{instructions}");
     }
     cancel(client).await;
     let client = unix(&server.home, "/mcp").await;
     let info = client.peer_info().unwrap();
-    let instructions = info.instructions.as_deref().unwrap();
-    assert!(instructions.contains("memory_write"), "{instructions}");
+    let instructions: String = info
+        .instructions
+        .as_deref()
+        .unwrap()
+        .chars()
+        .take(512)
+        .collect();
+    for habit in [
+        "memory_context",
+        "memory_recall",
+        "memory_write",
+        "The skill memi",
+    ] {
+        assert!(instructions.contains(habit), "{instructions}");
+    }
     cancel(client).await;
 }
 
@@ -2358,7 +2372,7 @@ async fn no_embedding_endpoint() {
             .instructions
             .as_ref()
             .unwrap()
-            .contains("keyword-only because no embedding endpoint is configured")
+            .contains("keyword-only because no embedding provider is configured")
     );
     let id = server.ok(&["write", "disabled wait"])["memory"]["id"].clone();
     cancel(client).await;
@@ -2561,6 +2575,8 @@ async fn health_resource() {
                 assert_eq!(embedding["failed"], 0);
                 assert_eq!(embedding["model"], "embeddinggemma-2");
                 assert_eq!(embedding["dims"], 768);
+                assert_eq!(embedding["provider"], "http");
+                assert!(embedding.get("engine").is_none());
                 assert!(embedding["last_error"].is_object());
                 assert!(embedding["worker"].is_string());
                 break;
@@ -2570,6 +2586,160 @@ async fn health_resource() {
     })
     .await
     .unwrap();
+    cancel(client).await;
+}
+
+#[cfg(all(feature = "llama", feature = "test-hooks"))]
+#[tokio::test]
+async fn local_status_without_a_url_after_automatic_fallback() {
+    let (home, _) = TestHome::local_gguf("auto");
+    let server = TestServer::start(
+        home,
+        &["--mcp"],
+        &[("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "init")],
+    );
+    server.ok(&["write", "invoice", "--wait", "15s"]);
+    let cli = server.ok(&["embeddings", "status"]);
+    assert_eq!(cli["provider"], "local");
+    assert_eq!(cli["engine"], "llama.cpp");
+    assert_eq!(cli["model_state"], "ready");
+    assert_eq!(cli["requested_device"], "auto");
+    assert_eq!(cli["device"], "cpu");
+    assert_eq!(cli["backend"], "cpu");
+    assert_eq!(cli["fallback_reason"], "accelerator initialization failed");
+    assert_eq!(cli["embedded"], 1);
+    assert_eq!(cli["dims"], 4);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let (body, _) = read_resource(&client, "memi://health").await;
+    let health: Value = serde_json::from_str(&body).unwrap();
+    let status = call(&client, "memory_embeddings", json!({"action":"status"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(health["embedding"]["state"], "ok");
+    assert!(health["embedding"].get("endpoint").is_none());
+    for result in [&health["embedding"], &status] {
+        assert!(result["endpoint"].is_null());
+        assert!(result.get("circuit").is_none());
+        for key in [
+            "provider",
+            "engine",
+            "model",
+            "dims",
+            "embedded",
+            "pending",
+            "failed",
+            "model_state",
+            "requested_device",
+            "device",
+            "backend",
+            "fallback_reason",
+            "reembedding",
+        ] {
+            assert_eq!(result[key], cli[key], "{key}");
+        }
+    }
+    cancel(client).await;
+}
+
+#[cfg(feature = "llama")]
+fn failed_local_server() -> TestServer {
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[embedding]\nprovider = 'local'\nmodel = 'fixtures/encoder'\nfile = 'weights.gguf'\nauto_download = false\n",
+    )
+    .unwrap();
+    let server = TestServer::start(home, &["--mcp"], &[]);
+    let until = std::time::Instant::now() + BOUND;
+    loop {
+        let local = server.ok(&["embeddings", "status"]);
+        if local["model_state"] == "failed" {
+            break;
+        }
+        assert!(std::time::Instant::now() < until, "{local}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    server
+}
+
+#[cfg(feature = "llama")]
+#[tokio::test]
+async fn local_semantic_search_is_discoverable() {
+    let server = failed_local_server();
+    let client = unix(&server.home, "/mcp").await;
+    let info = client.peer_info().unwrap();
+    let instructions = info.instructions.as_deref().unwrap();
+    assert!(
+        instructions.contains("Local semantic recall is degraded (model_unavailable)"),
+        "{instructions}"
+    );
+    assert!(!instructions.contains("endpoint"), "{instructions}");
+    assert_eq!(tools(&client).await.len(), 7);
+    cancel(client).await;
+
+    let client = unix(&server.home, "/mcp/admin").await;
+    let (body, _) = read_resource(&client, "memi://health").await;
+    let health: Value = serde_json::from_str(&body).unwrap();
+    let status = call(&client, "memory_embeddings", json!({"action":"status"}))
+        .await
+        .structured_content
+        .unwrap();
+    let cli = server.ok(&["embeddings", "status"]);
+    assert_eq!(health["embedding"]["state"], "degraded");
+    assert_eq!(status["provider"], "local");
+    assert_eq!(status["engine"], "llama.cpp");
+    for key in [
+        "provider",
+        "engine",
+        "model",
+        "dims",
+        "embedded",
+        "pending",
+        "failed",
+        "model_state",
+        "requested_device",
+        "last_error",
+    ] {
+        assert_eq!(cli[key], health["embedding"][key], "{key}");
+        assert_eq!(cli[key], status[key], "{key}");
+    }
+    assert!(health["embedding"].get("endpoint").is_none());
+    assert!(status["endpoint"].is_null());
+    assert!(status.get("circuit").is_none());
+    let server_status = server.ok(&["server", "status"]);
+    assert_eq!(server_status["state"], "degraded");
+    let mut payload = cli;
+    assert_eq!(
+        payload.as_object_mut().unwrap().remove("ok"),
+        Some(json!(true))
+    );
+    assert_eq!(server_status["embedding"], payload);
+    cancel(client).await;
+}
+
+#[cfg(feature = "llama")]
+#[tokio::test]
+async fn failed_local_inference_is_not_a_negative_answer() {
+    let server = failed_local_server();
+    let id = server.ok(&["write", "unpaid invoice"])["memory"]["id"].clone();
+    let client = unix(&server.home, "/mcp").await;
+    let failure = call(
+        &client,
+        "memory_recall",
+        json!({"query":"invoice","mode":"semantic"}),
+    )
+    .await;
+    assert_eq!(failure.is_error, Some(true));
+    let error = failure.structured_content.unwrap();
+    assert_eq!(error["error"]["code"], "embedding_unavailable");
+    assert_eq!(error["error"]["details"]["reason"], "model_unavailable");
+    let hybrid = call(&client, "memory_recall", json!({"query":"invoice"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(hybrid["results"][0]["id"], id);
+    assert_eq!(hybrid["degraded"][0]["reason"], "model_unavailable");
     cancel(client).await;
 }
 

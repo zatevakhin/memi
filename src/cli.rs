@@ -10,7 +10,7 @@ use clap::{
     ValueEnum, error::ErrorKind,
 };
 use serde_json::{Value, json};
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::{EnvFilter, Layer, Registry, prelude::*};
 
 use crate::{
     client,
@@ -1036,9 +1036,13 @@ enum ConfigAction {
     /// Write a starter configuration.
     Init {
         #[arg(long)]
-        preset: String,
+        provider: Option<String>,
         #[arg(long)]
-        url: String,
+        model: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, hide = true)]
+        preset: Option<String>,
         #[arg(long)]
         force: bool,
     },
@@ -1263,11 +1267,6 @@ impl Cli {
         match &self.command {
             Cmd::Version => return Ok(Outcome::Version),
             Cmd::Doctor => return self.doctor(&no_options).await,
-            Cmd::Serve(options) => {
-                let config = Config::load(self.overrides(options))?;
-                server::serve(config, self.serve_args(options)?).await?;
-                return Ok(Outcome::Silent);
-            }
             Cmd::Server {
                 action: Lifecycle::Start { options, timeout },
             } => {
@@ -1344,11 +1343,29 @@ impl Cli {
                 json!({"path": paths.config, "exists": config.config_file_exists}),
             ),
             Cmd::Config {
-                action: ConfigAction::Init { preset, url, force },
-            } => (
-                "config init",
-                config::init(&paths.config, preset, url, *force)?,
-            ),
+                action:
+                    ConfigAction::Init {
+                        provider,
+                        model,
+                        url,
+                        preset,
+                        force,
+                    },
+            } => {
+                if let Some(preset) = preset {
+                    return Err(Error::config(config::preset_flag_migration(preset)));
+                }
+                (
+                    "config init",
+                    config::init(
+                        &paths.config,
+                        provider.as_deref(),
+                        model.as_deref(),
+                        url.as_deref(),
+                        *force,
+                    )?,
+                )
+            }
             Cmd::Config {
                 action: ConfigAction::Show,
             } => {
@@ -3170,7 +3187,11 @@ fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
     Ok(cli)
 }
 
-pub async fn main() -> ExitCode {
+/// Run the command-line program.
+///
+/// # Safety
+/// Call from the single-threaded binary entry point, before creating any threads.
+pub unsafe fn main() -> ExitCode {
     let mut cli = match parse_cli_from(std::env::args_os()) {
         Ok(cli) => cli,
         Err(error)
@@ -3202,8 +3223,51 @@ pub async fn main() -> ExitCode {
     if serving {
         cli.quiet = false;
     }
+    let serve = if let Cmd::Serve(options) = &cli.command {
+        let prepared = Config::load(cli.overrides(options))
+            .and_then(|config| Ok((config, cli.serve_args(options)?)));
+        #[cfg(feature = "llama")]
+        if let Ok((config, _)) = &prepared
+            && let Some(embedding) = config.embedding.as_ref().filter(|e| e.is_local())
+        {
+            // SAFETY: no runtime or native backend has started at this point.
+            unsafe { crate::embed::configure_backend(embedding.device.as_deref() == Some("cpu")) };
+        }
+        Some(prepared)
+    } else {
+        None
+    };
     init_logs(serving, cli.quiet, cli.verbose, cli.log_format);
-    match cli.run().await {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build Tokio runtime");
+    if let Some(prepared) = serve {
+        let result = runtime.block_on(async {
+            let (config, options) = prepared?;
+            server::serve(config, options).await
+        });
+        // Detached native work has no store handle and must not delay server exit.
+        runtime.shutdown_background();
+        let code = match result {
+            Ok(()) => 0,
+            Err(error) => {
+                let _ = fail(&error, cli.pretty, true);
+                error.exit_code()
+            }
+        };
+        #[cfg(feature = "llama")]
+        if crate::embed::native_started_at_shutdown() {
+            let _ = io::stdout().flush();
+            let _ = io::stderr().flush();
+            // SAFETY: server shutdown and error reporting have completed. Both CPU
+            // and GPU threads may survive shutdown_background; native process-exit
+            // handlers can destroy state those threads are still using.
+            unsafe { libc::_exit(i32::from(code)) }
+        }
+        return ExitCode::from(code);
+    }
+    match runtime.block_on(cli.run()) {
         Ok(Outcome::Silent) => ExitCode::SUCCESS,
         Ok(Outcome::Exit(code)) => ExitCode::from(code),
         Ok(Outcome::Version) => {
@@ -3230,14 +3294,13 @@ pub async fn main() -> ExitCode {
         Err(error) => fail(
             &error,
             cli.pretty,
-            serving
-                || matches!(
-                    cli.command,
-                    Cmd::Mcp { .. }
-                        | Cmd::Saved {
-                            action: SavedAction::Show { .. }
-                        }
-                ),
+            matches!(
+                cli.command,
+                Cmd::Mcp { .. }
+                    | Cmd::Saved {
+                        action: SavedAction::Show { .. }
+                    }
+            ),
         ),
     }
 }
@@ -3296,16 +3359,19 @@ fn init_logs(serving: bool, quiet: bool, verbosity: u8, format: Option<LogFormat
     if verbosity > 0 {
         filter = filter.add_directive(level.parse().expect("valid level"));
     }
-    let logger = tracing_subscriber::fmt()
-        .with_env_filter(filter)
+    let logger = tracing_subscriber::fmt::layer()
         .with_writer(io::stderr)
         .with_ansi(false);
     match format.unwrap_or(LogFormat::Text) {
-        LogFormat::Text => {
-            let _ = logger.try_init();
-        }
-        LogFormat::Json => {
-            let _ = logger.json().try_init();
-        }
+        LogFormat::Text => install_logs(logger, filter),
+        LogFormat::Json => install_logs(logger.json(), filter),
     }
+}
+
+fn install_logs(logger: impl Layer<Registry> + Send + Sync + 'static, filter: EnvFilter) {
+    #[cfg(not(feature = "llama"))]
+    let subscriber = Registry::default().with(logger.with_filter(filter));
+    #[cfg(feature = "llama")]
+    let subscriber = crate::embed::log_subscriber(logger, filter);
+    let _ = subscriber.try_init();
 }

@@ -13,7 +13,8 @@ pub(crate) const SELECT_MEMORY: &str =
     "SELECT m.id, m.public_id, s.name, m.kind, m.summary, m.text, m.source,
     m.entities_json, m.topics_json, m.connections_json, m.importance, m.pinned, m.status,
     m.status_reason, m.version, m.metadata_json, m.managed_source, m.managed_layer, m.managed_key,
-    COALESCE(e.state, 'disabled'), m.created_at, m.updated_at, m.consolidated_at, m.expires_at,
+    CASE WHEN m.status='live' AND EXISTS(SELECT 1 FROM meta WHERE key='embedding.replacement' AND value='true')
+      THEN 'pending' ELSE COALESCE(e.state, 'disabled') END, m.created_at, m.updated_at, m.consolidated_at, m.expires_at,
     m.invalidated_at, m.forgotten_at, m.access_count, m.last_accessed_at, m.use_count,
     m.last_used_at, m.recall_count, m.last_recalled_at,
     e.chunks, CASE WHEN e.chunks IS NOT NULL THEN e.truncated END,
@@ -26,7 +27,8 @@ pub(crate) const SELECT_MEMORY: &str =
         WHERE a.memory_id=m.id) AS references_json
     FROM memories m JOIN scopes s ON s.id=m.scope_id
     LEFT JOIN memory_embeddings e ON e.memory_id=m.id
-        AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'";
+        AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'
+        AND NOT EXISTS(SELECT 1 FROM meta WHERE key='embedding.replacement' AND value='true')";
 
 pub(crate) struct Stored {
     pub memory: Memory,

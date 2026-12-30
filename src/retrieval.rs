@@ -942,6 +942,21 @@ fn search_on(
             ));
         }
         ranked.truncate(limit);
+        #[cfg(feature = "llama")]
+        let chunker = if let Some(embed) = server
+            .embed
+            .as_ref()
+            .filter(|e| e.settings.endpoint.is_none())
+            && ranked
+                .iter()
+                .any(|item| item.1.semantic.is_some() && item.1.keyword.is_none())
+        {
+            crate::embed::worker::meta(tx, "embedding.fingerprint")?
+                .and_then(|identity| embed.local_chunker(&identity))
+                .map(|chunker| (chunker, &embed.settings))
+        } else {
+            None
+        };
         let page = ranked
             .iter()
             .map(|item| item.0.id.as_str())
@@ -1009,6 +1024,7 @@ fn search_on(
                     if signals.structured > 0 && !entities.is_empty() {
                         matched_by.push("entity".into());
                     }
+                    let body = memory.rendered_text.as_deref().unwrap_or(&memory.text);
                     let snippet_text = if let Some((_, hit)) = &signals.semantic
                         && signals.keyword.is_none()
                     {
@@ -1017,17 +1033,25 @@ fn search_on(
                             [hit.id],
                             |r| r.get(0),
                         )?;
-                        let body = memory.rendered_text.as_deref().unwrap_or(&memory.text);
-                        crate::embed::chunk(
-                            body,
-                            size.map(|n| n as usize).or(chunk_chars).unwrap_or(1500),
-                        )
-                        .parts
-                        .get(hit.chunk)
-                        .copied()
-                        .unwrap_or(body)
+                        let size = size.map(|n| n as usize).or(chunk_chars).unwrap_or(1500);
+                        let character_window = || {
+                            crate::embed::chunk(body, size).parts.get(hit.chunk).copied().unwrap_or(body)
+                        };
+                        #[cfg(feature = "llama")]
+                        let window = if let Some((chunker, settings)) = &chunker {
+                            let title: Option<String> = tx.query_row(
+                                "SELECT CASE WHEN NOT summary_defaulted THEN summary END FROM memories WHERE id=?1", [hit.id], |r| r.get(0),
+                            )?;
+                            chunker.document_chunks(settings, body, title.as_deref(), size).ok()
+                                .and_then(|chunks| chunks.parts.get(hit.chunk).copied()).unwrap_or(body)
+                        } else {
+                            character_window()
+                        };
+                        #[cfg(not(feature = "llama"))]
+                        let window = character_window();
+                        window
                     } else {
-                        memory.rendered_text.as_deref().unwrap_or(&memory.text)
+                        body
                     };
                     let snippet = snippet(snippet_text, &fts_terms);
                     if let Some(details) = &insight
@@ -1117,7 +1141,9 @@ pub(crate) async fn search_embedding(
             }
             Err(failure) => {
                 let reason = match failure.code {
-                    "not_configured" | "endpoint_timeout" | "circuit_open" => failure.code,
+                    "not_configured" | "endpoint_timeout" | "circuit_open" | "input_too_large"
+                    | "reembedding" | "model_downloading" | "model_loading"
+                    | "model_unavailable" => failure.code,
                     _ => "endpoint_unavailable",
                 };
                 degraded.push(Degraded {

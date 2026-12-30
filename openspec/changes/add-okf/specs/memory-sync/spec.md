@@ -36,8 +36,12 @@ A hidden scope-specific file list SHALL preserve paths and hashes. Update or rem
 - **WHEN** a title changes, two titles collide and forgetting a record leaves one mention and empties a type index
 - **THEN** the old path stays, filenames end at words with short ID suffixes only on collision, obsolete unchanged pages and indexes disappear, links and counts update, and README and license are named as untouched with exit 0
 
+#### Scenario: Linked output folder
+- **WHEN** `--out` names an existing folder or a new folder under a linked parent
+- **THEN** resolve the existing part of the destination before publication, rejecting dangling links and `..` components
+
 #### Scenario: No unsafe cleanup
-- **WHEN** pages or indexes are edited or unowned, a file list is missing, damaged or for another scope, or a path escapes the folder or uses a symlink
+- **WHEN** pages or indexes are edited or unowned, a file list is missing, damaged or for another scope, or a publication path escapes the resolved folder or uses a symlink inside it
 - **THEN** never adopt, overwrite or delete unowned or edited files, touch anything outside the folder or prune without proof of ownership and unchanged contents
 
 ### Requirement: Sync references only by explicit request

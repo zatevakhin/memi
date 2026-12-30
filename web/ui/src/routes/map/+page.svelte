@@ -12,6 +12,7 @@
   import Waiting from '../../lib/parts/Waiting.svelte';
   import { place } from '../../lib/place.svelte';
   import { searches } from '../../lib/search/searches.svelte';
+  import { status } from '../../lib/status/status.svelte';
   import { embeddings, names, overview, scopes } from '../../lib/store.svelte';
 
   map.use();
@@ -51,14 +52,16 @@
     if (chosen === 'matches' ? !matches.size : !groups.some(({ name }) => chosen === `group ${name}`)) chosen = undefined;
   }
 
-  const reasons: Record<string, string> = { no_basis: 'there are too few records', generation_changed: 'the embeddings have just changed', incompatible_vector: 'it does not fit the embeddings', semantic_timeout: 'the embedding endpoint did not answer in time' };
+  const reasons: Record<string, string> = { no_basis: 'there are too few records', generation_changed: 'the embeddings have just changed', incompatible_vector: 'it does not fit the embeddings', semantic_timeout: 'the search by meaning ran out of time' };
   const pointless = $derived(!latest ? undefined : !latest.semantic ? 'It compared words only, so it has no place here.' : map.mode === 'umap' ? 'Its own place shows in PCA only.' : map.queryMissing ? `It has no place here: ${reasons[map.queryMissing] ?? map.queryMissing.replace(/_/g, ' ')}.` : undefined);
 
   /** Enough to have shifted what the layout says. */
   const stale = $derived(layout && layout.added >= Math.max(20, 0.05 * layout.rows.length));
-  const status = $derived(embeddings.value);
-  const none = $derived(!status ? '' : !status.endpoint ? 'No embeddings are configured, so there is nothing to place.'
-    : status.pending ? `${status.pending} ${status.pending === 1 ? 'record is' : 'records are'} waiting to be embedded.` : status.failed ? `${status.failed} ${status.failed === 1 ? 'record' : 'records'} could not be embedded.` : 'No record has an embedding.');
+  const embedding = $derived(status.value?.embedding);
+  const counts = $derived(embeddings.value ?? embedding);
+  const none = $derived(!counts || !embedding ? '' : embedding.provider === 'local' && ['downloading', 'loading', 'failed'].includes(embedding.model_state ?? '')
+    ? `${status.embeddings?.text}. ${embedding.model_state === 'failed' ? embedding.last_error?.message ?? '' : 'No current vectors to place yet.'}`
+    : counts.pending ? `${counts.pending} ${counts.pending === 1 ? 'record is' : 'records are'} waiting to be embedded.` : counts.failed ? `${counts.failed} ${counts.failed === 1 ? 'record' : 'records'} could not be embedded.` : 'No record has an embedding.');
   let tall = $state(0);
 </script>
 
@@ -66,7 +69,9 @@
 
 <svelte:window bind:innerHeight={tall} />
 
-{#if overview.value?.records === 0 && !map.total}<Nothing title="Map" line="Every record as a point, those that say something alike close together." />
+{#if embedding?.provider === 'disabled'}<h1>Map</h1><p class="quiet none">Embeddings are switched off. Configure an <code>[embedding]</code> provider on the server to use Map.</p>
+{:else if !status.semantic}<h1>Map</h1><Trouble read={map.read} />
+{:else if overview.value?.records === 0 && !map.total}<Nothing title="Map" line="Every record as a point, those that say something alike close together." />
 {:else if !layout}<h1>Map</h1><Trouble read={map.read} />
 {:else if !layout.rows.length}<h1>Map</h1><p class="quiet none">{none}</p>
 {:else}

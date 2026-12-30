@@ -36,7 +36,7 @@ Each command is a short request to a running server. `memi <command> --help` lis
 | `export`, `import` | Writes and reads [JSONL backups](export-format.md); export can also publish one scope as [OKF Markdown](export-format.md#publish-as-okf-markdown) |
 | `exec` | Runs many commands from a file ([Batches](records.md#batches)) |
 | `events` | Reads or follows the [change feed](events.md) |
-| `embeddings status`, `reindex`, `retry` | Shows the embedding queue, makes all vectors again, or tries failed ones again ([Retrieval](retrieval.md#degradation-and-re-embedding)) |
+| `embeddings status`, `reindex`, `retry` | Shows the provider and queue, makes all vectors again, or tries failed ones again ([Retrieval](retrieval.md#degradation-and-re-embedding)) |
 | `wait` | Waits for embeddings that are still on their way |
 | `saved add`, `show`, `remove` | Manages [JSON views](query.md#views) and [Lua programs](lua.md#save-a-program) |
 | `package`, `entity`, `link`, `graph` | [Packages](packages.md), entities and relations |
@@ -51,6 +51,14 @@ memi export --format okf --scope reading --out ./published
 ```
 
 OKF needs one explicit literal `--scope` and a folder on the client. It cannot write to stdout or include forgotten records or vectors. Use JSONL for backups.
+
+## Embedding setup and diagnosis
+
+`memi config init --provider local` writes a starter configuration for a local-capable build. It selects `ggml-org/embeddinggemma-2-GGUF` with `embeddinggemma-2-Q8_0.gguf`. For HTTP, use `memi config init --model NAME --url BASE`; a URL implies HTTP unless a provider is explicitly set. `--force` is required to overwrite an existing file. Neither `config init` nor `config show` loads a model. See [Migrating from presets](embeddings.md#migrating-from-presets) for the retired selectors.
+
+`memi config show` shows the selected provider and settings. `memi embeddings status` and `memi server status` show the running provider and indexing coverage, plus model and device state for local llama.cpp inference. `memi doctor` probes an HTTP embedding service, but for local inference it reads readiness without starting inference: an idle model is healthy, a working CPU fallback is a warning, and failed preparation is a failed check.
+
+An explicit `memi write --wait 1s 'text'` can time out during a local cold start. Exit 4 after a committed write includes the saved ID in `recovery`; the record remains saved and background indexing can finish later. Inspect it with `memi get ID` or wait for it with `memi wait --ids ID`.
 
 ## Output
 
@@ -84,6 +92,6 @@ These are the same texts that an MCP client gets; [Tool results](mcp.md#tool-res
 | --- | --- |
 | 0 | Done |
 | 1 | The command line or the configuration is wrong, or a confirmation is missing |
-| 2 | Something is not available: no server, a lost connection, a store that does not open, another version, or no embedding endpoint where one is required. `doctor` reports these as failed checks, with 3. |
+| 2 | Something is not available: no server, a lost connection, a store that does not open, another version, or unavailable embeddings in a semantic-only search (`embedding_unavailable`). `doctor` exits 3 if a check fails. |
 | 3 | The operation failed, was refused, or was done only in part, such as an import with rejected records |
 | 4 | The time ran out, or the command was interrupted |

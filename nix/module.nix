@@ -39,7 +39,8 @@ let
       Group = "memi";
       StateDirectory = "memi";
       StateDirectoryMode = "0700";
-      Environment = "MEMI_HOME=/var/lib/memi";
+      CacheDirectory = "memi";
+      Environment = [ "MEMI_HOME=/var/lib/memi" "XDG_CACHE_HOME=/var/cache/memi" ];
     };
   };
   tokenFile = what: lib.mkOption {

@@ -15,6 +15,7 @@
   import Trouble from '../parts/Trouble.svelte';
   import Waiting from '../parts/Waiting.svelte';
   import { place } from '../place.svelte';
+  import { status } from '../status/status.svelte';
   import { isEmpty, overview } from '../store.svelte';
   import type { Memory } from '../types';
   import Finding from './Finding.svelte';
@@ -48,6 +49,8 @@
   const warned = $derived((found?.ranked?.warnings ?? []).filter((one) => one.code !== 'insight_support'));
   const leftOut = $derived(warned.filter((one) => one.code === 'insight_excluded').length);
   const check = $derived(search.filters.check);
+  const off = $derived(status.value?.embedding.provider === 'disabled');
+  const semanticList = $derived(check === 'near-duplicates' || check === 'embedding');
   const chosen = $derived(search.filters.type ?? search.filters.kind);
   const set = $derived(activeOf(search.filters).length);
   const total = $derived(counts.value?.question === search.counted && !search.query ? counts.value.total : undefined);
@@ -83,7 +86,8 @@
   let filtering = $state(false);
 </script>
 
-{#if isEmpty()}<Nothing title="Search" line="Every record, found by its words, its meaning or its type." />
+{#if off && semanticList}<h1>Search</h1><p class="quiet">Embeddings are switched off. <a href={to.search}>Search records</a> by their words or type.</p>
+{:else if isEmpty()}<Nothing title="Search" line={off ? 'Every record, found by its words or its type.' : 'Every record, found by its words, its meaning or its type.'} />
 {:else}
 <h1 class="unseen">Search</h1>
 <form role="search" onsubmit={run}>
@@ -103,8 +107,14 @@
     </div>
     {#if read.error}<Trouble {read} />{:else if !found}<Trouble {read} />{/if}
     {#if found && !failed}
-      {#each found.ranked?.degraded ?? [] as one (one.signal)}
-        <p class="note"><Note tone="warn">{one.signal === 'semantic' ? 'Searched by words only, not by meaning' : `The search ran without ${one.signal}`}<span class="quiet">: {one.message ?? one.reason.replace(/_/g, ' ')}</span></Note></p>
+      {#each found.ranked?.degraded ?? [] as one}
+        {#if one.signal === 'semantic' && off}
+          <p class="note quiet">Searched by words. Embeddings are switched off.</p>
+        {:else if one.reason === 'reembedding'}
+          <p class="note"><Note tone="warn">Search by meaning may be incomplete<span class="quiet">: the embedding index is changing</span></Note></p>
+        {:else}
+          <p class="note"><Note tone="warn">{one.signal === 'semantic' ? 'Searched by words only, not by meaning' : `The search ran without ${one.signal}`}<span class="quiet">: {one.message ?? one.reason.replace(/_/g, ' ')}</span></Note></p>
+        {/if}
       {/each}
       {#if leftOut}<p class="note"><Note tone="warn">{leftOut === 1 ? '1 record is left out' : `${leftOut} records are left out`}: <a href={to.list('check', 'evidence')}>changed evidence</a></Note></p>{/if}
       {#each warned.filter((one) => one.code !== 'insight_excluded') as one (one.message)}<p class="note"><Note tone="warn">{one.message}</Note></p>{/each}

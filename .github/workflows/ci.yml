@@ -10,6 +10,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/git
+          key: cargo-git-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - name: Set up Rust components
         run: rustup component add rustfmt clippy
       - run: cargo fmt --check
@@ -18,6 +22,33 @@ jobs:
       # The cargo build above ran `npm ci`.
       - run: npm --prefix web/ui run check
       - run: npm --prefix web/ui run test
+
+  local-embeddings:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            features: lua,vulkan,test-hooks
+            rustflags: '-C target-cpu=x86-64-v3'
+          - os: macos-15
+            features: lua,llama,test-hooks
+            rustflags: ''
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      VK_DRIVER_FILES: /dev/null
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/git
+          key: cargo-git-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
+      - run: nix develop .#local -c cargo clippy --locked --all-targets --features '${{ matrix.features }}' -- -D warnings
+      - run: nix develop .#local -c cargo test --locked --features '${{ matrix.features }}'
 
   nix:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
@@ -29,6 +60,7 @@ jobs:
       - uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31.11.0
       - run: nix build .#default
       - run: nix build .#lua
+      - run: nix build .#full
 
   okf:
     runs-on: ubuntu-latest

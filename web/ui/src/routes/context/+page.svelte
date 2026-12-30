@@ -78,8 +78,12 @@
       <span class="quiet">{found.lines.length} {found.lines.length === 1 ? 'record' : 'records'}</span>
       <span class="quiet" title={found.answer.searched_scopes.slice(0, 60).join('\n')}>{found.answer.searched_scopes.length} {found.answer.searched_scopes.length === 1 ? 'scope' : 'scopes'} searched</span>
     </p>
-    {#each found.answer.degraded ?? [] as one (one.signal)}
-      <p class="note"><Note tone="warn">{one.signal === 'semantic' ? 'Searched by words only, not by meaning' : `Searched without ${one.signal}`}<span class="quiet">: {one.message ?? one.reason.replace(/_/g, ' ')}</span></Note></p>
+    {#each found.answer.degraded ?? [] as one}
+      {#if one.reason === 'reembedding'}
+        <p class="note"><Note tone="warn">Search by meaning may be incomplete<span class="quiet">: the embedding index is changing</span></Note></p>
+      {:else}
+        <p class="note"><Note tone="warn">{one.signal === 'semantic' ? 'Searched by words only, not by meaning' : `Searched without ${one.signal}`}<span class="quiet">: {one.message ?? one.reason.replace(/_/g, ' ')}</span></Note></p>
+      {/if}
     {/each}
     {#each found.excluded as id (id)}
       {const record = $derived(found.records.get(id))}

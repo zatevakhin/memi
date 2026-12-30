@@ -1,4 +1,4 @@
-#[tokio::main(flavor = "current_thread")]
-async fn main() -> std::process::ExitCode {
-    memi::cli::main().await
+fn main() -> std::process::ExitCode {
+    // SAFETY: this is the binary entry point, before Rust starts any other threads.
+    unsafe { memi::cli::main() }
 }
