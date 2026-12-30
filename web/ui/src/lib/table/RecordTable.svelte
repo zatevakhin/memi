@@ -3,6 +3,7 @@
   import { to } from '../address';
   import Icon from '../parts/Icon.svelte';
   import Mark from '../parts/Mark.svelte';
+  import PrivacyLabel from '../parts/PrivacyLabel.svelte';
   import Note from '../parts/Note.svelte';
   import RecordLine from '../parts/RecordLine.svelte';
   import Select from '../parts/Select.svelte';
@@ -91,7 +92,7 @@
         <tbody>
           {#each records as record (record.id)}
             <tr class={{ here: place.record === record.id }}>
-              <th scope="row"><a class="open" href={place.recordHref(record.id)} data-sveltekit-reset="false">{#if !type}<Mark name={record.type ?? record.kind} />{/if}<span class="text">{titleOf(record)}</span></a></th>
+              <th scope="row"><a class="open" href={place.recordHref(record.id)} data-sveltekit-reset="false">{#if !type}<Mark name={record.type ?? record.kind} />{/if}<span class="text">{titleOf(record)}</span><PrivacyLabel scope={record.scope} /></a></th>
               {#each shown as { name, def } (name)}
                 {const cell = $derived(cellOf(record, name, def))}
                 <td class={{ number: def?.type === 'integer' || def?.type === 'number' }}>

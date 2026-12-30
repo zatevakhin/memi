@@ -1,11 +1,12 @@
 <script lang="ts">
   import EntityPick from '../parts/EntityPick.svelte';
   import Select from '../parts/Select.svelte';
+  import type { ScopeRequest } from '../scopes';
   import { localTime } from '../title';
   import type { FieldDef } from '../types';
   import type { Given } from './views.svelte';
   // The control for one parameter of a view.
-  let { name, def, given, scopes, onchange }: { name: string; def: FieldDef; given?: Given; scopes?: string[]; onchange: (given?: Given) => void } = $props();
+  let { name, def, given, selection, onchange }: { name: string; def: FieldDef; given?: Given; selection: ScopeRequest; onchange: (given?: Given) => void } = $props();
   const uid = $props.id();
   const value = $derived(given?.value ?? def.default);
   const local = (at: unknown) => (typeof at === 'string' ? localTime(new Date(at)) : '');
@@ -15,7 +16,7 @@
 <div class="parameter">
   <label for={uid} title={def.description}>{name}</label>
   {#if def.type === 'entity'}
-    <EntityPick id={uid} label={name} accepts={def.accepts} {scopes} chosen={typeof value === 'string' ? { key: value, name: given?.called } : undefined} onpick={(entity) => onchange(entity && { value: entity.key, called: entity.name })} />
+    <EntityPick id={uid} label={name} accepts={def.accepts} {selection} chosen={typeof value === 'string' ? { key: value, name: given?.called } : undefined} onpick={(entity) => onchange(entity && { value: entity.key, called: entity.name })} />
   {:else if def.type === 'enum' || def.type === 'boolean'}
     <Select id={uid} label={name} value={value === undefined ? undefined : String(value)} onchange={(text) => onchange({ value: def.type === 'boolean' ? text === 'true' : text })}
       options={def.type === 'boolean' ? [{ value: 'true', title: 'yes' }, { value: 'false', title: 'no' }] : (def.values ?? []).map((option) => ({ value: option, title: option }))} />

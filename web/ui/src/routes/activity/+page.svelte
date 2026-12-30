@@ -9,6 +9,7 @@
   import Icon from '../../lib/parts/Icon.svelte';
   import Note from '../../lib/parts/Note.svelte';
   import Nothing from '../../lib/parts/Nothing.svelte';
+  import PrivacyNotice from '../../lib/parts/PrivacyNotice.svelte';
   import Pick, { type Option } from '../../lib/parts/Pick.svelte';
   import ScopePicker from '../../lib/parts/ScopePicker.svelte';
   import Select from '../../lib/parts/Select.svelte';
@@ -24,11 +25,11 @@
   const still = new Still();
   let down = $state(false);
   const held = $derived(still.held || down);
-  let shown = $state.raw<{ stream?: Stream; events: Change[]; reset?: number }>(live.status === 'waiting' ? { events: [] } : { stream: live, events: live.events, reset: live.reset });
+  let shown = $state.raw<{ stream?: Stream; events: Change[]; reset?: number; awaitingSnapshot?: boolean }>(live.status === 'waiting' ? { events: [] } : { stream: live, events: live.events, reset: live.reset });
   $effect.pre(() => {
-    const next = { stream, events: stream.events, reset: stream.reset };
+    const next = { stream, events: stream.events, reset: stream.reset, awaitingSnapshot: stream.status === 'waiting' };
     const previous = untrack(() => shown);
-    if (stream.status !== 'waiting' && (!held || previous.stream !== stream || previous.reset !== next.reset)) shown = next;
+    if (previous.stream !== stream || previous.reset !== next.reset || (stream.status === 'up' && (previous.awaitingSnapshot || !held))) shown = next;
   });
   const last = $derived(shown.events.at(-1)?.seq ?? 0);
   const waiting = $derived(shown.stream === stream ? stream.events.filter((event) => event.seq > last).length : 0);
@@ -68,7 +69,7 @@
     </span>
   </div>
   <div class="new" aria-live="polite">{#if waiting}<button class="btn" onclick={apply}>{waiting} new</button>{/if}</div>
-  {#if stream.omission}<p class="gap"><Note tone="warn">{stream.omission}</Note></p>{/if}
+  <PrivacyNotice warnings={stream.warnings} />
   {#if stream.gap}<p class="gap"><Note tone="warn">Some changes after <time datetime={stream.gap} title={exact(stream.gap)}>{dayAndTime(stream.gap)}</time> may be missing</Note></p>{/if}
   {#if lines.length}
     <div class={['list', { old: late.now }]} aria-busy={late.now} {@attach still.guard}>

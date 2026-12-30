@@ -3,6 +3,7 @@
   import { byId } from '../pages';
   import Icon from '../parts/Icon.svelte';
   import MarkBadge from '../parts/Mark.svelte';
+  import PrivacyLabel from '../parts/PrivacyLabel.svelte';
   import { names } from '../store.svelte';
   import { theme } from '../theme.svelte';
   import { named } from '../title';
@@ -264,7 +265,7 @@
   {#if tip}
     <div class="at" style:left="{tip.x}px" style:top="{tip.y}px" style:translate="{tip.x > width / 2 ? `calc(-100% - ${side / 2 + 8}px)` : `${side / 2 + 8}px`} {tip.y > height / 2 ? '-100%' : '0'}">
       <strong>{tip.title}</strong>
-      <span class="row small"><MarkBadge name={tip.row.type ?? tip.row.kind} size={16} /><span class="trunc">{[tip.row.type ?? tip.row.kind, tip.row.scope, ...(tip.row.state === 'live' ? [] : [tip.row.state])].join(', ')}</span></span>
+      <span class="row small"><MarkBadge name={tip.row.type ?? tip.row.kind} size={16} /><span class="trunc">{[tip.row.type ?? tip.row.kind, tip.row.scope, ...(tip.row.state === 'live' ? [] : [tip.row.state])].join(', ')}</span><PrivacyLabel scope={tip.row.scope} /></span>
     </div>
   {/if}
   <span class="unseen" aria-live="polite">{guided && tip ? `${tip.title}, ${tip.row.type ?? tip.row.kind}, ${tip.row.scope}` : ''}</span>

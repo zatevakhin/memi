@@ -52,7 +52,7 @@
         const ids = [...new Set([...ranked.results, ...exact.items].map((record) => record.id))].slice(0, 8);
         const known = new Map(exact.items.map((record) => [record.id, record]));
         const missing = ids.filter((id) => !known.has(id));
-        if (missing.length) for (const record of (await ask<{ memories: Memory[] }>('get', { ids: missing }, stop.signal)).memories) known.set(record.id, record);
+        if (missing.length) for (const record of (await ask<{ memories: Memory[] }>('get', { ids: missing, scopes: ['*'] }, stop.signal)).memories) known.set(record.id, record);
         records = ids.flatMap((id) => known.get(id) ?? []);
         entities = matching.entities;
         things = matching.total;

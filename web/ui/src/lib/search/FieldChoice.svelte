@@ -1,9 +1,10 @@
 <script lang="ts">
   import type { FieldFilter } from '../filters';
   import EntityPick from '../parts/EntityPick.svelte';
+  import type { ScopeRequest } from '../scopes';
   import type { FieldDef } from '../types';
   // The control one field of a type is filtered with.
-  let { name, def, filter, scopes, onchange }: { name: string; def: FieldDef; filter?: FieldFilter; scopes?: string[]; onchange: (filter?: FieldFilter) => void } = $props();
+  let { name, def, filter, selection, onchange }: { name: string; def: FieldDef; filter?: FieldFilter; selection?: ScopeRequest; onchange: (filter?: FieldFilter) => void } = $props();
   const any = $derived(filter && 'any' in filter ? filter.any : []);
   const is = $derived(filter && 'is' in filter ? filter : undefined);
   const range = $derived(filter && !('any' in filter) && !('is' in filter) && !('missing' in filter) ? filter : {});
@@ -23,7 +24,7 @@
       <label class="option"><input type="checkbox" checked={is?.is === value} onchange={(event) => onchange(event.currentTarget.checked ? { is: value } : undefined)} />{value ? 'yes' : 'no'}</label>
     {/each}
   {:else if def.type === 'entity'}
-    <EntityPick label={name} empty="Any" accepts={def.accepts} {scopes} chosen={is ? { key: String(is.is), name: is.called } : undefined} onpick={(entity) => onchange(entity && { is: entity.key, called: entity.name })} />
+    <EntityPick label={name} empty="Any" accepts={def.accepts} {selection} chosen={is ? { key: String(is.is), name: is.called } : undefined} onpick={(entity) => onchange(entity && { is: entity.key, called: entity.name })} />
   {:else if def.type === 'string'}
     <input class="field" type="text" aria-label="{name}, exactly" placeholder="Exact value" value={is ? String(is.is) : ''} onchange={(event) => onchange(event.currentTarget.value ? { is: event.currentTarget.value } : undefined)} />
   {:else}

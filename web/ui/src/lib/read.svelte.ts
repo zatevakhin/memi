@@ -2,6 +2,7 @@ import { ApiError } from './api';
 import { Burst } from './burst';
 import { untrack } from 'svelte';
 import { hidden, live } from './live.svelte';
+import { privacy } from './privacy.svelte';
 import type { Change } from './types';
 
 type Options = {
@@ -20,8 +21,12 @@ type Options = {
  * most once every 2 seconds unless `pace` says otherwise. An equal answer changes nothing, and a failed one leaves the last value.
  */
 export class Read<T> {
-  value = $state.raw<T>();
-  error = $state.raw<ApiError>();
+  #value = $state.raw<T>();
+  #error = $state.raw<ApiError>();
+  #revision = $state(-1);
+  get value() { return this.#revision === privacy.revision ? this.#value : undefined; }
+  set value(value: T | undefined) { this.#revision = privacy.revision; this.#value = value; }
+  get error() { return this.#revision === privacy.revision ? this.#error : undefined; }
   #users = 0;
   #shown = '';
   #stop: (() => void) | undefined;
@@ -41,6 +46,9 @@ export class Read<T> {
       // Untracked: an answer must not start the read again.
       if (this.#users++ === 0) untrack(() => this.#start());
       return () => { if (--this.#users === 0) this.#end(); };
+    });
+    $effect(() => {
+      if (privacy.revision !== this.#revision) void untrack(this.again);
     });
     if (question) {
       let last = untrack(question);
@@ -88,15 +96,22 @@ export class Read<T> {
   async #read() {
     // A slow answer to an earlier question must not replace the one to a later question.
     const turn = ++this.#turn;
+    const revision = privacy.revision;
+    if (revision !== this.#revision) {
+      this.#shown = '';
+      this.#value = undefined;
+      this.#error = undefined;
+      this.#revision = revision;
+    }
     try {
       const value = await this.ask();
-      if (turn !== this.#turn) return;
+      if (turn !== this.#turn || revision !== privacy.revision) return;
       const shown = JSON.stringify(value);
       if (shown !== this.#shown) { this.#shown = shown; this.value = value; }
-      this.error = undefined;
+      this.#error = undefined;
     } catch (error) {
-      if (turn !== this.#turn) return;
-      this.error = error instanceof ApiError ? error : new ApiError('error', String(error));
+      if (turn !== this.#turn || revision !== privacy.revision) return;
+      this.#error = error instanceof ApiError ? error : new ApiError('error', String(error));
     }
   }
 }

@@ -99,6 +99,25 @@ test('Records that are not current are counted by state', async ({ page, memi })
   await noSideways(page);
 });
 
+test('A restored pin follows the scope level, not the original exact choice', async ({ page, memi }) => {
+  await memi.write({ text: 'Ochre mosaic' });
+  await memi.view('local.tiles', 'Tile collection', { kind: 'note' });
+  await open(page, memi, 'views/local.tiles/home');
+  await page.getByRole('button', { name: 'Pin to Home' }).click();
+  await open(page, memi);
+  const pin = page.locator('section', { has: page.getByRole('heading', { name: 'Tile collection' }) });
+  await expect(pin).toContainText('Ochre mosaic');
+  await memi.run('maintenance', 'describe-scope', 'home', '--privacy', 'private');
+  const notice = page.getByRole('button', { name: /1 private scope not searched/ });
+  await expect(notice).toBeVisible();
+  await expect(page.getByText('Ochre mosaic')).toHaveCount(0);
+  await page.reload();
+  await expect(notice).toBeVisible();
+  await expect(page.getByText('Ochre mosaic')).toHaveCount(0);
+  await notice.click();
+  await expect(pin.getByRole('link', { name: /Ochre mosaic/ })).toContainText('private');
+});
+
 test('Pinned views stay in this browser', async ({ page, memi }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await memi.batch(Array.from({ length: 14 }, (_, n) => ({ text: `Crumb ${n}` })));

@@ -32,14 +32,6 @@ pub(super) struct Selected {
 }
 
 impl Selected {
-    pub fn resolve(
-        conn: &Connection,
-        selection: &ScopeSelection,
-        policy: &ScopePolicy,
-    ) -> Result<Self> {
-        Self::from_names(conn, &selection.resolve(conn)?, policy)
-    }
-
     pub fn from_names(conn: &Connection, chosen: &[String], policy: &ScopePolicy) -> Result<Self> {
         let mut names = BTreeMap::new();
         let mut allowed = Vec::new();

@@ -40,6 +40,8 @@ pub(super) struct EntitiesRequest {
     limit: Option<u32>,
     cursor: Option<String>,
     privacy: Option<crate::retrieval::Privacy>,
+    #[serde(default)]
+    exclude_scopes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Deserialize)]
@@ -214,6 +216,8 @@ async fn run(server: &Server, request: EntitiesRequest) -> Result<EntitiesResult
         return Err(Error::usage("limit must be from 1 to 100"));
     }
     use crate::ops::query::{cursor_binding, cursor_position, restart};
+    let reader = super::excluding(server, &request.exclude_scopes).await?;
+    let server = reader.as_ref().unwrap_or(server);
     let privacy = request.privacy.unwrap_or(server.default_privacy);
     let needle = request.match_text.as_deref().map(str::to_lowercase);
     let selection = selection(server, &request.scopes)?.with_privacy(privacy);
@@ -249,7 +253,7 @@ async fn run(server: &Server, request: EntitiesRequest) -> Result<EntitiesResult
                             .any(|text| text.to_lowercase().contains(needle))
                     })
             };
-            let every = request.scopes.is_empty();
+            let every = request.scopes.is_empty() || request.scopes == ["*"];
             let mut found = match request.order {
                 Order::Use => visible(&tx, &selected, every, &now)?,
                 Order::Connections => overview::entities(&tx, &selected, every, &policy, &now)?,

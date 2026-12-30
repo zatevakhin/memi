@@ -54,3 +54,58 @@ RULING DEV-4: (Accept conservative clearing) Clearing retained and pending Activ
 - Decided by: user
 
 DEV-5 approved: interrupted Ctrl-C feed explicitly incomplete, retains last delivered cursor or start when none. Omission counts unknown, not zero; grouped warnings only on server completion. Document and test that skipped events beyond this cursor can appear after a privacy downgrade and resume. Normal completion keeps stronger cursor behavior.
+
+## DEV-6: Step 6 remains partial without the scoped Activity feed
+- Ref: task 6; memory-ui / From Home to a single record; An open tab stays current
+- Planned: Apply and verify tab privacy for all UI content and live subscriptions, including Activity.
+- Implemented: Activity and Home use the scoped Step 5 stream. Same-level reconnects retain the cursor; a tab-level change clears displayed and buffered Activity and opens an unresumed snapshot. Verified both reconnect paths with a disposable store.
+- Why: Step 5 was deferred at the time and is now settled.
+- Decision: arbiter
+- Status: resolved
+- Decided by: arbiter
+
+RULING DEV-6: (Defer) Defer scoped Activity integration until Step 5 is settled. The current feed rejects unknown parameters at `src/ui/activity.rs:83`; Step 6 remains open until scoped delivery and reconnection are verified.
+
+## DEV-7: Keep broad picker and restored-pin intent on the UI wire
+- Ref: task 6; memory-ui / The picker does not turn a group into consent; A reload is not a new tab
+- Planned: Narrow broad selections without consenting to higher scopes; restored state must not provide consent.
+- Implemented: Use web-only attenuation and restored-state parameters.
+- Why: Browser-expanded membership can become stale, and inferred identifiers must not imply consent.
+- Decision: arbiter
+- Status: accepted
+- Decided by: user
+
+DEV-7 approved: web-only optional exclude_scopes, get.scopes, query.pin may only narrow or identify restored state. Never widen visibility or bypass policy.
+
+## DEV-8: Mixed-level browser verification
+- Ref: task 6; memory-ui / Every page respects the same read level
+- Planned: Compare counts, labels and drill-downs at every level and width.
+- Implemented: Map, entity and Packages checks passed at normal, private, confidential and back to normal at 1280px and 390px. Native Chromium duplication also passed.
+- Why: Earlier coverage stopped short of all drill-downs.
+- Decision: arbiter
+- Status: resolved
+- Decided by: arbiter
+
+RULING DEV-8: (Accept partial browser coverage) The mixed-level matrix at `web/ui/e2e/shell.spec.ts:210` establishes meaningful partial coverage. Keep Step 6 unchecked until Map, entity and Packages counts, labels and drill-downs are verified at every level on desktop and phone.
+
+## DEV-13: Step 6 web surface parity
+- Ref: task 6; memory-ui / Web selection hints cannot widen a read.
+- Planned: Keep Graph detail for deliberate choices without broadening ID reads.
+- Implemented: View narrowing, Context notices and exact confidential Graph overflow and replacement labels passed (`web/ui/e2e/graph.spec.ts:145`). `tests/ui_api.rs:304` verifies constrained get excludes the same scope. DEV-14 remains separate.
+- Why: Tab-level get alone lost eligible detail.
+- Decision: arbiter
+- Status: resolved
+- Decided by: arbiter
+
+RULING DEV-13: (Defer remaining Graph enrichment to the next coder) Overflow and replacement reads at `web/ui/src/lib/graph/member.ts:119`, `web/ui/src/lib/graph/member.ts:181` and `web/ui/src/lib/graph/member.ts:200` still use non-consenting `byId`. Keep Step 6 unchecked until deliberate exact selections retain eligible detail without widening `get.scopes`.
+
+## DEV-14: Graph enrichment travels with the web graph result
+- Ref: task 6; memory-ui / Web detail uses the original selection (`ed89360`).
+- Planned: Preserve deliberate Graph choices without widening `get.scopes`.
+- Implemented: Web Graph projects `memories` from admitted nodes and overview includes record member `scope`, each within its filtered snapshot. CLI and MCP output is unchanged.
+- Why: A second constrained ID read cannot hydrate deliberate choices above the tab level.
+- Decision: user
+- Status: accepted
+- Decided by: user
+
+RULING DEV-14: (Approve existing implementation) “The architect has approved DEV-14 without objection.” “Exact 1/2/3 raw nodes and memories; denied never counted; no second lookup; tests/ui_reads.rs tests/cli.rs tests/mcp.rs. Resolve ledger and tick amended task 6 preserving exact ed89360 wording. Do not edit design/spec.”

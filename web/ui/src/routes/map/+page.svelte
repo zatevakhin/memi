@@ -8,6 +8,7 @@
   import Mark from '../../lib/parts/Mark.svelte';
   import Note from '../../lib/parts/Note.svelte';
   import Nothing from '../../lib/parts/Nothing.svelte';
+  import PrivacyLabel from '../../lib/parts/PrivacyLabel.svelte';
   import Trouble from '../../lib/parts/Trouble.svelte';
   import Waiting from '../../lib/parts/Waiting.svelte';
   import { place } from '../../lib/place.svelte';
@@ -106,7 +107,7 @@
       <ul {@attach list.guard}>
         {#each list.rows as group (group.name)}
           {const id = $derived(`group ${group.name}`)}
-          <li><button class="group" aria-pressed={chosen === id} onpointerenter={() => { over = id; }} onpointerleave={() => { over = undefined; }} onclick={() => { chosen = chosen === id ? undefined : id; }}><Mark name={group.name} of={markSort} /><span class="trunc" title={group.name}>{group.name}</span><span class="count">{group.count}</span></button></li>
+          <li><button class="group" aria-pressed={chosen === id} onpointerenter={() => { over = id; }} onpointerleave={() => { over = undefined; }} onclick={() => { chosen = chosen === id ? undefined : id; }}><Mark name={group.name} of={markSort} /><span class="trunc" title={group.name}>{group.name}</span>{#if by === 'scope'}<PrivacyLabel scope={group.name} />{/if}<span class="count">{group.count}</span></button></li>
         {/each}
       </ul>
       <Waiting {list} />

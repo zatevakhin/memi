@@ -1,7 +1,87 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chromium } from '@playwright/test';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import config from '../playwright.config';
 import { expect, everyPage, markOf, noSideways, open, panel, search, test } from './fixture';
+
+for (const width of [1280, 390]) test(`Tab privacy checkboxes and notices at ${width}px`, async ({ page, memi }) => {
+  await page.setViewportSize({ width, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark' });
+  for (const [scope, note] of [['table', 'Painted glass plover'], ['shelf', 'Painted glass tern'], ['drawer', 'Painted glass finch']]) {
+    await memi.write({ scope, text: note });
+  }
+  for (const scope of ['shelf', 'drawer']) await memi.run('maintenance', 'describe-scope', scope, '--privacy', 'private');
+  await open(page, memi, 'search');
+  const notice = page.getByRole('button', { name: /2 private scopes not searched/ });
+  const button = page.getByRole('button', { name: 'Privacy', exact: true });
+  await expect(notice).toBeVisible();
+  await notice.click();
+  await expect(page.getByRole('link', { name: /Painted glass tern private/ })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await button.click();
+  const first = page.getByRole('checkbox', { name: 'Show private' });
+  const second = page.getByRole('checkbox', { name: 'Show confidential' });
+  await expect(first).toBeChecked();
+  await expect(second).not.toBeChecked();
+  await second.check();
+  await expect(first).toBeChecked();
+  await second.uncheck();
+  await expect(first).toBeChecked();
+  await second.check();
+  const scratch = process.env.MEMI_PRIVACY_SCREENSHOTS;
+  if (scratch) await page.screenshot({ path: join(scratch, width === 1280 ? 'desktop-dark.png' : 'phone-dark.png') });
+  await first.uncheck();
+  await expect(second).not.toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(notice).toBeVisible();
+  await noSideways(page);
+});
+
+// The extension calls Chromium's native Duplicate Tab API on the disposable browser profile.
+test('Native Chromium duplication resets tab privacy without changing the original', async ({ memi }) => {
+  const scratch = mkdtempSync(join(tmpdir(), 'memi-duplicate-'));
+  const extension = join(scratch, 'extension');
+  mkdirSync(extension);
+  writeFileSync(join(extension, 'manifest.json'), JSON.stringify({
+    manifest_version: 3, name: 'memi Duplicate Tab test', version: '1.0', permissions: ['tabs'], background: { service_worker: 'worker.js' },
+  }));
+  writeFileSync(join(extension, 'worker.js'), 'chrome.runtime.onInstalled.addListener(() => {});');
+  try {
+    const context = await chromium.launchPersistentContext(join(scratch, 'profile'), {
+      ...config.use?.launchOptions, channel: 'chromium',
+      args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
+    });
+    try {
+      await memi.write({ scope: 'samples', text: 'Painted glass heron' });
+      await memi.run('maintenance', 'describe-scope', 'samples', '--privacy', 'private');
+      const page = context.pages()[0];
+      await open(page, memi, 'search');
+      const button = page.getByRole('button', { name: 'Privacy', exact: true });
+      await button.click();
+      await page.getByRole('checkbox', { name: 'Show private' }).check();
+      await expect(page.getByRole('link', { name: /Painted glass heron/ })).toBeVisible();
+      await page.reload();
+      await expect(button).toHaveClass(/active/);
+      const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
+      const duplicated = context.waitForEvent('page');
+      await worker.evaluate(async (url) => {
+        const tabs = (globalThis as unknown as { chrome: { tabs: {
+          query(filter: object): Promise<{ id: number; url: string }[]>;
+          duplicate(id: number): Promise<unknown>;
+        } } }).chrome.tabs;
+        const original = (await tabs.query({})).find((tab) => tab.url === url);
+        if (!original) throw new Error('Chromium could not locate the test tab');
+        await tabs.duplicate(original.id);
+      }, page.url());
+      const copy = await duplicated;
+      await expect(copy.getByRole('button', { name: 'Privacy', exact: true })).not.toHaveClass(/active/);
+      await expect(copy.getByRole('button', { name: /1 private scope not searched/ })).toBeVisible();
+      await expect(copy.getByText('Painted glass heron', { exact: true })).toHaveCount(0);
+      await expect(button).toHaveClass(/active/);
+    } finally { await context.close(); }
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+});
 
 test('Saved choice wins before first paint', async ({ page, memi }) => {
   await page.emulateMedia({ colorScheme: 'light' });
@@ -125,6 +205,139 @@ test('Flat scope names', async ({ page, memi }) => {
     await expect(picker.getByText('a:lone')).toBeVisible();
     await page.keyboard.press('Escape');
   }
+});
+
+for (const width of [1280, 390]) test(`Mixed privacy drill-downs at ${width}px`, async ({ page, memi }) => {
+  await page.setViewportSize({ width, height: 844 });
+  await memi.install('*');
+  const levels = ['normal', 'private', 'confidential'];
+  const ids = [];
+  for (const [i, level] of levels.entries()) {
+    const scope = `tile${i}`;
+    ids.push(await memi.write({ scope, type: 'wug', fields: { whiffle: `Mosaic piece ${i}` }, text: `Mosaic piece ${i}`, entities: ['person:artist'], topics: ['mosaic'] }));
+    if (i) await memi.run('maintenance', 'describe-scope', scope, '--privacy', level);
+  }
+  await memi.run('wait', '--pending', '--privacy', 'confidential');
+  await open(page, memi, 'search', new Date(Date.now() - 86_400_000).toISOString());
+  const notice = page.getByRole('button', { name: /not searched\. Show them/ });
+  const button = page.getByRole('button', { name: 'Privacy', exact: true });
+  for (const i of [0, 1, 2, 0]) {
+    await button.click();
+    await page.getByRole('checkbox', { name: i === 2 ? 'Show confidential' : 'Show private' }).setChecked(i !== 0);
+    await page.keyboard.press('Escape');
+    for (const path of ['search', 'entity/person:artist', 'context', 'graph/topic/mosaic', 'map', 'reference', '', 'views', 'views/type/wug', 'activity']) {
+      await open(page, memi, path);
+      await expect(page.locator('main h1').first(), path).toBeAttached();
+      if (path === 'context') {
+        await page.getByLabel('Task', { exact: true }).fill('Mosaic');
+        await page.getByLabel('Task', { exact: true }).press('Enter');
+        await expect(page.getByText(`${i + 1} ${i === 0 ? 'scope' : 'scopes'} searched`, { exact: true })).toBeVisible();
+      }
+      if (i === 2) await expect(notice, path).toHaveCount(0);
+      else await expect(notice, path).toHaveText(i === 0 ? /1 private scope and 1 confidential scope not searched/ : /1 confidential scope not searched/);
+      if (path === 'map') {
+        const plot = page.getByRole('application', { name: `Map of ${i + 1} records` });
+        await expect(plot).toBeVisible();
+        const legend = page.getByRole('complementary', { name: 'Legend' });
+        await legend.getByRole('button', { name: 'Scopes', exact: true }).click();
+        await expect(legend.locator('li .count')).toHaveText(Array(i + 1).fill('1'));
+        for (let j = 0; j < levels.length; j++) {
+          const group = legend.getByRole('button', { name: new RegExp(`^tile${j} `) });
+          if (j > i) { await expect(group).toHaveCount(0); continue; }
+          if (j) await expect(group.locator('.privacy-label')).toHaveText(levels[j]);
+          else await expect(group.locator('.privacy-label')).toHaveCount(0);
+          await group.click();
+          await expect(group).toHaveAttribute('aria-pressed', 'true');
+          await plot.focus();
+          await page.keyboard.press('Shift+ArrowRight');
+          const tip = page.locator('main .at');
+          await expect(tip.locator('strong')).toHaveText(`Mosaic piece ${j}`);
+          if (j) await expect(tip.locator('.privacy-label')).toHaveText(levels[j]);
+          else await expect(tip.locator('.privacy-label')).toHaveCount(0);
+          await page.keyboard.press('Enter');
+          await expect(panel(page).getByRole('heading', { name: `Mosaic piece ${j}` })).toBeVisible();
+          if (j) await expect(panel(page).locator('.privacy-label').first()).toHaveText(levels[j]);
+          await page.keyboard.press('Escape');
+          await expect(panel(page)).not.toBeVisible();
+          await group.click();
+        }
+      }
+      if (path === 'views') await expect(page.locator('.tables a').filter({ hasText: 'wug' }).locator('.count')).toHaveText(String(i + 1));
+      if (path === 'entity/person:artist') {
+        const records = page.getByRole('region', { name: /^Records/ });
+        await expect(records.getByRole('heading', { level: 2 })).toHaveText(`Records ${i + 1}`);
+        await expect(records.getByRole('link', { name: /Mosaic piece/ })).toHaveCount(i + 1);
+        for (let j = 0; j <= i; j++) {
+          await records.getByRole('link', { name: new RegExp(`Mosaic piece ${j}`) }).click();
+          await expect(panel(page).getByRole('heading', { name: `Mosaic piece ${j}` })).toBeVisible();
+          if (j) await expect(panel(page).locator('.privacy-label').first()).toHaveText(levels[j]);
+          await page.keyboard.press('Escape');
+          await expect(panel(page)).not.toBeVisible();
+        }
+      }
+      if (path === 'reference') {
+        const pkg = page.getByRole('region', { name: 'jabber', exact: true });
+        await pkg.getByRole('button', { name: /^jabber version/ }).click();
+        const type = pkg.getByRole('listitem').filter({ has: page.getByRole('button', { name: 'wug', exact: true }) });
+        await type.getByRole('link', { name: `${i + 1} ${i === 0 ? 'record' : 'records'}`, exact: true }).click();
+        await expect(page.getByRole('heading', { name: `wug ${i + 1}`, exact: true })).toBeVisible();
+        const rows = page.locator('main a:visible').filter({ hasText: 'Mosaic piece' });
+        await expect(rows).toHaveCount(i + 1);
+        for (let j = 0; j <= i; j++) {
+          const row = rows.filter({ hasText: `Mosaic piece ${j}` });
+          if (j) await expect(row.locator('.privacy-label')).toHaveText(levels[j]);
+          else await expect(row.locator('.privacy-label')).toHaveCount(0);
+          await row.click();
+          await expect(panel(page).getByRole('heading', { name: `Mosaic piece ${j}` })).toBeVisible();
+          if (j) await expect(panel(page).locator('.privacy-label').first()).toHaveText(levels[j]);
+          await page.keyboard.press('Escape');
+          await expect(panel(page)).not.toBeVisible();
+        }
+      }
+      if (!['map', 'views', 'reference'].includes(path)) {
+        const container = path.startsWith('graph') ? page.getByRole('complementary', { name: 'Details' }) : page.locator('main');
+        const rows = container.locator('a').filter({ hasText: 'Mosaic piece' });
+        for (let j = 0; j < levels.length; j++) {
+          const row = rows.filter({ hasText: `Mosaic piece ${j}` }).first();
+          if (j > i) await expect(row, path).toHaveCount(0);
+          else {
+            await expect(row, path).toBeVisible();
+            if (j) await expect(row.locator('.privacy-label'), path).toHaveText(levels[j]);
+          }
+        }
+        if (path === '' || path === 'views/type/wug' || path === 'graph/topic/mosaic') {
+          await rows.filter({ hasText: `Mosaic piece ${i}` }).first().click();
+          if (path === 'graph/topic/mosaic') {
+            await expect(container.getByRole('heading', { name: `Mosaic piece ${i}` })).toBeVisible();
+          } else {
+            await expect(panel(page).getByRole('heading', { name: `Mosaic piece ${i}` })).toBeVisible();
+            await page.keyboard.press('Escape');
+          }
+        }
+      }
+      await noSideways(page);
+    }
+    await open(page, memi, '?server');
+    await expect(page.locator('dt').filter({ hasText: /^Embedded$/ }).locator('+ dd')).toHaveText(String(i + 1));
+    await open(page, memi, `search?record=${ids[2]}`);
+    await expect(panel(page).getByRole('heading', { name: 'Mosaic piece 2' })).toBeVisible();
+    await expect(panel(page).locator('.privacy-label').first()).toHaveText('confidential');
+    await page.keyboard.press('Escape');
+  }
+
+  // Deliberate inclusion affects Context alone and removes just that scope from the notice.
+  await open(page, memi, 'context');
+  await page.getByLabel('Task', { exact: true }).fill('Mosaic');
+  await page.getByLabel('Task', { exact: true }).press('Enter');
+  await page.getByRole('button', { name: 'Scopes All' }).click();
+  const picker = page.getByRole('dialog', { name: 'Scopes' });
+  await picker.getByRole('checkbox', { name: /tile2 confidential/ }).check();
+  await page.keyboard.press('Escape');
+  await expect(notice).toHaveText(/1 private scope not searched/);
+  await expect(page.locator('main a').filter({ hasText: 'Mosaic piece 2' }).locator('.privacy-label')).toHaveText('confidential');
+  await expect(button).not.toHaveClass(/active/);
+  await open(page, memi, 'search');
+  await expect(notice).toHaveText(/1 private scope and 1 confidential scope not searched/);
 });
 
 test('Every page fits a phone', async ({ page, memi }) => {

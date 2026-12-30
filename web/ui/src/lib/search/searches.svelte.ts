@@ -4,7 +4,8 @@ import { requestOf, noFilters, type Check, type Filters } from '../filters';
 import { namesIn } from '../entities';
 import { byId, firstOf } from '../pages';
 import { Read } from '../read.svelte';
-import { selectAll, selectionPatterns, type Selection } from '../scopes';
+import { selectAll, scopeRequest, type Selection } from '../scopes';
+import { privacy } from '../privacy.svelte';
 import { names } from '../store.svelte';
 import type { Match, Memory, RecallResult, Tally } from '../types';
 
@@ -23,7 +24,7 @@ export type Found = {
   /** Names of the entities in the fields. */
   called: [string, string | null][];
 };
-export type Counts = { question: string; groups: Tally['groups']; total?: number; fields?: Record<string, number> };
+export type Counts = { question: string; groups: Tally['groups']; total?: number; fields?: Record<string, number>; warnings?: Tally['warnings'] };
 
 const contains = (record: Memory, text: string) => `${record.summary}\n${record.text ?? ''}\n${record.rendered_text ?? ''}`.toLowerCase().includes(text.toLowerCase());
 
@@ -44,13 +45,14 @@ export class Search {
   constructor(private table = false) {}
 
   type = $derived(this.filters.type ? names.types.get(this.filters.type) : undefined);
-  patterns = $derived(selectionPatterns(this.scopes));
+  selection = $derived(scopeRequest(this.scopes));
+  patterns = $derived(this.selection.scopes);
   /** The query ranks, except in a list of a check, which it only narrows. */
   ranks = $derived(Boolean(this.query) && !this.filters.check);
-  question = $derived(JSON.stringify([this.query, this.patterns, this.filters, this.shown, this.sort, Boolean(this.type)]));
-  asked = $derived(JSON.stringify([this.query, this.patterns, this.filters]));
+  question = $derived(JSON.stringify([this.query, this.selection, this.filters, this.shown, this.sort, Boolean(this.type)]));
+  asked = $derived(JSON.stringify([this.query, this.selection, this.filters]));
   /** What the counts depend on. */
-  counted = $derived(JSON.stringify([this.patterns, this.filters, Boolean(this.type)]));
+  counted = $derived(JSON.stringify([this.selection, this.filters, Boolean(this.type)]));
 
   copy() {
     const copy = new Search(this.table);
@@ -64,7 +66,7 @@ export class Search {
     const { query, question, asked, filters, shown } = this;
     const { check, state } = filters;
     const named = (records: Memory[]) => namesIn(records, names.types);
-    const request = { ...requestOf(filters, this.type), scopes: this.patterns };
+    const request = { ...requestOf(filters, this.type), ...this.selection };
     if (this.ranks) {
       const turn = ++searches.turn;
       const limit = Math.min(100, shown);
@@ -114,15 +116,15 @@ export class Search {
   }
 
   async #count(): Promise<Counts> {
-    const { filters, type, patterns: scopes, counted: question } = this;
+    const { filters, type, selection, counted: question } = this;
     const { topics, entities, where, type: name, kind } = requestOf(filters, type);
-    const around = ask<Tally>('tally', { scopes, topics, entities });
+    const around = ask<Tally>('tally', { ...selection, topics, entities });
     // The server refuses conditions on a type it does not know.
     const [all, own, used] = await Promise.all([
-      around, name || kind ? ask<Tally>('tally', { scopes, topics, entities, type: name, where: type ? where : undefined, kind, untyped: Boolean(kind) }) : around,
-      name ? ask<Tally>('tally', { scopes, type: name }) : undefined,
+      around, name || kind ? ask<Tally>('tally', { ...selection, topics, entities, type: name, where: type ? where : undefined, kind, untyped: Boolean(kind) }) : around,
+      name ? ask<Tally>('tally', { ...selection, type: name }) : undefined,
     ]);
-    return { question, groups: all.groups, total: filters.check || (filters.state && filters.state !== 'live') ? undefined : own.records, fields: used?.fields };
+    return { question, groups: all.groups, total: filters.check || (filters.state && filters.state !== 'live') ? undefined : own.records, fields: used?.fields, warnings: own.warnings };
   }
 }
 
@@ -138,7 +140,13 @@ const onlyScope = (scope: string): Selection => ({ all: false, groups: [], scope
 /** The searches of this tab by their address, so that Back finds each as it was left. */
 class Searches {
   /** The last search with an answer, for the Map. */
-  latest = $state.raw<{ query: string; ids: string[]; semantic: boolean }>();
+  #latest = $state.raw<{ query: string; ids: string[]; semantic: boolean }>();
+  #revision = $state(-1);
+  get latest() { return this.#revision === privacy.revision ? this.#latest : undefined; }
+  set latest(value: { query: string; ids: string[]; semantic: boolean } | undefined) {
+    this.#revision = privacy.revision;
+    this.#latest = value;
+  }
   /** Counts the questions that rank, over all searches. */
   turn = 0;
   #all = new Map<string, Search>();

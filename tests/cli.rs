@@ -451,6 +451,20 @@ fn unknown_flag() {
 fn help_without_a_server() {
     let home = TestHome::new();
     fs::write(home.path().join("config.toml"), "not valid TOML").unwrap();
+    for command in [
+        "recall", "get", "query", "context", "catalog", "stats", "events", "graph",
+    ] {
+        let help = home.run(&[command, "--help"]);
+        assert!(help.status.success(), "{command}");
+        let help = String::from_utf8(help.stdout).unwrap();
+        assert!(!help.contains("--exclude-scopes"), "{command}");
+        if command == "get" {
+            assert!(!help.contains("--scopes"));
+        }
+        if command == "query" {
+            assert!(!help.split_whitespace().any(|word| word == "--pin"));
+        }
+    }
     let help = home.run(&["recall", "--help"]);
     assert!(help.status.success());
     assert!(
@@ -1037,6 +1051,25 @@ fn machine_readable_success() {
     let output = server.run(&["--quiet", "stats"]);
     assert!(output.stderr.is_empty());
     assert_eq!(ok(&output)["ok"], true);
+}
+
+#[test]
+fn web_snapshot_fields_are_not_in_cli_output() {
+    let server = TestServer::new();
+    let record = server.ok(&["write", "--entity", "person:sculptor", "A clay tile"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    let graph = server.ok(&["graph", "person:sculptor"]);
+    assert_eq!(graph.as_object().unwrap().len(), 4, "{graph}");
+    assert!(graph.get("memories").is_none());
+    assert_eq!(graph["nodes"][0]["memories"], 1); // The existing entity count stays.
+    assert_eq!(graph["nodes"][1]["id"], id);
+    assert_eq!(graph["nodes"][1]["scope"], "global"); // Existing graph node field.
+    assert_eq!(graph["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(graph["truncated"], false);
+
+    let stats = server.ok(&["stats"]);
+    assert!(stats["scopes"]["global"].is_object());
+    assert!(stats.get("record_types").is_none()); // Overview members are web-only.
 }
 
 #[test]

@@ -222,7 +222,7 @@ pub(crate) fn get_on(
     get_filtered(conn, policy, policy, policy.restricted(), request)
 }
 
-fn get_filtered(
+pub(crate) fn get_filtered(
     conn: &Connection,
     access: &ScopePolicy,
     policy: &ScopePolicy,

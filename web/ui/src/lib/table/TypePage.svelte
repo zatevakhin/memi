@@ -9,6 +9,7 @@
   import ActiveFilters from '../parts/ActiveFilters.svelte';
   import Icon from '../parts/Icon.svelte';
   import Mark from '../parts/Mark.svelte';
+  import PrivacyNotice from '../parts/PrivacyNotice.svelte';
   import ScopePicker from '../parts/ScopePicker.svelte';
   import Trouble from '../parts/Trouble.svelte';
   import Waiting from '../parts/Waiting.svelte';
@@ -39,6 +40,7 @@
   }
 </script>
 
+<PrivacyNotice warnings={counts.value?.question === search.counted ? counts.value?.warnings : undefined} />
 {#if !found || !counts.value}<h1 class="unseen">{type.name}</h1><Trouble read={read.error ? read : counts} />
 {:else}
 <nav class="small"><a href={to.views}>Views</a></nav>
@@ -50,7 +52,7 @@
       <Popover.Trigger class="btn"><Icon name="plus" size={14} />Filter</Popover.Trigger>
       <Popover.Portal>
         <Popover.Content class="popover table-filter" align="start" sideOffset={6} collisionPadding={8} aria-label="Filter">
-          <FieldFilters {type} used={counts.value?.fields} filters={search.filters} scopes={search.patterns} onchange={(filters) => set({ filters })} open={search.open} onopen={(open) => { search.open = open; }} />
+          <FieldFilters {type} used={counts.value?.fields} filters={search.filters} selection={search.selection} onchange={(filters) => set({ filters })} open={search.open} onopen={(open) => { search.open = open; }} />
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

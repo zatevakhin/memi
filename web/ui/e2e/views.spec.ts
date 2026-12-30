@@ -22,6 +22,38 @@ test('Run a view without knowing a key', async ({ page, memi }) => {
   await expect(panel(page).getByText('2030-01-08')).toBeVisible();
 });
 
+test('View parameter choices narrow with the view selection', async ({ page, memi }) => {
+  await memi.install('*');
+  for (const [scope, key] of [['tile:a', 'Amber'], ['tile:b', 'Copper'], ['tile:c', 'Violet']]) {
+    await memi.write({ scope, type: 'tove', fields: { gyre: `vorpal:${key}` } });
+    await memi.write({ scope, type: 'blicket', fields: { chortle: `vorpal:${key}`, brillig: '2030-01-02' }, text: `${key} ticket` });
+  }
+  await memi.run('maintenance', 'describe-scope', 'tile:c', '--privacy', 'confidential');
+  await open(page, memi, 'views/jabber.uffish');
+  await page.getByLabel('day').fill('2030-01-01');
+  const choices = page.getByRole('region', { name: 'Choose thing' });
+  await expect(choices.getByRole('button', { name: /amber/i })).toBeVisible();
+  const scopes = page.locator('.scope-trigger');
+  await scopes.click();
+  const picker = page.getByRole('dialog', { name: 'Scopes' });
+  await picker.getByRole('button', { name: 'Scopes in tile:' }).click();
+  await picker.getByRole('checkbox', { name: /tile:a/ }).uncheck();
+  await page.keyboard.press('Escape');
+  await expect(choices.getByRole('button', { name: /copper/i })).toBeVisible();
+  await expect(choices.getByRole('button', { name: /amber|violet/i })).toHaveCount(0);
+  await page.getByRole('button', { name: 'thing: Choose' }).click();
+  await expect(page.getByRole('option')).toHaveText([/copper/i]);
+  await page.keyboard.press('Escape');
+  await scopes.click();
+  await picker.getByRole('checkbox', { name: /tile:c confidential/ }).check();
+  await page.keyboard.press('Escape');
+  await pick(page, 'thing', 'Violet', /violet/i);
+  await expect(page.getByRole('heading', { name: '1 record', exact: true })).toBeVisible();
+  await expect(page.locator('main a[href*="record="]:visible .privacy-label')).toHaveText('confidential');
+  await expect(page.getByRole('button', { name: /not searched/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Privacy', exact: true })).not.toHaveClass(/active/);
+});
+
 test('A type without a view', async ({ page, memi }) => {
   await memi.install('home');
   await memi.write({ type: 'tove', fields: { gyre: 'vorpal:one', slithy: false, wabe: 0 } });

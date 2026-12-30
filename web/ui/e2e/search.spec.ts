@@ -180,18 +180,22 @@ test('A search sends its scopes as a pattern', async ({ page, memi }) => {
   for (const scope of ['fleet:a', 'fleet:b', 'global', 'lone']) await memi.write({ text: `kiln in ${scope}`, scope });
   await open(page, memi, 'search');
   const asked: string[] = [];
-  page.on('request', (request) => { if (request.url().endsWith('/ui/api/search')) asked.push(JSON.stringify(request.postDataJSON().scopes)); });
+  page.on('request', (request) => {
+    if (!request.url().endsWith('/ui/api/search')) return;
+    const { scopes, exclude_scopes } = request.postDataJSON();
+    asked.push(JSON.stringify([scopes, exclude_scopes]));
+  });
   await ask(page, 'kiln');
   await expect(rows(page)).toHaveCount(4);
   await page.getByRole('button', { name: 'Scopes All' }).click();
   const picker = page.getByRole('dialog', { name: 'Scopes' });
   await picker.getByRole('checkbox', { name: 'lone' }).uncheck();
   await expect(rows(page)).toHaveCount(3);
-  expect(asked.at(-1)).toBe('["fleet:*","global"]');
+  expect(asked.at(-1)).toBe('[["*"],["lone"]]');
   await picker.getByRole('button', { name: 'Scopes in fleet:' }).click();
   await picker.getByRole('checkbox', { name: 'fleet:b' }).uncheck();
   await expect(rows(page)).toHaveCount(2);
-  expect(asked.at(-1)).toBe('["fleet:a","global"]');
+  expect(asked.at(-1)).toBe('[["*"],["fleet:b","lone"]]');
 });
 
 test('Back and Forward follow what was opened, and private input stays in the page', async ({ page, memi }) => {

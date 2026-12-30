@@ -1,7 +1,7 @@
 import { ask } from '../api';
 import { byId } from '../pages';
 import { Read } from '../read.svelte';
-import { selectAll, selectionPatterns, type Selection } from '../scopes';
+import { selectAll, scopeRequest, type Selection } from '../scopes';
 import type { ContextResult, Match, Memory, RecallResult } from '../types';
 import { briefingOf, DEFAULT, EVERYTHING, namedIn, type Briefing } from './briefing';
 
@@ -24,22 +24,22 @@ class Task {
   scopes = $state.raw<Selection>(selectAll(true));
   /** How many of the missing records are listed. */
   listed = $state(0);
-  patterns = $derived(selectionPatterns(this.scopes));
-  asked = $derived(JSON.stringify([this.task, this.patterns, this.size]));
+  selection = $derived(scopeRequest(this.scopes));
+  asked = $derived(JSON.stringify([this.task, this.selection, this.size]));
   question = $derived(JSON.stringify([this.asked, this.listed]));
   read = new Read(() => this.#ask(), { settle: 8000 });
 
   async #ask(): Promise<Answer> {
-    const { task, patterns: scopes, size, asked, question, listed } = this;
-    const request = { scopes, ...(task ? { query: task } : {}) };
+    const { task, selection, size, asked, question, listed } = this;
+    const request = { ...selection, ...(task ? { query: task } : {}) };
     const [answer, all, ranked] = await Promise.all([
       ask<ContextResult>('context', { ...request, budget: size }), ask<ContextResult>('context', { ...request, budget: EVERYTHING }),
-      task ? ask<RecallResult>('recall', { query: task, scopes, limit: 100 }) : undefined,
+      task ? ask<RecallResult>('recall', { query: task, ...selection, limit: 100 }) : undefined,
     ]);
     const briefing = briefingOf(answer, all);
     const excluded = namedIn(answer.warnings, 'insight_excluded');
     const shown = [...briefing.lines, ...briefing.missing.slice(0, Math.max(listed, briefing.pinned.missing))];
-    const records = await byId([...shown.map(({ item }) => item.id), ...excluded]);
+    const records = await byId([...shown.map(({ item }) => item.id), ...excluded], selection);
     return {
       ...briefing, asked, question, task, size, answer, excluded,
       records: new Map(records.map((record) => [record.id, record])), matches: new Map(ranked?.results.map((match) => [match.id, match])),

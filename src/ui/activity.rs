@@ -45,6 +45,7 @@ struct Filter {
     last: usize,
     kinds: Vec<String>,
     scopes: Vec<String>,
+    exclude_scopes: Vec<String>,
     privacy: Privacy,
     resume: Option<i64>,
     checkpoints: bool,
@@ -65,6 +66,7 @@ impl Filter {
             last: LAST,
             kinds: Vec::new(),
             scopes: Vec::new(),
+            exclude_scopes: Vec::new(),
             privacy: server.default_privacy,
             resume: None,
             checkpoints: false,
@@ -83,6 +85,7 @@ impl Filter {
                 }
                 "kind" => filter.kinds.push(value),
                 "scope" => filter.scopes.push(value),
+                "exclude_scopes" => filter.exclude_scopes.push(value),
                 "privacy" => {
                     filter.privacy = crate::ops::parse_read_privacy(&json!(value))?;
                     filter.checkpoints = true;
@@ -244,7 +247,8 @@ fn page(
         .filter(|s| !model::is_scope_pattern(s))
         .cloned()
         .collect();
-    let visibility = Visibility::new(&tx, policy, filter.privacy, &literals)?;
+    let policy = super::policy_except(&tx, policy, &filter.exclude_scopes)?;
+    let visibility = Visibility::new(&tx, &policy, filter.privacy, &literals)?;
     let warnings = warnings(&visibility.omitted, |scope| filter.selects(scope));
     let wanted = |row: &Row<'_>| -> Result<Option<Event>> {
         let event = visible_event(&tx, &visibility, row, |kind, scope| {
@@ -558,6 +562,7 @@ mod tests {
             last: LAST,
             kinds: Vec::new(),
             scopes: vec!["lab*".into()],
+            exclude_scopes: Vec::new(),
             privacy: Privacy::Normal,
             resume: None,
             checkpoints: false,

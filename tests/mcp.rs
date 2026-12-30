@@ -1536,6 +1536,14 @@ async fn tools_describe_themselves() {
         );
         let schema = Value::Object((*tool.input_schema).clone());
         check_properties(&tool.name, &schema, &schema, &mut Default::default());
+        let properties = &schema["properties"];
+        assert!(properties.get("exclude_scopes").is_none(), "{}", tool.name);
+        if tool.name == "memory_get" {
+            assert!(properties.get("scopes").is_none());
+        }
+        if tool.name == "memory_query" {
+            assert!(properties.get("pin").is_none());
+        }
     }
     cancel(client).await;
 }
@@ -2107,6 +2115,33 @@ async fn all_tools() {
     ] {
         assert!(tools.iter().any(|tool| tool.name == name), "{name}");
     }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn web_snapshot_fields_are_not_in_mcp_output() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let record = server.ok(&["write", "--entity", "person:sculptor", "A clay tile"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    let client = unix(&server.home, "/mcp/admin").await;
+    let reply = call(&client, "memory_graph", json!({"node":"person:sculptor"})).await;
+    let graph = reply.structured_content.unwrap();
+    assert!(graph.get("memories").is_none());
+    assert_eq!(graph["nodes"][0]["memories"], 1);
+    assert_eq!(graph["nodes"][1]["id"], id);
+    assert_eq!(graph["nodes"][1]["scope"], "global");
+    assert_eq!(graph["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(graph["truncated"], false);
+    assert_eq!(graph, server.ok(&["graph", "person:sculptor"]));
+    let text = &reply.content[0].as_text().unwrap().text;
+    let cli = server.run(&["--text", "graph", "person:sculptor"]);
+    assert!(cli.status.success());
+    assert_eq!(text.trim(), String::from_utf8(cli.stdout).unwrap().trim());
+
+    let reply = call(&client, "memory_stats", json!({})).await;
+    let stats = reply.structured_content.unwrap();
+    assert!(stats["scopes"]["global"].is_object());
+    assert!(stats.get("record_types").is_none()); // Overview members are web-only.
     cancel(client).await;
 }
 

@@ -13,25 +13,26 @@
   import { trail, type Step } from '../../../lib/graph/trail.svelte';
   import { Hold } from '../../../lib/hold.svelte';
   import Nothing from '../../../lib/parts/Nothing.svelte';
+  import PrivacyNotice from '../../../lib/parts/PrivacyNotice.svelte';
   import ScopePicker from '../../../lib/parts/ScopePicker.svelte';
   import Trouble from '../../../lib/parts/Trouble.svelte';
   import Waiting from '../../../lib/parts/Waiting.svelte';
   import { chosen as scopeChoice } from '../../../lib/graph/scopes.svelte';
   import { place } from '../../../lib/place.svelte';
   import { Read } from '../../../lib/read.svelte';
-  import { selectionPatterns } from '../../../lib/scopes';
+  import { scopeRequest } from '../../../lib/scopes';
   import { catalog, names } from '../../../lib/store.svelte';
   import type { Overview } from '../../../lib/types';
 
   const parts = $derived(place.path.split('/').slice(2));
   const [sort, name] = $derived([parts[0] ?? '', unpart(parts[1] ?? '')]);
   const isMember = $derived(sort === 'record' || sort === 'entity');
-  const scopes = $derived(selectionPatterns(scopeChoice.value));
+  const selection = $derived(scopeRequest(scopeChoice.value));
 
   /** The overview has the strongest pairs of topics, and all of the one that is open. */
   const topic = $derived(sort === 'topic' && name ? name : undefined);
-  const question = $derived(scopes.join() + (topic === undefined ? '' : `\n${topic}`));
-  const overview = new Read(async () => { const asked = question; return { asked, ...(await askMore<Overview>('overview', { scopes }, topic === undefined ? {} : { topic })) }; }).use(() => question);
+  const question = $derived(JSON.stringify(selection) + (topic === undefined ? '' : `\n${topic}`));
+  const overview = new Read(async () => { const asked = question; return { asked, ...(await askMore<Overview>('overview', selection, topic === undefined ? {} : { topic })) }; }).use(() => question);
 
   // From a member the way back leads to the picture it was reached from.
   let last = $state<Mode>();
@@ -52,7 +53,7 @@
   const height = $derived(narrow ? Math.max(320, Math.round(tall * 0.52)) : Math.max(420, tall - 48 - 48));
   /** Badges and labels say what the catalog knows of a name, and are measured once. */
   const known = $derived(Boolean(catalog.value || catalog.error));
-  const picture = $derived(known && shape && width && mode ? pictureFor(`${mode} ${scopes.join()}`, width, height - FOOT) : undefined);
+  const picture = $derived(known && shape && width && mode ? pictureFor(`${mode} ${JSON.stringify(selection)}`, width, height - FOOT) : undefined);
   const group = $derived(shape && !isMember && name ? groupAt(shape, sort, name) : undefined);
   const chosen = $derived(group?.id ?? (!isMember && name ? `${sort}/${name}` : undefined));
   $effect.pre(() => {
@@ -63,9 +64,9 @@
   const member = new Read<{ of: string; asked: string; picture: MemberPicture } | undefined>(async () => {
     if (!isMember) return undefined;
     const of = place.path;
-    return { of, asked: `${of} ${scopes.join()}`, picture: await readMember(name, scopes, names.types) };
+    return { of, asked: `${of} ${JSON.stringify(selection)}`, picture: await readMember(name, selection, names.types) };
   }).use();
-  $effect(() => { void place.path; void scopes; if (isMember && catalog.value) void member.again(); });
+  $effect(() => { void place.path; void selection; if (isMember && catalog.value) void member.again(); });
   /** The previous picture stays until the next one is there. */
   const latest = $derived(isMember ? member.value : undefined);
   /** Picture and list show the same neighbours, so both wait while the reader is on either. */
@@ -109,8 +110,9 @@
 </script>
 
 <svelte:window bind:innerHeight={tall} />
+<PrivacyNotice warnings={overview.value?.asked === question ? overview.value?.warnings : undefined} />
 
-{#if overview.value?.records === 0 && scopeChoice.value.all && !overview.value.entity_types.total}<Nothing title="Graph" line="What the store holds and how it is connected." />
+{#if overview.value?.records === 0 && scopeChoice.value.all && !scopeChoice.value.except?.length && !overview.value.warnings?.some(({ code }) => code === 'privacy') && !overview.value.entity_types.total && !isMember}<Nothing title="Graph" line="What the store holds and how it is connected." />
 {:else}
   <div class="graph" {@attach isMember && ties.guard}>
     <div class="picture">
@@ -133,9 +135,9 @@
       </div>
     </div>
     <aside aria-label="Details">
-      {#if isMember}{#if seen}<MemberSide member={seen.picture} {scopes} bind:open />{/if}
+      {#if isMember}{#if seen}<MemberSide member={seen.picture} {selection} bind:open />{/if}
       {:else if chosen}
-        {#if group}{#key chosen}<GroupSide {group} shape={shape!} {scopes} asked={overview.value?.asked ?? ''} />{/key}
+        {#if group}{#key chosen}<GroupSide {group} shape={shape!} {selection} asked={overview.value?.asked ?? ''} />{/key}
         {:else if shape}<h1>{name}</h1><p class="quiet">Nothing in these scopes</p>{/if}
       {:else if overview.value && shape && picture && mode}<h1 class="unseen">Graph</h1><StoreSide overview={overview.value} asked={overview.value.asked} {shape} {picture} {mode} bind:unfolded />{/if}
     </aside>

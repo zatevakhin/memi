@@ -20,6 +20,7 @@ use crate::{
         feed::{SELECT_EVENT, Visibility, visible_event},
         graph::{GraphEdge, GraphNode, relations_of},
     },
+    retrieval::{Privacy, ScopeSelection},
 };
 
 type Body<T> = std::result::Result<Json<T>, JsonRejection>;
@@ -42,6 +43,7 @@ pub(super) struct ChangesRequest {
     limit: Option<u32>,
     /// Only events before this sequence number: the last one of the previous page.
     before: Option<i64>,
+    privacy: Option<Privacy>,
 }
 
 #[derive(Serialize)]
@@ -57,7 +59,7 @@ pub(super) async fn changes(State(ui): State<Ui>, body: Body<ChangesRequest>) ->
     let limit = page_size(request.limit)?;
     let server = ui.server()?;
     let policy = server.policy.clone();
-    let privacy = server.default_privacy;
+    let privacy = request.privacy.unwrap_or(server.default_privacy);
     let read = server.store.read(move |conn| {
         let tx = conn.unchecked_transaction()?;
         let visibility = Visibility::new(&tx, &policy, privacy, &[])?;
@@ -110,6 +112,7 @@ pub(super) struct RelationsRequest {
     limit: Option<u32>,
     #[serde(default)]
     offset: usize,
+    privacy: Option<Privacy>,
 }
 
 #[derive(Serialize)]
@@ -135,9 +138,11 @@ pub(super) async fn relations(
     let Json(request) = body.map_err(|_| Error::usage("invalid relations parameters"))?;
     let limit = page_size(request.limit)?;
     let server = ui.server()?;
-    let policy = server.policy.clone();
+    let selection = ScopeSelection::broad(&server)
+        .with_privacy(request.privacy.unwrap_or(server.default_privacy));
     let read = server.store.read(move |conn| {
         let tx = conn.unchecked_transaction()?;
+        let (policy, _) = selection.neighbours(&tx)?;
         let (entity, found) = relations_of(&tx, &policy, &request.entity)?;
         let total = found.len();
         let relations = found

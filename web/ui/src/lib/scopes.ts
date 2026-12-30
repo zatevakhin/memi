@@ -4,7 +4,9 @@
  * because the pattern `p:*` does not match it. The page sends patterns as they are and never expands one.
  */
 
-export type ScopeRow = { scope: string; live: number };
+import type { Privacy } from './privacy.svelte';
+
+export type ScopeRow = { scope: string; live?: number; privacy?: Privacy };
 
 /** `size` and `live` describe the whole group (what `p:*` selects), even when search narrows `members`. */
 export type ScopeGroup<T extends ScopeRow> = { kind: 'group'; prefix: string; members: T[]; size: number; live: number };
@@ -25,7 +27,7 @@ function sharedPrefixes(rows: ScopeRow[]) {
   const seen = new Set<string>();
   const shared = new Set<string>();
   for (const row of rows) {
-    const prefix = row.live > 0 ? groupOf(row.scope) : undefined;
+    const prefix = row.live !== 0 ? groupOf(row.scope) : undefined;
     if (prefix === undefined) continue;
     if (seen.has(prefix)) shared.add(prefix);
     seen.add(prefix);
@@ -41,14 +43,14 @@ export function groupScopes<T extends ScopeRow>(rows: T[]): Grouped<T> {
   const single: ScopeEntry<T>[] = [];
   const folded: T[] = [];
   for (const row of sorted) {
-    if (row.live <= 0) { folded.push(row); continue; }
+    if (row.live === 0) { folded.push(row); continue; }
     const prefix = groupOf(row.scope);
     if (prefix === undefined || !shared.has(prefix)) { single.push({ kind: 'scope', row }); continue; }
     let group = groups.get(prefix);
     if (!group) groups.set(prefix, group = { kind: 'group', prefix, members: [], size: 0, live: 0 });
     group.members.push(row);
     group.size += 1;
-    group.live += row.live;
+    group.live += row.live ?? 0;
   }
   const grouped = [...groups.values()].sort((a, b) => byName(a.prefix, b.prefix));
   return { entries: [...grouped, ...single], folded };
@@ -76,7 +78,7 @@ export function searchScopes<T extends ScopeRow>(grouped: Grouped<T>, query: str
 }
 
 /** Live memories over every listed scope. */
-export const totalLive = (rows: ScopeRow[]) => rows.reduce((sum, row) => sum + Math.max(row.live, 0), 0);
+export const totalLive = (rows: ScopeRow[]) => rows.reduce((sum, row) => sum + Math.max(row.live ?? 0, 0), 0);
 
 // Single mode: one value, a scope name, a group pattern `p:*`, or `*`.
 
@@ -85,67 +87,59 @@ const groupPattern = (prefix: string) => `${prefix}*`;
 
 // Multi mode: everything, whole groups and single names.
 
-export type Selection = { all: boolean; groups: string[]; scopes: string[] };
+export type Selection = { all: boolean; groups: string[]; scopes: string[]; except?: string[] };
 export const noSelection: Selection = { all: false, groups: [], scopes: [] };
 
 /** Every listed scope of a group, including those without live memories, since `p:*` matches them too. */
 const membersOf = (rows: ScopeRow[], prefix: string) => rows.filter((row) => groupOf(row.scope) === prefix).map((row) => row.scope);
 
-/** Every listed scope expressed as whole groups and ungrouped names; the starting point when `All` is narrowed. */
-function everything(rows: ScopeRow[]): Selection {
-  const shared = sharedPrefixes(rows);
-  const groups = [...shared].sort(byName);
-  const scopes = rows.map((row) => row.scope).filter((scope) => !shared.has(groupOf(scope) ?? '')).sort(byName);
-  return { all: false, groups, scopes };
-}
-
-export const isChecked = (selection: Selection, scope: string) => {
+export const isChecked = (selection: Selection, scope: string, eligible = true) => {
   const prefix = groupOf(scope);
-  return selection.all || (prefix !== undefined && selection.groups.includes(prefix)) || selection.scopes.includes(scope);
+  return selection.scopes.includes(scope) || (eligible && !selection.except?.includes(scope) && (selection.all || (prefix !== undefined && selection.groups.includes(prefix))));
 };
 
 /** `all` when the group pattern (or `*`) is selected, `some` when some members are, otherwise `none`. */
 export function groupState(selection: Selection, prefix: string, rows: ScopeRow[]): 'all' | 'some' | 'none' {
-  if (selection.all || selection.groups.includes(prefix)) return 'all';
-  return membersOf(rows, prefix).some((scope) => selection.scopes.includes(scope)) ? 'some' : 'none';
+  const members = membersOf(rows, prefix);
+  if ((selection.all || selection.groups.includes(prefix)) && !members.some((scope) => selection.except?.includes(scope))) return 'all';
+  return members.some((scope) => isChecked(selection, scope, rows.some((row) => row.scope === scope && row.live !== undefined))) ? 'some' : 'none';
 }
 
 export const selectAll = (on: boolean): Selection => (on ? { all: true, groups: [], scopes: [] } : noSelection);
 
 export function toggleGroup(selection: Selection, prefix: string, on: boolean, rows: ScopeRow[]): Selection {
-  const base = selection.all ? everything(rows) : selection;
   const members = membersOf(rows, prefix);
-  const scopes = base.scopes.filter((scope) => !members.includes(scope));
-  const groups = base.groups.filter((group) => group !== prefix);
-  return { all: false, groups: on ? [...groups, prefix].sort(byName) : groups, scopes };
+  const groups = selection.groups.filter((group) => group !== prefix);
+  const scopes = on ? selection.scopes : selection.scopes.filter((scope) => !members.includes(scope));
+  const except = (selection.except ?? []).filter((name) => !members.includes(name));
+  if (selection.all && !on) except.push(...members);
+  return { all: selection.all, groups: on && !selection.all ? [...groups, prefix].sort(byName) : groups, scopes, ...(except.length ? { except: except.sort(byName) } : {}) };
 }
 
-/** Checks or unchecks one scope. Unchecking a member of a selected group (or of `All`) sends the remaining names. */
+/** Unchecking a member must not turn its siblings into exact choices. */
 export function toggleScope(selection: Selection, scope: string, on: boolean, rows: ScopeRow[]): Selection {
-  if (on) {
-    if (isChecked(selection, scope)) return selection;
-    return { ...selection, scopes: [...selection.scopes, scope].sort(byName) };
-  }
-  const base = selection.all ? everything(rows) : selection;
-  const prefix = groupOf(scope);
-  if (prefix !== undefined && base.groups.includes(prefix)) {
-    const remaining = membersOf(rows, prefix).filter((name) => name !== scope);
-    return {
-      all: false, groups: base.groups.filter((group) => group !== prefix),
-      scopes: [...base.scopes, ...remaining].sort(byName),
-    };
-  }
-  return { ...base, scopes: base.scopes.filter((name) => name !== scope) };
+  const eligible = rows.find((row) => row.scope === scope)?.live !== undefined;
+  const scopes = selection.scopes.filter((name) => name !== scope);
+  const except = (selection.except ?? []).filter((name) => name !== scope);
+  const broad = selection.all || selection.groups.includes(groupOf(scope) ?? '');
+  if (on && (!broad || !eligible)) scopes.push(scope);
+  if (!on && broad) except.push(scope);
+  return { all: selection.all, groups: selection.groups, scopes: scopes.sort(byName), ...(except.length ? { except: except.sort(byName) } : {}) };
 }
 
 /** The scope arguments to send: `*`, `p:*` per selected group and exact names otherwise; empty means omit. */
 export function selectionPatterns(selection: Selection): string[] {
-  if (selection.all) return [ALL];
-  return [...selection.groups.map(groupPattern), ...selection.scopes];
+  return [...(selection.all ? [ALL] : selection.groups.map(groupPattern)), ...selection.scopes];
 }
 
+export type ScopeRequest = { scopes: string[]; exclude_scopes?: string[] };
+export const scopeRequest = (selection: Selection): ScopeRequest => ({
+  scopes: selectionPatterns(selection), ...(selection.except?.length ? { exclude_scopes: selection.except } : {}),
+});
+
 export function selectionLabel(selection: Selection) {
-  if (selection.all) return 'All scopes';
+  if (selection.except?.length) return `${selection.all ? 'All scopes' : selectionPatterns(selection).join(', ')} except ${selection.except.join(', ')}`;
+  if (selection.all) return selection.scopes.length ? `All + ${selection.scopes.join(', ')}` : 'All scopes';
   const patterns = selectionPatterns(selection);
   return patterns.length ? patterns.join(', ') : 'Default scopes';
 }

@@ -599,6 +599,17 @@ pub(crate) fn relations_of(
 }
 
 pub(crate) async fn graph(server: &Server, request: GraphRequest) -> Result<GraphResult> {
+    graph_with(server, request, |_, _, _, result| Ok(result)).await
+}
+
+/// Project a graph and any surface-specific details from the same eligible snapshot.
+pub(crate) async fn graph_with<T: Send + 'static>(
+    server: &Server,
+    request: GraphRequest,
+    project: impl FnOnce(&Connection, &ScopePolicy, &ScopePolicy, GraphResult) -> Result<T>
+    + Send
+    + 'static,
+) -> Result<T> {
     use crate::retrieval::ScopeSelection;
     let policy = server.policy.clone();
     let selection = if request.scopes.is_empty() {
@@ -614,7 +625,7 @@ pub(crate) async fn graph(server: &Server, request: GraphRequest) -> Result<Grap
             let visible = policy.intersect_literals(&eligible.names);
             let mut result = graph_filtered(&tx, &policy, &visible, request)?;
             result.warnings.extend(eligible.warning());
-            Ok(result)
+            project(&tx, &policy, &visible, result)
         })
         .await
 }

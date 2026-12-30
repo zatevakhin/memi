@@ -12,16 +12,22 @@
   import { selectAll } from '../lib/scopes';
   import { searches } from '../lib/search/searches.svelte';
   import { status } from '../lib/status/status.svelte';
-  import { catalog } from '../lib/store.svelte';
+  import { catalog, overview, scopes } from '../lib/store.svelte';
   import { clock } from '../lib/time.svelte';
   import { visit } from '../lib/visit.svelte';
   import Icon, { type IconName } from '../lib/parts/Icon.svelte';
   import Palette from '../lib/parts/Palette.svelte';
   import Panel from '../lib/parts/Panel.svelte';
+  import PrivacyChoice from '../lib/parts/PrivacyChoice.svelte';
+  import PrivacyNotice from '../lib/parts/PrivacyNotice.svelte';
+  import { privacy } from '../lib/privacy.svelte';
   import ThemeChoice from '../lib/parts/ThemeChoice.svelte';
 
   let { children } = $props();
   catalog.use();
+  scopes.use();
+  overview.use();
+  status.usePrivacy();
   onMount(() => live.start());
   onMount(() => clock.start());
   onMount(() => status.start());
@@ -75,13 +81,19 @@
   <div class="tools">
     <span role="status">{#if live.status === 'down'}{@render sign('offline', 'Disconnected', 'Disconnected, trying again')}{:else if status.sign}{@render sign('warning', status.sign, 'Show the status of the server')}{/if}</span>
     <button class="btn plain find" aria-label="Search" aria-keyshortcuts={apple ? 'Meta+K' : 'Control+K'} onclick={() => { palette.open = true; }}><Icon name="search" /><kbd>{apple ? '⌘K' : 'Ctrl K'}</kbd></button>
+    <PrivacyChoice />
     <ThemeChoice />
   </div>
 </header>
 
-<main id="main" tabindex="-1">{@render children()}</main>
-{#if place.record || place.server}<Panel id={place.record} />{/if}
-<Palette bind:open={palette.open} />
+<main id="main" tabindex="-1">
+  {#if !['/activity', '/search', '/context', '/graph', '/views/'].some((path) => place.path.startsWith(path))}<PrivacyNotice warnings={overview.value?.warnings} />{/if}
+  {#key place.path === '/activity' ? 0 : privacy.revision}{@render children()}{/key}
+</main>
+{#key privacy.revision}
+  {#if place.record || place.server}<Panel id={place.record} />{/if}
+  <Palette bind:open={palette.open} />
+{/key}
 
 <style>
   header {

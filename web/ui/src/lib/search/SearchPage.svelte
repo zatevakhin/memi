@@ -11,6 +11,7 @@
   import Note from '../parts/Note.svelte';
   import Nothing from '../parts/Nothing.svelte';
   import RecordLine from '../parts/RecordLine.svelte';
+  import PrivacyNotice from '../parts/PrivacyNotice.svelte';
   import ScopePicker from '../parts/ScopePicker.svelte';
   import Trouble from '../parts/Trouble.svelte';
   import Waiting from '../parts/Waiting.svelte';
@@ -45,7 +46,7 @@
   const called = $derived(new Map(found?.called));
   const matches = $derived(new Map(found?.ranked?.matches.map((match) => [match.id, match])));
   const without = $derived(found?.ranked?.degraded.map((one) => one.signal) ?? []);
-  const warned = $derived((found?.ranked?.warnings ?? []).filter((one) => one.code !== 'insight_support'));
+  const warned = $derived((found?.ranked?.warnings ?? []).filter((one) => one.code !== 'insight_support' && one.code !== 'privacy'));
   const leftOut = $derived(warned.filter((one) => one.code === 'insight_excluded').length);
   const check = $derived(search.filters.check);
   const chosen = $derived(search.filters.type ?? search.filters.kind);
@@ -95,6 +96,7 @@
 <div class="columns">
   <aside aria-label="Filters" class={{ filtering }}><SearchSide {search} change={(filters) => change({ filters })} /></aside>
   <div class="main">
+    <PrivacyNotice warnings={counts.value?.question === search.counted ? counts.value?.warnings : undefined} />
     <ActiveFilters filters={search.filters} type={search.type} onchange={(filters) => change({ filters })} />
     <div class="heading">
       <h2 class="trunc">{#if old}{search.query ? `Searching for “${search.query}”` : 'Searching'}{:else if found && !failed}{says}{:else}&nbsp;{/if}</h2>

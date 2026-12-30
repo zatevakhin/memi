@@ -5,6 +5,7 @@
   import type { Memory } from '../types';
   import Name from './Name.svelte';
   import Note from './Note.svelte';
+  import PrivacyLabel from './PrivacyLabel.svelte';
   // What a record says: its title, its text and its fields. `called` has the names of its entities.
   type Props = { record: Memory; called: Map<string, string | null>; /** Cuts a long text until asked for all. */ brief?: boolean; /** A page about one entity has its name and says so once. */ of?: { key: string; title: string }; heading?: 'h1' | 'h2' };
   let { record, called, brief = false, of, heading = 'h2' }: Props = $props();
@@ -37,6 +38,7 @@
 </script>
 
 <section class="said">
+  <PrivacyLabel scope={record.scope} />
   {#if !said}<svelte:element this={heading} class={['title wrap', { long: title.length > 120 }]}>{title}</svelte:element>{/if}
   {#if record.state !== 'live'}<Note tone="warn">{readable(record.state)}{record.status_reason ? `: ${record.status_reason}` : ''}</Note>{/if}
   {#if record.support === 'needs_review' || record.support === 'unsupported'}<Note tone="warn">Its evidence has changed</Note>{/if}

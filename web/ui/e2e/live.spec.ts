@@ -69,6 +69,24 @@ test('Counted and connected lists stay under the pointer', async ({ page, memi }
 
 test.describe('on a phone', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test('Activity shows a fresh privacy snapshot without tapping the new count', async ({ page, memi }) => {
+    await memi.write({ text: 'Table sketch' });
+    await memi.write({ text: 'Drawer sketch', scope: 'drawer' });
+    await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
+    await open(page, memi, 'activity');
+    const titles = page.locator('main .event .title');
+    await expect(titles).toHaveText(['Table sketch']);
+    await page.getByRole('button', { name: /1 private scope not searched/ }).tap();
+    await expect(titles.filter({ hasText: 'Drawer sketch' })).toBeVisible();
+    await memi.write({ text: 'Held draft', scope: 'drawer' });
+    const pending = page.getByRole('button', { name: '1 new', exact: true });
+    await expect(pending).toBeVisible();
+    await page.getByRole('button', { name: 'Privacy', exact: true }).tap();
+    await page.getByRole('checkbox', { name: 'Show private' }).uncheck();
+    await expect(titles).toHaveText(['Table sketch']);
+    await expect(pending).toHaveCount(0);
+  });
+
   test('New rows wait behind their count', async ({ page, memi }) => {
     await memi.batch([{ text: 'First', entities: ['person:ada'] }, { text: 'Second', entities: ['person:ada'] }]);
     for (const [path, row] of [['search', '.rows .line'], ['', '[aria-labelledby=changes] a'], ['entity/person:ada', '[aria-labelledby=records] .line'], ['activity', '.event']] as const) {
@@ -130,6 +148,29 @@ test('A reconnect does not replay skipped Activity sequences after a level chang
   await page.unroute(requests);
   await expect(titles).toHaveText(['Eligible after reconnect', 'Scope sample', 'Initial normal record'], { timeout: 15_000 });
   await expect(page.getByText(/^1 private scope not searched/)).toHaveCount(0);
+});
+
+test('A new tab privacy level clears pending Activity and opens a fresh snapshot', async ({ page, memi }) => {
+  const streams: URL[] = [];
+  page.on('request', (request) => { if (request.url().includes('/ui/api/activity?')) streams.push(new URL(request.url())); });
+  await memi.write({ text: 'Sketch on the table' });
+  await memi.write({ text: 'Sketch in the drawer', scope: 'drawer' });
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
+  await open(page, memi, 'activity');
+  const titles = page.locator('main .event .title');
+  await expect(titles).toHaveText(['Sketch on the table']);
+  await page.getByRole('button', { name: /1 private scope not searched/ }).click();
+  await expect(titles.filter({ hasText: 'Sketch in the drawer' })).toBeVisible();
+  expect(streams.at(-1)?.searchParams.get('privacy')).toBe('private');
+  expect(streams.at(-1)?.searchParams.has('resume')).toBe(false);
+  await memi.write({ text: 'Pending drawer draft', scope: 'drawer' });
+  await page.getByRole('button', { name: 'Privacy', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Show private' }).uncheck();
+  await page.keyboard.press('Escape');
+  await expect(titles).toHaveText(['Sketch on the table']);
+  await expect(titles.filter({ hasText: 'drawer' })).toHaveCount(0);
+  expect(streams.at(-1)?.searchParams.get('privacy')).toBe('normal');
+  expect(streams.at(-1)?.searchParams.has('resume')).toBe(false);
 });
 
 test('A hidden tab gives its connection back and reads afresh', async ({ page, memi }) => {

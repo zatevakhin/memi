@@ -1,6 +1,7 @@
 import { browser } from '$app/env';
 import { join } from './activity/join';
-import type { ActivityPrivacy, Change, Recent } from './types';
+import { privacy } from './privacy.svelte';
+import type { ActivityPrivacy, Change, Recent, Warning } from './types';
 
 /** A hidden tab gives its connection back after this long: browsers allow six per host. */
 const HIDDEN_FOR = 60_000;
@@ -19,7 +20,7 @@ export class Stream {
   coversFrom = $state<string | null>(null);
   /** Changes after this time and before the first of `events` may be missing. */
   gap = $state<string>();
-  omission = $state<string>();
+  warnings = $state.raw<Warning[]>();
   // Activity may be holding an older presentation of events while the reader is on a row.
   reset = $state(0);
   #cursor = '';
@@ -40,6 +41,14 @@ export class Stream {
 
   start() {
     this.#open();
+    const stopPrivacy = privacy.onLevelChange(() => {
+      this.#close();
+      this.#cursor = '';
+      this.#clear();
+      this.warnings = undefined;
+      this.status = 'waiting';
+      if (!document.hidden) this.#open();
+    });
     const visibility = () => {
       clearTimeout(this.#timer);
       if (document.hidden) this.#timer = setTimeout(() => this.#close(), HIDDEN_FOR);
@@ -53,6 +62,7 @@ export class Stream {
     // A tab opened in the background never becomes hidden, it starts so.
     visibility();
     return () => {
+      stopPrivacy();
       document.removeEventListener('visibilitychange', visibility);
       removeEventListener('pagehide', hide);
       removeEventListener('pageshow', visibility);
@@ -91,13 +101,13 @@ export class Stream {
 
   #privacy(result: ActivityPrivacy) {
     if (result.reset) this.#clear();
-    this.omission = result.warnings?.find((warning) => warning.code === 'privacy')?.message;
+    this.warnings = result.warnings;
   }
 
   #open() {
     this.#close();
     const query = new URLSearchParams(this.query);
-    if (!query.has('privacy')) query.set('privacy', 'normal');
+    query.set('privacy', privacy.level);
     if (this.#cursor) query.set('resume', this.#cursor);
     const source = new EventSource(`/ui/api/activity?${query}`);
     this.#source = source;
@@ -112,7 +122,10 @@ export class Stream {
       this.#keep(next.events, next.coversFrom);
       this.gap = next.gap ?? this.gap;
       this.status = 'up';
-      if (!first) this.#tell(null);
+      if (!first) {
+        if (this === live) privacy.refresh();
+        this.#tell(null);
+      }
     });
     source.addEventListener('ready', () => { if (this.#source === source) this.status = 'up'; });
     source.addEventListener('checkpoint', (event) => {
@@ -122,12 +135,14 @@ export class Stream {
       if (this.#source !== source) return;
       const update = JSON.parse(event.data) as ActivityPrivacy;
       this.#privacy(update);
+      if (this === live) privacy.refresh();
       this.#tell(null);
     });
     source.onmessage = (event) => {
       if (this.#source !== source) return;
       this.#cursor = event.lastEventId;
       const change = JSON.parse(event.data) as Change;
+      if (this === live && change.kind === 'scope.updated') privacy.refresh();
       this.#held.push(change);
       this.#flush ??= setTimeout(() => {
         this.#flush = undefined;

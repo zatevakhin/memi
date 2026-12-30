@@ -22,7 +22,10 @@ export type CatalogResult = {
   packages?: PackageDef[]; types?: TypeDef[]; kinds?: KindDef[]; entities?: EntityTypeDef[];
   relations?: RelationDef[]; views?: ViewDef[]; operations?: ViewDef[]; scopes?: ScopeInfo[];
 };
-export type ScopeInfo = { scope: string; live: number; description?: string | null };
+export type { Privacy } from './privacy.svelte';
+import type { Privacy } from './privacy.svelte';
+export type Warning = { code: string; message: string; counts?: Partial<Record<Privacy, number>> };
+export type ScopeInfo = { scope: string; live?: number; privacy?: Privacy; description?: string | null };
 
 /** The part of a record that names it. `fields` and `text` are there when nobody gave it a summary. */
 export type Named = { summary: string; type?: string | null; fields?: Record<string, unknown>; text?: string };
@@ -33,17 +36,18 @@ export type Change = {
   seq: number; time: string; kind: string; scope: string | null; ids: string[]; data: Record<string, unknown>;
   records: ActivityRecord[]; entities?: ActivityEntity[]; undescribed: number;
 };
-export type ActivityPrivacy = { reset?: boolean; warnings?: { code: string; message: string }[] };
+export type ActivityPrivacy = { reset?: boolean; warnings?: Warning[] };
 export type Recent = ActivityPrivacy & { events: Change[]; covers_from: string | null; expired: boolean };
 
 export type List<T> = { items: T[]; total: number };
-export type Member = { id: string; key?: string; label: string; fields?: Record<string, unknown>; text?: string; connections: number; /** Only records that are not current mention it. */ past?: boolean };
+export type Member = { id: string; key?: string; scope?: string; label: string; fields?: Record<string, unknown>; text?: string; connections: number; /** Only records that are not current mention it. */ past?: boolean };
 export type GroupRef = { kind: string } | { type: string } | { entity_type: string };
 export type Via = 'field' | 'relation' | 'derived' | 'mention';
 export type Connected = { from: GroupRef; to: GroupRef; via: Via; name?: string; count: number };
 export type RecordGroup = { type?: string; kind: string; records: number; identity_field?: string; members: Member[] };
 export type EntityGroup = { type: string; entities: number; records: number; members: Member[] };
 export type Overview = {
+  warnings?: Warning[];
   records: number;
   scopes: List<{ scope: string; records: number }>;
   kinds: List<{ kind: string; records: number }>;
@@ -82,14 +86,15 @@ export type Memory = {
   support?: string; derived_from?: { id: string; state: string; reason?: string }[];
 };
 export type MemoryDetails = Memory & {
+  privacy?: Privacy;
   links: { outgoing: Link[]; incoming: Link[] };
   relations?: { outgoing: ThingRelation[]; incoming: ThingRelation[] };
   near_duplicates?: { id: string; similarity: number }[];
   derived_relations?: { relation: string; from: string; to: string; supported_by: string[] }[];
 };
 export type GetResult = { memories: MemoryDetails[]; missing: string[] };
-export type QueryResult = { items: Memory[]; next_cursor?: string; view?: { name: string; columns?: string[] } };
-export type ComputedResult = { value: unknown; view: { name: string; version: number }; warnings: { code: string; message: string }[] };
+export type QueryResult = { items: Memory[]; next_cursor?: string; warnings?: Warning[]; view?: { name: string; columns?: string[] } };
+export type ComputedResult = { value: unknown; view: { name: string; version: number }; warnings: Warning[] };
 export type Lead = { id: string; scope: string } & ({ via: 'relation'; relation: string; direction: string } | { via: 'entity'; entity: string });
 export type Parts = { keyword: number; semantic: number; structured: number; importance: number; activation: number; pinned: number };
 /** A signal that did not find the record has no rank, which is not the same as a contribution of 0. */
@@ -102,7 +107,7 @@ export type Explanation = {
 };
 export type Match = Memory & { snippet: string; score: number; parts: Parts; explain: Explanation; leads?: Lead[] };
 export type RecallResult = {
-  results: Match[]; degraded?: { signal: string; reason: string; message?: string }[]; warnings: { code: string; message: string }[];
+  results: Match[]; degraded?: { signal: string; reason: string; message?: string }[]; warnings: Warning[];
 };
 export type ContextItem = { section: string; id: string; scope: string; kind: string; summary: string };
 export type ContextResult = {
@@ -110,7 +115,7 @@ export type ContextResult = {
   degraded?: RecallResult['degraded']; searched_scopes: string[]; warnings: RecallResult['warnings'];
 };
 export type Condition = { field: string; op: string; value: unknown };
-export type Tally = { records: number; groups: { type: string | null; kind: string; records: number }[]; fields?: Record<string, number> };
+export type Tally = { warnings?: Warning[]; records: number; groups: { type: string | null; kind: string; records: number }[]; fields?: Record<string, number> };
 export type EntityRelation = Link & { outgoing: boolean; other: GraphNode; supported_by?: string[] };
 export type EntityRelations = { relations: EntityRelation[]; total: number };
 export type HistoryResult = { id: string; versions: { version: number; replaced_at: string; snapshot: Memory }[] };
@@ -120,7 +125,7 @@ export type GraphNode = {
   memories?: number; relations?: number; scope?: string; memory_kind?: string; state?: string; summary?: string;
 };
 export type GraphEdge = { from: string; to: string; relation: string; role?: string; similarity?: number; supported_by?: string[] };
-export type GraphResult = { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean };
+export type GraphResult = { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean; memories: MemoryDetails[] };
 
 export type EmbeddingStatus = {
   embedded: number; pending: number; failed: number; last_error: { code: string; message: string } | null; circuit: string; worker: string; endpoint?: string | null;

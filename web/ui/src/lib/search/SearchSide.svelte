@@ -38,14 +38,14 @@
     {#if groups.length > FIRST}<button class="btn link" aria-expanded={all} onclick={() => { all = !all; }}>{all ? 'Fewer' : `${groups.length - FIRST} more`}</button>{/if}
   {/if}
   {#if search.type}
-    <div class="fields"><FieldFilters type={search.type} used={counts?.fields} {filters} scopes={search.patterns} onchange={change} open={search.open} onopen={(open) => { search.open = open; }} /></div>
+    <div class="fields"><FieldFilters type={search.type} used={counts?.fields} {filters} selection={search.selection} onchange={change} open={search.open} onopen={(open) => { search.open = open; }} /></div>
   {/if}
 </section>
 {/if}
 
 <section class="others">
   <label for="{uid}-about">About</label>
-  <EntityPick id="{uid}-about" label="About" empty="Anything" chosen={filters.entity} scopes={search.patterns} onpick={(entity) => change({ ...filters, entity })} />
+  <EntityPick id="{uid}-about" label="About" empty="Anything" chosen={filters.entity} selection={search.selection} onpick={(entity) => change({ ...filters, entity })} />
   {#if topics.length || filters.topic}
     <label for="{uid}-topic">Topic</label>
     <Pick id="{uid}-topic" label="Topic" empty="Any" chosen={filters.topic} onpick={(option) => change({ ...filters, topic: option?.value })}

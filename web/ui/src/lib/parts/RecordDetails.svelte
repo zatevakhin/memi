@@ -11,6 +11,7 @@
   import Icon from './Icon.svelte';
   import Mark from './Mark.svelte';
   import Note from './Note.svelte';
+  import PrivacyLabel from './PrivacyLabel.svelte';
   import RecordLinks from './RecordLinks.svelte';
   import RecordSaid from './RecordSaid.svelte';
   import Trouble from './Trouble.svelte';
@@ -118,7 +119,7 @@
     {/if}
 
     <dl class="facts">
-      <dt>Scope</dt><dd class="wrap"><a href={to.list('scope', record.scope)}>{record.scope}</a></dd>
+      <dt>Scope</dt><dd class="wrap"><a href={to.list('scope', record.scope)}>{record.scope}</a> <PrivacyLabel scope={record.scope} level={record.privacy} /></dd>
       {#if record.type}<dt>Type</dt><dd><a class="named" href={names.types.has(record.type) ? to.table(record.type) : to.list('type', record.type)}><Mark name={record.type} size={16} /><span class="wrap">{record.type}</span></a></dd>{/if}
       {#if record.kind !== record.type}<dt>Kind</dt><dd><a class="named" href={to.list('kind', record.kind)}>{#if !record.type}<Mark name={record.kind} size={16} />{/if}<span class="wrap">{record.kind}</span></a></dd>{/if}
       <dt>State</dt><dd>{readable(record.state)}{record.pinned ? ', pinned' : ''}</dd>

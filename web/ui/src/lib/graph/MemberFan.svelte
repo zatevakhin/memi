@@ -13,7 +13,11 @@
   const bunches = $derived(new Map(member.bunches.map((bunch) => [bunch.id, bunch])));
   let moved = $state.raw(new Map<string, { x: number; y: number }>());
 
-  const titleOf = (one: Neighbour) => (one.record ? names.title(one.record).title : one.label ?? `Unavailable ${one.id.slice(-8)}`);
+  const titleOf = (one: Neighbour) => {
+    const title = one.record ? names.title(one.record).title : one.label ?? `Unavailable ${one.id.slice(-8)}`;
+    const level = one.scope && names.scopePrivacy.get(one.scope);
+    return level && level !== 'normal' ? `${level} - ${title}` : title;
+  };
   const middle = $derived.by(() => {
     const text = fitText(titleOf(member.middle), narrow ? width - 70 : MIDDLE - 44, 14, 600);
     const w = Math.ceil(widthOf(text, 14, 600)) + 44;

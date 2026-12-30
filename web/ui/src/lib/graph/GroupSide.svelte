@@ -4,6 +4,8 @@
   import { ask } from '../api';
   import { Hold } from '../hold.svelte';
   import Mark from '../parts/Mark.svelte';
+  import PrivacyLabel from '../parts/PrivacyLabel.svelte';
+  import type { ScopeRequest } from '../scopes';
   import Trouble from '../parts/Trouble.svelte';
   import Waiting from '../parts/Waiting.svelte';
   import { Read } from '../read.svelte';
@@ -13,21 +15,21 @@
   import EntityList from './EntityList.svelte';
   import type { Connection, Group, Shape } from './shape';
 
-  let { group, shape, scopes, asked }: { group: Group; shape: Shape; scopes: string[]; /** What the overview was asked for. */ asked: string } = $props();
+  let { group, shape, selection, asked }: { group: Group; shape: Shape; selection: ScopeRequest; /** What the overview was asked for. */ asked: string } = $props();
   const FIRST = 8;
   const about = $derived(group.sort === 'type' ? names.types.get(group.name)?.description : group.sort === 'kind' ? names.kinds.get(group.name)?.description : group.sort === 'entity-type' ? names.entities.get(group.name)?.description : undefined);
   // The overview names the most connected members of types; a topic or scope shows its newest records.
   const listed = $derived(group.sort === 'topic' || group.sort === 'scope');
-  const newest = new Read(async () => (listed ? (await ask<QueryResult>('query', group.sort === 'topic' ? { topics: [group.name], scopes, limit: FIRST } : { scopes: [group.name], limit: FIRST })).items : [])).use();
+  const newest = new Read(async () => (listed ? (await ask<QueryResult>('query', group.sort === 'topic' ? { topics: [group.name], ...selection, limit: FIRST } : { scopes: [group.name], limit: FIRST })).items : [])).use(() => asked);
 
   /** The entity type this badge is or stands for. */
   const things = $derived(group.sort === 'entity-type' ? group.name : group.stands);
-  type Row = { id: string; href: string; mark: string; title: string; count?: number };
+  type Row = { id: string; href: string; mark: string; title: string; scope?: string; count?: number };
   const rows = $derived<Row[] | undefined>(listed
-    ? newest.value?.map((record) => ({ id: record.id, href: to.node('record', record.id), mark: record.type ?? record.kind, title: names.title(named(record)).title }))
+    ? newest.value?.map((record) => ({ id: record.id, scope: record.scope, href: to.node('record', record.id), mark: record.type ?? record.kind, title: names.title(named(record)).title }))
     : group.members.map((member) => {
         const record: Named = { summary: member.label, type: group.sort === 'type' ? group.name : null, fields: member.fields, text: member.text };
-        return { id: member.id, href: to.node('record', member.id), mark: group.name, title: names.title(record).title, count: member.connections };
+        return { id: member.id, scope: member.scope, href: to.node('record', member.id), mark: group.name, title: names.title(record).title, count: member.connections };
       }));
   const href = $derived(group.sort === 'entity-type' ? undefined : to.list(group.sort, group.name));
 
@@ -45,16 +47,16 @@
   };
 </script>
 
-<h1><Mark name={group.name} of={group.sort === 'scope' ? 'scope' : undefined} size={22} /><span class="wrap">{group.name}</span>{#if group.sort === 'kind' && names.types.has(group.name)}<span class="quiet small">untyped</span>{/if}{#if !group.stands}<span class="count">{group.count}</span>{/if}</h1>
+<h1><Mark name={group.name} of={group.sort === 'scope' ? 'scope' : undefined} size={22} /><span class="wrap">{group.name}</span>{#if group.sort === 'scope'}<PrivacyLabel scope={group.name} />{/if}{#if group.sort === 'kind' && names.types.has(group.name)}<span class="quiet small">untyped</span>{/if}{#if !group.stands}<span class="count">{group.count}</span>{/if}</h1>
 {#if group.stands}<p class="both"><a {href}>{group.count} {group.count === 1 ? 'record' : 'records'}</a>, {group.entities} {group.entities === 1 ? 'entity' : 'entities'}{#if group.stands !== group.name}{' '}<span class="quiet wrap">of type {group.stands}</span>{/if}</p>{/if}
 {#if about}<p class="wrap">{about}</p>{/if}
-{#if things}<section><EntityList type={things} members={group.members} count={group.entities ?? 0} {scopes} {asked} /></section>
+{#if things}<section><EntityList type={things} members={group.members} count={group.entities ?? 0} {selection} {asked} /></section>
 {:else}
 <section>
   <h2>{listed ? 'Newest' : 'Most connected'}</h2>
   {#if !rows}<Trouble read={newest} />{/if}
   <ul {@attach list.guard}>
-    {#each list.rows as row (row.id)}<li><a href={row.href} data-sveltekit-reset="false"><Mark name={row.mark} /><span class="trunc" title={row.title}>{row.title}</span>{#if row.count !== undefined}<span class="count">{row.count}</span>{/if}</a></li>{/each}
+    {#each list.rows as row (row.id)}<li><a href={row.href} data-sveltekit-reset="false"><Mark name={row.mark} /><span class="trunc" title={row.title}>{row.title}</span><PrivacyLabel scope={row.scope} />{#if row.count !== undefined}<span class="count">{row.count}</span>{/if}</a></li>{/each}
   </ul>
   <div class="foot">{#if href}<a class="small" {href}>All {group.count}</a>{/if}<Waiting {list} /></div>
 </section>
@@ -67,7 +69,7 @@
         {const way = $derived(wayOf(connection))}
         <li><a href={to.group(way.other.sort, way.other.name)} data-sveltekit-reset="false">
           <span class="arrow" aria-label={way.out ? 'to' : 'from'}>{connection.via === 'shared' ? '' : way.out ? '\u2192' : '\u2190'}</span>
-          <span class="trunc" title={way.name}>{way.name}</span><Mark name={way.other.name} size={16} /><span class="trunc other">{way.other.name}</span>{#if way.other.sort === 'kind' && names.types.has(way.other.name)}<span class="quiet small">untyped</span>{/if}<span class="count">{connection.count}</span>
+          <span class="trunc" title={way.name}>{way.name}</span><Mark name={way.other.name} size={16} /><span class="trunc other">{way.other.name}</span>{#if way.other.sort === 'scope'}<PrivacyLabel scope={way.other.name} />{/if}{#if way.other.sort === 'kind' && names.types.has(way.other.name)}<span class="quiet small">untyped</span>{/if}<span class="count">{connection.count}</span>
         </a></li>
       {/each}
     </ul>

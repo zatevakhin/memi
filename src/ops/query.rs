@@ -93,6 +93,10 @@ pub struct QueryRequest {
     /// Newest change first instead of `order`. Only the UI's `records` sets it; no request can.
     #[serde(skip)]
     pub(crate) by_change: bool,
+    /// A restored web pin may name a local view, but cannot opt into its scope.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) pin: bool,
 }
 
 /// The view a result came from.
@@ -668,6 +672,18 @@ fn select_on(
         }
     }
     let literal_scope = selection.single_literal();
+    if request.pin {
+        if request.view.is_none() || (literal_scope.is_none() && request.scopes != ["*"]) {
+            return Err(Error::usage(
+                "pin requires a view and either one scope or all scopes",
+            ));
+        }
+        if let Some(scope) = literal_scope
+            && crate::retrieval::stored_privacy(conn, scope)? > server.default_privacy
+        {
+            return Err(Error::new("not_found", "pinned view is not available"));
+        }
+    }
     let instant = model::now();
     let now = model::timestamp(instant);
     let server_recall = server.recall_counts_as_use;

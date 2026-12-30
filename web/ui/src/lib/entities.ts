@@ -1,16 +1,17 @@
 import { ask, askMore } from './api';
+import type { ScopeRequest } from './scopes';
 import type { Entities, Entity, Memory, TypeDef } from './types';
 
 /** The most used entities of these types whose key, name or alias contains the text, and how many there are. */
-export const findEntities = (type: string[], match: string, scopes?: string[], limit = 30) =>
-  ask<Entities>('entities', { type, match: match || undefined, scopes, limit });
+export const findEntities = (type: string[], match: string, selection?: ScopeRequest, limit = 30) =>
+  ask<Entities>('entities', { type, match: match || undefined, ...selection, limit });
 
 /** The first `shown` entities of a type in the order of the overview's members, each once. */
-export async function mostConnected(type: string, scopes: string[], shown: number): Promise<{ entities: Entity[]; total: number }> {
+export async function mostConnected(type: string, scopes: string[], shown: number, exclude_scopes?: string[]): Promise<{ entities: Entity[]; total: number }> {
   const entities = new Map<string, Entity>();
   let cursor: string | null = null;
   for (;;) {
-    const page: Entities = await askMore<Entities>('entities', { type: [type], scopes, limit: 100, ...(cursor ? { cursor } : {}) }, { order: 'connections' });
+    const page: Entities = await askMore<Entities>('entities', { type: [type], scopes, exclude_scopes, limit: 100, ...(cursor ? { cursor } : {}) }, { order: 'connections' });
     for (const entity of page.entities) if (!entities.has(entity.id)) entities.set(entity.id, entity);
     cursor = page.next_cursor;
     if (!cursor || entities.size >= shown) return { entities: [...entities.values()].slice(0, shown), total: page.total };

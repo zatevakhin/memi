@@ -1,4 +1,6 @@
+import { untrack } from 'svelte';
 import { ApiError, ask } from '../api';
+import { privacy } from '../privacy.svelte';
 import { live } from '../live.svelte';
 import { clock } from '../time.svelte';
 import type { ServerStatus } from '../types';
@@ -30,6 +32,20 @@ class Status {
   server = $derived(serverLine(this.value, this.#now, this.old, this.away ? undefined : this.error?.message));
   embeddings = $derived(this.value && embeddingLine(this.value.embedding, this.#now));
   sign = $derived(sign(this.value));
+
+  usePrivacy() {
+    $effect(() => {
+      if (!privacy.revision) return;
+      untrack(() => {
+        this.#turn++;
+        this.value = undefined;
+        this.error = undefined;
+        this.#shown = '';
+        this.#asked = 0;
+        if (!document.hidden) void this.#read();
+      });
+    });
+  }
 
   start() {
     const read = () => { if (!document.hidden) void this.#read(); };

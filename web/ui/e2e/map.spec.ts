@@ -56,7 +56,7 @@ test('Map overlays the latest search results', async ({ page, memi }) => {
   await expect(page.getByRole('heading', { name: /match/ })).toBeVisible();
   const asked = page.waitForRequest((request) => request.url().endsWith('/ui/api/map'));
   await page.getByRole('link', { name: 'Map', exact: true }).click();
-  expect((await asked).postDataJSON()).toEqual({ query: 'sourdough' });
+  expect((await asked).postDataJSON()).toEqual({ query: 'sourdough', privacy: 'normal' });
   const matches = legend(page).getByRole('button', { name: /^Matches of “sourdough”/ });
   await expect(matches).toBeEnabled();
   const count = await matches.textContent();

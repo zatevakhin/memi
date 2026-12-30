@@ -4,6 +4,7 @@
   import { named } from '../title';
   import type { Memory } from '../types';
   import Mark from './Mark.svelte';
+  import PrivacyLabel from './PrivacyLabel.svelte';
   // Records another one points to, each opening in the panel.
   type Item = { id: string; note?: string };
   let { items, known }: { items: Item[]; known: Map<string, Memory> | undefined } = $props();
@@ -16,7 +17,7 @@
     {const record = $derived(known?.get(item.id))}
     <li>
       {#if record}
-        <a href={place.recordHref(item.id)} data-sveltekit-reset="false"><Mark name={record.type ?? record.kind} /><span class="trunc">{names.title(named(record)).title}</span></a>
+        <a href={place.recordHref(item.id)} data-sveltekit-reset="false"><Mark name={record.type ?? record.kind} /><span class="trunc">{names.title(named(record)).title}</span><PrivacyLabel scope={record.scope} /></a>
         {#if record.state !== 'live'}<span class="quiet small">{record.state}</span>{/if}
       {:else if known}<span class="quiet">Unavailable <code>{item.id.slice(-8)}</code></span>
       {:else}<span class="quiet">&nbsp;</span>{/if}

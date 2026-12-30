@@ -228,7 +228,7 @@ async fn overview_describes_a_package_with_unknown_names() {
     // The untyped wug: Snicker, the other vorpal thing and the tove.
     assert_eq!(
         overview["record_types"]["items"][2]["members"],
-        json!([{"id":wug,"label":"an untyped wug","connections":3}])
+        json!([{"id":wug,"scope":"lab","label":"an untyped wug","connections":3}])
     );
     assert_eq!(
         overview["record_types"]["items"][0]["members"][2]["id"], plain,
@@ -615,7 +615,7 @@ async fn entities_go_on_where_the_overview_stops() {
     // No record mentions this one, so none of the past does.
     server.ok(&["entity", "add", "vorpal:unused", "--name", "Curated"]);
 
-    for scopes in [json!([]), json!(["lab"])] {
+    for scopes in [json!([]), json!(["*"]), json!(["lab"])] {
         let overview = read(&url, "overview", json!({"scopes":scopes})).await;
         let group = overview["entity_types"]["items"]
             .as_array()
@@ -655,7 +655,7 @@ async fn entities_go_on_where_the_overview_stops() {
             .collect();
         assert!(numbers.is_sorted_by(|a, b| a >= b), "{numbers:?}");
         let unused = listed.iter().any(|one| one["key"] == "vorpal:unused");
-        assert_eq!(unused, scopes == json!([]));
+        assert_eq!(unused, scopes != json!(["lab"]));
     }
     server.ok(&["write", "--scope", "attic", "--entity", "blicket:b", "y"]);
     let gone = write(&server, &["--scope", "attic", "--entity", "blicket:a", "z"]);
@@ -885,6 +885,134 @@ async fn ui_reads_reveal_nothing_of_hidden_scopes() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn web_graph_and_overview_use_the_filtered_snapshot() {
+    let home = TestHome::new();
+    let seed = TestServer::start(home.clone(), &[], &[]);
+    let thing = "person:sculptor";
+    let scopes = ["tiles:open", "tiles:studio", "tiles:vault", "locked:annex"];
+    let levels = ["normal", "private", "confidential", "confidential"];
+    let mut records = Vec::new();
+    for (scope, level) in scopes.into_iter().zip(levels) {
+        let id = write(
+            &seed,
+            &[
+                "--scope", scope, "--entity", thing, "--topic", "mosaic", scope,
+            ],
+        );
+        if level != "normal" {
+            seed.ok(&["maintenance", "describe-scope", scope, "--privacy", level]);
+        }
+        if let Some(first) = records.first().map(String::as_str) {
+            // Enrichment must also filter the links of a record that was admitted.
+            seed.ok(&["link", "add", first, &id, "--relation", "related"]);
+        }
+        records.push(id);
+    }
+    drop(seed);
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "tiles:*"], &[]);
+    let url = server.ui_url();
+
+    for (privacy, selection, included, omitted) in [
+        (
+            "normal",
+            json!(["*"]),
+            &scopes[..1],
+            json!({"private":1,"confidential":1}),
+        ),
+        (
+            "private",
+            json!(["*"]),
+            &scopes[..2],
+            json!({"confidential":1}),
+        ),
+        ("confidential", json!(["*"]), &scopes[..3], Value::Null),
+        ("normal", json!([scopes[2]]), &scopes[2..3], Value::Null),
+    ] {
+        let overview = read(
+            &url,
+            "overview",
+            json!({"scopes":selection,"privacy":privacy}),
+        )
+        .await;
+        let graph = read(
+            &url,
+            "graph",
+            json!({"node":thing,"scopes":selection,"privacy":privacy}),
+        )
+        .await;
+        for (operation, body) in [("graph", &graph), ("overview", &overview)] {
+            if omitted.is_null() {
+                assert!(body.get("warnings").is_none(), "{operation}: {body}");
+            } else {
+                let warnings = body["warnings"].as_array().unwrap();
+                assert_eq!(warnings.len(), 1, "{operation}: {body}");
+                assert_eq!(warnings[0]["code"], "privacy");
+                assert_eq!(warnings[0]["counts"], omitted, "{operation}: {body}");
+            }
+            let raw = body.to_string();
+            for (scope, id) in scopes.iter().zip(&records) {
+                if !included.contains(scope) {
+                    assert!(!raw.contains(scope), "{operation} leaked {scope}: {raw}");
+                    assert!(!raw.contains(id), "{operation} leaked {id}: {raw}");
+                }
+            }
+        }
+
+        let count = included.len();
+        let nodes = graph["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), count + 1);
+        assert_eq!(nodes[0]["key"], thing);
+        assert_eq!(nodes[0]["memories"], count);
+        assert_eq!(graph["edges"].as_array().unwrap().len(), count);
+        assert_eq!(graph["truncated"], false);
+        let graph_records = nodes.iter().filter(|n| n["kind"] == "memory");
+        let memories = graph["memories"].as_array().unwrap();
+        let members = overview["record_types"]["items"][0]["members"]
+            .as_array()
+            .unwrap();
+        for rows in [
+            graph_records.collect::<Vec<_>>(),
+            memories.iter().collect(),
+            members.iter().collect(),
+        ] {
+            assert_eq!(rows.len(), count, "{rows:?}");
+            for (scope, id) in scopes
+                .iter()
+                .zip(&records)
+                .filter(|(scope, _)| included.contains(scope))
+            {
+                let row = rows.iter().find(|row| row["id"] == *id).unwrap();
+                assert_eq!(row["scope"], *scope, "{row}");
+            }
+        }
+        assert_eq!(overview["records"], count);
+        assert_eq!(overview["scopes"]["total"], count);
+        assert_eq!(
+            overview["kinds"]["items"],
+            json!([{"kind":"note","records":count}])
+        );
+        assert_eq!(overview["record_types"]["total"], 1);
+        assert_eq!(overview["record_types"]["items"][0]["records"], count);
+        let entity = &overview["entity_types"]["items"][0];
+        assert_eq!(entity["entities"], 1);
+        assert_eq!(entity["records"], count);
+        assert_eq!(entity["members"][0]["connections"], count);
+        assert!(entity["members"][0].get("scope").is_none());
+        assert_eq!(
+            overview["topics"]["items"],
+            json!([{"topic":"mosaic","records":count}])
+        );
+        let mentions = overview["connections"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|link| link["via"] == "mention")
+            .unwrap();
+        assert_eq!(mentions["count"], count);
+    }
 }
 
 #[tokio::test]

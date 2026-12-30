@@ -2,6 +2,7 @@
   import { to } from '../address';
   import { lineTitle, type Line } from '../changes';
   import Mark from '../parts/Mark.svelte';
+  import PrivacyLabel from '../parts/PrivacyLabel.svelte';
   import When from '../parts/When.svelte';
   import { place } from '../place.svelte';
   import { names } from '../store.svelte';
@@ -15,7 +16,7 @@
 
 {#snippet body()}
   <span class="mark">{#if mark}<Mark name={mark} />{/if}</span>
-  <span class="trunc title">{title.title}</span>
+  <span class="trunc title">{title.title} <PrivacyLabel scope={line.scope} /></span>
   <When at={line.time} />
   <span class="trunc quiet small sub"><span class="what">{line.what}</span>{#if facts}<span>{facts}</span>{/if}{#if title.rest}<span class="rest">{title.rest}</span>{/if}</span>
 {/snippet}

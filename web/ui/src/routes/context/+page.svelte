@@ -8,6 +8,8 @@
   import Mark from '../../lib/parts/Mark.svelte';
   import Note from '../../lib/parts/Note.svelte';
   import Nothing from '../../lib/parts/Nothing.svelte';
+  import PrivacyLabel from '../../lib/parts/PrivacyLabel.svelte';
+  import PrivacyNotice from '../../lib/parts/PrivacyNotice.svelte';
   import ScopePicker from '../../lib/parts/ScopePicker.svelte';
   import Trouble from '../../lib/parts/Trouble.svelte';
   import Waiting from '../../lib/parts/Waiting.svelte';
@@ -26,6 +28,7 @@
   const found = $derived(held.rows[0]);
   const late = new Late(() => found?.asked !== context.asked && !read.error);
   const stale = $derived(found?.asked !== context.asked);
+  const warnings = $derived(read.value?.asked === context.asked ? read.value?.answer.warnings : undefined);
 
   const number = (value: number) => value.toLocaleString('en-US');
   const without = $derived(found?.answer.degraded?.map((one) => one.signal) ?? []);
@@ -52,12 +55,13 @@
 </script>
 
 {#snippet missing(line: Line)}
-  <li><a href={place.recordHref(line.item.id)} data-sveltekit-reset="false"><Mark name={markOf(line)} /><span class="trunc title">{titleOf(line)}</span><span class="trunc quiet small">{where(line)}</span><span class="count" title="Characters">{number(line.characters)}</span></a></li>
+  <li><a href={place.recordHref(line.item.id)} data-sveltekit-reset="false"><Mark name={markOf(line)} /><span class="trunc title">{titleOf(line)} <PrivacyLabel scope={line.item.scope} /></span><span class="trunc quiet small">{where(line)}</span><span class="count" title="Characters">{number(line.characters)}</span></a></li>
 {/snippet}
 
-{#if overview.value?.records === 0 && !found?.lines.length}<Nothing title="Context" line="What an agent would read for a task, and what would not fit." />
+{#if overview.value?.records === 0 && !overview.value.warnings?.some(({ code }) => code === 'privacy') && !found?.lines.length}<Nothing title="Context" line="What an agent would read for a task, and what would not fit." />
 {:else}
 <h1 class="unseen">Context</h1>
+<PrivacyNotice {warnings} />
 <form onsubmit={run}>
   <span class="ask"><input type="text" aria-label="Task" placeholder="A task, or nothing for the start of a session" bind:value={context.text} autocomplete="off" spellcheck="false" />{#if context.text}<button type="button" class="btn plain icon" aria-label="Clear" title="Clear" onclick={() => { context.text = ''; context.ask(); }}><Icon name="close" size={14} /></button>{/if}<button class="btn plain">Show</button></span>
   <ScopePicker bind:value={context.scopes} />
@@ -83,9 +87,9 @@
     {/each}
     {#each found.excluded as id (id)}
       {const record = $derived(found.records.get(id))}
-      <p class="note"><Note tone="warn">Left out, its evidence has changed: <a href={place.recordHref(id)} data-sveltekit-reset="false">{record ? names.title(named(record)).title : id}</a></Note></p>
+      <p class="note"><Note tone="warn">Left out, its evidence has changed: <a href={place.recordHref(id)} data-sveltekit-reset="false">{record ? names.title(named(record)).title : id} <PrivacyLabel scope={record?.scope} /></a></Note></p>
     {/each}
-    {#each found.answer.warnings.filter((one) => one.code !== 'insight_excluded') as one, n (n)}<p class="note"><Note tone="warn">{one.message}</Note></p>{/each}
+    {#each found.answer.warnings.filter((one) => one.code !== 'insight_excluded' && one.code !== 'privacy') as one, n (n)}<p class="note"><Note tone="warn">{one.message}</Note></p>{/each}
 
     {#if !found.lines.length && !found.missing.length}
       <p class="none">{found.task ? 'No record matches this task.' : 'Nothing is pinned, no insight is there and nothing recent is important. An agent starts with nothing.'}</p>
@@ -115,7 +119,7 @@
               <li>
                 <code class="wrap">{line.text}</code>
                 <a href={place.recordHref(line.item.id)} data-sveltekit-reset="false" class={{ here: place.record === line.item.id }}>
-                  <Mark name={markOf(line)} /><span class="trunc title">{titleOf(line)}</span><span class="count" title="Characters">{number(line.characters)}</span>
+                  <Mark name={markOf(line)} /><span class="trunc title">{titleOf(line)} <PrivacyLabel scope={line.item.scope} /></span><span class="count" title="Characters">{number(line.characters)}</span>
                   <span class="trunc quiet small sub"><span class="reason">{reasonOf(line)}</span> · {where(line)}</span>
                 </a>
               </li>

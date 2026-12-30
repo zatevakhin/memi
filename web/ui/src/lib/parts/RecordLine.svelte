@@ -6,6 +6,7 @@
   import { factsOf, named, type Called } from '../title';
   import type { Memory } from '../types';
   import Mark from './Mark.svelte';
+  import PrivacyLabel from './PrivacyLabel.svelte';
   import When from './When.svelte';
   // One record in a list: what it is called, and quietly what it is and what else it says.
   type Props = {
@@ -33,7 +34,7 @@
 <div class="line">
   <a class={{ bare: leave.includes('type') }} href={place.recordHref(record.id)} data-sveltekit-reset="false">
     {#if !leave.includes('type')}<span class="badge"><Mark name={mark} /></span>{/if}
-    <span class="trunc title">{@render words(title.title)}</span>
+    <span class="trunc title">{@render words(title.title)} <PrivacyLabel scope={record.scope} /></span>
     {#if facts || rest || record.state !== 'live'}<span class="trunc quiet small sub">{#if record.state !== 'live'}<span class="state">{record.state}</span>{/if}{#if facts}<span>{facts}</span>{/if}{#if rest}<span>{@render words(rest)}</span>{/if}</span>{/if}
   </a>
   <span class="end">{#if time}<When at={record.updated_at} />{/if}{@render end?.()}</span>

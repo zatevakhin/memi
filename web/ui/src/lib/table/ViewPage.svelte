@@ -7,16 +7,18 @@
   import { Late } from '../late.svelte';
   import { firstOf, type Page } from '../pages';
   import Icon from '../parts/Icon.svelte';
+  import PrivacyLabel from '../parts/PrivacyLabel.svelte';
+  import PrivacyNotice from '../parts/PrivacyNotice.svelte';
   import RecordLine from '../parts/RecordLine.svelte';
   import ScopePicker from '../parts/ScopePicker.svelte';
   import Trouble from '../parts/Trouble.svelte';
   import Waiting from '../parts/Waiting.svelte';
   import { pins } from '../pins.svelte';
   import { Read } from '../read.svelte';
-  import { selectionPatterns } from '../scopes';
+  import { scopeRequest } from '../scopes';
   import { PAGE } from '../search/searches.svelte';
-  import { names, overview } from '../store.svelte';
-  import type { CatalogResult, ComputedResult, Memory, ViewDef } from '../types';
+  import { names } from '../store.svelte';
+  import type { CatalogResult, ComputedResult, Memory, Overview, ViewDef } from '../types';
   import Choices from './Choices.svelte';
   import { sentences } from './columns';
   import Parameter from './Parameter.svelte';
@@ -24,12 +26,17 @@
   import { askedOf, parametersOf, type Given } from './views.svelte';
 
   let { view }: { view: ViewDef } = $props();
-  overview.use();
   const asked = $derived(askedOf(view));
-  const scopes = $derived(view.scope ? [view.scope] : selectionPatterns(asked.scopes));
+  const selection = $derived(view.scope ? { scopes: [view.scope] } : scopeRequest(asked.scopes));
   const { values, missing } = $derived(parametersOf(view, asked.given));
   const computed = $derived(view.implementation === 'lua');
-  const request = $derived({ view: view.name, scopes, ...(Object.keys(values).length ? { parameters: values } : {}) });
+  const request = $derived({ view: view.name, ...selection, ...(Object.keys(values).length ? { parameters: values } : {}) });
+  const scopeQuestion = $derived(JSON.stringify(selection));
+  const omitted = new Read(async () => {
+    const asked = scopeQuestion;
+    const { warnings } = await ask<Pick<Overview, 'warnings'>>('overview', selection);
+    return { asked, warnings };
+  }).use(() => scopeQuestion);
   const about = $derived(JSON.stringify([request, view.version, computed, view.available]));
   const question = $derived(JSON.stringify([about, missing.length, asked.shown, names.types.size]));
 
@@ -87,6 +94,7 @@
   }
 </script>
 
+<PrivacyNotice warnings={result ? result.warnings : answer?.about === about ? answer.warnings : omitted.value?.asked === scopeQuestion ? omitted.value?.warnings : undefined} />
 <nav class="small"><a href={to.views}>Views</a></nav>
 <div>
   <div class="heading">
@@ -94,7 +102,7 @@
     <button class="btn" aria-pressed={pinned} aria-label={pinned ? 'Unpin from Home' : 'Pin to Home'} onclick={() => pins.toggle(pin)}><Icon name="pin" />{pinned ? 'Pinned' : 'Pin'}</button>
   </div>
   {#if said.rest}<p class="quiet rest">{said.rest}</p>{/if}
-  <p class="small facts"><code class="quiet">{view.name}</code>{#if computed}<span class="quiet">Computed view</span>{/if}{#if view.package}<a href={to.reference(view.package, 'view', view.name)}>Definition</a>{:else if view.scope}<span class="quiet">{view.scope}</span>{/if}</p>
+  <p class="small facts"><code class="quiet">{view.name}</code>{#if computed}<span class="quiet">Computed view</span>{/if}{#if view.package}<a href={to.reference(view.package, 'view', view.name)}>Definition</a>{:else if view.scope}<span class="quiet">{view.scope}</span><PrivacyLabel scope={view.scope} />{/if}</p>
   {#if computed && view.scope}
     {#key view.version}<details ontoggle={(event) => { if (event.currentTarget.open) void source.again(); }}>
       <summary>Source</summary>
@@ -106,13 +114,13 @@
     <p class="quiet status">Lua execution is unavailable.</p>
   {:else}
   <div class="form">
-    {#each Object.entries(view.parameters) as [name, def] (name)}<Parameter {name} {def} given={asked.given[name]} scopes={view.scope ? scopes : undefined} onchange={(given) => set(name, given)} />{/each}
+    {#each Object.entries(view.parameters) as [name, def] (name)}<Parameter {name} {def} given={asked.given[name]} {selection} onchange={(given) => set(name, given)} />{/each}
     {#if !view.scope}<div class="scopes"><ScopePicker bind:value={() => asked.scopes, (scopes) => { asked.scopes = scopes; asked.shown = PAGE; runOn = ''; }} /></div>{/if}
     {#if computed}<button class="btn" disabled={missing.length > 0} onclick={run}>Run</button>{/if}
   </div>
 
   {#if missing.length}
-    {#key missing[0][0]}<Choices name={missing[0][0]} def={missing[0][1]} scopes={view.scope ? scopes : undefined} onchoose={(given) => set(missing[0][0], given)} />{/key}
+    {#key missing[0][0]}<Choices name={missing[0][0]} def={missing[0][1]} {selection} onchoose={(given) => set(missing[0][0], given)} />{/key}
   {:else if computed}
     {#if runOn === about}
       {#if pending}<p class="quiet" role="status">Running...</p>
@@ -121,7 +129,7 @@
         <section aria-label="Computed result">
           <h2>Result</h2>
           <pre>{JSON.stringify(result.value, null, 2)}</pre>
-          {#each result.warnings as warning}<p class="small quiet">{warning.message}</p>{/each}
+          {#each result.warnings.filter(({ code }) => code !== 'privacy') as warning}<p class="small quiet">{warning.message}</p>{/each}
         </section>
       {/if}
     {/if}
