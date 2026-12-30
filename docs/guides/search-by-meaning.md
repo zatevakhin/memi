@@ -48,7 +48,7 @@ memi embeddings status
 memi wait --pending
 ```
 
-Use `memi server start` if no server runs yet. When replacing the binary with a local-capable build, stop the old server and start it with the new binary. `embeddings status` shows the actual device, any CPU fallback reason and indexing progress. `wait --pending` waits for the queue; its answer should say `"failed":0`. A first download or a large store may need a longer wait. NVIDIA shader compilation can also take 10–20 seconds on the first one or two starts. Keyword search and writes still work while the model loads.
+Use `memi server start` if no server runs yet. When replacing the binary with a local-capable build, stop the old server and start it with the new binary. `embeddings status` shows the actual device, any CPU fallback reason and indexing progress. `wait --pending` waits for the queue; its answer should say `"failed":0`. A first download or a large store may need a longer wait. NVIDIA shader compilation can also take 10–20 seconds on the first one or two starts. Keyword search and writes still work while the model loads. On Apple Silicon, the very first start of the local engine adds about 5 seconds before memi can answer, even for keyword search. Later starts do not have this delay.
 
 ## 3. Try it
 

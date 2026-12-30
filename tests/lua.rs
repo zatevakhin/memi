@@ -1154,6 +1154,7 @@ fn lua_count_a_whole_store() {
             json!({"scopes":["test"],"lua":"local n=0 for _ in memi.query({}) do n=n+1 end return n"}),
         )
     };
+    #[cfg(target_os = "linux")]
     let started = std::time::Instant::now();
     let result = count(&mut socket);
     #[cfg(target_os = "linux")]

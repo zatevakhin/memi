@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fs,
     io::{self, Read, Write},
     path::{Component, Path},
 };
@@ -174,11 +175,27 @@ fn destination(path: &Path) -> Result<Dir> {
             "OKF export requires a folder path without '..'",
         ));
     }
+    // Resolve links in the caller's destination only, not in publication entries.
+    let label = path.display().to_string();
+    let mut prefix = path.as_path();
+    let resolved = loop {
+        match fs::canonicalize(prefix) {
+            Ok(existing) => break existing.join(path.strip_prefix(prefix).unwrap()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                prefix = prefix.parent().ok_or_else(|| io_error(&label, e))?;
+            }
+            Err(e) => return Err(io_error(&label, e)),
+        }
+    };
+    if resolved == Path::new("/") {
+        return Err(Error::usage(
+            "OKF export requires a folder path without '..'",
+        ));
+    }
     let mut dir = Dir::open_ambient_dir("/", ambient_authority()).map_err(|e| io_error("/", e))?;
-    for c in path.components() {
+    for c in resolved.components() {
         if let Component::Normal(name) = c {
-            dir = descend(&dir, Path::new(name), true)
-                .map_err(|e| io_error(&path.display().to_string(), e))?;
+            dir = descend(&dir, Path::new(name), true).map_err(|e| io_error(&label, e))?;
         }
     }
     Ok(dir)

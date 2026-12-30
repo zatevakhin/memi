@@ -1118,8 +1118,9 @@ mod local {
         let empty = TestHome::embedding_home();
         let (staged, _) = TestHome::local_gguf("cpu");
         assert_ne!(empty.path(), staged.path());
+        let parent = std::fs::canonicalize("/tmp").unwrap();
         for home in [&empty, &staged] {
-            assert_eq!(home.path().parent().unwrap(), std::path::Path::new("/tmp"));
+            assert_eq!(home.path().parent(), Some(parent.as_path()));
         }
     }
 
@@ -2291,10 +2292,13 @@ mod local {
             let _store = memi::store::Store::open(&path).unwrap();
             let conn = rusqlite::Connection::open(path).unwrap();
             let mut query = conn
-                .prepare("SELECT embedding FROM memory_vectors ORDER BY memory_id, chunk")
+                .prepare("SELECT memory_id, chunk, embedding FROM memory_vectors ORDER BY memory_id, chunk")
                 .unwrap();
             query
-                .query_map([], |row| row.get::<_, Vec<u8>>(0))
+                .query_map([], |row| {
+                    let key = (row.get::<_, i64>(0)?, row.get::<_, i64>(1)?);
+                    Ok((key, row.get::<_, Vec<u8>>(2)?))
+                })
                 .unwrap()
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .unwrap()
@@ -2322,9 +2326,14 @@ mod local {
         run(1, false);
         let single = vectors();
         assert_eq!(single.len(), ids.len());
-        assert_ne!(single.first(), single.last());
+        assert_ne!(single.first().unwrap().1, single.last().unwrap().1);
         let logs = run(4, true);
-        assert_eq!(single, vectors());
+        let batched = vectors();
+        assert_eq!(single.len(), batched.len());
+        for ((key, expected), (actual_key, actual)) in single.iter().zip(&batched) {
+            assert_eq!(key, actual_key);
+            crate::server::assert_computed_vectors_close(expected, actual, *key);
+        }
         let allocations = logs.matches("created local embedding context").count();
         assert!(
             (2..=5).contains(&allocations),

@@ -9,6 +9,7 @@
 - Nix packages no longer retain the Rust toolchain as a runtime dependency.
 - a failed replacement embedding probe no longer discards the previous vector index; changing local backend or GPU name keeps the index only if the device comparison passes. Switching provider or GGUF file re-embeds records.
 - JSONL vector imports now verify both the embedding space and the record input with the existing fingerprint field; unverifiable vectors are re-embedded
+- OKF exports accept symlinks in `--out` paths while still refusing symlinked publication files and directories.
 
 ## 0.5.0
 

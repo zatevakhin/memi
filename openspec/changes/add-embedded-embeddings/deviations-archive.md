@@ -225,3 +225,23 @@ Superseded engine-only entries were removed with their implementation. Their ide
 - Decision: reviewer
 - Status: resolved
 - Decided by: reviewer
+
+## DEV-29: Keep offline embedding checks portable
+- Ref: tasks 2.3 and 3.3; verification and limits in `design.md`.
+- Planned: Exercise offline local embedding and batch behavior independently of physical device runs.
+- Implemented: Offline macOS harness children disable Metal; the installed live GPU fixture still uses Metal. Recomputed fixture vectors compare matching row keys and dimensions with an absolute per-component tolerance of `1e-6` instead of byte equality. Stored-vector reuse and production compatibility checks are unchanged.
+- Why: Metal discovery can delay offline fixtures, and ARM inference can round slightly differently across equivalent runs.
+- Decision: user
+- Status: accepted
+- Decided by: user
+- RULING DEV-29: "Mac nonlive harness disables Metal" and "1e-6 ARM tolerance computed vectors not transfer"
+
+## DEV-30: Document Apple Silicon first-start latency
+- Ref: task 5.1; startup and model preparation in `design.md`.
+- Planned: Keep the server responsive during model preparation.
+- Implemented: Document that the very first local engine start on Apple Silicon delays all answers by about five seconds, including keyword search. No runtime change; later starts do not have this delay.
+- Why: Distinguish the reported first-start behavior from NVIDIA shader compilation during model load.
+- Decision: user
+- Status: accepted
+- Decided by: user
+- RULING DEV-30: "Apple first-start delay"

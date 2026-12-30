@@ -10,6 +10,25 @@ use std::{
 use serde_json::Value;
 use tempfile::TempDir;
 
+/// Compare newly computed SQLite vectors, allowing rounding differences between inference runs.
+#[cfg(feature = "llama")]
+#[track_caller]
+pub fn assert_computed_vectors_close(expected: &[u8], actual: &[u8], key: (i64, i64)) {
+    assert_eq!(expected.len(), actual.len(), "vector length for {key:?}");
+    let (expected, remainder) = expected.as_chunks::<4>();
+    assert!(
+        !expected.is_empty() && remainder.is_empty(),
+        "invalid vector for {key:?}"
+    );
+    for (index, (a, b)) in expected.iter().zip(actual.as_chunks::<4>().0).enumerate() {
+        let (a, b) = (f32::from_ne_bytes(*a), f32::from_ne_bytes(*b));
+        assert!(
+            (a - b).abs() <= 1e-6,
+            "vector {key:?} component {index}: {a} differs from {b}"
+        );
+    }
+}
+
 /// The tensors are invented. The WordPiece vocabulary and EOS afford an offline fixture.
 #[cfg(feature = "llama")]
 pub fn tiny_bert_gguf() -> Vec<u8> {
@@ -167,6 +186,7 @@ pub struct TestHome {
     xdg: bool,
     socket: Option<PathBuf>,
     binary: Option<PathBuf>,
+    installed_binary: bool,
     library_path: Option<std::ffi::OsString>,
 }
 
@@ -198,12 +218,13 @@ impl TestHome {
         Self {
             root: tempfile::Builder::new()
                 .prefix("memi-")
-                .tempdir_in("/tmp")
+                .tempdir_in(fs::canonicalize("/tmp").unwrap())
                 .unwrap()
                 .into(),
             xdg: false,
             socket: None,
             binary: None,
+            installed_binary: false,
             library_path: None,
         }
     }
@@ -217,6 +238,7 @@ impl TestHome {
     pub fn with_installed_binary(mut self, binary: PathBuf) -> Self {
         assert!(binary.is_absolute() && binary.is_file(), "{binary:?}");
         self.binary = Some(binary);
+        self.installed_binary = true;
         self.library_path = std::env::var_os("MEMI_LIVE_LD_LIBRARY_PATH");
         self
     }
@@ -273,6 +295,10 @@ impl TestHome {
             .current_dir(self.path())
             .args(args)
             .stdin(Stdio::null());
+        // Offline fixtures must not depend on Metal or its first-start latency.
+        if cfg!(target_os = "macos") && !self.installed_binary {
+            command.env("GGML_METAL_DEVICES", "0");
+        }
         if let Some(path) = &self.library_path {
             command.env("LD_LIBRARY_PATH", path);
         }
@@ -314,6 +340,8 @@ impl TestHome {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .current_dir(self.path())
             .args(["-ec", script]);
+        #[cfg(target_os = "macos")]
+        command.env("GGML_METAL_DEVICES", "0");
         self.capture(command, Duration::from_secs(12))
             .expect("doc script timed out")
     }

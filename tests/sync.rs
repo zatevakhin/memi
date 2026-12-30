@@ -245,9 +245,15 @@ fn okf_sync_resolves_path_before_place_and_never_merges() {
         "x.md",
         "---\ntype: Metric\nid: same\ntitle: Second\n---\n",
     );
+    // A default macOS volume treats x.md and X.md as the same file.
+    let third_path = if cfg!(target_os = "macos") {
+        "Y.md"
+    } else {
+        "X.md"
+    };
     write(
         &root,
-        "X.md",
+        third_path,
         "---\ntype: Metric\nid: same\ntitle: Third\n---\n",
     );
     let args = ["--format", "okf", "--base-url", "https://example.org/"];
@@ -1863,6 +1869,30 @@ fn okf_refresh_keeps_paths_and_prunes_only_unchanged_owned_files() {
 }
 
 #[test]
+fn okf_publishes_to_linked_output_paths() {
+    use std::os::unix::fs::symlink;
+
+    let server = TestServer::new();
+    server.ok(&["write", "--scope", "release", "A page"]);
+    let target = server.home.path().join("target");
+    fs::create_dir(&target).unwrap();
+    let alias = server.home.path().join("alias");
+    symlink(&target, &alias).unwrap();
+
+    for suffix in ["new/published", ""] {
+        let output = okf_export(&server, "release", &alias.join(suffix));
+        assert_eq!(support::server::ok(&output)["memories"], 1);
+        let published = target.join(suffix);
+        assert!(published.join("index.md").is_file());
+        assert!(published.join("memories/note/a-page.md").is_file());
+        assert_eq!(
+            support::server::ok(&okf_export(&server, "release", &published))["written"],
+            0
+        );
+    }
+}
+
+#[test]
 fn okf_conflicts_do_not_overwrite_or_prune() {
     use std::os::unix::fs::symlink;
     let server = TestServer::new();
@@ -1879,11 +1909,16 @@ fn okf_conflicts_do_not_overwrite_or_prune() {
     fs::create_dir(&outside).unwrap();
     write(&outside, "a-page.md", "keep outside");
     let alias = server.home.path().join("alias");
-    symlink(&outside, &alias).unwrap();
-    assert_eq!(
-        okf_export(&server, "release", &alias).status.code(),
-        Some(3)
+    symlink(&path, &alias).unwrap();
+    let missing = server.home.path().join("missing");
+    let dangling = server.home.path().join("dangling");
+    symlink(&missing, &dangling).unwrap();
+    fault(
+        &okf_export(&server, "release", &dangling.join("nested")),
+        3,
+        "io_error",
     );
+    assert!(!missing.exists());
     assert_eq!(
         okf_export(&server, "release", &path.join("../outside"))
             .status
@@ -1916,11 +1951,11 @@ fn okf_conflicts_do_not_overwrite_or_prune() {
     fs::write(&manifest, &original).unwrap();
     fs::remove_file(path.join(page)).unwrap();
     symlink(outside.join("a-page.md"), path.join(page)).unwrap();
-    fault(&okf_export(&server, "release", &path), 3, "conflict");
+    fault(&okf_export(&server, "release", &alias), 3, "conflict");
     fs::remove_file(path.join(page)).unwrap();
     fs::rename(path.join("memories/note"), path.join("saved")).unwrap();
     symlink(&outside, path.join("memories/note")).unwrap();
-    fault(&okf_export(&server, "release", &path), 3, "conflict");
+    fault(&okf_export(&server, "release", &alias), 3, "conflict");
     fs::remove_file(path.join("memories/note")).unwrap();
     fs::rename(path.join("saved"), path.join("memories/note")).unwrap();
     write(&path, page, "User edited");

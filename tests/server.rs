@@ -288,15 +288,18 @@ fn different_gguf_digest_rebuilds_without_device_comparison() {
     let written = before.ok(&["write", "invoice"]);
     let id = written["memory"]["id"].as_str().unwrap();
     before.wait_embedding(id, "embedded");
-    let vector = || -> Vec<u8> {
+    let vector = || -> ((i64, i64), Vec<u8>) {
         // Opening a Store registers sqlite-vec for subsequent SQLite connections.
         let _store = memi::store::Store::open(&home.path().join("memi.db")).unwrap();
         let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
-        conn.query_row("SELECT embedding FROM memory_vectors", [], |row| row.get(0))
-            .unwrap()
+        conn.query_one(
+            "SELECT memory_id, chunk, embedding FROM memory_vectors",
+            [],
+            |row| Ok(((row.get(0)?, row.get(1)?), row.get(2)?)),
+        )
+        .unwrap()
     };
-    let original = vector();
-    assert!(!original.is_empty());
+    let (key, original) = vector();
     assert!(before.stop().success());
 
     // A non-semantic trailing byte changes the digest, but no tensor or tokenizer.
@@ -315,7 +318,9 @@ fn different_gguf_digest_rebuilds_without_device_comparison() {
     );
     after.wait_embedding(id, "embedded");
     assert_eq!(after.ok(&["embeddings", "status"])["backend"], "vulkan");
-    assert_eq!(original, vector());
+    let (rebuilt_key, rebuilt) = vector();
+    assert_eq!(key, rebuilt_key);
+    support::server::assert_computed_vectors_close(&original, &rebuilt, key);
     let logs = after.stderr();
     assert!(logs.contains("live memories queued"), "{logs}");
     assert!(!logs.contains("embedding backend comparison"), "{logs}");
