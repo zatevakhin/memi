@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
+    sync::Mutex,
+};
 
 pub(crate) mod semantic;
 pub mod similar;
@@ -815,62 +818,150 @@ const LEXICAL_BM25: &str = "bm25(memories_fts,10,1,4,4,0.5)";
 
 // A read connection is query-only. If it contains out-of-scope documents, score on a
 // disposable index populated from the very same snapshot instead of writing to it.
+// Different selections share an index whenever they withhold the same scopes.
+#[derive(Default)]
+pub(crate) struct LexicalCache(Mutex<VecDeque<(Vec<i64>, LexicalCorpus)>>);
+
+const LEXICAL_CACHE_CAPACITY: usize = 4;
+
+struct LexicalCorpus {
+    index: Connection,
+    documents: HashMap<i64, [String; 5]>,
+}
+
+impl LexicalCorpus {
+    fn new(snapshot: &Connection) -> Result<Self> {
+        let index = Connection::open_in_memory()?;
+        let schema: String = snapshot.query_row(
+            "SELECT sql FROM sqlite_schema WHERE name='memories_fts'",
+            [],
+            |r| r.get(0),
+        )?;
+        index.execute_batch(&schema)?;
+        Ok(Self {
+            index,
+            documents: HashMap::new(),
+        })
+    }
+
+    fn scores(&mut self, snapshot: &Connection, withheld: &[i64], query: &str) -> Result<String> {
+        use crate::store::records::{insert_fts_document, json_column};
+        use rusqlite::types::ValueRef;
+
+        let contents = self.index.transaction()?;
+        let mut read = snapshot.prepare_cached(
+            "SELECT m.id,m.summary,coalesce(m.rendered_text,m.text),m.topics_json,m.entities_json,m.source
+             FROM memories_fts f CROSS JOIN memories m ON m.id=f.rowid
+             WHERE m.scope_id NOT IN (SELECT value FROM json_each(?))",
+        )?;
+        let mut rows = read.query([serde_json::json!(withheld).to_string()])?;
+        let mut seen = HashSet::with_capacity(self.documents.len());
+        // Compare exact inputs from this snapshot, not version/timestamp counters: an older
+        // reader can arrive after a newer one, and import can replace a row at the same version.
+        // This scans the visible inputs but only tokenizes and writes changed documents.
+        let mut delete = contents.prepare_cached("DELETE FROM memories_fts WHERE rowid=?")?;
+        while let Some(row) = rows.next()? {
+            let id = row.get(0)?;
+            seen.insert(id);
+            if let Some(previous) = self.documents.get(&id) {
+                let mut same = true;
+                for (i, column) in previous.iter().enumerate() {
+                    if row.get_ref(i + 1)? != ValueRef::Text(column.as_bytes()) {
+                        same = false;
+                        break;
+                    }
+                }
+                if same {
+                    continue;
+                }
+                delete.execute([id])?;
+            }
+            let columns: [String; 5] = [
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ];
+            let topics: Vec<String> = json_column(row, 3)?;
+            let entities: Vec<String> = json_column(row, 4)?;
+            insert_fts_document(
+                &contents,
+                id,
+                [
+                    &columns[0],
+                    &columns[1],
+                    &topics.join(" "),
+                    &entities.join(" "),
+                    &columns[4],
+                ],
+            )?;
+            self.documents.insert(id, columns);
+        }
+        for id in self.documents.keys().filter(|id| !seen.contains(id)) {
+            delete.execute([id])?;
+        }
+        self.documents.retain(|id, _| seen.contains(id));
+        drop(delete);
+        contents.commit()?;
+
+        let mut ranked = self.index.prepare_cached(&format!(
+            "SELECT rowid,{LEXICAL_BM25} FROM memories_fts WHERE memories_fts MATCH ?"
+        ))?;
+        let scores = ranked
+            // Use exact bits across connections. More-negative BM25 scores have larger signed bits.
+            .query_map([query], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?.to_bits() as i64))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(serde_json::json!(scores).to_string())
+    }
+}
+
 fn scoped_lexical_scores(
-    conn: &Connection,
-    scopes: &[String],
+    cache: &LexicalCache,
+    snapshot: &Connection,
+    visibility: &ScopePolicy,
     query: &str,
 ) -> Result<Option<String>> {
-    use crate::store::records::{insert_fts_document, json_column};
-
-    let scope_names = serde_json::json!(scopes).to_string();
-    let excluded: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM scopes WHERE name NOT IN (SELECT value FROM json_each(?)))",
-        [&scope_names],
-        |r| r.get(0),
-    )?;
-    if !excluded {
+    if !visibility.restricted() {
         return Ok(None);
     }
-    let mut corpus = Connection::open_in_memory()?;
-    let schema: String = conn.query_row(
-        "SELECT sql FROM sqlite_schema WHERE name='memories_fts'",
-        [],
-        |r| r.get(0),
-    )?;
-    corpus.execute_batch(&schema)?;
-    let contents = corpus.transaction()?;
-    let mut read = conn.prepare(
-        "SELECT m.id,m.summary,coalesce(m.rendered_text,m.text),m.topics_json,m.entities_json,m.source
-         FROM scopes s JOIN memories m ON s.id=m.scope_id JOIN memories_fts f ON f.rowid=m.id
-         WHERE s.name IN (SELECT value FROM json_each(?))",
-    )?;
-    let mut rows = read.query([scope_names])?;
+    let mut stmt = snapshot.prepare_cached("SELECT id,name FROM scopes ORDER BY id")?;
+    let mut rows = stmt.query([])?;
+    let mut withheld = Vec::new();
     while let Some(row) = rows.next()? {
-        let topics: Vec<String> = json_column(row, 3)?;
-        let entities: Vec<String> = json_column(row, 4)?;
-        insert_fts_document(
-            &contents,
-            row.get(0)?,
-            [
-                &row.get::<_, String>(1)?,
-                &row.get::<_, String>(2)?,
-                &topics.join(" "),
-                &entities.join(" "),
-                &row.get::<_, String>(5)?,
-            ],
-        )?;
+        if !visibility.allows(&row.get::<_, String>(1)?) {
+            withheld.push(row.get(0)?);
+        }
     }
-    contents.commit()?;
-    let mut ranked = corpus.prepare(&format!(
-        "SELECT rowid,{LEXICAL_BM25} FROM memories_fts WHERE memories_fts MATCH ?"
-    ))?;
-    let scores = ranked
-        // Use exact bits across connections. More-negative BM25 scores have larger signed bits.
-        .query_map([query], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?.to_bits() as i64))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(Some(serde_json::json!(scores).to_string()))
+    if withheld.is_empty() {
+        return Ok(None);
+    }
+    // Lua can search from the writer transaction. Never publish its uncommitted inputs.
+    if !snapshot.is_readonly("main")? {
+        return LexicalCorpus::new(snapshot)?
+            .scores(snapshot, &withheld, query)
+            .map(Some);
+    }
+    let mut entries = cache.0.lock().unwrap_or_else(|poisoned| {
+        // A panic can leave document maps out of sync with their disposable indexes.
+        let mut entries = poisoned.into_inner();
+        entries.clear();
+        cache.0.clear_poison();
+        entries
+    });
+    let mut corpus = match entries.iter().position(|(key, _)| *key == withheld) {
+        Some(i) => entries.remove(i).unwrap().1,
+        None => LexicalCorpus::new(snapshot)?,
+    };
+    // Keep synchronization and MATCH together. If synchronization fails, discard the entry.
+    let scores = corpus.scores(snapshot, &withheld, query)?;
+    if entries.len() == LEXICAL_CACHE_CAPACITY {
+        entries.pop_back();
+    }
+    entries.push_front((withheld, corpus));
+    Ok(Some(scores))
 }
 
 fn search_on(
@@ -950,7 +1041,8 @@ fn search_on(
         let base = conditions.where_sql();
         if mode != Mode::Semantic && !fts_terms.is_empty() && !scope_names.is_empty() {
             let query = fts_query(&fts_terms);
-            let scoped_scores = scoped_lexical_scores(tx, &scope_names, &query)?;
+            let scoped_scores =
+                scoped_lexical_scores(&server.store.lexical_cache, tx, &visible, &query)?;
             let (score, hits) = if scoped_scores.is_some() {
                 (
                     "j.value->>1",
@@ -2436,6 +2528,195 @@ mod privacy_tests {
         assert_eq!(default.omitted, [(Confidential, 1)].into());
         assert_eq!(read(Some("global"), true).names, ["global"]);
         assert!(read(None, true).names.is_empty());
+    }
+
+    fn lexical_fixture() -> (tempfile::TempDir, Connection, Connection, Connection) {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("test.db");
+        let mut writer = Connection::open(&path).unwrap();
+        crate::store::create(&mut writer).unwrap();
+        writer.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE scope_privacy (scope_id INTEGER PRIMARY KEY, privacy TEXT);
+             INSERT INTO scopes (id,name,created_at,updated_at) VALUES
+                (1,'chosen','',''), (2,'other','',''), (3,'denied','','');
+             INSERT INTO memories (id,public_id,scope_id,kind,summary,text,text_hash,source,created_at,updated_at)
+                VALUES (1,'a',1,'fact','quartz','','','manual','',''),
+                       (2,'b',2,'fact','quartz padding padding','','','manual','',''),
+                       (3,'c',3,'fact','topaz','','','manual','','');
+             INSERT INTO memories_fts(rowid,summary,text,topics,entities,source)
+                SELECT id,summary,text,'','',source FROM memories;",
+        ).unwrap();
+        let reader = || {
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+        };
+        (home, writer, reader(), reader())
+    }
+
+    #[test]
+    fn lexical_cache_discards_all_indexes_after_poison() {
+        let (_home, _writer, reader, _) = lexical_fixture();
+        let cache = LexicalCache::default();
+        let scores = |name: &str| {
+            let policy = ScopePolicy::unrestricted().intersect_literals(&[name.into()]);
+            scoped_lexical_scores(&cache, &reader, &policy, "quartz").unwrap()
+        };
+        let initial = scores("chosen");
+        assert_ne!(initial, scores("other"));
+        assert_eq!(cache.0.lock().unwrap().len(), 2);
+        let interrupted = std::panic::catch_unwind(|| {
+            let entries = cache.0.lock().unwrap();
+            // Make the index disagree with its document map before unwinding.
+            let index = &entries[1].1.index;
+            index.execute("DELETE FROM memories_fts", []).unwrap();
+            panic!("interrupted cache update");
+        });
+        assert!(interrupted.is_err());
+        assert!(cache.0.is_poisoned());
+        assert_eq!(scores("chosen"), initial);
+        assert_eq!(cache.0.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn lexical_cache_tracks_privacy_changes_with_concurrent_readers() {
+        let (_home, writer, reader, fresh) = lexical_fixture();
+        let cache = LexicalCache::default();
+        let policy =
+            ScopePolicy::unrestricted().intersect_literals(&["chosen".into(), "other".into()]);
+        let scores = |db: &Connection, default| {
+            let selection =
+                ScopeSelection::from_request(policy.clone(), &[], default, false).unwrap();
+            let (visibility, _) = selection.neighbours(db).unwrap();
+            scoped_lexical_scores(&cache, db, &visibility, "quartz")
+                .unwrap()
+                .unwrap()
+        };
+        let old = reader.unchecked_transaction().unwrap();
+        let initial = scores(&old, None);
+        std::thread::scope(|scope| {
+            let scores = &scores;
+            let initial = &initial;
+            let (raised, wait) = std::sync::mpsc::sync_channel(0);
+            let (resume, paused) = std::sync::mpsc::sync_channel(0);
+            scope.spawn(move || {
+                writer
+                    .execute("INSERT INTO scope_privacy VALUES (2,'confidential')", [])
+                    .unwrap();
+                let restricted = fresh.unchecked_transaction().unwrap();
+                let hidden = scores(&restricted, None);
+                let hits: Vec<(i64, i64)> = serde_json::from_str(&hidden).unwrap();
+                assert_eq!(hits.len(), 1);
+                assert_eq!(hits[0].0, 1);
+                raised.send(()).unwrap();
+                paused.recv().unwrap();
+                assert_eq!(&scores(&restricted, Some("other")), initial);
+                writer
+                    .execute("DELETE FROM scope_privacy WHERE scope_id=2", [])
+                    .unwrap();
+                assert_eq!(scores(&restricted, None), hidden);
+                drop(restricted);
+                assert_eq!(&scores(&fresh, None), initial);
+            });
+            wait.recv().unwrap();
+            assert_eq!(&scores(&old, None), initial);
+            resume.send(()).unwrap();
+        });
+        assert_eq!(scores(&old, None), initial);
+    }
+
+    #[test]
+    fn lexical_cache_reconciles_old_snapshots_and_isolates_writes() {
+        let (_home, mut writer, old_conn, new_conn) = lexical_fixture();
+        let old = old_conn.unchecked_transaction().unwrap();
+        let cache = LexicalCache::default();
+        let selection = ScopeSelection::from_request(
+            ScopePolicy::unrestricted().intersect_literals(&["chosen".into(), "other".into()]),
+            &["chosen".into()],
+            None,
+            false,
+        )
+        .unwrap();
+        let scores = |db: &Connection| {
+            let (visibility, _) = selection.neighbours(db).unwrap();
+            scoped_lexical_scores(&cache, db, &visibility, "quartz OR topaz")
+                .unwrap()
+                .unwrap()
+        };
+        let initial = scores(&old);
+        assert_eq!(
+            serde_json::from_str::<Vec<(i64, i64)>>(&initial)
+                .unwrap()
+                .iter()
+                .map(|pair| pair.0)
+                .collect::<Vec<_>>(),
+            [1, 2]
+        );
+        let index_writes = || cache.0.lock().unwrap()[0].1.index.total_changes();
+        let writes = index_writes();
+        writer
+            .execute("UPDATE memories SET recall_count=1 WHERE id=1", [])
+            .unwrap();
+        let fresh = new_conn.unchecked_transaction().unwrap();
+        assert_eq!(scores(&fresh), initial);
+        assert_eq!(
+            index_writes(),
+            writes,
+            "usage must not rewrite the lexical index"
+        );
+        drop(fresh);
+
+        let edit = "UPDATE memories SET summary='topaz' WHERE id=2;
+                    DELETE FROM memories_fts WHERE rowid=2;
+                    INSERT INTO memories_fts(rowid,summary,text,topics,entities,source)
+                      VALUES (2,'topaz','','','','manual');";
+        let draft = writer.transaction().unwrap();
+        draft.execute_batch(edit).unwrap();
+        let changed = scores(&draft);
+        assert_ne!(changed, initial);
+        assert_eq!(
+            index_writes(),
+            writes,
+            "writer must not publish the private draft"
+        );
+        draft.rollback().unwrap();
+        let fresh = new_conn.unchecked_transaction().unwrap();
+        assert_eq!(scores(&fresh), initial);
+        drop(fresh);
+
+        writer.execute_batch(edit).unwrap();
+        let fresh = new_conn.unchecked_transaction().unwrap();
+        assert_eq!(scores(&fresh), changed);
+        assert_eq!(
+            scores(&old),
+            initial,
+            "a late reader must still get its old corpus"
+        );
+        assert_eq!(scores(&fresh), changed);
+        drop(fresh);
+        drop(old);
+
+        writer
+            .execute("INSERT INTO scope_privacy VALUES (2,'confidential')", [])
+            .unwrap();
+        let fresh = new_conn.unchecked_transaction().unwrap();
+        let (visibility, _) = selection.neighbours(&fresh).unwrap();
+        let hidden = scoped_lexical_scores(&cache, &fresh, &visibility, "topaz").unwrap();
+        assert_eq!(hidden.as_deref(), Some("[]"));
+        let exact = ScopeSelection::from_request(
+            selection.policy,
+            &["chosen".into(), "other".into()],
+            None,
+            false,
+        )
+        .unwrap();
+        let (visibility, _) = exact.neighbours(&fresh).unwrap();
+        assert_eq!(
+            scoped_lexical_scores(&cache, &fresh, &visibility, "quartz OR topaz")
+                .unwrap()
+                .as_deref(),
+            Some(changed.as_str())
+        );
+        assert_eq!(cache.0.lock().unwrap().len(), 2);
     }
 
     #[test]

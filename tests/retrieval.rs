@@ -1031,6 +1031,57 @@ fn insights_excluded() {
 }
 
 #[test]
+fn narrow_recall_uses_shared_lexical_scores_and_order_without_withholding() {
+    let server = TestServer::new();
+    let quartz = remember(&server, "quartz", &["--scope", "selected"]);
+    let topaz = remember(&server, "topaz", &["--scope", "selected"]);
+    for _ in 0..4 {
+        remember(&server, "topaz aggregate", &["--scope", "elsewhere"]);
+    }
+    let scores = |scope| {
+        let hits = recall(
+            &server,
+            "quartz topaz",
+            &["--scope", scope, "--explain", "--no-touch"],
+        );
+        let mut selected = hits
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|hit| hit["id"] == quartz || hit["id"] == topaz)
+            .map(|hit| {
+                (
+                    hit["explain"]["keyword"]["rank"].as_u64().unwrap(),
+                    hit["id"].clone(),
+                    hit["explain"]["keyword"]["score"].clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        selected.sort_by_key(|hit| hit.0);
+        selected
+            .into_iter()
+            .map(|(_, id, score)| (id, score))
+            .collect::<Vec<_>>()
+    };
+    let shared = scores("*");
+    assert_eq!(shared[0].0, quartz);
+    assert_eq!(scores("selected"), shared);
+
+    // A withheld scope changes neither the score nor the contribution of the
+    // visible, unselected scope. Check both selection shapes against the same corpus.
+    remember(&server, &"quartz ".repeat(90), &["--scope", "hidden"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "confidential",
+    ]);
+    assert_eq!(scores("selected"), shared);
+    assert_eq!(scores("*"), shared);
+}
+
+#[test]
 fn persisted_privacy_keeps_lexical_scores_and_briefing_stable() {
     let (server, _fake) = semantic_fixture();
     for i in 0..44 {

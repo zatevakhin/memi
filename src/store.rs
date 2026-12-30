@@ -20,6 +20,7 @@ pub struct Store {
     readers: Mutex<mpsc::UnboundedReceiver<Connection>>,
     return_reader: mpsc::UnboundedSender<Connection>,
     events: broadcast::Sender<Event>,
+    pub(crate) lexical_cache: crate::retrieval::LexicalCache,
 }
 
 impl Store {
@@ -88,6 +89,7 @@ impl Store {
             readers: Mutex::new(readers),
             return_reader,
             events: broadcast::channel(256).0,
+            lexical_cache: Default::default(),
         })
     }
 
@@ -185,7 +187,7 @@ impl Store {
             thread,
             readers,
             return_reader,
-            events: _,
+            ..
         } = self;
         drop(readers);
         drop(return_reader);

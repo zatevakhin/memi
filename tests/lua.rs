@@ -1522,6 +1522,59 @@ fn lua_mutation_is_explicit_and_never_grants_write_access() {
 
 #[cfg(feature = "lua")]
 #[test]
+fn lexical_recall_in_lua_sees_drafts_without_publishing_them() {
+    let server = server(true);
+    server.ok(&["write", "quartz", "--scope", "test"]);
+    server.ok(&["write", "quartz", "--scope", "hidden"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "confidential",
+    ]);
+    let mut socket = connect(&server);
+    let recall = |socket: &mut _| {
+        let reply = request(
+            socket,
+            "recall",
+            json!({
+                "query":"quartz", "scopes":["test"], "mode":"keyword", "explain":true,
+                "_meta":{"no_touch":true},
+            }),
+        );
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"]["results"].clone()
+    };
+    let before = recall(&mut socket);
+    assert_eq!(before.as_array().unwrap().len(), 1);
+    let lua = r#"
+        local new=memi.write({text='quartz draft'})
+        local hits=memi.recall({query='quartz', mode='keyword'}).results
+        for _, hit in hits do
+            if hit.id == new.memory.id then return #hits end
+        end
+        error('draft missing from keyword recall')
+    "#;
+    for dry_run in [true, false] {
+        let reply = request(
+            &mut socket,
+            "lua.write",
+            json!({"lua":lua,"scopes":["test"],"dry_run":dry_run}),
+        );
+        assert_eq!(reply["result"]["committed"], !dry_run, "{reply}");
+        assert_eq!(reply["result"]["value"], 2, "{reply}");
+        let after = recall(&mut socket);
+        if dry_run {
+            assert_eq!(after, before);
+        } else {
+            assert_eq!(after.as_array().unwrap().len(), 2);
+        }
+    }
+}
+
+#[cfg(feature = "lua")]
+#[test]
 fn lua_previews_then_commits_a_create_patch_and_link() {
     let server = server(true);
     let mut socket = connect(&server);
