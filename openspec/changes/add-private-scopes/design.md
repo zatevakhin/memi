@@ -44,7 +44,7 @@ memi import --in subset.jsonl                   # everything in this file
 
 Complete means every allowed scope. Add `--include-forgotten` for forgotten records and `--include-vectors` for stored vectors. No event log or runtime caches. Export takes a literal scope, not a pattern. A name alone selects it at any level; a lower explicit limit conflicts. Even selected text, history, metadata, locators, shared definitions and Lua can mention anything.
 
-Restore into an empty store for a faithful copy. Otherwise import merges. `--on-conflict replace` can replace a supplied ID in its own scope, not delete other records or expose them by lowering their scope's level. A partial header describes the export, not an instruction to filter or proof of a complete download.
+Restore into an empty store for a faithful copy. Otherwise import merges. `--on-conflict replace` replaces supplied records, not unrelated data. A partial header describes selection, not completeness. New things may bring aliases unless they collide or change existing mentions. Add aliases to existing things deliberately with `memi entity alias`.
 
 ## Not included
 
@@ -55,10 +55,11 @@ Selective import may come later.
 - DEV-5: Ctrl-C before follow completion leaves omission counts unknown. Resume from the last delivered cursor, or the start. Lowering a scope meanwhile can reveal skipped events beyond it.
 - DEV-7: Web-only `exclude_scopes`, `get.scopes` and `query.pin` narrow results or identify restored choices. They never raise privacy or bypass policy.
 - DEV-14: Web Graph `memories` and overview record `scope` reuse each response's filtered snapshot.
+- DEV-15: Import never lowers privacy, even with `replace`. Use `memi maintenance describe-scope SCOPE --privacy normal` deliberately.
 
 ## Implementation boundaries
 
 - Resolve levels in one snapshot after permission and binding checks. Store non-normal levels by scope ID as for `local_references`. No upstream knowledge-layer code copied or adapted.
-- Plan before streaming: `src/ops/transfer.rs` currently emits the header before selecting scopes and includes global packages and curated things. Use the same selection for both transports. Verify new peer support before trusting filters.
-- In `src/ops/transfer/import.rs`, check scope declarations, owner IDs and shared dependencies, not destination levels as a filter. Reject unsafe collisions. A new client refuses a partial file on an older server that cannot guarantee these checks.
+- Select records and dependencies before streaming. Verify peer support before trusting filters.
+- Check ownership and shared dependencies on import. Refuse partial files on servers without these safeguards.
 - One release. Estimate: 500-750 backend/CLI lines for reads, 550-800 for transfers and 200-350 for the UI, excluding tests and docs.

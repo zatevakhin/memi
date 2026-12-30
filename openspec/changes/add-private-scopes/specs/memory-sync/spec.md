@@ -10,7 +10,7 @@
 
 #### Scenario: Know what a backup means
 - **WHEN** a user reads export and import help, MCP descriptions or the backup guide
-- **THEN** each distinguishes all-level defaults, optional forgotten records and vectors, partial files, older readers ignoring privacy, empty-store restore versus merge, destructive replacement of included records, and interrupted imports retaining committed batches
+- **THEN** each distinguishes all-level defaults, optional forgotten records and vectors, partial files, older readers ignoring privacy, empty-store restore versus merge, destructive replacement of included records, and interrupted imports retaining committed batches. Import help and the backup guide explain that import never lowers privacy and show `memi maintenance describe-scope SCOPE --privacy normal` for a deliberate change.
 
 ### Requirement: Select exports deliberately
 
@@ -69,8 +69,8 @@ A subset SHALL include only packages bound to selected scopes, bindings confined
 `memi import --in FILE`, control import and `memory_import` SHALL process every supplied row under ordinary policy, validation and conflict rules, independent of read defaults. No import scope or privacy selectors. A partial file describes what the exporter included. Absence never requests deletion.
 
 #### Scenario: Backup and merge
-- **WHEN** an incoming file and a destination contain the same scope at different levels
-- **THEN** `--on-conflict skip` keeps the higher explicit level. `--on-conflict replace` uses the incoming explicit level unless lowering it would expose retained local records or definitions absent from the file; refuse that conflict. New scopes take the supplied level. Notify live readers on change.
+- **WHEN** a complete or partial file declares a different level for an existing scope
+- **THEN** both `skip` and `replace` keep the higher level, regardless of batch boundaries, bindings or relations. A lower incoming level alone is not a conflict: continue the merge and report the retained level. New scopes take the supplied level. Notify live readers on change.
 
 #### Scenario: Missing is not normal on an existing scope
 - **WHEN** a format 4 file has no level for a scope
@@ -87,6 +87,22 @@ Importing a partial file into a larger store SHALL retain ordinary `skip` and `r
 #### Scenario: Compare the destination before and after
 - **WHEN** the same partial file is imported into a larger store under `skip` and `replace`
 - **THEN** compatible shared definitions are reused, incoming records follow the chosen conflict mode and missing local records and their links stay intact. Refuse changes that would overwrite shared aliases or packages, widen bindings, steal an identity or discard unsupplied local history or evidence.
+
+### Requirement: A partial file may introduce a new thing with aliases
+
+Under either conflict mode and existing permissions, import SHALL accept a new entity and its aliases together or not at all. Check ID ownership and compare keys and aliases under the type's case rules, including earlier incoming rows. Refuse collisions and changes to how stored entity mentions resolve across any scope or state, including unresolved mentions. Never extend an existing entity by import.
+
+#### Scenario: An unrelated populated store accepts safe aliases
+- **WHEN** a scoped export contains a new entity with two unused aliases and the destination has unrelated records and relations
+- **THEN** import succeeds, both aliases resolve to the new entity, existing mentions stay unchanged and replay reuses it without duplicating aliases
+
+#### Scenario: A new name would change existing knowledge
+- **WHEN** a key shadows an alias, an alias collides with a key or alias, an ID belongs to another entity, or an unresolved local mention would now resolve
+- **THEN** reject the entity with `conflict` before installing any of its names or attaching dependents. Check hidden and forgotten records too, without identifying them in the error.
+
+#### Scenario: An existing thing would gain an alias
+- **WHEN** the canonical key already exists and a partial file supplies an alias not already mapped to it
+- **THEN** refuse that addition with `conflict` and suggest explicit `memi entity alias` before retrying. Reuse an otherwise compatible owner when all supplied aliases already belong to it; retain extra local aliases.
 
 ### Requirement: Fail visibly within existing transfer bounds
 
