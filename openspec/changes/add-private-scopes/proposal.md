@@ -9,7 +9,7 @@ The latest records should not bring a confidential note into an unrelated conver
 - One setting, `privacy`: `normal`, `private`, `confidential`. Set an existing scope's level through `memi maintenance describe-scope` or `memory_describe_scope`. Set `normal` to clear it.
 - Broad reads include eligible scopes through the request's level, otherwise the MCP profile's level, otherwise `normal`. Exact and default scope choices count. Permissions still apply.
 - Keep names and levels discoverable. Explain omissions once, by level. One tab-wide control changes what the reader sees, never the stored levels.
-- Plain JSONL backup and restore cover all allowed levels. Filter a transfer explicitly with `--privacy` or one literal `--scope`. Identify partial backups. Refuse accidental publication of a higher-level scope as OKF. Ship all paths together.
+- Plain JSONL export covers all allowed levels. Select less with `--privacy` or one literal `--scope`. Import always takes the whole file, including a partial backup. Refuse accidental publication of a higher-level scope as OKF. Ship all paths together.
 
 ## Non-goals
 
@@ -23,7 +23,7 @@ No login, record-level settings, redaction or access control. Use a proxy for au
 - `memory-mcp`: profile defaults and request overrides.
 - `knowledge-query`: saved views, Lua and cursors.
 - `memory-events`: replay and live changes.
-- `memory-sync`: backup, selective restore and publication.
+- `memory-sync`: selective export, whole-file restore and publication.
 - `memory-ui`: tab choice, labels and refresh across pages.
 
 ## Impact

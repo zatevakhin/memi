@@ -31,7 +31,7 @@ This prevents accidents, not access. The boxes keep nobody out. Put authenticati
 | Events, Activity | Recheck levels during replay and delivery. Already delivered events cannot be recalled. |
 | All UI pages, including Home, Map and entity pages | Send the tab level. Label higher-level records and scopes. A reload retains it; new and duplicated tabs start normal. |
 | Writes, validation, maintenance | Existing permissions and effects. No widening from error details. |
-| JSONL backup and restore | All levels unless explicitly filtered. Never inherit a profile or default scope as a selection. |
+| JSONL backup and restore | Export all allowed levels unless explicitly narrowed. Import the whole file. Neither inherits a read default. |
 | OKF publication | One explicit scope. Above normal, require explicit `--privacy` at least that high. |
 
 ## Transferring knowledge
@@ -39,12 +39,16 @@ This prevents accidents, not access. The boxes keep nobody out. Put authenticati
 ```sh
 memi export --out backup.jsonl                  # all levels
 memi export --privacy private --out subset.jsonl
-memi import --privacy normal --in backup.jsonl
+memi import --in subset.jsonl                   # everything in this file
 ```
 
-Complete means every allowed scope. Add `--include-forgotten` for forgotten records and `--include-vectors` for stored vectors. No event log or runtime caches. Restore into an empty store for a faithful copy. Import merges; `--on-conflict replace` is destructive for included IDs.
+Complete means every allowed scope. Add `--include-forgotten` for forgotten records and `--include-vectors` for stored vectors. No event log or runtime caches. Export takes a literal scope, not a pattern. A name alone selects it at any level; a lower explicit limit conflicts. Even selected text, history, metadata, locators, shared definitions and Lua can mention anything.
 
-Transfers keep the existing literal scope syntax; no pattern expansion. A name alone selects that scope at any level. An explicit lower limit conflicts rather than silently exporting more or restoring less. Keep partial files private: text, history, metadata, locators, shared definitions and Lua can mention anything.
+Restore into an empty store for a faithful copy. Otherwise import merges. `--on-conflict replace` can replace a supplied ID in its own scope, not delete other records or expose them by lowering their scope's level. A partial header describes the export, not an instruction to filter or proof of a complete download.
+
+## Not included
+
+Selective import may come later.
 
 ## Agreed exceptions
 
@@ -56,6 +60,5 @@ Transfers keep the existing literal scope syntax; no pattern expansion. A name a
 
 - Resolve levels in one snapshot after permission and binding checks. Store non-normal levels by scope ID as for `local_references`. No upstream knowledge-layer code copied or adapted.
 - Plan before streaming: `src/ops/transfer.rs` currently emits the header before selecting scopes and includes global packages and curated things. Use the same selection for both transports. Verify new peer support before trusting filters.
-- Stage the input inventory across batches, not just the first 1,000 rows. Keep bounded membership indexes, spill privately when needed and clean up on cancellation. In `src/ops/transfer/import.rs`, recheck owners before each commit. Guard deletions, evidence resets, binding expansion and global reindex or pruning. Fail on unsafe replacement.
-- Missing levels cannot safely drive selective restore. Restore old files unfiltered in isolation first. A partial header identifies a selection; it cannot detect every truncated or edited file.
-- One release. Estimate: 500-750 backend/CLI lines for reads, 650-1,000 more for transfers, 200-350 for the UI, excluding tests and docs. Selective restore is the largest uncertainty.
+- In `src/ops/transfer/import.rs`, check scope declarations, owner IDs and shared dependencies, not destination levels as a filter. Reject unsafe collisions. A new client refuses a partial file on an older server that cannot guarantee these checks.
+- One release. Estimate: 500-750 backend/CLI lines for reads, 550-800 for transfers and 200-350 for the UI, excluding tests and docs.
