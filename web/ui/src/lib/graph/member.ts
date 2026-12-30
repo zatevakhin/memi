@@ -1,6 +1,6 @@
-import { ApiError, ask } from '../api';
+import { ask } from '../api';
 import { notCurrent } from '../filters';
-import { byId, firstOf } from '../pages';
+import { firstOf, selectedDetails } from '../pages';
 import type { ScopeRequest } from '../scopes';
 import { identifies, keyName, named } from '../title';
 import type { Entities, GraphEdge, GraphNode, GraphResult, Memory, MemoryDetails, Named, TypeDef } from '../types';
@@ -109,30 +109,6 @@ function describeRecord(record: MemoryDetails): Neighbour {
     id, sort: 'record', mark: record.type ?? record.kind, record: named(record), scope: record.scope, state, weight: links.outgoing.length + links.incoming.length + record.entities.length,
     ...(state === 'expired' ? { until: record.expires_at ?? undefined } : state === 'invalidated' ? { reason: record.status_reason ?? undefined } : state === 'superseded' ? { by: replacerOf(record) } : {}),
   };
-}
-
-/** Only follow IDs already admitted by the selected walk or records page. */
-async function selectedDetails(ids: string[], selection: ScopeRequest): Promise<MemoryDetails[]> {
-  const records = await byId(ids, selection);
-  const exact = new Set(selection.scopes.filter((scope) => !scope.endsWith('*') && !selection.exclude_scopes?.includes(scope)));
-  if (!exact.size || !ids.length) return records;
-  const admitted = new Map(records.map(({ id, scope }) => [id, scope]));
-  const unique = [...new Set(ids)];
-  const found = new Map<string, MemoryDetails>();
-  // Get checks the tab level but loses links to explicitly selected higher scopes.
-  // A graph root is a direct ID: keep it only if Get admitted it or its scope is explicit.
-  for (let offset = 0; offset < unique.length; offset += 8) {
-    await Promise.all(unique.slice(offset, offset + 8).map(async (node) => {
-      try {
-        const { memories } = await ask<GraphResult>('graph', { node, ...selection });
-        const record = memories.find((record) => record.id === node && (exact.has(record.scope) || admitted.get(node) === record.scope));
-        if (record) found.set(node, record);
-      } catch (error) {
-        if (!(error instanceof ApiError && error.code === 'not_found')) throw error;
-      }
-    }));
-  }
-  return unique.flatMap((id) => found.get(id) ?? []);
 }
 
 /** The records around a record that did not fit in the graph's answer. */

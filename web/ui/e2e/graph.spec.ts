@@ -160,6 +160,28 @@ test('Exact scope retains Graph overflow and replacement detail at normal', asyn
   await expect(page.getByRole('button', { name: 'Privacy', exact: true })).not.toHaveClass(/active/);
 });
 
+test('Graph forgets private breadcrumbs even when privacy changes on another page', async ({ page, memi }) => {
+  const hidden = await memi.write({ scope: 'drawer', text: 'Unseen sketch' });
+  const visible = await memi.write({ text: 'Open sketch' });
+  await memi.run('link', 'add', hidden, visible, '--relation', 'related');
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
+  await open(page, memi, `graph/record/${hidden}`);
+  const privacy = page.getByRole('button', { name: 'Privacy', exact: true });
+  const trail = page.getByRole('navigation', { name: 'The way here' }).getByRole('listitem');
+  await privacy.click();
+  await page.getByRole('checkbox', { name: 'Show private' }).check();
+  await page.keyboard.press('Escape');
+  await expect(trail.last()).toHaveText('Unseen sketch');
+  await page.getByRole('group', { name: 'What this is connected with' }).getByRole('link', { name: /^Open sketch/ }).click();
+  await expect(trail).toHaveText([/^All /, 'Unseen sketch', 'Open sketch']);
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await privacy.click();
+  await page.getByRole('checkbox', { name: 'Show private' }).uncheck();
+  await page.keyboard.press('Escape');
+  await page.goBack();
+  await expect(trail).toHaveText([/^All /, 'Open sketch']);
+});
+
 test('More records in a state than the graph holds', async ({ page, memi }) => {
   await memi.batch(Array.from({ length: 100 }, (_, n) => ({ text: `Kept ${n}`, entities: ['person:mirela'] })));
   await memi.batch(Array.from({ length: 80 }, (_, n) => ({ text: `Brief ${n}`, entities: ['person:mirela'], ttl: '1s' })), 'attic');

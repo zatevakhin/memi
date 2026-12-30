@@ -97,6 +97,8 @@ describe('selection to patterns', () => {
     const selection = toggleScope(selectAll(true), 'fleet:rig6', false, mixed);
     expect(scopeRequest(selection)).toEqual({ scopes: ['*'], exclude_scopes: ['fleet:rig6'] });
     expect(isChecked(selection, 'fleet:sealed', false)).toBe(false);
-    expect(scopeRequest(toggleScope(selection, 'fleet:sealed', true, mixed))).toEqual({ scopes: ['*', 'fleet:sealed'], exclude_scopes: ['fleet:rig6'] });
+    const exact = toggleScope(selection, 'fleet:sealed', true, mixed);
+    expect(scopeRequest(exact)).toEqual({ scopes: ['*', 'fleet:sealed'], exclude_scopes: ['fleet:rig6'] });
+    expect(selectionLabel(exact)).toBe('All + fleet:sealed except fleet:rig6');
   });
 });

@@ -1,5 +1,6 @@
 <script lang="ts">
   import Mark from '../parts/Mark.svelte';
+  import PrivacyLabel from '../parts/PrivacyLabel.svelte';
   import When from '../parts/When.svelte';
   import { place } from '../place.svelte';
   import { names } from '../store.svelte';
@@ -18,7 +19,7 @@
   {const same = $derived(like !== undefined && names.title(named(like)).title === title)}
   {const facts = $derived(factsOf(record, title, record.type ? names.types.get(record.type) : undefined, undefined, called))}
   <a href={place.recordHref(record.id)} data-sveltekit-reset="false">
-    <span class="badge"><Mark name={record.type ?? record.kind} /></span><span class={['title', { same }]}>{title}</span>
+    <span class="badge"><Mark name={record.type ?? record.kind} /></span><span class="named"><span class={['title', { same }]}>{title}</span><PrivacyLabel scope={record.scope} /></span>
     <span class="quiet small sub">{record.type ?? record.kind}, {record.scope} · <When at={record.updated_at} />{#if facts}{' · '}{facts}{/if}</span>
   </a>
 {/snippet}
@@ -37,6 +38,8 @@
   a { display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 12px; padding: 7px 12px; border-radius: var(--r); color: var(--text); }
   a:hover { background: var(--hover); text-decoration: none; }
   .badge { padding-top: 1px; }
+  .named { display: flex; align-items: baseline; gap: 6px; }
+  .named :global(.privacy-label) { flex: none; }
   .title { font-weight: 500; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
   .same { -webkit-line-clamp: 1; line-clamp: 1; font-weight: 400; color: var(--muted); }
   .sub { grid-column: 2; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }

@@ -138,8 +138,8 @@ export const scopeRequest = (selection: Selection): ScopeRequest => ({
 });
 
 export function selectionLabel(selection: Selection) {
-  if (selection.except?.length) return `${selection.all ? 'All scopes' : selectionPatterns(selection).join(', ')} except ${selection.except.join(', ')}`;
-  if (selection.all) return selection.scopes.length ? `All + ${selection.scopes.join(', ')}` : 'All scopes';
-  const patterns = selectionPatterns(selection);
-  return patterns.length ? patterns.join(', ') : 'Default scopes';
+  const included = selection.all
+    ? (selection.scopes.length ? `All + ${selection.scopes.join(', ')}` : 'All scopes')
+    : selectionPatterns(selection).join(', ') || 'Default scopes';
+  return selection.except?.length ? `${included} except ${selection.except.join(', ')}` : included;
 }

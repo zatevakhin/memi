@@ -125,6 +125,17 @@ test('Open an entity from any page', async ({ page, memi }) => {
   await expect(opener).toBeFocused();
 });
 
+test('Palette labels higher-privacy records', async ({ page, memi }) => {
+  await memi.write({ text: 'Bramble tart', scope: 'drawer' });
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
+  await open(page, memi);
+  await page.getByRole('button', { name: 'Privacy', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Show private' }).check();
+  await page.keyboard.press('Escape');
+  await search(page, 'bramble');
+  await expect(page.getByRole('option', { name: /Bramble tart/ }).locator('.privacy-label')).toHaveText('private');
+});
+
 test('Enter opens a result of what is typed, not of the text before', async ({ page, memi }) => {
   await memi.batch([{ text: 'Orla Park called' }, { text: 'The kitchen is painted' }]);
   await open(page, memi);

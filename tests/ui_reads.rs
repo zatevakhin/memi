@@ -1387,6 +1387,99 @@ async fn failed_embeddings_are_listed() {
 }
 
 #[tokio::test]
+async fn failed_embeddings_use_web_selection_before_counting_and_paging() {
+    let fake = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&fake.url, "");
+    let seed = TestServer::start(home.clone(), &["--ui"], &[]);
+    fake.configure(|behavior| {
+        behavior
+            .errors
+            .extend(vec![(400, "input refused".to_owned()); 20]);
+    });
+    let open = write(&seed, &["--scope", "tiles:open", "Unembedded tile"]);
+    let vault = write(&seed, &["--scope", "tiles:vault", "Unembedded vault"]);
+    let denied = write(&seed, &["--scope", "locked:annex", "Unembedded annex"]);
+    for scope in ["tiles:vault", "locked:annex"] {
+        seed.ok(&[
+            "maintenance",
+            "describe-scope",
+            scope,
+            "--privacy",
+            "confidential",
+        ]);
+    }
+    let mut total = 0;
+    for _ in 0..100 {
+        let failed = read(&seed.ui_url(), "failed", json!({"privacy":"confidential"})).await;
+        total = failed["total"].as_u64().unwrap();
+        if total == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        total, 3,
+        "all three embeddings must fail before testing selection"
+    );
+    drop(seed);
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "tiles:*"], &[]);
+    let url = server.ui_url();
+    for (selection, expected, omitted) in [
+        (json!({"scopes":["tiles:vault"]}), json!([vault]), false),
+        (
+            json!({"scopes":["*","tiles:vault"],"exclude_scopes":["tiles:open"]}),
+            json!([vault]),
+            false,
+        ),
+        (
+            json!({"scopes":["*","tiles:vault"],"exclude_scopes":["tiles:vault"]}),
+            json!([open]),
+            false,
+        ),
+        (json!({"scopes":["locked:*"]}), json!([]), false),
+        (json!({"scopes":["*"]}), json!([open]), true),
+        (json!({}), json!([open]), true),
+    ] {
+        let mut request = selection;
+        request["privacy"] = json!("normal");
+        let total = expected.as_array().unwrap().len();
+        for (offset, ids) in [(0, expected), (1, json!([]))] {
+            request["offset"] = json!(offset);
+            let (status, mut body) = call(&url, "failed", request.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{request}: {body}");
+            let raw = body.to_string();
+            assert!(
+                !raw.contains(&denied) && !raw.contains("locked:annex"),
+                "{raw}"
+            );
+            assert!(!raw.contains("tiles:vault"), "{raw}");
+            let warnings = body.as_object_mut().unwrap().remove("warnings");
+            if omitted {
+                let warnings = warnings.as_ref().and_then(Value::as_array).unwrap();
+                assert_eq!(warnings.len(), 1, "{request}: {warnings:?}");
+                assert_eq!(warnings[0]["code"], "privacy");
+                assert_eq!(warnings[0]["counts"], json!({"confidential":1}));
+            } else {
+                assert!(warnings.is_none(), "{request}: {warnings:?}");
+            }
+            assert_eq!(body, json!({"ids": ids,"total":total}), "{request}");
+        }
+    }
+    let (status, body) = call(
+        &url,
+        "failed",
+        json!({"scopes":["locked:annex"],"privacy":"normal"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "permission_denied");
+    assert!(!body.to_string().contains(&denied), "{body}");
+    assert!(body.get("ids").is_none() && body.get("total").is_none());
+    assert!(body.get("warnings").is_none());
+}
+
+#[tokio::test]
 async fn an_entity_has_its_changes_and_relations_page_by_page() {
     let home = TestHome::new();
     let server = TestServer::start(home.clone(), &["--ui"], &[]);

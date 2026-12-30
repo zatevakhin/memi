@@ -2,7 +2,7 @@ import { part, unpart, type ListBy } from '../address';
 import { ask } from '../api';
 import { requestOf, noFilters, type Check, type Filters } from '../filters';
 import { namesIn } from '../entities';
-import { byId, firstOf } from '../pages';
+import { firstOf, selectedDetails } from '../pages';
 import { Read } from '../read.svelte';
 import { selectAll, scopeRequest, type Selection } from '../scopes';
 import { privacy } from '../privacy.svelte';
@@ -63,10 +63,10 @@ export class Search {
   }
 
   async #find(): Promise<Found> {
-    const { query, question, asked, filters, shown } = this;
+    const { query, question, asked, filters, shown, selection } = this;
     const { check, state } = filters;
     const named = (records: Memory[]) => namesIn(records, names.types);
-    const request = { ...requestOf(filters, this.type), ...this.selection };
+    const request = { ...requestOf(filters, this.type), ...selection };
     if (this.ranks) {
       const turn = ++searches.turn;
       const limit = Math.min(100, shown);
@@ -83,12 +83,12 @@ export class Search {
       let total = 0;
       for (let before = -1; ids.size > before && ids.size < Math.max(100, shown);) {
         before = ids.size;
-        const page = await ask<{ ids: string[]; total: number }>('failed', before ? { offset: before } : {});
+        const page = await ask<{ ids: string[]; total: number }>('failed', { ...selection, ...(before ? { offset: before } : {}) });
         for (const id of page.ids) ids.add(id);
         total = page.total;
         if (ids.size >= total) break;
       }
-      const records = (await byId(ids)).filter((record) => !query || contains(record, query));
+      const records = (await selectedDetails(ids, selection)).filter((record) => !query || contains(record, query));
       return { question, asked, records, more: total > ids.size, others: [], called: await named(records) };
     }
     const { items: records, more } = await firstOf('records', {
@@ -97,11 +97,13 @@ export class Search {
       ...(filters.kind ? { validation: 'untyped' } : {}),
       ...(this.sort ? { order_by: this.sort } : {}),
     }, check ? shown + PAGE : shown);
-    if (check === 'evidence') return { question, asked, records, more, called: await named(records), others: await byId(records.flatMap((record) => (record.derived_from ?? []).filter((source) => source.reason || source.state !== 'live').map((source) => source.id))) };
+    if (check === 'evidence') return { question, asked, records, more, called: await named(records), others: await selectedDetails(records.flatMap((record) => (record.derived_from ?? []).filter((source) => source.reason || source.state !== 'live').map((source) => source.id)), selection) };
     if (check !== 'near-duplicates') return { question, asked, records, more, others: [], called: await named(records) };
-    // Only `get` knows the other half of each pair and how alike the two are.
-    const full = await byId(records.map((record) => record.id)) as (Memory & { near_duplicates?: { id: string; similarity: number }[] })[];
-    const known = new Map([...full, ...await byId(full.flatMap((record) => (record.near_duplicates ?? []).map((other) => other.id).filter((id) => !full.some((one) => one.id === id))))].map((record) => [record.id, record]));
+    // Read details for the other half of each pair and its similarity.
+    const full = await selectedDetails(records.map((record) => record.id), selection);
+    const known = new Map(full.map((record) => [record.id, record]));
+    const otherIds = full.flatMap((record) => (record.near_duplicates ?? []).map((other) => other.id).filter((id) => !known.has(id)));
+    for (const record of await selectedDetails(otherIds, selection)) known.set(record.id, record);
     const alike: Alike[] = [];
     const together = new Set<string>();
     for (const one of full) {

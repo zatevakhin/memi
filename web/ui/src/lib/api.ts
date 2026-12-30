@@ -2,7 +2,7 @@ import { privacy } from './privacy.svelte';
 
 /** The only module that knows how the server is asked. Nothing here writes: the server refuses it. */
 export class ApiError extends Error {
-  constructor(public code: string, message: string) { super(message); }
+  constructor(public code: string, message: string, public details?: Record<string, unknown>) { super(message); }
 }
 
 export async function ask<T>(operation: string, body: object = {}, signal?: AbortSignal): Promise<T> {
@@ -18,7 +18,7 @@ export async function ask<T>(operation: string, body: object = {}, signal?: Abor
   }
   const answer = await response.json().catch(() => undefined);
   if (revision !== privacy.revision) throw new ApiError('stale', 'Privacy changed; read again');
-  if (!response.ok) throw new ApiError(answer?.error?.code ?? 'error', answer?.error?.message ?? `memi answered ${response.status}`);
+  if (!response.ok) throw new ApiError(answer?.error?.code ?? 'error', answer?.error?.message ?? `memi answered ${response.status}`, answer?.error?.details);
   return answer as T;
 }
 

@@ -1,5 +1,7 @@
+import { readFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, kept, open, panel, pick, test } from './fixture';
+import { expect, kept, noSideways, open, panel, pick, test, visiblePrivacyLabel } from './fixture';
 
 const rows = (page: Page) => page.locator('main .rows .line > a');
 const ids = (page: Page) => rows(page).evaluateAll((links) => links.map((link) => new URLSearchParams(link.getAttribute('href')!.split('?')[1]).get('record')));
@@ -154,6 +156,107 @@ test('What the checks found', async ({ page, memi }) => {
   await expect(page.getByRole('heading', { name: '1 group' })).toBeVisible();
   await expect(page.getByRole('group', { name: 'Nearly the same' }).getByRole('link')).toHaveCount(3);
   await expect(page.getByText('100 % alike')).toHaveCount(2);
+});
+
+test('Search evidence details keep the original scope selection', async ({ page, memi }) => {
+  const source = await memi.write({ text: 'A plum premise' });
+  await memi.run('maintenance', 'consolidate', '--source', source, '--summary', 'A plum conclusion', '--insight', 'It follows from the premise');
+  await memi.run('maintenance', 'invalidate', source, '--reason', 'wrong');
+  await memi.write({ text: 'A spare peach', scope: 'spare' });
+  await memi.write({ text: 'A hidden peach', scope: 'drawer' });
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
+  await open(page, memi, 'search/check/evidence');
+  await expect(page.locator('.finding')).toHaveText(/A plum premise/);
+  await page.getByRole('button', { name: /^Scopes/ }).click();
+  const picker = page.getByRole('dialog', { name: 'Scopes' });
+  const included = page.waitForResponse((response) => response.url().endsWith('/ui/api/get') && response.request().postDataJSON().ids?.includes(source));
+  await picker.getByRole('checkbox', { name: /^drawer private/ }).check();
+  await included;
+  const detail = page.waitForRequest((request) => request.url().endsWith('/ui/api/get') && request.postDataJSON().ids?.includes(source));
+  await picker.getByRole('checkbox', { name: /^spare/ }).uncheck();
+  expect((await detail).postDataJSON()).toEqual({ ids: [source], scopes: ['*', 'drawer'], exclude_scopes: ['spare'], privacy: 'normal' });
+  await expect(page.locator('.finding')).toHaveText(/A plum premise/);
+});
+
+test('Search near-duplicate details keep the original scope selection', async ({ page, memi }) => {
+  const one = await memi.write({ text: 'Three apple tarts' });
+  const two = await memi.write({ text: 'Three apple tarts!' });
+  await memi.write({ text: 'A spare peach', scope: 'spare' });
+  await memi.run('wait', '--pending');
+  await open(page, memi, 'search/check/near-duplicates');
+  const pair = page.getByRole('group', { name: 'Nearly the same' });
+  await expect(pair.getByRole('link')).toHaveCount(2);
+  await page.getByRole('button', { name: /^Scopes/ }).click();
+  const detail = page.waitForRequest((request) => request.url().endsWith('/ui/api/get') && request.postDataJSON().ids?.includes(one));
+  await page.getByRole('dialog', { name: 'Scopes' }).getByRole('checkbox', { name: /^spare/ }).uncheck();
+  const body = (await detail).postDataJSON();
+  expect(body).toEqual({ ids: expect.arrayContaining([one, two]), scopes: ['*'], exclude_scopes: ['spare'], privacy: 'normal' });
+  await expect(pair.getByRole('link')).toHaveCount(2);
+});
+
+test('Failed search discovers an exact confidential choice without raising tab privacy', async ({ page, memi }) => {
+  const { store } = await memi.run<{ store: { path: string } }>('server', 'status');
+  const config = await readFile(join(dirname(store.path), 'config.toml'), 'utf8');
+  await memi.configure(`${config}\nmax_attempts = 1\n`);
+  await memi.embedder('down');
+  const ordinary = await memi.write({ text: 'Failed tart' });
+  const confidential = await memi.write({ text: 'Failed pie', scope: 'spare' });
+  await memi.run('maintenance', 'describe-scope', 'spare', '--privacy', 'confidential');
+  await expect.poll(async () => {
+    const response = await page.request.post(`${memi.url}/ui/api/failed`, { data: { privacy: 'confidential' } });
+    return (await response.json()).total;
+  }).toBe(2);
+
+  await open(page, memi, 'search/check/embedding');
+  await expect(rows(page)).toHaveText([/Failed tart/]);
+  await expect(page.getByRole('button', { name: /1 confidential scope not searched/ })).toHaveCount(1);
+  await page.getByRole('button', { name: /^Scopes/ }).click();
+  const picker = page.getByRole('dialog', { name: 'Scopes' });
+  const exact = page.waitForResponse('**/ui/api/failed');
+  await picker.getByRole('checkbox', { name: /^spare confidential/ }).check();
+  const response = await exact;
+  expect(response.request().postDataJSON()).toEqual({ scopes: ['*', 'spare'], privacy: 'normal' });
+  expect(await response.json()).toEqual({ ids: expect.arrayContaining([ordinary, confidential]), total: 2 });
+  await expect(rows(page)).toHaveCount(2);
+  await expect(rows(page).filter({ hasText: 'Failed pie' }).locator('.privacy-label')).toHaveText('confidential');
+
+  const narrowed = page.waitForResponse('**/ui/api/failed');
+  await picker.getByRole('checkbox', { name: /^home/ }).uncheck();
+  const selected = await narrowed;
+  await page.keyboard.press('Escape');
+  expect(selected.request().postDataJSON()).toEqual({ scopes: ['*', 'spare'], exclude_scopes: ['home'], privacy: 'normal' });
+  expect(await selected.json()).toEqual({ ids: [confidential], total: 1 });
+  await expect(rows(page)).toHaveText([/Failed pie/]);
+  await expect(page.getByRole('button', { name: /not searched/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Privacy', exact: true })).not.toHaveClass(/active/);
+});
+
+test('Search near-duplicate pairs label both higher-privacy records', async ({ page, memi }) => {
+  await memi.write({ text: 'Three bramble tarts', scope: 'drawer' });
+  await memi.write({ text: 'Three bramble tarts!', scope: 'drawer' });
+  await memi.run('wait', '--pending');
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'confidential');
+  await open(page, memi, 'search/check/near-duplicates');
+  await expect(page.getByRole('button', { name: /not searched\. Show them/ })).toBeVisible();
+  const pairs = page.getByRole('group', { name: 'Nearly the same' });
+  await expect(pairs).toHaveCount(0);
+  await page.getByRole('button', { name: /^Scopes/ }).click();
+  await page.getByRole('dialog', { name: 'Scopes' }).getByRole('checkbox', { name: /^drawer confidential/ }).check();
+  await page.keyboard.press('Escape');
+  await expect(pairs.locator('.privacy-label')).toHaveText(['confidential', 'confidential']);
+  await expect(page.getByRole('button', { name: 'Privacy', exact: true })).not.toHaveClass(/active/);
+});
+
+test('Long RecordLine titles leave privacy labels on screen', async ({ page, memi }) => {
+  await memi.write({ text: `Bramble ${'meringue '.repeat(24)}`, scope: 'drawer' });
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'confidential');
+  await open(page, memi, 'search');
+  await page.getByRole('button', { name: /not searched\. Show them/ }).click();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await visiblePrivacyLabel(rows(page).filter({ hasText: /Bramble/ }), 'confidential');
+    await noSideways(page);
+  }
 });
 
 test('Picker filters and groups scopes', async ({ page, memi }) => {

@@ -54,6 +54,41 @@ test('View parameter choices narrow with the view selection', async ({ page, mem
   await expect(page.getByRole('button', { name: 'Privacy', exact: true })).not.toHaveClass(/active/);
 });
 
+test('A view unavailable in the selection shows an empty state and one omission notice', async ({ page, memi }) => {
+  await memi.install('tile:*');
+  await memi.write({ scope: 'tile:open', type: 'tove', fields: { gyre: 'vorpal:amber', slithy: true } });
+  await memi.write({ scope: 'tile:vault', type: 'tove', fields: { gyre: 'vorpal:violet', slithy: true } });
+  await memi.write({ scope: 'spare', text: 'An unrelated tile' });
+  await memi.run('maintenance', 'describe-scope', 'tile:vault', '--privacy', 'confidential');
+
+  await open(page, memi, 'views/jabber.slithy-toves');
+  await expect(page.getByRole('heading', { name: '1 record', exact: true })).toBeVisible();
+  await page.locator('.scope-trigger').click();
+  const picker = page.getByRole('dialog', { name: 'Scopes' });
+  await picker.getByRole('button', { name: 'Scopes in tile:' }).click();
+  const unavailable = page.waitForResponse((response) => {
+    const request = response.request();
+    if (response.url() !== `${memi.url}/ui/api/query` || request.method() !== 'POST') return false;
+    const { view, exclude_scopes, privacy } = request.postDataJSON();
+    return view === 'jabber.slithy-toves' && privacy === 'normal' && exclude_scopes?.includes('tile:open');
+  });
+  await picker.getByRole('checkbox', { name: /^tile:open/ }).uncheck();
+  await page.keyboard.press('Escape');
+
+  const response = await unavailable;
+  expect(response.status()).toBe(404);
+  const { error } = await response.json();
+  expect(error).toMatchObject({ code: 'not_found', details: { view: 'jabber.slithy-toves' } });
+  await expect(page.getByRole('heading', { name: 'No records', exact: true })).toBeVisible();
+  const notice = page.getByRole('button', { name: /not searched\. Show them/ });
+  await expect(notice).toHaveText(/1 confidential scope not searched/);
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  await expect(page.getByText(error.message, { exact: true })).toHaveCount(0);
+  await notice.click();
+  await expect(page.getByRole('heading', { name: '1 record', exact: true })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
 test('A type without a view', async ({ page, memi }) => {
   await memi.install('home');
   await memi.write({ type: 'tove', fields: { gyre: 'vorpal:one', slithy: false, wabe: 0 } });

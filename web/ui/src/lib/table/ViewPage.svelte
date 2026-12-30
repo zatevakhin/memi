@@ -1,7 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { to } from '../address';
-  import { ask } from '../api';
+  import { ApiError, ask } from '../api';
   import { namesIn } from '../entities';
   import { Hold } from '../hold.svelte';
   import { Late } from '../late.svelte';
@@ -40,15 +40,18 @@
   const about = $derived(JSON.stringify([request, view.version, computed, view.available]));
   const question = $derived(JSON.stringify([about, missing.length, asked.shown, names.types.size]));
 
-  type Answer = Page & { question: string; /** The question without how many rows. */ about: string; type?: string; called: [string, string | null][] };
+  const notFound = (error: unknown, name: string) => error instanceof ApiError && error.code === 'not_found' && error.details?.view === name;
+  type Answer = Page & { question: string; /** The question without how many rows. */ about: string; type?: string; called: [string, string | null][]; unavailable?: true };
   const read = new Read<Answer | undefined>(async () => {
     if (computed || missing.length) return undefined;
     const now = { question, about };
+    const name = view.name;
     const [page, full] = await Promise.all([
-      firstOf('query', request, asked.shown),
+      firstOf('query', request, asked.shown).catch((error) => { if (!notFound(error, name)) throw error; }),
       // Only the definition of the view itself says which type its columns belong to.
-      ask<CatalogResult>('catalog', { view: view.name, ...(view.scope ? { scope: view.scope } : {}) }).catch(() => ({ views: [] })),
+      ask<CatalogResult>('catalog', { view: name, ...(view.scope ? { scope: view.scope } : {}) }).catch(() => ({ views: [] })),
     ]);
+    if (!page) return { ...now, items: [], more: false, called: [], unavailable: true };
     const type = full.views?.[0]?.query?.type ?? page.items[0]?.type ?? undefined;
     return { ...page, ...now, type, called: await namesIn(page.items, names.types) };
   }).use(() => question);
@@ -58,11 +61,14 @@
   let runNumber = 0;
   const program = new Read(async () => {
     const forQuestion = about;
-    const result = await ask<ComputedResult>('query', { ...request, max_answer_bytes: 1048576 });
+    const { view: name } = request;
+    const result = await ask<ComputedResult>('query', { ...request, max_answer_bytes: 1048576 }).catch((error) => { if (!notFound(error, name)) throw error; });
+    if (!result) return { forQuestion, result: undefined };
     if (!Object.hasOwn(result, 'value')) throw new Error('The computed view has changed.');
     return { forQuestion, result };
   });
-  const result = $derived(program.value?.forQuestion === about ? program.value?.result : undefined);
+  const completed = $derived(program.value?.forQuestion === about ? program.value : undefined);
+  const result = $derived(completed?.result);
   async function run() {
     const number = ++runNumber;
     runOn = about;
@@ -94,7 +100,7 @@
   }
 </script>
 
-<PrivacyNotice warnings={result ? result.warnings : answer?.about === about ? answer.warnings : omitted.value?.asked === scopeQuestion ? omitted.value?.warnings : undefined} />
+<PrivacyNotice warnings={result ? result.warnings : answer?.about === about && !answer.unavailable ? answer.warnings : omitted.value?.asked === scopeQuestion ? omitted.value?.warnings : undefined} />
 <nav class="small"><a href={to.views}>Views</a></nav>
 <div>
   <div class="heading">
@@ -124,7 +130,8 @@
   {:else if computed}
     {#if runOn === about}
       {#if pending}<p class="quiet" role="status">Running...</p>
-      {:else if !result || program.error}<Trouble read={program} />
+      {:else if program.error || !completed}<Trouble read={program} />
+      {:else if !result}<p class="quiet status">This view is not available in the selected scopes.</p>
       {:else}
         <section aria-label="Computed result">
           <h2>Result</h2>

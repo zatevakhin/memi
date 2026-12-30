@@ -3,7 +3,7 @@
 //! `POST /ui/api/tally` counts what a filter matches, and `POST /ui/api/failed` names the records
 //! that could not be embedded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     Json,
@@ -229,6 +229,10 @@ pub(super) struct FailedRequest {
     #[serde(default)]
     offset: usize,
     privacy: Option<Privacy>,
+    #[serde(default)]
+    scopes: Vec<String>,
+    #[serde(default)]
+    exclude_scopes: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -242,14 +246,19 @@ pub(super) struct Failed {
 }
 
 pub(super) async fn failed(State(ui): State<Ui>, body: Body<FailedRequest>) -> Answer<Failed> {
-    let Json(FailedRequest { offset, privacy }) =
-        body.map_err(|_| Error::usage("invalid parameters"))?;
+    let Json(FailedRequest {
+        offset,
+        privacy,
+        scopes,
+        exclude_scopes,
+    }) = body.map_err(|_| Error::usage("invalid parameters"))?;
     let server = ui.server()?;
     let selection =
-        ScopeSelection::broad(&server).with_privacy(privacy.unwrap_or(server.default_privacy));
+        selection(&server, &scopes)?.with_privacy(privacy.unwrap_or(server.default_privacy));
+    let excluded: BTreeSet<_> = exclude_scopes.into_iter().collect();
     let read = server.store.read(move |conn| {
         let tx = conn.unchecked_transaction()?;
-        let eligible = selection.eligible(&tx)?;
+        let eligible = selection.eligible_where(&tx, |scope| !excluded.contains(scope))?;
         let mut statement = tx.prepare_cached(
             "SELECT m.public_id,s.name FROM memory_embeddings e JOIN memories m ON m.id=e.memory_id
             JOIN scopes s ON s.id=m.scope_id WHERE e.state='failed' AND m.status<>'forgotten'

@@ -6,6 +6,7 @@
   import { Late } from '../late.svelte';
   import { live } from '../live.svelte';
   import { place } from '../place.svelte';
+  import { privacy } from '../privacy.svelte';
   import { searches } from '../search/searches.svelte';
   import { catalog, names } from '../store.svelte';
   import { keyName } from '../title';
@@ -13,10 +14,11 @@
   import { named } from '../title';
   import Icon from './Icon.svelte';
   import Mark from './Mark.svelte';
+  import PrivacyLabel from './PrivacyLabel.svelte';
 
   let { open = $bindable(false) }: { open?: boolean } = $props();
 
-  type Found = { key: string; mark?: string; title: string; quiet: string; /** Found for another text. */ old?: boolean; go: () => unknown };
+  type Found = { key: string; mark?: string; title: string; quiet: string; scope?: string; /** Found for another text. */ old?: boolean; go: () => unknown };
   type Section = { name: string; found: Found[]; /** How many match, when only the first ones are listed. */ total?: number };
 
   const FIRST = 6;
@@ -33,10 +35,12 @@
   /** Enter was pressed before the answer to this text. */
   let wanted = '';
   let tries = $state(0);
+  let revision = $state(-1);
   $effect(() => live.listen((change) => { if (!change && failed) tries++; }));
 
   $effect(() => {
     const asked = needle;
+    const current = privacy.revision;
     void tries;
     wanted = '';
     if (!open || !asked) { records = []; entities = []; answered = ''; failed = ''; return; }
@@ -53,6 +57,8 @@
         const known = new Map(exact.items.map((record) => [record.id, record]));
         const missing = ids.filter((id) => !known.has(id));
         if (missing.length) for (const record of (await ask<{ memories: Memory[] }>('get', { ids: missing, scopes: ['*'] }, stop.signal)).memories) known.set(record.id, record);
+        if (stop.signal.aborted || current !== privacy.revision) return;
+        revision = current;
         records = ids.flatMap((id) => known.get(id) ?? []);
         entities = matching.entities;
         things = matching.total;
@@ -70,9 +76,10 @@
     const has = (name: string) => name.toLowerCase().includes(needle.toLowerCase());
     const types = needle ? (catalog.value?.types ?? []).filter((type) => has(type.name)) : [];
     const views = needle ? (catalog.value?.views ?? []).filter((view) => has(view.name) || has(view.description)) : [];
+    const current = revision === privacy.revision;
     const all: Section[] = [
-      { name: 'Entities', total: things, found: entities.map((entity) => ({ key: `e:${entity.id}`, mark: entity.type, title: entity.name || keyName(entity.key), quiet: entity.type, old, go: () => goto(to.entity(entity.key)) })) },
-      { name: 'Records', found: records.map((record) => ({ key: `r:${record.id}`, mark: record.type ?? record.kind, title: names.title(named(record)).title, quiet: `${record.type ?? record.kind}, ${record.scope}`, old, go: () => place.openRecord(record.id) })) },
+      { name: 'Entities', total: things, found: current ? entities.map((entity) => ({ key: `e:${entity.id}`, mark: entity.type, title: entity.name || keyName(entity.key), quiet: entity.type, old, go: () => goto(to.entity(entity.key)) })) : [] },
+      { name: 'Records', found: current ? records.map((record) => ({ key: `r:${record.id}`, mark: record.type ?? record.kind, title: names.title(named(record)).title, quiet: `${record.type ?? record.kind}, ${record.scope}`, scope: record.scope, old, go: () => place.openRecord(record.id) })) : [] },
       { name: 'Types', total: types.length, found: types.slice(0, FIRST).map((type) => ({ key: `t:${type.name}`, mark: type.name, title: type.name, quiet: type.description, go: () => goto(to.table(type.name)) })) },
       { name: 'Views', total: views.length, found: views.slice(0, FIRST).map((view) => ({ key: `v:${view.name} ${view.scope}`, title: view.description || view.name, quiet: view.name, go: () => goto(to.view(view)) })) },
       { name: 'Pages', found: pages.filter((item) => !needle || has(item.name)).map((item): Found => ({ key: `p:${item.path}`, title: item.name, quiet: '', go: () => goto(`#${item.path}`) })).concat(!needle || has('Server status embeddings settings') ? [{ key: 'p:server', title: 'Server', quiet: 'status and settings', go: place.openServer }] : []) },
@@ -121,7 +128,7 @@
                 {#each section.found as found (found.key)}
                   <Command.Item value={found.key} class={found.old && late.now ? 'palette-item old' : 'palette-item'} onSelect={() => choose(found)}>
                     {#if found.mark}<Mark name={found.mark} />{/if}
-                    <span class="trunc title">{found.title}</span><span class="trunc quiet small rest">{found.quiet}</span>
+                     <span class="trunc title">{found.title}</span><PrivacyLabel scope={found.scope} /><span class="trunc quiet small rest">{found.quiet}</span>
                   </Command.Item>
                 {/each}
               </Command.GroupItems>

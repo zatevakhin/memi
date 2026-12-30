@@ -1,4 +1,4 @@
-import { expect, test as base, type Page } from '@playwright/test';
+import { expect, test as base, type Locator, type Page } from '@playwright/test';
 import { spawn } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -114,3 +114,14 @@ export async function markOf(page: Page, row: string, text: string) {
   return mark.evaluate((mark) => `${mark.textContent} ${getComputedStyle(mark).backgroundColor}`);
 }
 export const noSideways = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+
+/** A clipped badge can have a bounding box and pass Playwright's visibility check. */
+export async function visiblePrivacyLabel(row: Locator, level: string) {
+  const badge = row.locator('.privacy-label');
+  await expect(badge).toHaveText(level);
+  await badge.scrollIntoViewIfNeeded();
+  await expect.poll(() => badge.evaluate((element) => {
+    const { left, right, y, height } = element.getBoundingClientRect();
+    return [left + 1, right - 1].every((x) => element.contains(document.elementFromPoint(x, y + height / 2)));
+  })).toBe(true);
+}

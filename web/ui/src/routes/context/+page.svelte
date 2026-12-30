@@ -54,8 +54,12 @@
   const run = (event: Event) => { event.preventDefault(); context.ask(); };
 </script>
 
+{#snippet title(line: Line)}
+  <span class="title"><span class="trunc">{titleOf(line)}</span><PrivacyLabel scope={line.item.scope} /></span>
+{/snippet}
+
 {#snippet missing(line: Line)}
-  <li><a href={place.recordHref(line.item.id)} data-sveltekit-reset="false"><Mark name={markOf(line)} /><span class="trunc title">{titleOf(line)} <PrivacyLabel scope={line.item.scope} /></span><span class="trunc quiet small">{where(line)}</span><span class="count" title="Characters">{number(line.characters)}</span></a></li>
+  <li><a href={place.recordHref(line.item.id)} data-sveltekit-reset="false"><Mark name={markOf(line)} />{@render title(line)}<span class="trunc quiet small">{where(line)}</span><span class="count" title="Characters">{number(line.characters)}</span></a></li>
 {/snippet}
 
 {#if overview.value?.records === 0 && !overview.value.warnings?.some(({ code }) => code === 'privacy') && !found?.lines.length}<Nothing title="Context" line="What an agent would read for a task, and what would not fit." />
@@ -119,7 +123,7 @@
               <li>
                 <code class="wrap">{line.text}</code>
                 <a href={place.recordHref(line.item.id)} data-sveltekit-reset="false" class={{ here: place.record === line.item.id }}>
-                  <Mark name={markOf(line)} /><span class="trunc title">{titleOf(line)} <PrivacyLabel scope={line.item.scope} /></span><span class="count" title="Characters">{number(line.characters)}</span>
+                   <Mark name={markOf(line)} />{@render title(line)}<span class="count" title="Characters">{number(line.characters)}</span>
                   <span class="trunc quiet small sub"><span class="reason">{reasonOf(line)}</span> · {where(line)}</span>
                 </a>
               </li>
@@ -159,7 +163,8 @@
   ul { margin: 2px -12px 0; }
   ul a { display: flex; align-items: center; gap: 12px; min-height: 32px; padding: 0 12px; border-radius: var(--r); color: var(--text); }
   ul a:hover { background: var(--hover); text-decoration: none; }
-  ul .title { flex: 0 1 auto; }
+  .title { display: flex; min-width: 0; gap: 6px; align-items: baseline; }
+  .title :global(.privacy-label) { flex: none; }
   ul .quiet { flex: 0 0 auto; max-width: 45%; }
   .count { margin-left: auto; }
   .lines { margin: 6px 0 0; padding: 0; list-style: none; border-top: 1px solid var(--border); }

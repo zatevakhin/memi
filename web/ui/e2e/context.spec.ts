@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, noSideways, open, panel, test } from './fixture';
+import { expect, noSideways, open, panel, test, visiblePrivacyLabel } from './fixture';
 
 const text = (page: Page) => page.locator('.lines code');
 const task = (page: Page) => page.getByRole('textbox', { name: 'Task' });
@@ -77,6 +77,20 @@ test('Empty and failed responses do not look alike', async ({ page, memi }) => {
   await expect(page.getByText('The store is away')).toBeVisible();
   await expect(text(page)).toHaveCount(0);
   await expect(page.getByText(/No record matches|Nothing fits/)).toHaveCount(0);
+});
+
+for (const fits of [true, false]) test(`Long Context titles leave privacy labels on screen (${fits ? 'included' : 'over budget'})`, async ({ page, memi }) => {
+  await memi.write({ text: `Bramble ${'meringue '.repeat(24)}`, scope: 'drawer', pinned: true });
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
+  await open(page, memi, 'context');
+  await page.getByRole('button', { name: /not searched\. Show them/ }).click();
+  if (!fits) { await size(page).fill('12'); await size(page).press('Enter'); }
+  const section = page.locator(`section[aria-labelledby=${fits ? 'reads' : 'pinned-missing'}]`);
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await visiblePrivacyLabel(section.getByRole('link', { name: /Bramble/ }), 'private');
+    await noSideways(page);
+  }
 });
 
 test('The start of a session says which pinned records are missing', async ({ page, memi }) => {

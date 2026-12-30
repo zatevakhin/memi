@@ -1,4 +1,4 @@
-import { expect, noSideways, open, panel, test } from './fixture';
+import { expect, noSideways, open, panel, test, visiblePrivacyLabel } from './fixture';
 
 const line = 'main section[aria-labelledby=changes] a';
 const past = () => new Date(Date.now() - 86_400_000).toISOString();
@@ -31,6 +31,18 @@ test('Changes since the last visit', async ({ page, memi }) => {
   await expect(page.locator(line)).toHaveCount(2);
   await page.reload();
   await expect(page.locator(line)).toHaveCount(2);
+});
+
+test('Long ChangeLine titles leave privacy labels on screen', async ({ page, memi }) => {
+  await memi.write({ text: `Bramble ${'meringue '.repeat(24)}`, scope: 'drawer' });
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'confidential');
+  await open(page, memi, '', past());
+  await page.getByRole('button', { name: /not searched\. Show them/ }).click();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await visiblePrivacyLabel(page.locator(line).filter({ hasText: /Bramble/ }), 'confidential');
+    await noSideways(page);
+  }
 });
 
 test('More changes than the answer holds', async ({ page, memi }) => {
