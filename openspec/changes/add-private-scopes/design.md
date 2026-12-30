@@ -46,6 +46,11 @@ Complete means every allowed scope. Add `--include-forgotten` for forgotten reco
 
 Transfers keep the existing literal scope syntax; no pattern expansion. A name alone selects that scope at any level. An explicit lower limit conflicts rather than silently exporting more or restoring less. Keep partial files private: text, history, metadata, locators, shared definitions and Lua can mention anything.
 
+## Agreed exceptions
+
+- DEV-5: Ctrl-C before follow completion leaves omission counts unknown. Resume from the last delivered cursor, or the start. Lowering a scope meanwhile can reveal skipped events beyond it.
+- DEV-7: Web-only `exclude_scopes`, `get.scopes` and `query.pin` narrow results or identify restored choices. They never raise privacy or bypass policy.
+
 ## Implementation boundaries
 
 - Resolve levels in one snapshot after permission and binding checks. Store non-normal levels by scope ID as for `local_references`. No upstream knowledge-layer code copied or adapted.

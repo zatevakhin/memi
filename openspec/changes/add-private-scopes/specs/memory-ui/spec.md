@@ -28,10 +28,18 @@ All UI reads SHALL apply the tab's level, including pages without a scope picker
 - **WHEN** a user with both boxes off ticks one confidential scope in the picker
 - **THEN** its records appear labeled, other confidential scopes remain excluded, the boxes stay off and a page using All still reads at normal
 
-#### Scenario: The picker does not turn a group into consent
-- **WHEN** someone selects All or a group, then unchecks one ordinary member
-- **THEN** only scopes eligible at the tab level or deliberately selected by name participate; expanding a group into names cannot silently opt in to higher levels
-
 #### Scenario: An open tab stays current
 - **WHEN** a user changes the tab setting or another client changes a scope's privacy while results or live updates are in flight
 - **THEN** refresh affected results and subscriptions, discard stale replies and clear newly excluded counts, plots, suggestions, cached detail and Activity; reconnect with the current level and restore eligible data when included again
+
+### Requirement: Web selection hints cannot widen a read
+
+Only the web API MAY accept optional `exclude_scopes`, `get.scopes` and `query.pin`. They SHALL only subtract scopes, constrain detail to a selection or identify a restored pin. None grants an exact choice, raises `privacy` or overrides server policy. Keep deliberate exact choices unchanged. Do not expose these inputs as CLI options or MCP tool arguments.
+
+#### Scenario: The picker does not turn a group into consent
+- **WHEN** at normal a user selects All or a mixed group and unchecks one normal member using `exclude_scopes`
+- **THEN** only that member drops out; no private, confidential or policy-denied records enter rows, counts or detail. `get.scopes` cannot expand the selection. Deliberately ticking a permitted higher scope still selects just that exception.
+
+#### Scenario: Restoring a pin is not a deliberate choice
+- **WHEN** a normal tab restores a previously visible confidential item through `query.pin` and requests detail with `get.scopes`
+- **THEN** neither read opens the item or its neighbours or reveals their content in counts or previews; explicitly choosing its allowed exact scope still works. A policy-denied scope remains inaccessible either way.
