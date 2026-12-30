@@ -369,7 +369,7 @@ pub(crate) fn protect_keys(input: &[u8]) -> Option<Vec<u8>> {
     Some(result)
 }
 
-fn export_arguments(input: &[u8]) -> Option<&serde_json::value::RawValue> {
+fn tool_arguments<'a>(input: &'a [u8], tool: &str) -> Option<&'a serde_json::value::RawValue> {
     use serde_json::value::RawValue;
     #[derive(Deserialize)]
     struct Message<'a> {
@@ -388,11 +388,11 @@ fn export_arguments(input: &[u8]) -> Option<&serde_json::value::RawValue> {
         return None;
     }
     let call: Call<'_> = serde_json::from_str(message.params.get()).ok()?;
-    (call.name == "memory_export").then_some(call.arguments)
+    (call.name == tool).then_some(call.arguments)
 }
 
 fn protect_mcp_input(input: &[u8]) -> Option<Vec<u8>> {
-    if let Some(args) = export_arguments(input)
+    if let Some(args) = tool_arguments(input, "memory_export")
         && ops::transfer::unique_selectors(args).is_err()
         && let Ok(crate::package_file::JsonValue::<false>(mut request)) =
             serde_json::from_slice(input)
@@ -1388,13 +1388,31 @@ pub(crate) async fn attach_client(
     Ok(client)
 }
 
-async fn forward_legacy_mcp(line: &[u8], writer: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
-    if let Some(args) = export_arguments(line)
+async fn forward_legacy_mcp(
+    line: &[u8],
+    writer: &mut (impl AsyncWrite + Unpin),
+    export_selection: bool,
+    partial_import: bool,
+) -> Result<()> {
+    if !export_selection
+        && let Some(args) = tool_arguments(line, "memory_export")
         && let Ok(crate::package_file::JsonValue::<false>(args)) = serde_json::from_str(args.get())
     {
         protocol::require_export_selection(
             args.get("scope").is_none() && args.get("privacy").is_none(),
         )?;
+    }
+    if !partial_import && let Some(args) = tool_arguments(line, "memory_import") {
+        #[derive(Deserialize)]
+        struct Import {
+            jsonl: String,
+        }
+        if let Ok(args) = serde_json::from_str::<Import>(args.get()) {
+            let header = ops::transfer::import::Header::parse(
+                args.jsonl.lines().next().unwrap_or_default(),
+            )?;
+            protocol::require_partial_import(!header.partial())?;
+        }
     }
     writer
         .write_all(line)
@@ -1404,6 +1422,7 @@ async fn forward_legacy_mcp(line: &[u8], writer: &mut (impl AsyncWrite + Unpin))
 
 pub(crate) async fn bridge(client: Client) -> Result<()> {
     let export_selection = client.export_selection;
+    let partial_import = client.partial_import;
     let (mut reader, mut writer) = client.into_streams();
     let (send, mut input) = mpsc::channel(4);
     // Tokio stdin keeps its runtime alive during a blocked terminal read, even after a socket EOF.
@@ -1434,7 +1453,7 @@ pub(crate) async fn bridge(client: Client) -> Result<()> {
         let mut line = Vec::new();
         while let Some(bytes) = input.recv().await {
             let bytes = bytes.map_err(unavailable)?;
-            if export_selection {
+            if export_selection && partial_import {
                 writer.write_all(&bytes).await.map_err(unavailable)?;
                 continue;
             }
@@ -1446,13 +1465,14 @@ pub(crate) async fn bridge(client: Client) -> Result<()> {
                 }
                 line.extend_from_slice(chunk);
                 if chunk.ends_with(b"\n") {
-                    forward_legacy_mcp(&line, &mut writer).await?;
+                    forward_legacy_mcp(&line, &mut writer, export_selection, partial_import)
+                        .await?;
                     line.clear();
                 }
             }
         }
         if !line.is_empty() {
-            forward_legacy_mcp(&line, &mut writer).await?;
+            forward_legacy_mcp(&line, &mut writer, export_selection, partial_import).await?;
         }
         writer.shutdown().await.map_err(unavailable)
     };

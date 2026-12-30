@@ -37,7 +37,10 @@ use crate::{
         sources::{SourcesListRequest, SyncFormat, SyncRequest},
         transfer::{
             ExportRequest,
-            import::{BATCH_SIZE, Conflict, Header, ImportRequest, ImportResult, parse_record},
+            import::{
+                BATCH_SIZE, Conflict, Header, ImportRequest, ImportResult, ScopeDeclarations,
+                parse_record,
+            },
         },
         view::{SavedAddRequest, SavedRemoveRequest},
         wait::{self, WaitRequest},
@@ -248,6 +251,9 @@ enum Cmd {
         include_vectors: bool,
     },
     /// Import portable JSONL in committed batches.
+    ///
+    /// Import never lowers scope privacy, even with --on-conflict replace.
+    /// To lower it deliberately: memi maintenance describe-scope SCOPE --privacy normal
     Import {
         #[arg(long = "in")]
         input: Option<PathBuf>,
@@ -1048,17 +1054,20 @@ enum ConfigAction {
     },
 }
 
-fn read_import_input(
-    path: Option<PathBuf>,
-    limit: usize,
-) -> Result<tokio::sync::mpsc::Receiver<Result<String>>> {
-    use std::io::{BufRead, BufReader};
+struct ImportInput {
+    declarations: tokio::sync::oneshot::Receiver<Result<ScopeDeclarations>>,
+    rows: tokio::sync::mpsc::Receiver<Result<String>>,
+}
+
+fn read_import_input(path: Option<PathBuf>, limit: usize) -> Result<ImportInput> {
+    use std::io::{BufRead, BufReader, Seek};
     let (sender, receiver) = tokio::sync::mpsc::channel(4);
+    let (ready, declarations) = tokio::sync::oneshot::channel();
     // A blocked stdin read must not hold up the CLI when an import is interrupted.
     std::thread::Builder::new()
         .name("memi-import-input".into())
         .spawn(move || {
-            let read = || -> Result<()> {
+            let stage = || -> Result<_> {
                 let mut input: Box<dyn BufRead> = if let Some(path) = path {
                     Box::new(BufReader::new(
                         std::fs::File::open(path)
@@ -1067,30 +1076,89 @@ fn read_import_input(
                 } else {
                     Box::new(io::stdin().lock())
                 };
+                let stage_error = |e| Error::new("io_error", format!("cannot stage import: {e}"));
+                let mut replay = tempfile::tempfile().map_err(stage_error)?;
+                let scopes = ScopeDeclarations::new()?;
+                let mut first = true;
+                let mut line = Vec::new();
                 while !sender.is_closed() {
-                    let mut line = String::new();
+                    line.clear();
                     let bytes = (&mut input)
                         .take(limit as u64)
-                        .read_line(&mut line)
+                        .read_until(b'\n', &mut line)
                         .map_err(|e| Error::usage(format!("cannot read import: {e}")))?;
                     if bytes == 0 {
                         break;
                     }
                     if bytes == limit {
-                        return Err(Error::usage("import record exceeds the frame limit"));
+                        return Err(Error::usage(
+                            "import record exceeds the frame limit; shorten the JSONL record",
+                        ));
                     }
-                    if sender.blocking_send(Ok(line)).is_err() {
+                    if first {
+                        Header::parse(std::str::from_utf8(&line).unwrap_or_default())?;
+                        first = false;
+                    } else if let Ok(text) = std::str::from_utf8(&line) {
+                        // Identify declarations independently of strict parsing: duplicate
+                        // privacy keys must fail here, not after earlier batches commit.
+                        #[derive(serde::Deserialize)]
+                        struct Tag {
+                            r#type: String,
+                        }
+                        let is_scope = match serde_json::from_str::<Tag>(text) {
+                            Ok(tag) => tag.r#type == "scope",
+                            // A repeated type fails Tag decoding. Use replay's last-key
+                            // semantics to identify declarations, then validate strictly.
+                            Err(_) => serde_json::from_str::<crate::package_file::JsonValue>(text)
+                                .is_ok_and(|value| value.0["type"] == "scope"),
+                        };
+                        if is_scope {
+                            scopes.check(&parse_record(text)?)?;
+                        }
+                    }
+                    replay.write_all(&line).map_err(stage_error)?;
+                }
+                if first {
+                    Header::parse("")?;
+                }
+                replay.rewind().map_err(stage_error)?;
+                Ok((scopes, BufReader::new(replay)))
+            };
+            let mut replay = match stage() {
+                Ok((scopes, replay)) => {
+                    if ready.send(Ok(scopes)).is_err() {
+                        return;
+                    }
+                    replay
+                }
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return;
+                }
+            };
+            while !sender.is_closed() {
+                let mut line = String::new();
+                match replay.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if sender.blocking_send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = sender.blocking_send(Err(Error::usage(format!(
+                            "cannot read staged import: {error}"
+                        ))));
                         break;
                     }
                 }
-                Ok(())
-            };
-            if let Err(error) = read() {
-                let _ = sender.blocking_send(Err(error));
             }
         })
         .map_err(|e| Error::new("io_error", format!("cannot start import input reader: {e}")))?;
-    Ok(receiver)
+    Ok(ImportInput {
+        declarations,
+        rows: receiver,
+    })
 }
 
 fn wait_millis(duration: Duration) -> Result<u64> {
@@ -2532,8 +2600,18 @@ impl Cli {
         let mut interrupt = signal(SignalKind::interrupt()).map_err(wait_signal_error)?;
         let mut terminate = signal(SignalKind::terminate()).map_err(wait_signal_error)?;
         let max_bytes = crate::protocol::MAX_FRAME - 1024;
-        let mut input = read_import_input(path.map(std::path::Path::to_path_buf), max_bytes)?;
+        let ImportInput {
+            declarations,
+            rows: mut input,
+        } = read_import_input(path.map(std::path::Path::to_path_buf), max_bytes)?;
         let interrupted = || Error::new("interrupted", "import interrupted");
+        let zero = |error: Error| error.with_recovery(json!({"committed":0}));
+        let declarations = tokio::select! {
+            biased;
+            _ = interrupt.recv() => return Err(zero(interrupted())),
+            _ = terminate.recv() => return Err(zero(interrupted())),
+            result = declarations => result.map_err(|_| Error::new("io_error", "import staging stopped"))?.map_err(zero)?,
+        };
         let header = tokio::select! {
             biased;
             _ = interrupt.recv() => return Err(interrupted()),
@@ -2550,6 +2628,10 @@ impl Cli {
             client = self.connect(config).await?;
             &mut client
         };
+        let partial = header.partial();
+        if partial {
+            crate::protocol::require_partial_import(connection.partial_import)?;
+        }
         let until = wait
             .map(|delay| {
                 Instant::now()
@@ -2557,7 +2639,7 @@ impl Cli {
                     .ok_or_else(|| Error::usage("wait is out of range"))
             })
             .transpose()?;
-        let mut total = ImportResult::default();
+        let mut total = header.result();
         let mut carry = None;
         // The last batch tells the server the import is complete (design D13); when the input
         // ends right after a full batch, an empty last batch follows.
@@ -2596,10 +2678,14 @@ impl Cli {
                     continue;
                 }
                 let record = parse_record(&line).map_err(|e| recovery(e, total.committed))?;
-                let size = serde_json::to_string(&record)
+                let mut size = serde_json::to_string(&record)
                     .expect("JSON Value encodes")
                     .len()
                     + 1;
+                if connection.partial_import && record["type"] == "binding" {
+                    // The declaration metadata can repeat the binding's literal scope.
+                    size += record["pattern"].to_string().len() + 1;
+                }
                 if size + overhead > max_bytes {
                     return Err(recovery(
                         Error::usage("import record exceeds the frame limit"),
@@ -2616,14 +2702,30 @@ impl Cli {
             if records.is_empty() && !sent {
                 break;
             }
+            let first = connection.partial_import.then_some(!sent);
             sent = true;
-            total.exclude_skipped(&mut records);
+            if !partial {
+                total.exclude_skipped(&mut records);
+            }
+            let binding_scopes = if connection.partial_import {
+                declarations
+                    .binding_scopes(&records)
+                    .map_err(|error| recovery(error, total.committed))?
+            } else {
+                vec![]
+            };
             let mut params = ops::request(ImportRequest {
                 header: header.clone(),
                 records,
                 on_conflict: conflict,
-                rejected_memories: total.rejected_memories(),
+                rejected_memories: if partial {
+                    vec![]
+                } else {
+                    total.rejected_memories()
+                },
                 last: ended,
+                first,
+                binding_scopes,
             })?;
             let mut bound = config.deadline.value;
             if let Some(until) = until {

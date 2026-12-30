@@ -43,6 +43,7 @@ pub struct Client {
     writer: Writer,
     next_id: u64,
     pub(crate) export_selection: bool,
+    pub(crate) partial_import: bool,
 }
 
 impl Client {
@@ -138,6 +139,7 @@ impl Client {
             writer: Box::new(writer),
             next_id: 1,
             export_selection: false,
+            partial_import: false,
         };
         let params = json!({"protocol": protocol::VERSION,"client":{"name":"memi","version":crate::VERSION}});
         let result = client.exchange("hello", params, false, |_| Ok(())).await?;
@@ -145,6 +147,7 @@ impl Client {
             return Err(protocol::protocol_mismatch(&result["protocol"]));
         }
         client.export_selection = result["features"]["export_selection"].as_bool() == Some(true);
+        client.partial_import = result["features"]["partial_import"].as_bool() == Some(true);
         Ok(client)
     }
 
@@ -194,6 +197,9 @@ impl Client {
             }
         };
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        if method == "import" {
+            protocol::check_import_frame(&message)?;
+        }
         protocol::write_frame(&mut self.writer, &message)
             .await
             .map_err(|_| lost())?;

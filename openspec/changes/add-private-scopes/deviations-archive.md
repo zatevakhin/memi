@@ -120,3 +120,74 @@ RULING DEV-14: (Approve existing implementation) “The architect has approved D
 - Decided by: user
 
 “DEV-9: a missing literal scope is refused before output is touched; OKF ownership protection stays; the error precedence is recorded.”
+
+## DEV-10: Whole-file restore only
+- Ref: tasks 7 and 9
+- Planned: Select on export and import.
+- Implemented: Only export selects rows.
+- Why: Restore the entire supplied backup.
+- Decision: user
+- Status: accepted
+- Decided by: user
+
+“DEV10 settled no selective import anywhere.”
+
+## DEV-11: In-file ownership across batches
+- Ref: task 9, A local ID is not a fallback
+- Planned: Prove each dependency belongs to the partial file.
+- Implemented: Journal accepted and identical skipped owners and recheck them in the destination transaction.
+- Why: An ID alone does not establish ownership.
+- Decision: user
+- Status: resolved
+- Decided by: user
+
+“NEEDS-CODER: DEV-11 Preserve and revalidate matching in-file ownership across batches, including identical skipped replays.”
+
+## DEV-12: Validate scope declarations before writing
+- Ref: task 9, Missing is not normal on an existing scope
+- Planned: Reject invalid declarations before writing.
+- Implemented: Stage file and stdin through EOF and check inline declarations before batching.
+- Why: A later declaration error must not leave earlier writes.
+- Decision: user
+- Status: resolved
+- Decided by: user
+
+“NEEDS-CODER: DEV-12 Validate all scope declarations before the first write and replace the late-conflict partial-commit expectation.”
+
+## DEV-15: Keep the higher privacy level
+- Ref: task 9, Backup and merge
+- Planned: Permit covered downgrades under replace.
+- Implemented: Both modes keep the higher level and report it in `retained_privacy` when the incoming level is lower. The downgrade guard is removed; protected child replacements still fail closed.
+- Why: A batch cannot establish whole-file coverage.
+- Decision: arbiter
+- Status: resolved
+- Decided by: architect
+
+“higher level always for both modes”
+
+> Both `skip` and `replace` keep the higher level, whatever the batches, bindings or relations. A lower incoming level is not a conflict: the import continues and reports the level it kept. So take out the downgrade logic (`apply_downgrades` and what serves only it) and the refusal. Lowering is done deliberately with `memi maintenance describe-scope SCOPE --privacy normal`; the import help and the backup guide show that command.
+
+## DEV-16: Reject physically oversized lines during declaration staging
+- Ref: task 9; memory-sync / Missing is not normal on an existing scope, Preserve the previous file and report partial progress
+- Planned: Scope declaration failures precede all writes; ordinary later batch failures retain committed counts.
+- Implemented: A raw line that reaches the bounded reader's limit is refused before writes because its type and declaration cannot be established within that bound. An in-limit non-declaration that fails parsing or validation during replay still reports earlier committed batches.
+- Why: Staging validates declarations before any mutation without allocating an unbounded line, even from stdin.
+- Decision: reviewer
+- Status: accepted
+- Decided by: reviewer
+
+## DEV-17: Aliases on new entities
+- Ref: task 9, Compare the destination before and after
+- Planned: Protect shared definitions and existing mentions.
+- Implemented: Partial imports preflight names, identity ownership and stored mention resolution before installing a new entity with its aliases. Existing entities retain their alias sets and refuse additions.
+- Why: Unrelated data does not imply a collision or a changed mention.
+- Decision: arbiter
+- Status: resolved
+- Decided by: architect
+
+“new aliases allowed unless colliding or changing mentions, existing entities never gain aliases”
+
+> - A new entity with its aliases is accepted into a store in use, together or not at all, in both modes.
+> - Refuse with `conflict` before any of its names is installed when a key or alias collides, an ID belongs to another entity, or a stored mention would resolve differently afterwards. That includes mentions that are unresolved today, and hidden and forgotten records, without naming them in the error. Follow the type's case rules and check earlier incoming rows too.
+> - Looking only at the alias table is not enough: an alias change re-resolves entities across the whole store (src/store/entities.rs:278).
+> - An existing entity never gains an alias by import: `conflict`, with `memi entity alias` as the suggestion. If all supplied aliases already belong to it, reuse it and keep its extra local ones.

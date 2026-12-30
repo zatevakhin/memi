@@ -1665,7 +1665,30 @@ async fn inline_export() {
         .structured_content
         .unwrap();
     assert_eq!(result["imported"], 1);
+    assert_eq!(
+        result["input_coverage"],
+        json!({"partial":true,"included":{"normal":1},"omitted":{}})
+    );
     assert_eq!(target.ok(&["stats", "--scope", "s"])["total"], 1);
+    let stamp = "2026-01-01T00:00:00Z";
+    let scope = json!({"type":"scope","name":"fixture","privacy":"private","created_at":stamp});
+    let rows = format!(
+        "{header}\n{}{}\n",
+        format!("{scope}\n").repeat(1000),
+        json!({"type":"scope","name":"fixture","privacy":"unknown","created_at":stamp})
+    );
+    let failure = call(&target_client, "memory_import", json!({"jsonl":rows}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(failure["error"]["code"], "invalid_argument");
+    assert!(
+        !target.ok(&["catalog", "--scopes"])["scopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["scope"] == "fixture")
+    );
     let oversized = call(
         &target_client,
         "memory_import",
@@ -1681,7 +1704,20 @@ async fn inline_export() {
 }
 
 #[tokio::test]
-async fn selected_inline_export_is_not_forwarded_to_legacy_peer() {
+async fn guarded_inline_transfers_are_not_forwarded_to_legacy_peers() {
+    let partial = concat!(
+        r#"{"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2026-01-01T00:00:00Z","partial":true}"#,
+        "\n"
+    );
+    for (name, arguments) in [
+        ("memory_export", json!({"privacy":"normal"})),
+        ("memory_import", json!({"jsonl":partial})),
+    ] {
+        not_forwarded_to_legacy_peer(name, arguments).await;
+    }
+}
+
+async fn not_forwarded_to_legacy_peer(name: &str, arguments: Value) {
     let home = TestHome::new().with_socket("legacy.sock");
     let listener = tokio::net::UnixListener::bind(home.socket()).unwrap();
     let peer = tokio::spawn(async move {
@@ -1707,10 +1743,15 @@ async fn selected_inline_export_is_not_forwarded_to_legacy_peer() {
         assert_eq!(stream.read_line(&mut line).await.unwrap(), 0, "{line}");
     });
     let mut child = bridge(&home, &["mcp"]);
-    child.stdin.take().unwrap().write_all(
-        br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"memory_export","arguments":{"privacy":"normal"}}}
-"#,
-    ).await.unwrap();
+    let mut request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string();
+    request.push('\n');
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.as_bytes())
+        .await
+        .unwrap();
     let output = timeout(BOUND, child.wait_with_output())
         .await
         .unwrap()

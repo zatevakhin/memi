@@ -284,7 +284,7 @@ pub async fn dispatch(
             if let Some(records) = records {
                 request.records = records;
             }
-            encode(transfer::import::import(server, request).await?)
+            encode(transfer::import::import(server, request, context.import_session).await?)
         }
         method if method == transfer::ExportRequest::META.method => {
             encode(transfer::export(server, decode(params)?, context).await?)

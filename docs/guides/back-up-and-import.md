@@ -20,6 +20,8 @@ memi import --in memi-backup-2026-12-24.jsonl
 
 This adds them to the memory your terminal uses now. `memi server status --pretty` shows which one that is, as `path` under `store`. If you have set `MEMI_URL`, it is the one on the other machine. Memories that are already there stay as they are and count as `skipped`.
 
+Import never lowers a scope's privacy, even with `--on-conflict replace`. The result reports the existing level when it is higher than the file's. To lower a level deliberately, use `memi maintenance describe-scope SCOPE --privacy normal`.
+
 For an exact copy of the database, also with forgotten memories, see [Back up and restore](../reference/server.md#back-up-and-restore).
 
 An [OKF publication](../reference/export-format.md#publish-as-okf-markdown) is for sharing readable text, displayed fields, places and links. **Publish only what others may read.** Syncing it creates [references to the pages](../reference/records.md#sync-and-review-okf-references), not the original IDs, typed records, packages, relationships, history or operational state. Use JSONL to back up and restore a store.

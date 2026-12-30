@@ -1,6 +1,9 @@
-use std::collections::{BTreeMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    sync::Arc,
+};
 
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -11,9 +14,10 @@ use crate::{
     error::{Error, Result},
     model::{self, Memory},
     ops::{Metadata, Operation, Toolset, changes::write_meta, typed_write},
+    retrieval::Privacy,
     server::{ScopePolicy, Server},
     store::{SCHEMA, entities, events::Outbox, records},
-    vocab::{CORE, Catalog, Definition, MEMORY, RESERVED_RELATIONS, Violation},
+    vocab::{CORE, CaseRule, Catalog, Definition, MEMORY, RESERVED_RELATIONS, Violation},
 };
 
 pub(crate) const BATCH_SIZE: usize = 1000;
@@ -34,6 +38,60 @@ pub struct Header {
     version: u32,
     schema: u32,
     exported_at: String,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    partial: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    included: Option<ScopeCounts>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    omitted: Option<ScopeCounts>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ScopeCounts {
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    normal: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    private: Option<u64>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    confidential: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+struct InputCoverage {
+    partial: Option<bool>,
+    included: Option<ScopeCounts>,
+    omitted: Option<ScopeCounts>,
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 impl Header {
@@ -42,6 +100,21 @@ impl Header {
             .map_err(|_| Error::usage("expected a memi-export header"))?;
         header.check()?;
         Ok(header)
+    }
+
+    pub(crate) fn partial(&self) -> bool {
+        self.partial == Some(true)
+    }
+
+    pub(crate) fn result(&self) -> ImportResult {
+        ImportResult {
+            input_coverage: InputCoverage {
+                partial: self.partial,
+                included: self.included.clone(),
+                omitted: self.omitted.clone(),
+            },
+            ..ImportResult::default()
+        }
     }
 
     fn check(&self) -> Result<()> {
@@ -63,6 +136,7 @@ impl Header {
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ImportRequest {
     pub header: Header,
     pub records: Vec<Value>,
@@ -77,6 +151,12 @@ pub struct ImportRequest {
     /// Earlier batches keep them, since their memories may follow in a later batch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub last: bool,
+    /// A continued import uses only ownership recorded on this control connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<bool>,
+    /// Declared literal scopes for binding rows in this batch (bindings precede scope rows).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub binding_scopes: Vec<String>,
 }
 
 /// A record refused by the vocabularies (design D8, D18).
@@ -96,6 +176,7 @@ pub struct Rejected {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct InlineImport {
     /// Contents of a memi JSONL export, up to 5 MiB.
     jsonl: String,
@@ -113,6 +194,11 @@ pub struct ImportResult {
     #[serde(default)]
     pub historical: usize,
     pub committed: usize,
+    #[serde(default)]
+    input_coverage: InputCoverage,
+    /// Existing scope levels retained over a lower declaration in the file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    retained_privacy: BTreeMap<String, Privacy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -135,6 +221,7 @@ impl ImportResult {
         self.replaced += other.replaced;
         self.historical += other.historical;
         self.committed += other.committed;
+        self.retained_privacy.extend(other.retained_privacy);
         self.ids.extend(other.ids);
         self.skipped_ids.extend(other.skipped_ids);
         self.conflicting_versions.extend(other.conflicting_versions);
@@ -207,6 +294,8 @@ enum Record {
     Scope {
         name: String,
         description: Option<String>,
+        #[serde(default, deserialize_with = "present")]
+        privacy: Option<Privacy>,
         created_at: String,
         updated_at: Option<String>,
     },
@@ -377,9 +466,118 @@ fn decode_record(mut value: Value) -> Result<Record> {
 }
 
 pub(crate) fn parse_record(line: &str) -> Result<Value> {
-    serde_json::from_str::<crate::package_file::JsonValue>(line)
-        .map(|value| value.0)
-        .map_err(|_| Error::usage("invalid JSONL record"))
+    let invalid = |_| Error::usage("invalid JSONL record");
+    let value = serde_json::from_str::<crate::package_file::JsonValue>(line)
+        .map_err(invalid)?
+        .0;
+    if value["type"] == "scope" {
+        // The general JSON reader keeps the last duplicate key. Check the original
+        // declaration so conflicting privacy fields cannot silently overwrite one another.
+        serde_json::from_str::<Record>(line).map_err(invalid)?;
+    }
+    Ok(value)
+}
+
+pub(crate) struct ScopeDeclarations(Connection);
+
+impl ScopeDeclarations {
+    pub(crate) fn new() -> Result<Self> {
+        let db = Connection::open("")?;
+        db.execute_batch("PRAGMA temp_store=FILE; CREATE TABLE declarations(name TEXT PRIMARY KEY, privacy TEXT NOT NULL)")?;
+        Ok(Self(db))
+    }
+
+    pub(crate) fn check(&self, value: &Value) -> Result<()> {
+        if value["type"] != "scope" {
+            return Ok(());
+        }
+        let Record::Scope {
+            name,
+            privacy,
+            created_at,
+            updated_at,
+            ..
+        } = decode_record(value.clone())?
+        else {
+            unreachable!("scope record")
+        };
+        model::validate_scope(&name)?;
+        timestamps(&[Some(&created_at), updated_at.as_deref()])?;
+        let level = privacy.map_or("", Privacy::as_str);
+        if self.0.execute("INSERT INTO declarations VALUES (?1,?2) ON CONFLICT(name) DO UPDATE SET privacy=excluded.privacy WHERE privacy=excluded.privacy", params![name, level])? == 0 {
+            return Err(Error::usage("conflicting scope privacy declarations in import"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn binding_scopes(&self, records: &[Value]) -> Result<Vec<String>> {
+        let mut scopes = Vec::new();
+        let mut exists = self
+            .0
+            .prepare_cached("SELECT 1 FROM declarations WHERE name=?1")?;
+        for record in records.iter().filter(|row| row["type"] == "binding") {
+            if let Some(pattern) = record["pattern"].as_str()
+                && exists.exists([pattern])?
+            {
+                scopes.push(pattern.to_owned());
+            }
+        }
+        Ok(scopes)
+    }
+}
+
+fn unsafe_merge(message: &str) -> Error {
+    Error::new("conflict", message)
+}
+
+// The journal lives only for the import, not in the destination or a protocol manifest.
+// SQLite keeps its growing index on private temporary storage.
+#[derive(Clone, Default)]
+pub(crate) struct ImportSession(Arc<tokio::sync::Mutex<Option<Connection>>>);
+
+fn owner_db() -> Result<Connection> {
+    let db = Connection::open("")?;
+    db.execute_batch(
+        "PRAGMA temp_store=FILE;
+         CREATE TABLE owners(id TEXT PRIMARY KEY, rowid_at_import INTEGER, fingerprint TEXT);
+         CREATE TABLE entity_claims(id TEXT PRIMARY KEY, type TEXT, key TEXT)",
+    )?;
+    Ok(db)
+}
+
+fn owner_fingerprint(memory: &Memory, portable_fields: &Value) -> Result<String> {
+    let mut value = crate::ops::encode(memory)?;
+    if let Some(fields) = value.as_object_mut() {
+        // Reads and embedding workers can change these without changing the owner.
+        fields.remove("usage");
+        fields.remove("embedding");
+        // These are derived on reads or during restore.
+        fields.remove("validation");
+        fields.remove("rendered_text");
+        if memory.state == "expired" {
+            fields.insert("state".into(), json!("live"));
+        }
+    }
+    Ok(model::text_hash(
+        &json!([value, portable_fields]).to_string(),
+    ))
+}
+
+fn owner_fields(tx: &Connection, rowid: i64) -> Result<Value> {
+    Ok(tx.query_row(
+        "SELECT summary_defaulted, status_before_forget, managed_fingerprint, idempotency_key, explicit_entities_json FROM memories WHERE id=?1",
+        [rowid],
+        |row| {
+            let explicit: Option<String> = row.get(4)?;
+            Ok(json!([
+                row.get::<_, bool>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                explicit.and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok()),
+            ]))
+        },
+    )?)
 }
 
 pub(crate) async fn inline(server: &Server, input: InlineImport) -> Result<ImportResult> {
@@ -393,20 +591,36 @@ pub(crate) async fn inline(server: &Server, input: InlineImport) -> Result<Impor
         .filter(|line| !line.trim().is_empty())
         .map(parse_record)
         .collect::<Result<Vec<_>>>()?;
-    let mut total = ImportResult::default();
+    let declarations = ScopeDeclarations::new()?;
+    for record in &records {
+        declarations.check(record)?;
+    }
+    let session = ImportSession::default();
+    let partial = header.partial() || server.policy.restricted();
+    let mut total = header.result();
     let batches = records.len().div_ceil(BATCH_SIZE);
     for (index, batch) in records.chunks(BATCH_SIZE).enumerate() {
         let mut records = batch.to_vec();
-        total.exclude_skipped(&mut records);
+        if !partial {
+            total.exclude_skipped(&mut records);
+        }
+        let binding_scopes = declarations.binding_scopes(&records)?;
         let result = import(
             server,
             ImportRequest {
                 header: header.clone(),
                 records,
                 on_conflict: input.on_conflict,
-                rejected_memories: total.rejected_memories(),
+                rejected_memories: if partial {
+                    vec![]
+                } else {
+                    total.rejected_memories()
+                },
                 last: index + 1 == batches,
+                first: Some(index == 0),
+                binding_scopes,
             },
+            session.clone(),
         )
         .await
         .map_err(|error| error.with_recovery(json!({"committed":total.committed})))?;
@@ -418,7 +632,11 @@ pub(crate) async fn inline(server: &Server, input: InlineImport) -> Result<Impor
     Ok(total)
 }
 
-pub(crate) async fn import(server: &Server, request: ImportRequest) -> Result<ImportResult> {
+pub(crate) async fn import(
+    server: &Server,
+    request: ImportRequest,
+    session: ImportSession,
+) -> Result<ImportResult> {
     request.header.check()?;
     if server.read_only {
         return Err(Error::new("read_only", "server is read-only"));
@@ -432,12 +650,47 @@ pub(crate) async fn import(server: &Server, request: ImportRequest) -> Result<Im
         .map(decode_record)
         .collect::<Result<Vec<_>>>()?;
     let policy = server.policy.clone();
+    let partial = request.header.partial() || policy.restricted();
+    let mut declarations = BTreeMap::new();
+    for record in &records {
+        if let Record::Scope { name, privacy, .. } = record {
+            model::validate_scope(name)?;
+            if matches!(declarations.insert(name.clone(), *privacy), Some(previous) if previous != *privacy)
+            {
+                return Err(Error::usage(
+                    "conflicting scope privacy declarations in import",
+                ));
+            }
+        }
+    }
+    if request.binding_scopes.len() > records.len() {
+        return Err(Error::usage("too many import binding declarations"));
+    }
     let embed = server.embed.clone();
     let max_text_bytes = server.max_text_bytes;
     let now = model::timestamp(model::now());
-    let result = server
+    let mut session = session.0.lock().await;
+    // Publish the journal only after the destination commits. A cancelled or failed
+    // write drops it, and one-off requests never inherit a previous import's proofs.
+    let mut db = if partial {
+        Some(match request.first {
+            Some(false) => session
+                .take()
+                .ok_or_else(|| Error::usage("no partial import in progress"))?,
+            Some(true) => {
+                *session = None;
+                owner_db()?
+            }
+            None => owner_db()?,
+        })
+    } else {
+        None
+    };
+    let continue_import = request.first.is_some() && !request.last;
+    let (result, db) = server
         .store
         .write(move |tx, outbox| {
+            let mut journal = db.as_mut().map(Connection::transaction).transpose()?;
             let mut batch = Batch {
                 tx,
                 outbox,
@@ -446,7 +699,13 @@ pub(crate) async fn import(server: &Server, request: ImportRequest) -> Result<Im
                 embed: embed.as_deref(),
                 conflict: request.on_conflict,
                 max_text_bytes,
-                result: ImportResult::default(),
+                result: request.header.result(),
+                partial,
+                journal: journal.as_deref(),
+                binding_scopes: declarations
+                    .into_keys()
+                    .chain(request.binding_scopes)
+                    .collect(),
                 changed: BTreeMap::new(),
                 skipped: HashSet::new(),
                 rejected: request.rejected_memories.into_iter().collect(),
@@ -456,7 +715,7 @@ pub(crate) async fn import(server: &Server, request: ImportRequest) -> Result<Im
                 batch.apply(record)?;
             }
             batch.reindex()?;
-            if request.last {
+            if request.last && !partial {
                 // D13: an uncurated entity exists only while something references it.
                 entities::prune_all(tx)?;
             }
@@ -469,9 +728,16 @@ pub(crate) async fn import(server: &Server, request: ImportRequest) -> Result<Im
             for (scope, ids) in changed {
                 outbox.append(tx, &now, "import.completed", Some(scope), ids, json!({}))?;
             }
-            Ok(result)
+            if let Some(journal) = journal.take() {
+                journal.commit()?;
+            }
+            drop(journal);
+            Ok((result, db))
         })
         .await?;
+    if continue_import && db.is_some() {
+        *session = db;
+    }
     if server.embed.is_some() && !result.ids.is_empty() {
         server.embedding_worker.wake.notify_one();
     }
@@ -487,6 +753,9 @@ struct Batch<'a, 'tx> {
     conflict: Conflict,
     max_text_bytes: usize,
     result: ImportResult,
+    partial: bool,
+    journal: Option<&'a Connection>,
+    binding_scopes: HashSet<String>,
     changed: BTreeMap<i64, Vec<String>>,
     skipped: HashSet<String>,
     /// Memories refused by the vocabularies in this import (design D8).
@@ -518,37 +787,16 @@ impl Batch<'_, '_> {
             Record::Scope {
                 name,
                 description,
+                privacy,
                 created_at,
                 updated_at,
-            } => {
-                model::validate_scope(&name)?;
-                self.policy.check(&name)?;
-                let updated_at = updated_at.as_deref().unwrap_or(&created_at);
-                model::parse_timestamp(&created_at)?;
-                model::parse_timestamp(updated_at)?;
-                tx.execute("INSERT INTO scopes(name,created_at,updated_at,description) VALUES (?1,?2,?3,?4)
-                    ON CONFLICT(name) DO NOTHING", params![name, created_at, updated_at, description])?;
-                if self.conflict == Conflict::Replace {
-                    let changed = tx
-                        .query_row(
-                            "UPDATE scopes SET description=?2,updated_at=?3
-                        WHERE name=?1 AND description IS NOT ?2 RETURNING id",
-                            params![name, description, updated_at],
-                            |row| row.get::<_, i64>(0),
-                        )
-                        .optional()?;
-                    if let Some(id) = changed {
-                        self.outbox.append(
-                            tx,
-                            self.now,
-                            "scope.updated",
-                            Some(id),
-                            vec![],
-                            json!({}),
-                        )?;
-                    }
-                }
-            }
+            } => self.scope(
+                &name,
+                description,
+                privacy,
+                &created_at,
+                updated_at.as_deref(),
+            )?,
             Record::Memory(portable) => {
                 self.memory(*portable)?;
                 return Ok(());
@@ -602,11 +850,12 @@ impl Batch<'_, '_> {
                 snapshot,
                 replaced_at,
             } => {
-                if self.skipped.contains(&id) || self.rejected.contains(&id) {
+                if (!self.partial && self.skipped.contains(&id)) || self.rejected.contains(&id) {
                     return Ok(());
                 }
-                let (rowid, _) = self.require_id(&id)?;
+                let (rowid, scope_id) = self.require_id(&id)?;
                 self.policy.check(&snapshot.scope)?;
+                self.check_scope_identity(scope_id, &snapshot.scope)?;
                 snapshot.attribution.validate()?;
                 model::validate_references(&snapshot.references)?;
                 if snapshot.id != id || snapshot.version != version || version < 1 {
@@ -623,9 +872,14 @@ impl Batch<'_, '_> {
                         params![rowid, version],
                         |row| row.get(0),
                     )?;
-                    if !serde_json::from_str::<Memory>(&local)
+                    if !Memory::from_snapshot(&local)
                         .is_ok_and(|prior| prior.same_evidence(&snapshot))
                     {
+                        if self.partial {
+                            return Err(unsafe_merge(
+                                "partial import conflicts with local history",
+                            ));
+                        }
                         self.result.conflicting_versions.push((id, version));
                     }
                 }
@@ -637,7 +891,7 @@ impl Batch<'_, '_> {
                 chunk_chars,
                 truncated,
             } => {
-                if self.skipped.contains(&id) || self.rejected.contains(&id) {
+                if (!self.partial && self.skipped.contains(&id)) || self.rejected.contains(&id) {
                     return Ok(());
                 }
                 let (rowid, scope_id) = self.require_id(&id)?;
@@ -681,6 +935,11 @@ impl Batch<'_, '_> {
                         return Ok(());
                     }
                     if embedded.is_some() {
+                        if self.partial {
+                            return Err(unsafe_merge(
+                                "partial import conflicts with local vectors",
+                            ));
+                        }
                         queue::delete_vectors(tx, rowid)?;
                         tx.execute(
                             "DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1",
@@ -705,6 +964,113 @@ impl Batch<'_, '_> {
         Ok(())
     }
 
+    fn scope(
+        &mut self,
+        name: &str,
+        description: Option<String>,
+        privacy: Option<Privacy>,
+        created_at: &str,
+        updated_at: Option<&str>,
+    ) -> Result<()> {
+        self.policy.check(name)?;
+        let updated_at = updated_at.unwrap_or(created_at);
+        timestamps(&[Some(created_at), Some(updated_at)])?;
+        let tx = self.tx;
+        tx.execute("INSERT INTO scopes(name,created_at,updated_at,description) VALUES (?1,?2,?3,?4) ON CONFLICT(name) DO NOTHING", params![name, created_at, updated_at, description])?;
+        let (id, current, stored): (i64, Option<String>, Option<Privacy>) = tx.query_row(
+            "SELECT s.id,s.description,p.privacy FROM scopes s LEFT JOIN scope_privacy p ON p.scope_id=s.id WHERE s.name=?1",
+            [name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let stored = stored.unwrap_or_default();
+        let level = privacy.map_or(stored, |incoming| stored.max(incoming));
+        if privacy.is_some_and(|incoming| incoming < stored) {
+            self.result.retained_privacy.insert(name.to_owned(), stored);
+        }
+        let description_changed = self.conflict == Conflict::Replace && description != current;
+        if description_changed {
+            tx.execute(
+                "UPDATE scopes SET description=?2 WHERE id=?1",
+                params![id, description],
+            )?;
+        }
+        if description_changed || level != stored {
+            tx.execute(
+                "UPDATE scopes SET updated_at=?2 WHERE id=?1",
+                params![id, updated_at],
+            )?;
+        }
+        if level != stored || description_changed {
+            self.scope_updated(id, level)?;
+        }
+        Ok(())
+    }
+
+    fn scope_updated(&mut self, id: i64, privacy: Privacy) -> Result<()> {
+        if privacy != Privacy::Normal {
+            self.tx.execute("INSERT INTO scope_privacy(scope_id,privacy) VALUES (?1,?2) ON CONFLICT(scope_id) DO UPDATE SET privacy=excluded.privacy", params![id, privacy.as_str()])?;
+        }
+        self.outbox.append(
+            self.tx,
+            self.now,
+            "scope.updated",
+            Some(id),
+            vec![],
+            json!({}),
+        )?;
+        Ok(())
+    }
+
+    fn check_scope_identity(&self, scope_id: i64, expected: &str) -> Result<()> {
+        let matches: bool = self.tx.query_row(
+            "SELECT name=?2 FROM scopes WHERE id=?1",
+            params![scope_id, expected],
+            |row| row.get(0),
+        )?;
+        if !matches {
+            return Err(unsafe_merge("import memory ID belongs to another scope"));
+        }
+        Ok(())
+    }
+
+    fn remember_owner(&self, id: &str, rowid: i64) -> Result<()> {
+        if let Some(journal) = self.journal {
+            let stored = records::by_id(self.tx, id, self.now)?
+                .ok_or_else(|| Error::usage("imported owner is missing"))?;
+            journal.execute(
+                "INSERT OR REPLACE INTO owners VALUES (?1,?2,?3)",
+                params![
+                    id,
+                    rowid,
+                    owner_fingerprint(&stored.memory, &owner_fields(self.tx, rowid)?)?
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn require_input_owner(&self, id: &str, local: Option<(i64, i64)>) -> Result<()> {
+        if let Some(journal) = self.journal {
+            let proof: Option<(i64, String)> = journal
+                .query_row(
+                    "SELECT rowid_at_import,fingerprint FROM owners WHERE id=?1",
+                    [id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let (Some((expected_row, expected)), Some((rowid, _))) = (proof, local)
+                && rowid == expected_row
+                && let Some(stored) = records::by_id(self.tx, id, self.now)?
+                && owner_fingerprint(&stored.memory, &owner_fields(self.tx, rowid)?)? == expected
+            {
+                return Ok(());
+            }
+            return Err(unsafe_merge(
+                "partial import dependency has no matching memory in this import",
+            ));
+        }
+        Ok(())
+    }
+
     fn lookup_id(&self, id: &str) -> Result<Option<(i64, i64)>> {
         if uuid::Uuid::parse_str(id).is_err() {
             return Err(Error::usage("invalid public memory ID"));
@@ -721,16 +1087,33 @@ impl Batch<'_, '_> {
     }
 
     fn require_id(&self, id: &str) -> Result<(i64, i64)> {
-        self.lookup_id(id)?
-            .ok_or_else(|| Error::usage("import record refers to a memory not in the store"))
+        let local = self.lookup_id(id)?;
+        self.require_input_owner(id, local)?;
+        local.ok_or_else(|| Error::usage("import record refers to a memory not in the store"))
     }
 
     fn memory(&mut self, mut portable: PortableMemory) -> Result<()> {
         let tx = self.tx;
+        let incoming_fields = self.partial.then(|| {
+            json!([
+                portable.summary_defaulted,
+                portable.status_before_forget,
+                portable.managed_fingerprint,
+                portable.idempotency_key,
+                portable.explicit_entities,
+            ])
+        });
         let memory = &mut portable.memory;
         memory.type_name = portable.memory_type.take();
         model::validate_scope(&memory.scope)?;
         self.policy.check(&memory.scope)?;
+        let existing = self.lookup_id(&memory.id)?;
+        if let Some((_, scope_id)) = existing {
+            self.check_scope_identity(scope_id, &memory.scope)?;
+        }
+        if let Some(journal) = self.journal {
+            journal.execute("DELETE FROM owners WHERE id=?1", [&memory.id])?;
+        }
         let historical = is_historical(&memory.state, memory.expires_at.as_deref(), self.now);
         if historical {
             for key in memory
@@ -766,18 +1149,29 @@ impl Batch<'_, '_> {
                 }
             }
         }
-        let existing = self.lookup_id(&memory.id)?;
-        if existing.is_some() && self.conflict == Conflict::Skip {
+        if let Some((rowid, _)) = existing.filter(|_| self.conflict == Conflict::Skip) {
             self.result.skipped += 1;
             // D11: a rerun after an interruption must restore what the interrupted run
             // left out. A memory committed unchanged by an earlier batch keeps its version
             // and vector records, which may follow in a later batch; both are idempotent.
-            let unchanged = records::by_id(tx, &memory.id, self.now)?.is_some_and(|stored| {
-                stored.memory.version == memory.version
-                    && stored.memory.updated_at == memory.updated_at
-                    && stored.memory.same_evidence(memory)
-            });
-            if !unchanged {
+            let stored = records::by_id(tx, &memory.id, self.now)?;
+            let unchanged = if let Some(incoming_fields) = &incoming_fields {
+                if let Some(stored) = stored {
+                    owner_fingerprint(&stored.memory, &owner_fields(tx, rowid)?)?
+                        == owner_fingerprint(memory, incoming_fields)?
+                } else {
+                    false
+                }
+            } else {
+                stored.is_some_and(|stored| {
+                    stored.memory.version == memory.version
+                        && stored.memory.updated_at == memory.updated_at
+                        && stored.memory.same_evidence(memory)
+                })
+            };
+            if unchanged {
+                self.remember_owner(&memory.id, rowid)?;
+            } else if !self.partial {
                 self.skipped.insert(memory.id.clone());
                 self.result.skipped_ids.push(memory.id.clone());
             }
@@ -958,6 +1352,11 @@ impl Batch<'_, '_> {
                     self.now,
                 )?
             {
+                if self.partial {
+                    return Err(unsafe_merge(
+                        "partial import cannot reassign a local identity",
+                    ));
+                }
                 self.rejected.insert(id.clone());
                 self.refuse("memory", id, "conflict", Some(owner.id));
                 return Ok(());
@@ -969,6 +1368,23 @@ impl Batch<'_, '_> {
             memory.rendered_text = None;
         }
         if let Some((old, _)) = existing {
+            if self.partial && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM memory_versions WHERE memory_id=?1)
+                     OR EXISTS(SELECT 1 FROM near_duplicates WHERE a_id=?2 OR b_id=?2)
+                     OR EXISTS(SELECT 1 FROM memory_embeddings WHERE memory_id=?1 AND state='embedded')
+                     OR EXISTS(SELECT 1 FROM relations WHERE (from_kind='memory' AND from_id=?2)
+                         OR (to_kind='memory' AND to_id=?2) OR evidence_id=?2)",
+                params![old, memory.id], |row| row.get::<_, bool>(0),
+            )? {
+                if let Some(incoming_fields) = &incoming_fields
+                    && let Some(stored) = records::by_id(tx, &memory.id, self.now)?
+                    && owner_fingerprint(&stored.memory, &owner_fields(tx, old)?)? == owner_fingerprint(memory, incoming_fields)? {
+                    self.remember_owner(&memory.id, old)?;
+                    self.result.skipped += 1;
+                    return Ok(());
+                }
+                return Err(unsafe_merge("partial import replacement would affect local history, vectors or relations"));
+            }
             // Replacing a record discards its old revision history. Keep a local baseline only
             // when it refers to the same current version and evidence in both copies. Relations
             // included in this import bring their own baselines back later.
@@ -1055,6 +1471,7 @@ impl Batch<'_, '_> {
             }
             self.result.ids.push(memory.id.clone());
         }
+        self.remember_owner(&memory.id, rowid)?;
         self.changed
             .entry(scope_id)
             .or_default()
@@ -1102,6 +1519,90 @@ fn check_stored_entity(value: &str) -> Result<()> {
     Ok(())
 }
 
+fn portable_alias(ty: &str, alias: &str, normalize: &impl Fn(&str) -> String) -> Option<String> {
+    let (alias_type, key) = alias.split_once(':')?;
+    let key = normalize(key);
+    (alias_type.trim().to_lowercase() == ty
+        && !key.is_empty()
+        && key.trim() == key
+        && !key.chars().any(char::is_control)
+        && ty.chars().count() + 1 + key.chars().count() <= 128)
+        .then_some(key)
+}
+
+fn check_partial_entity_names(
+    tx: &Connection,
+    ty: &str,
+    key: &str,
+    case: Option<CaseRule>,
+    owner: Option<i64>,
+    aliases: &BTreeSet<String>,
+) -> Result<()> {
+    let collision = || unsafe_merge("partial import conflicts with an existing entity name");
+    let extension = || {
+        unsafe_merge(
+            "partial import cannot extend an existing entity's aliases; use `memi entity alias` before retrying",
+        )
+    };
+    if aliases.contains(key) {
+        return Err(if owner.is_some() {
+            extension()
+        } else {
+            collision()
+        });
+    }
+    let mut existing_aliases = BTreeSet::new();
+    let mut check = |name: &str, id: i64, is_alias: bool| -> Result<()> {
+        if name == key {
+            if is_alias || Some(id) != owner {
+                return Err(collision());
+            }
+        } else if aliases.contains(name) {
+            if is_alias && Some(id) == owner {
+                existing_aliases.insert(name.to_owned());
+            } else {
+                return Err(if owner.is_some() {
+                    extension()
+                } else {
+                    collision()
+                });
+            }
+        }
+        Ok(())
+    };
+    if case == Some(CaseRule::Lower) {
+        // Historical rows can retain a spelling from older case rules. SQLite's lower()
+        // is ASCII-only, so compare those names with the same fold as the resolver.
+        let mut stmt = tx.prepare_cached(
+            "SELECT key,id,0 FROM entities WHERE type=?1
+             UNION ALL SELECT alias,entity_id,1 FROM entity_aliases WHERE type=?1",
+        )?;
+        let mut rows = stmt.query([ty])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(0)?;
+            check(&name.to_lowercase(), row.get(1)?, row.get(2)?)?;
+        }
+    } else {
+        let mut alias_owner =
+            tx.prepare_cached("SELECT entity_id FROM entity_aliases WHERE type=?1 AND alias=?2")?;
+        for name in std::iter::once(key).chain(aliases.iter().map(String::as_str)) {
+            if let Some(id) = alias_owner
+                .query_row(params![ty, name], |r| r.get(0))
+                .optional()?
+            {
+                check(name, id, true)?;
+            }
+            if let Some(id) = entities::find(tx, ty, name)? {
+                check(name, id, false)?;
+            }
+        }
+    }
+    if owner.is_some() && existing_aliases != *aliases {
+        return Err(extension());
+    }
+    Ok(())
+}
+
 fn timestamps(times: &[Option<&str>]) -> Result<()> {
     for time in times.iter().flatten() {
         model::parse_timestamp(time)?;
@@ -1114,7 +1615,7 @@ impl Batch<'_, '_> {
     /// next memory or relation record and at the end of the batch. Entities nothing references
     /// yet are kept: their memories may follow in a later batch.
     fn reindex(&mut self) -> Result<()> {
-        if std::mem::take(&mut self.reindex) {
+        if std::mem::take(&mut self.reindex) && !self.partial {
             entities::reindex_with(self.tx, false)?;
         }
         Ok(())
@@ -1173,6 +1674,11 @@ impl Batch<'_, '_> {
         let catalog = Catalog::load(tx)?;
         match catalog.get(&name) {
             Some(stored) if stored.definition == definition => {}
+            Some(_) if self.partial && !self.policy.restricted() => {
+                return Err(unsafe_merge(
+                    "partial import requires a compatible local package",
+                ));
+            }
             Some(_) => {
                 if !self.result.packages_differ.contains(&name) {
                     self.result.packages_differ.push(name);
@@ -1239,6 +1745,28 @@ impl Batch<'_, '_> {
             return Ok(());
         }
         if !exists {
+            if self.partial {
+                let local_data: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM scopes s WHERE s.name=?1 AND (
+                        EXISTS(SELECT 1 FROM memories m WHERE m.scope_id=s.id)
+                        OR EXISTS(SELECT 1 FROM saved_views v WHERE v.scope_id=s.id)
+                        OR EXISTS(SELECT 1 FROM relations r WHERE r.scope_id=s.id)))",
+                    [&pattern],
+                    |row| row.get(0),
+                )?;
+                if pattern.contains('*')
+                    || !self.binding_scopes.contains(&pattern)
+                    || local_data
+                    || stored
+                        .bindings
+                        .iter()
+                        .any(|bound| model::scope_matches(bound, &pattern))
+                {
+                    return Err(unsafe_merge(
+                        "partial import cannot expand local package bindings",
+                    ));
+                }
+            }
             let version = stored.version;
             tx.execute(
                 "INSERT INTO package_bindings (package,pattern,created_at) VALUES (?1,?2,?3)",
@@ -1282,7 +1810,7 @@ impl Batch<'_, '_> {
             && entity.key.contains(':');
         let canonical = if snapshot {
             check_stored_entity(&entity.key)?;
-            entity.key
+            entity.key.clone()
         } else {
             // D13: a new entity key follows its type in any vocabulary of the store.
             match entities::with_resolver(tx, |r| r.resolve_any(&entity.key))? {
@@ -1293,7 +1821,21 @@ impl Batch<'_, '_> {
                 }
             }
         };
-        let (ty, key) = canonical.split_once(':').unwrap_or(("", &canonical));
+        let (ty, resolved_key) = canonical.split_once(':').unwrap_or(("", &canonical));
+        let case = if self.partial || !snapshot {
+            entities::with_resolver(tx, |r| {
+                Ok(r.store_types()?.types.get(ty).map(|rule| rule.def.case))
+            })?
+        } else {
+            None
+        };
+        let normalize = |key: &str| case.map_or_else(|| key.to_owned(), |case| case.apply(key));
+        // A portable key claims the name itself, not the owner an alias points to.
+        let key = if self.partial {
+            normalize(entity.key.split_once(':').map_or(resolved_key, |(_, k)| k))
+        } else {
+            resolved_key.to_owned()
+        };
         // Names, descriptions, metadata and aliases are curated attributes (design D13).
         let curates = entity.curated
             || !entity.aliases.is_empty()
@@ -1304,26 +1846,93 @@ impl Batch<'_, '_> {
                 .metadata
                 .as_ref()
                 .is_some_and(|m| m.as_object().is_none_or(|o| !o.is_empty()));
-        if let Some(row) = entities::find(tx, ty, key)? {
-            // D15: a restricted session gets the same answer for an entity it cannot see as
-            // for one that does not exist.
-            if curates && self.policy.restricted() {
+        let owner = entities::find(tx, ty, &key)?;
+        if curates && self.policy.restricted() {
+            // D15: a restricted session cannot curate a new or invisible entity.
+            let visible = if let Some(row) = owner {
                 let (public_id, curated): (String, bool) = tx.query_row(
                     "SELECT public_id,curated FROM entities WHERE id=?1",
                     [row],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
-                if !entities::visible(tx, row, &public_id, curated, self.policy)? {
-                    self.refuse("entity", label, "permission_denied", Some(canonical));
-                    return Ok(());
+                entities::visible(tx, row, &public_id, curated, self.policy)?
+            } else {
+                false
+            };
+            if !visible {
+                self.refuse("entity", label, "permission_denied", Some(canonical));
+                return Ok(());
+            }
+        }
+        let mut aliases = BTreeSet::new();
+        if self.partial {
+            if let Some(id) = &entity.id
+                && tx
+                    .query_row("SELECT id FROM entities WHERE public_id=?1", [id], |r| {
+                        r.get::<_, i64>(0)
+                    })
+                    .optional()?
+                    .is_some_and(|id_owner| Some(id_owner) != owner)
+            {
+                return Err(unsafe_merge(
+                    "partial import cannot reassign a local entity ID",
+                ));
+            }
+            // Reusing a local key does not install the incoming public ID. Keep its
+            // claim across batches so another key cannot take it later in the file.
+            if let (Some(journal), Some(id)) = (self.journal, &entity.id)
+                && journal.execute(
+                    "INSERT INTO entity_claims VALUES (?1,?2,?3)
+                     ON CONFLICT(id) DO UPDATE SET key=excluded.key
+                     WHERE type=excluded.type AND key=excluded.key",
+                    params![id, ty, key],
+                )? == 0
+            {
+                return Err(unsafe_merge(
+                    "partial import cannot reassign a local entity ID",
+                ));
+            }
+            for alias in &entity.aliases {
+                aliases.insert(
+                    portable_alias(ty, alias, &normalize)
+                        .ok_or_else(|| Error::usage("invalid alias in partial import"))?,
+                );
+            }
+            check_partial_entity_names(tx, ty, &key, case, owner, &aliases)?;
+            if owner.is_none() && entities::mentions_changed_by_entity(tx, ty, &key, &aliases)? {
+                return Err(unsafe_merge(
+                    "partial import entity names would change stored mentions",
+                ));
+            }
+        }
+        if let Some(row) = owner {
+            if self.partial && !self.policy.restricted() && curates {
+                let (name, description, metadata): (Option<String>, Option<String>, String) = tx
+                    .query_row(
+                        "SELECT name,description,metadata_json FROM entities WHERE id=?1",
+                        [row],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )?;
+                if entity
+                    .name
+                    .is_some_and(|incoming| name.as_ref() != Some(&incoming))
+                    || entity
+                        .description
+                        .is_some_and(|incoming| description.as_ref() != Some(&incoming))
+                    || entity.metadata.is_some_and(|incoming| {
+                        serde_json::from_str::<crate::package_file::JsonValue>(&metadata)
+                            .ok()
+                            .map(|value| value.0)
+                            != Some(incoming)
+                    })
+                {
+                    return Err(unsafe_merge(
+                        "partial import requires a compatible local entity",
+                    ));
                 }
             }
             // An existing entity is left unchanged (design D18).
             self.result.committed += 1;
-            return Ok(());
-        }
-        if curates && self.policy.restricted() {
-            self.refuse("entity", label, "permission_denied", Some(canonical));
             return Ok(());
         }
         let public_id = match entity.id {
@@ -1353,51 +1962,35 @@ impl Batch<'_, '_> {
                 curates, created_at, updated_at],
         )?;
         let row = tx.last_insert_rowid();
-        let case = if snapshot {
-            None
-        } else {
-            entities::with_resolver(tx, |r| {
-                Ok(r.store_types()?.types.get(ty).map(|rule| rule.def.case))
-            })?
-        };
-        let mut aliased = false;
-        for alias in entity.aliases {
-            let Some((alias_type, alias_key)) = alias.split_once(':') else {
-                self.refuse("entity", public_id.clone(), "alias_invalid", Some(alias));
-                continue;
-            };
-            let alias_key = case.map_or(alias_key.to_owned(), |case| case.apply(alias_key));
-            if alias_type.trim().to_lowercase() != ty
-                || alias_key.is_empty()
-                || alias_key.trim() != alias_key
-                || alias_key.chars().any(char::is_control)
-                || ty.chars().count() + 1 + alias_key.chars().count() > 128
-            {
-                self.refuse("entity", public_id.clone(), "alias_invalid", Some(alias));
-                continue;
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO entity_aliases (entity_id,type,alias) VALUES (?1,?2,?3)",
+        )?;
+        let mut aliased = !aliases.is_empty();
+        for alias in aliases {
+            insert.execute(params![row, ty, alias])?;
+        }
+        if !self.partial {
+            for alias in entity.aliases {
+                let Some(alias_key) = portable_alias(ty, &alias, &normalize) else {
+                    self.refuse("entity", public_id.clone(), "alias_invalid", Some(alias));
+                    continue;
+                };
+                if tx
+                    .prepare_cached("SELECT 1 FROM entity_aliases WHERE type=?1 AND alias=?2")?
+                    .exists(params![ty, alias_key])?
+                    || entities::find(tx, ty, &alias_key)?.is_some()
+                {
+                    self.refuse("entity", public_id.clone(), "alias_conflict", Some(alias));
+                    continue;
+                }
+                insert.execute(params![row, ty, alias_key])?;
+                aliased = true;
             }
-            let owned = tx
-                .query_row(
-                    "SELECT 1 FROM entity_aliases WHERE type=?1 AND alias=?2",
-                    params![ty, alias_key],
-                    |_| Ok(()),
-                )
-                .optional()?
-                .is_some();
-            if owned || entities::find(tx, ty, &alias_key)?.is_some() {
-                self.refuse("entity", public_id.clone(), "alias_conflict", Some(alias));
-                continue;
-            }
-            tx.execute(
-                "INSERT INTO entity_aliases (entity_id,type,alias) VALUES (?1,?2,?3)",
-                params![row, ty, alias_key],
-            )?;
-            aliased = true;
         }
         if aliased {
-            tx.execute("UPDATE entities SET curated=1 WHERE id=?1", [row])?;
             entities::aliases_changed(tx)?;
-            self.reindex = true;
+            // Partial imports proved existing mentions don't need to be re-resolved.
+            self.reindex |= !self.partial;
         }
         if curates {
             // D16: the event names the entity's ID only.
@@ -1494,6 +2087,9 @@ impl Batch<'_, '_> {
                 self.refuse("relation", label, "end_rejected", Some(id.clone()));
                 return Ok(());
             }
+            if self.partial {
+                self.require_id(id)?;
+            }
             if let Some((scope, noncurrent)) = self.memory_end(id)? {
                 scopes[index] = Some(scope);
                 historical |= noncurrent;
@@ -1512,6 +2108,11 @@ impl Batch<'_, '_> {
         model::validate_scope(&relation_scope)?;
         self.policy.check(&relation_scope)?;
         if scope.as_ref().is_some_and(|s| *s != relation_scope) {
+            if self.partial {
+                return Err(unsafe_merge(
+                    "partial import relation belongs to another scope",
+                ));
+            }
             self.refuse("relation", label, "scope_mismatch", scope);
             return Ok(());
         }
@@ -1570,6 +2171,9 @@ impl Batch<'_, '_> {
                 );
                 return Ok(());
             }
+            if self.partial {
+                self.require_id(evidence)?;
+            }
             if self.memory_end(evidence)?.is_none() {
                 self.refuse(
                     "relation",
@@ -1603,7 +2207,35 @@ impl Batch<'_, '_> {
             [&relation_scope],
             |r| r.get(0),
         )?;
-        let verb = if self.conflict == Conflict::Replace {
+        if self.partial && self.conflict == Conflict::Replace {
+            let differs: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM relations WHERE from_kind=?1 AND from_id=?2
+                    AND to_kind=?3 AND to_id=?4 AND relation=?5 AND role=?6 AND scope_id=?7
+                    AND (since IS NOT ?8 OR until IS NOT ?9 OR evidence_id IS NOT ?10
+                         OR created_at IS NOT ?11 OR source_version IS NOT ?12))",
+                params![
+                    ends[0].0,
+                    ends[0].1,
+                    ends[1].0,
+                    ends[1].1,
+                    name,
+                    role,
+                    scope_id,
+                    since,
+                    until,
+                    evidence,
+                    created_at,
+                    source_version
+                ],
+                |r| r.get(0),
+            )?;
+            if differs {
+                return Err(unsafe_merge(
+                    "partial import cannot overwrite a different local relation",
+                ));
+            }
+        }
+        let verb = if self.conflict == Conflict::Replace && !self.partial {
             "INSERT OR REPLACE"
         } else {
             "INSERT OR IGNORE"

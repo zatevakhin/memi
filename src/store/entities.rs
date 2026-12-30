@@ -169,6 +169,61 @@ pub(crate) fn find(conn: &Connection, ty: &str, key: &str) -> Result<Option<i64>
         .optional()?)
 }
 
+/// Check a proposed name overlay using the same scope rules as reindexing, but without
+/// updating historical projections or touching any other scope's rows.
+pub(crate) fn mentions_changed_by_entity(
+    conn: &Connection,
+    ty: &str,
+    key: &str,
+    new_aliases: &std::collections::BTreeSet<String>,
+) -> Result<bool> {
+    let canonical = format!("{ty}:{key}");
+    let mut statement = conn.prepare_cached(
+        "SELECT s.name,m.entities_json FROM memories m JOIN scopes s ON s.id=m.scope_id
+         WHERE m.entities_json<>'[]'",
+    )?;
+    let mut rows = statement.query([])?;
+    with_resolver(conn, |resolver| {
+        while let Some(row) = rows.next()? {
+            let scope: String = row.get(0)?;
+            let encoded: String = row.get(1)?;
+            let values: Vec<String> = serde_json::from_str(&encoded)
+                .map_err(|_| Error::new("store_unavailable", "invalid stored entities"))?;
+            resolver.rules(&scope)?;
+            let rules = &resolver.rules[&scope];
+            let existing = |ty: &str, key: &str| {
+                resolver
+                    .aliases
+                    .get(&(ty.to_owned(), key.to_owned()))
+                    .cloned()
+            };
+            let proposed = |name_type: &str, alias: &str| {
+                if name_type == ty && new_aliases.contains(alias) {
+                    Some(key.to_owned())
+                } else {
+                    existing(name_type, alias)
+                }
+            };
+            for value in values {
+                if !value
+                    .split_once(':')
+                    .is_some_and(|(t, _)| t.eq_ignore_ascii_case(ty))
+                {
+                    continue;
+                }
+                let before = rules.resolve_with(&value, &existing).ok();
+                // The new canonical row also gives previously unowned mentions an identity.
+                if before.as_deref() == Some(canonical.as_str())
+                    || before != rules.resolve_with(&value, &proposed).ok()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    })
+}
+
 /// Rewrites one memory's `memory_entities` rows from its stored strings and removes the
 /// entities it no longer references when nothing else does (design D13). Strings that do not
 /// resolve under the rules of the memory's scope get no entity; they stay as stored.

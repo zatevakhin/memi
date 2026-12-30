@@ -68,6 +68,77 @@ fn old_server_after_an_upgrade() {
 }
 
 #[test]
+fn whole_restore_does_not_send_partial_file_to_old_peer() {
+    let home = TestHome::new().with_socket("legacy-import.sock");
+    let path = home.path().join("backup.jsonl");
+    std::fs::write(&path, concat!(
+        "{\"type\":\"header\",\"format\":\"memi-export\",\"version\":4,\"schema\":4,\"exported_at\":\"2026-01-01T00:00:00Z\",\"partial\":true}\n",
+        "{\"type\":\"scope\",\"name\":\"fixture\",\"privacy\":\"private\",\"created_at\":\"2026-01-01T00:00:00Z\"}\n"
+    )).unwrap();
+    let listener = UnixListener::bind(home.socket()).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        assert_eq!(read(&mut stream)["method"], "hello");
+        writeln!(stream.get_mut(), r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2,"features":{{"export_selection":true}}}}}}"#).unwrap();
+        assert_eq!(stream.read_line(&mut String::new()).unwrap(), 0);
+    });
+    let error = fault(
+        &home.run(&["import", "--in", path.to_str().unwrap()]),
+        2,
+        "protocol_mismatch",
+    );
+    assert!(error["message"].as_str().unwrap().contains("upgrade"));
+    peer.join().unwrap();
+}
+
+#[test]
+fn whole_restore_rechecks_owner_after_another_connection_writes() {
+    use serde_json::json;
+    let server = TestServer::new();
+    let mut stream = connect(&server);
+    writeln!(
+        stream.get_mut(),
+        r#"{{"jsonrpc":"2.0","id":1,"method":"hello","params":{{"protocol":2}}}}"#
+    )
+    .unwrap();
+    assert_eq!(
+        read(&mut stream)["result"]["features"]["partial_import"],
+        true
+    );
+    let header = json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2026-01-01T00:00:00Z","partial":true});
+    let id = "01940000-0000-7000-8000-000000000001";
+    let memory = json!({"type":"memory","scope":"fixture","id":id,"text":"Original fixture","created_at":"2026-01-01T00:00:00Z"});
+    let request = |stream: &mut BufReader<UnixStream>, first, last, records| {
+        writeln!(stream.get_mut(), "{}", json!({"jsonrpc":"2.0","id":2,"method":"import","params":{"header":header,"first":first,"last":last,"records":records}})).unwrap();
+        read(stream)
+    };
+    assert_eq!(
+        request(&mut stream, true, false, json!([memory]))["result"]["imported"],
+        1
+    );
+    server.ok(&["write", "Changed fixture", "--id", id]);
+    let before = server.ok(&["events"]);
+    let attempted = json!({"type":"relation","from":{"memory":id},"to":{"entity":"person:example"},"relation":"about","created_at":"2026-01-01T00:00:00Z"});
+    assert_eq!(
+        request(&mut stream, false, true, json!([attempted]))["error"]["data"]["code"],
+        "conflict"
+    );
+    assert_eq!(
+        request(&mut stream, true, false, json!([memory]))["result"]["skipped"],
+        1
+    );
+    assert_eq!(
+        request(&mut stream, false, true, json!([attempted]))["error"]["data"]["code"],
+        "conflict"
+    );
+    assert_eq!(server.ok(&["events"]), before);
+}
+
+#[test]
 fn request_before_hello() {
     let server = TestServer::new();
     let mut stream = connect(&server);
