@@ -320,8 +320,6 @@ enum ViewBody {
 struct Located {
     body: ViewBody,
     reference: ViewRef,
-    /// For a package view: the package whose bindings limit the scopes.
-    package: Option<String>,
 }
 
 /// The type `name` as the searched scopes define it: one definition, from the packages in
@@ -372,18 +370,25 @@ fn active_type<'a>(
     }
 }
 
+fn view_not_found(name: &str) -> Error {
+    Error::new(
+        "not_found",
+        format!(
+            "view `{name}` not found in the selected scopes; check --scope, or --privacy if the task needs a higher level"
+        ),
+    )
+    .with_details(json!({"view": name}))
+}
+
 fn locate(
     conn: &Connection,
     catalog: &Catalog,
     name: &str,
+    (owner, short): (&str, &str),
     parameters: &Map<String, Value>,
     scope: Option<&str>,
 ) -> Result<Located> {
-    let not_found = || {
-        Error::new("not_found", format!("view `{name}` not found"))
-            .with_details(json!({"view": name}))
-    };
-    let (owner, short) = views::split(name)?;
+    let not_found = || view_not_found(name);
     let (definition, revision, package) = if owner == views::LOCAL {
         let scope = scope.ok_or_else(|| {
             Error::usage(format!(
@@ -424,7 +429,6 @@ fn locate(
                 revision,
                 columns: Vec::new(),
             },
-            package,
         });
     }
     let definition: ViewDef = serde_json::from_value(raw)
@@ -449,7 +453,6 @@ fn locate(
             revision,
             columns: definition.columns.clone(),
         },
-        package,
     })
 }
 
@@ -699,8 +702,6 @@ fn select_on(
     } else {
         policy.intersect_literals(&eligible.names)
     };
-    let all_definitions = Catalog::load(conn)?;
-    let catalog = all_definitions.clone().discoverable(&definition_policy);
     let stale = |error| {
         if request.cursor.is_some() {
             restart()
@@ -714,30 +715,47 @@ fn select_on(
     if request.view.is_none() {
         warnings.extend(privacy_warning.clone());
     }
-    let mut shown = None;
-    let mut bound = Value::Null;
-    if let Some(name) = request.view.take() {
-        let parameters = request.parameters.take().unwrap_or_default();
-        let located = locate(conn, &catalog, &name, &parameters, literal_scope).map_err(stale)?;
-        if let Some(package) = &located.package {
-            // Only scopes where the package is bound take part.
+    let name = request.view.take();
+    let parts = if let Some(name) = &name {
+        let parts = views::split(name).map_err(stale)?;
+        let (owner, _) = parts;
+        if owner != views::LOCAL {
+            // Resolve bindings without loading or validating any view definitions.
+            let mut statement =
+                conn.prepare_cached("SELECT pattern FROM package_bindings WHERE package=?1")?;
+            let patterns = statement
+                .query_map([owner], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
             let bound = selection.eligible_where(conn, |scope| {
-                all_definitions
-                    .in_effect(scope, None)
-                    .iter()
-                    .any(|stored| stored.definition.name == *package)
+                owner == crate::vocab::CORE
+                    || patterns
+                        .iter()
+                        .any(|pattern| model::scope_matches(pattern, scope))
             })?;
             warnings.extend(bound.warning());
             searched_scopes = bound.names;
         } else {
             warnings.extend(privacy_warning);
         }
-        if searched_scopes.is_empty() && matches!(target, Target::Ids(_)) {
-            return Err(Error::new(
-                "not_found",
-                format!("view `{name}` not available in the selected scopes"),
-            ));
+        if searched_scopes.is_empty() {
+            return Err(stale(view_not_found(name)));
         }
+        Some(parts)
+    } else {
+        None
+    };
+    let catalog = super::catalog::load_visible(
+        conn,
+        &definition_policy,
+        (!searched_scopes.is_empty() || request.type_name.is_none())
+            .then_some(searched_scopes.as_slice()),
+    )?;
+    let mut shown = None;
+    let mut bound = Value::Null;
+    if let (Some(name), Some(parts)) = (&name, parts) {
+        let parameters = request.parameters.take().unwrap_or_default();
+        let located =
+            locate(conn, &catalog, name, parts, &parameters, literal_scope).map_err(stale)?;
         let q = match located.body {
             ViewBody::Query(query) => {
                 if request.max_answer_bytes.is_some() {
@@ -753,14 +771,6 @@ fn select_on(
                 }
                 if !server.lua_enabled {
                     return Err(Error::lua_unavailable());
-                }
-                if searched_scopes.is_empty() {
-                    warnings.push(Warning {
-                        code: "view_scopes_empty".into(),
-                        message: "no selected scope is available to this view".into(),
-                        qualification: None,
-                        counts: Default::default(),
-                    });
                 }
                 return Ok(Selection::Computed(Computed {
                     source,
@@ -1033,7 +1043,7 @@ fn select_on(
             charge()?;
         }
         let mut memory = Stored::from_row(row, &now)?.memory;
-        super::typed_write::revalidate(conn, &mut memory)?;
+        super::typed_write::revalidate_with_catalog(&catalog, &mut memory);
         if let Some(wanted) = request.validation.as_deref()
             && memory.validation.status != wanted
         {
@@ -1113,14 +1123,6 @@ fn select_on(
             memory,
         })
         .collect();
-    if shown.is_some() && searched_scopes.is_empty() {
-        warnings.push(Warning {
-            code: "view_scopes_empty".into(),
-            message: "the selected scopes are not bound to this view's package".into(),
-            qualification: None,
-            counts: Default::default(),
-        });
-    }
     Ok(Selection::Page(QueryResult {
         items,
         next_cursor,

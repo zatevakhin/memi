@@ -587,14 +587,19 @@ pub(crate) async fn inline(server: &Server, input: InlineImport) -> Result<Impor
     let mut lines = input.jsonl.lines();
     let header = Header::parse(lines.next().unwrap_or_default())?;
     // Reject invalid JSON before starting, then use the same transaction batches as the CLI.
-    let records = lines
-        .filter(|line| !line.trim().is_empty())
-        .map(parse_record)
-        .collect::<Result<Vec<_>>>()?;
     let declarations = ScopeDeclarations::new()?;
-    for record in &records {
-        declarations.check(record)?;
+    let mut records = Vec::new();
+    let mut body = Vec::new();
+    for line in lines.filter(|line| !line.trim().is_empty()) {
+        let record = parse_record(line)?;
+        if record["type"] == "scope" {
+            declarations.check(&record)?;
+            records.push(record);
+        } else {
+            body.push(record);
+        }
     }
+    records.extend(body);
     let session = ImportSession::default();
     let partial = header.partial() || server.policy.restricted();
     let mut total = header.result();
@@ -1092,6 +1097,29 @@ impl Batch<'_, '_> {
         local.ok_or_else(|| Error::usage("import record refers to a memory not in the store"))
     }
 
+    fn protect_evidence(&self, rowid: i64, stored: &Memory, incoming: &Memory) -> Result<()> {
+        let same = stored.same_evidence(incoming);
+        let threatened: bool = self.tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM relations r WHERE
+                 (r.evidence_id=?2 AND NOT ?5) OR
+                 (r.to_kind='memory' AND r.to_id=?2 AND r.relation='derived_from'
+                  AND NOT CASE
+                    WHEN r.source_version IS NULL THEN ?5
+                    WHEN r.source_version=?3 AND ?3=?4 THEN ?5
+                    ELSE r.source_version < ?4 AND EXISTS(SELECT 1 FROM memory_versions v
+                        WHERE v.memory_id=?1 AND v.version=r.source_version)
+                  END))",
+            params![rowid, incoming.id, stored.version, incoming.version, same],
+            |r| r.get(0),
+        )?;
+        if threatened {
+            return Err(unsafe_merge(
+                "partial import replacement would affect local evidence",
+            ));
+        }
+        Ok(())
+    }
+
     fn memory(&mut self, mut portable: PortableMemory) -> Result<()> {
         let tx = self.tx;
         let incoming_fields = self.partial.then(|| {
@@ -1367,49 +1395,58 @@ impl Batch<'_, '_> {
         } else {
             memory.rendered_text = None;
         }
-        if let Some((old, _)) = existing {
-            if self.partial && tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM memory_versions WHERE memory_id=?1)
-                     OR EXISTS(SELECT 1 FROM near_duplicates WHERE a_id=?2 OR b_id=?2)
-                     OR EXISTS(SELECT 1 FROM memory_embeddings WHERE memory_id=?1 AND state='embedded')
-                     OR EXISTS(SELECT 1 FROM relations WHERE (from_kind='memory' AND from_id=?2)
-                         OR (to_kind='memory' AND to_id=?2) OR evidence_id=?2)",
-                params![old, memory.id], |row| row.get::<_, bool>(0),
-            )? {
-                if let Some(incoming_fields) = &incoming_fields
-                    && let Some(stored) = records::by_id(tx, &memory.id, self.now)?
-                    && owner_fingerprint(&stored.memory, &owner_fields(tx, old)?)? == owner_fingerprint(memory, incoming_fields)? {
+        if let Some((old, old_scope)) = existing {
+            let stored = records::by_id(tx, &memory.id, self.now)?
+                .ok_or_else(|| Error::new("store_unavailable", "missing import owner"))?
+                .memory;
+            if let Some(incoming_fields) = &incoming_fields {
+                let (children, history_overlap): (bool, bool) = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memory_versions WHERE memory_id=?1)
+                         OR EXISTS(SELECT 1 FROM relations WHERE (from_kind='memory' AND from_id=?2)
+                             OR (to_kind='memory' AND to_id=?2) OR evidence_id=?2),
+                         EXISTS(SELECT 1 FROM memory_versions WHERE memory_id=?1 AND version>=?3)",
+                    params![old, memory.id, memory.version],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                if children
+                    && owner_fingerprint(&stored, &owner_fields(tx, old)?)?
+                        == owner_fingerprint(memory, incoming_fields)?
+                {
                     self.remember_owner(&memory.id, old)?;
                     self.result.skipped += 1;
                     return Ok(());
                 }
-                return Err(unsafe_merge("partial import replacement would affect local history, vectors or relations"));
+                if history_overlap {
+                    return Err(unsafe_merge(
+                        "partial import replacement would affect local history",
+                    ));
+                }
+                self.protect_evidence(old, &stored, memory)?;
+                // Keep the row ID, immutable versions and public-ID relations. Only rebuild
+                // the replaced record's own indexes, attachments and embedding work.
+                tx.execute("DELETE FROM memory_embeddings WHERE memory_id=?1", [old])?;
+                tx.execute("DELETE FROM memory_entities WHERE memory_id=?1", [old])?;
+                tx.execute("DELETE FROM memory_projections WHERE memory_id=?1", [old])?;
+            } else {
+                let retained_version = (stored.version == memory.version
+                    && stored.same_evidence(memory))
+                .then_some(stored.version);
+                tx.execute(
+                    "UPDATE relations SET source_version=NULL WHERE to_kind='memory' AND to_id=?1
+                     AND relation='derived_from' AND (?2 IS NULL OR source_version<>?2)",
+                    params![memory.id, retained_version],
+                )?;
             }
-            // Replacing a record discards its old revision history. Keep a local baseline only
-            // when it refers to the same current version and evidence in both copies. Relations
-            // included in this import bring their own baselines back later.
-            let retained_version = records::by_id(tx, &memory.id, self.now)?
-                .filter(|stored| {
-                    stored.memory.version == memory.version && stored.memory.same_evidence(memory)
-                })
-                .map(|stored| stored.memory.version);
-            tx.execute(
-                "UPDATE relations SET source_version=NULL WHERE to_kind='memory' AND to_id=?1
-                 AND relation='derived_from' AND (?2 IS NULL OR source_version<>?2)",
-                params![memory.id, retained_version],
-            )?;
-            let old_scope =
-                tx.query_row("SELECT scope_id FROM memories WHERE id=?1", [old], |r| {
-                    r.get(0)
-                })?;
-            records::replace_references(tx, old, old_scope, &[])?;
             queue::delete_vectors(tx, old)?;
             tx.execute(
                 "DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1",
                 [&memory.id],
             )?;
             tx.execute("DELETE FROM memories_fts WHERE rowid=?1", [old])?;
-            tx.execute("DELETE FROM memories WHERE id=?1", [old])?;
+            records::replace_references(tx, old, old_scope, &[])?;
+            if !self.partial {
+                tx.execute("DELETE FROM memories WHERE id=?1", [old])?;
+            }
         }
         tx.execute("INSERT INTO scopes(name,created_at,updated_at) VALUES (?1,?2,?3) ON CONFLICT(name) DO NOTHING",
             params![memory.scope, memory.created_at, memory.updated_at])?;
@@ -1427,20 +1464,29 @@ impl Batch<'_, '_> {
                 params![source, layer, scope_id],
             )?;
         }
-        tx.execute("INSERT INTO memories(public_id,scope_id,kind,summary,summary_defaulted,text,text_hash,source,
+        let rowid = tx.query_row("INSERT INTO memories(public_id,scope_id,kind,summary,summary_defaulted,text,text_hash,source,
             entities_json,topics_json,connections_json,metadata_json,importance,pinned,status,status_reason,status_before_forget,version,
             idempotency_key,managed_source,managed_layer,managed_key,managed_fingerprint,created_at,updated_at,consolidated_at,expires_at,
             invalidated_at,forgotten_at,access_count,last_accessed_at,use_count,last_used_at,recall_count,last_recalled_at,
             recorded_by,origin,observed_at,change_reason)
-            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39)",
+            VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39)
+            ON CONFLICT(public_id) DO UPDATE SET
+                (kind,summary,summary_defaulted,text,text_hash,source,entities_json,topics_json,connections_json,
+                 metadata_json,importance,pinned,status,status_reason,status_before_forget,version,idempotency_key,
+                 managed_source,managed_layer,managed_key,managed_fingerprint,created_at,updated_at,consolidated_at,expires_at,
+                 invalidated_at,forgotten_at,access_count,last_accessed_at,use_count,last_used_at,recall_count,last_recalled_at,
+                 recorded_by,origin,observed_at,change_reason,identity_key,explicit_entities_json) =
+                (?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,
+                 ?27,?28,?29,?30,?31,?32,?33,?34,?35,?36,?37,?38,?39,NULL,NULL)
+            WHERE id=?40 RETURNING id",
             params![memory.id, scope_id, memory.kind.as_str(), memory.summary, portable.summary_defaulted, memory.text, model::text_hash(&memory.text), memory.source,
             json!(memory.entities).to_string(),json!(memory.topics).to_string(),json!(memory.connections).to_string(),memory.metadata.to_string(),memory.importance,
             memory.pinned,status,memory.status_reason,portable.status_before_forget,memory.version,portable.idempotency_key,source,layer,key,portable.managed_fingerprint,
             memory.created_at,memory.updated_at,memory.consolidated_at,memory.expires_at,memory.invalidated_at,memory.forgotten_at,
             memory.usage.access_count,memory.usage.last_accessed_at,memory.usage.use_count,memory.usage.last_used_at,memory.usage.recall_count,memory.usage.last_recalled_at,
             memory.attribution.recorded_by, memory.attribution.origin.map(model::Origin::as_str), memory.attribution.observed_at,
-            memory.change_reason.map(model::ChangeReason::as_str)])?;
-        let rowid = tx.last_insert_rowid();
+            memory.change_reason.map(model::ChangeReason::as_str), existing.filter(|_| self.partial).map(|(rowid, _)| rowid)],
+            |row| row.get::<_, i64>(0))?;
         records::insert_references(tx, rowid, scope_id, &memory.references)?;
         records::update_typed(tx, rowid, memory)?;
         if let Some((definition, key, explicit)) = &typed {

@@ -191,3 +191,28 @@ RULING DEV-14: (Approve existing implementation) “The architect has approved D
 > - Refuse with `conflict` before any of its names is installed when a key or alias collides, an ID belongs to another entity, or a stored mention would resolve differently afterwards. That includes mentions that are unresolved today, and hidden and forgotten records, without naming them in the error. Follow the type's case rules and check earlier incoming rows too.
 > - Looking only at the alias table is not enough: an alias change re-resolves entities across the whole store (src/store/entities.rs:278).
 > - An existing entity never gains an alias by import: `conflict`, with `memi entity alias` as the suggestion. If all supplied aliases already belong to it, reuse it and keep its extra local ones.
+
+## DEV-18: Partial replacement preserves dependencies in place
+- Ref: task 9; memory-sync / Compare the destination before and after
+- Planned: Apply ordinary replacement to supplied records without discarding unsupplied local history or evidence.
+- Implemented: Replace current rows in place and preserve compatible local history and explicit links, including when supplied versions and links arrive in later batches. Fail closed for overlapping local history, existing vectors/near-duplicates and a changed evidence baseline that cannot be preserved from the local snapshot; a baseline supplied only by the restore is not used to authorize the replacement.
+- Why: Retaining stored children avoids requiring a whole-file proof to replace a current record. The remaining refusals avoid invalidating unsupplied evidence or consuming a not-yet-validated child.
+- Decision: user
+- Status: accepted (history and evidence refusals only; rebuilding derived data remains task 9 work)
+- Decided by: user
+
+> The approved text protects unsupplied local history and evidence. Vectors and near-duplicate entries are derived from the text and can be rebuilt. So treat them as ordinary replace does: remove the replaced record's own vectors and near-duplicate entries and queue it for embedding again. Vectors supplied in the file follow their existing rules.
+> - Leave other records' vectors alone.
+> - Keep the other refusals in DEV-18: overlapping local history, and local evidence that would change. They follow the text.
+> - Test it with the fake embedding endpoint: an embedded record with a near duplicate, changed by a partial file under `replace`; afterwards the old text and the old vector are not found, the new one is, and the other record is unchanged. It has to fail on a5bb4f6.
+
+## DEV-20: No eligible scope returns the same error as a missing view
+- Ref: task 4; `query --view`
+- Planned: Return an empty page when no selected scope is bound to the view.
+- Implemented: Return `not_found` before loading the definition when no scope is eligible. Missing and ineligible views give the same guidance on `--scope` and `--privacy`.
+- Why: Even an empty page could disclose the view's existence and version.
+- Decision: user
+- Status: resolved
+- Decided by: user
+
+> Make the error helpful without giving anything away: the same text for a view that doesn't exist and for one that isn't eligible

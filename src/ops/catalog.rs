@@ -190,6 +190,35 @@ pub(crate) async fn catalog(server: &Server, request: CatalogRequest) -> Result<
         .await
 }
 
+// Filter binding metadata before parsing definitions, including for ordinary queries.
+pub(super) fn load_visible(
+    conn: &rusqlite::Connection,
+    policy: &crate::server::ScopePolicy,
+    scopes: Option<&[String]>,
+) -> Result<Catalog> {
+    let mut statement = conn.prepare_cached(
+        "SELECT p.name,b.pattern FROM packages p LEFT JOIN package_bindings b ON b.package=p.name",
+    )?;
+    let packages = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let visible = packages
+        .iter()
+        .filter(|(_, pattern)| match (scopes, pattern) {
+            (Some(scopes), Some(pattern)) => {
+                scopes.iter().any(|s| model::scope_matches(pattern, s))
+            }
+            (Some(_), None) => false,
+            (None, Some(pattern)) => policy.may_match(pattern),
+            (None, None) => true,
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    Ok(Catalog::load_packages(conn, Some(&visible))?.visible(policy))
+}
+
 pub(crate) fn catalog_on(
     conn: &rusqlite::Connection,
     server: &Server,
@@ -297,8 +326,8 @@ pub(crate) fn catalog_on(
             server.policy.clone()
         }
     };
-    let catalog = Catalog::load(conn)?.discoverable(&policy);
     let scope = request.scope.clone();
+    let catalog = load_visible(conn, &policy, scope.as_ref().map(std::slice::from_ref))?;
     let search = request.search.as_ref().map(|s| s.to_lowercase());
     let searching = search.is_some();
     let hit = |texts: &[&str]| {

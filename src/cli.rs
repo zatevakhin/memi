@@ -1103,7 +1103,10 @@ fn read_import_input(path: Option<PathBuf>, limit: usize) -> Result<ImportInput>
                     Box::new(io::stdin().lock())
                 };
                 let stage_error = |e| Error::new("io_error", format!("cannot stage import: {e}"));
-                let mut replay = tempfile::tempfile().map_err(stage_error)?;
+                // Replay declarations first, in bounded batches, so even an interrupted
+                // restore cannot commit records at a lower level than their declaration.
+                let mut prelude = tempfile::tempfile().map_err(stage_error)?;
+                let mut body = tempfile::tempfile().map_err(stage_error)?;
                 let scopes = ScopeDeclarations::new()?;
                 let mut first = true;
                 let mut line = Vec::new();
@@ -1124,7 +1127,10 @@ fn read_import_input(path: Option<PathBuf>, limit: usize) -> Result<ImportInput>
                     if first {
                         Header::parse(std::str::from_utf8(&line).unwrap_or_default())?;
                         first = false;
-                    } else if let Ok(text) = std::str::from_utf8(&line) {
+                        prelude.write_all(&line).map_err(stage_error)?;
+                        continue;
+                    }
+                    if let Ok(text) = std::str::from_utf8(&line) {
                         // Identify declarations independently of strict parsing: duplicate
                         // privacy keys must fail here, not after earlier batches commit.
                         #[derive(serde::Deserialize)]
@@ -1140,15 +1146,22 @@ fn read_import_input(path: Option<PathBuf>, limit: usize) -> Result<ImportInput>
                         };
                         if is_scope {
                             scopes.check(&parse_record(text)?)?;
+                            // A final scope line without a newline can now precede body rows.
+                            prelude.write_all(&line).map_err(stage_error)?;
+                            if !line.ends_with(b"\n") {
+                                prelude.write_all(b"\n").map_err(stage_error)?;
+                            }
+                            continue;
                         }
                     }
-                    replay.write_all(&line).map_err(stage_error)?;
+                    body.write_all(&line).map_err(stage_error)?;
                 }
                 if first {
                     Header::parse("")?;
                 }
-                replay.rewind().map_err(stage_error)?;
-                Ok((scopes, BufReader::new(replay)))
+                prelude.rewind().map_err(stage_error)?;
+                body.rewind().map_err(stage_error)?;
+                Ok((scopes, BufReader::new(prelude).chain(BufReader::new(body))))
             };
             let mut replay = match stage() {
                 Ok((scopes, replay)) => {
@@ -1478,7 +1491,7 @@ impl Cli {
                     self.request(&config, "server.status", json!({}), false)
                         .await?
                 } else {
-                    lifecycle::status(paths, deadline).await?
+                    lifecycle::status_with_privacy(paths, deadline, self.privacy).await?
                 };
                 ("server status", status)
             }

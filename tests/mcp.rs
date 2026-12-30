@@ -1689,6 +1689,20 @@ async fn inline_export() {
             .iter()
             .any(|row| row["scope"] == "fixture")
     );
+    let hidden = json!({"type":"memory","id":"01940000-0000-7000-8000-000000000001",
+        "scope":"fixture","text":"invented private sample","created_at":stamp});
+    let rows = format!(
+        "{header}\n{hidden}\n{}{}\n{scope}\n",
+        format!("{hidden}\n").repeat(999),
+        json!({"type":"invalid_record"}),
+    );
+    let failure = call(&target_client, "memory_import", json!({"jsonl":rows}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(failure["error"]["code"], "invalid_argument", "{failure}");
+    assert_eq!(target.ok(&["stats"])["total"], 1);
+    assert_eq!(target.ok(&["stats", "--privacy", "private"])["total"], 2);
     let oversized = call(
         &target_client,
         "memory_import",
@@ -1700,6 +1714,65 @@ async fn inline_export() {
         "invalid_argument"
     );
     cancel(target_client).await;
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn late_scope_declarations_protect_inline_batches() {
+    let target = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&target.home, "/mcp/admin").await;
+    let stamp = "2026-01-01T00:00:00Z";
+    for (case, (mode, partial)) in [
+        ("skip", false),
+        ("skip", true),
+        ("replace", false),
+        ("replace", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let promoted = format!("promoted:{case}");
+        let fresh = format!("fresh:{case}");
+        remember_in(&target, &promoted, "fixture already at normal", &[]);
+        let header = json!({"type":"header","format":"memi-export","version":4,"schema":4,"partial":partial,"exported_at":stamp});
+        let mut rows = format!("{header}\n");
+        for i in 1..=1000 {
+            let scope = if i == 2 { &promoted } else { &fresh };
+            rows.push_str(&format!("{}\n", json!({"type":"memory","id":format!("01940000-0000-7000-8000-{:012x}", case * 1000 + i),"scope":scope,"text":"invented sample","created_at":stamp})));
+        }
+        let scopes = format!(
+            "{}\n{}",
+            json!({"type":"scope","name":fresh,"privacy":"private","created_at":stamp}),
+            json!({"type":"scope","name":promoted,"privacy":"confidential","created_at":stamp})
+        );
+        let invalid = json!({"type":"invalid_record"});
+        let failure = call(
+            &client,
+            "memory_import",
+            json!({"jsonl":format!("{rows}{invalid}\n{scopes}"),"on_conflict":mode}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(failure["error"]["code"], "invalid_argument", "{failure}");
+        assert_eq!(failure["error"]["recovery"]["committed"], 1000, "{failure}");
+        assert_eq!(
+            target.ok(&["stats"])["total"],
+            0,
+            "mode={mode}, partial={partial}"
+        );
+        assert_eq!(target.ok(&["stats", "--scope", &fresh])["total"], 997);
+        assert_eq!(target.ok(&["stats", "--scope", &promoted])["total"], 2);
+        let replay = call(
+            &client,
+            "memory_import",
+            json!({"jsonl":format!("{rows}{scopes}"),"on_conflict":mode}),
+        )
+        .await;
+        assert_eq!(replay.is_error, Some(false), "{replay:?}");
+        assert_eq!(target.ok(&["stats"])["total"], 0);
+        assert_eq!(target.ok(&["stats", "--scope", &fresh])["total"], 999);
+    }
     cancel(client).await;
 }
 
@@ -3350,6 +3423,136 @@ async fn documented_connections() {
                 .success()
         );
     }
+}
+
+#[tokio::test]
+async fn mcp_query_and_catalog_do_not_discover_ineligible_views() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    remember_in(&server, "orchard:a", "invented orchard note", &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    for (tool, args) in [
+        (
+            "memory_saved",
+            json!({"action":"add","scope":"orchard:a","view":{"name":"rows","description":"orchard-view-canary","query":{}}}),
+        ),
+        (
+            "memory_package",
+            json!({"action":"apply","definition":{"name":"orchard","description":"Invented package","views":{"rows":{"description":"orchard-view-canary","query":{}}}}}),
+        ),
+        (
+            "memory_package",
+            json!({"action":"bind","package":"orchard","pattern":"orchard:*"}),
+        ),
+        (
+            "memory_describe_scope",
+            json!({"name":"orchard:a","privacy":"confidential"}),
+        ),
+    ] {
+        let reply = call(&client, tool, args).await;
+        assert_eq!(reply.is_error, Some(false), "{reply:?}");
+    }
+    let list = call(
+        &client,
+        "memory_catalog",
+        json!({"search":"orchard-view-canary"}),
+    )
+    .await;
+    assert!(!text_block(&list).contains("orchard-view-canary"));
+    assert!(list.structured_content.unwrap()["views"].is_null());
+    let exact = call(
+        &client,
+        "memory_catalog",
+        json!({"scope":"orchard:a","search":"orchard-view-canary"}),
+    )
+    .await;
+    assert_eq!(
+        exact.structured_content.unwrap()["views"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for (name, missing) in [
+        ("orchard.rows", "orchard.missing"),
+        ("local.rows", "local.missing"),
+    ] {
+        let exact = call(
+            &client,
+            "memory_query",
+            json!({"scopes":["orchard:a"],"view":name}),
+        )
+        .await;
+        assert_eq!(
+            exact.structured_content.unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let hidden = call(
+            &client,
+            "memory_query",
+            json!({"scopes":["absent*"],"view":name}),
+        )
+        .await;
+        let absent = call(
+            &client,
+            "memory_query",
+            json!({"scopes":["absent*"],"view":missing}),
+        )
+        .await;
+        assert_eq!(hidden.is_error, Some(true), "{hidden:?}");
+        let hidden = hidden.structured_content.unwrap()["error"].clone();
+        let absent = absent.structured_content.unwrap()["error"].clone();
+        assert_eq!(hidden["code"], "not_found");
+        assert_eq!(
+            hidden.to_string().replace(name, missing),
+            absent.to_string()
+        );
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn memory_catalog_rejects_absent_scope_pattern_without_view_metadata() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    remember_in(&server, "orchard:a", "invented orchard note", &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    for (tool, args) in [
+        (
+            "memory_package",
+            json!({"action":"apply","definition":{"name":"orchard","description":"Invented package","views":{"rows":{"description":"orchard-view-canary","query":{}}}}}),
+        ),
+        (
+            "memory_package",
+            json!({"action":"bind","package":"orchard","pattern":"orchard:*"}),
+        ),
+        (
+            "memory_describe_scope",
+            json!({"name":"orchard:a","privacy":"confidential"}),
+        ),
+    ] {
+        let reply = call(&client, tool, args).await;
+        assert_eq!(reply.is_error, Some(false), "{reply:?}");
+    }
+    for name in ["orchard.rows", "orchard.missing"] {
+        let result = call(
+            &client,
+            "memory_catalog",
+            json!({"scope":"absent*","view":name}),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        assert!(!text_block(&result).contains(name), "{result:?}");
+        let data = result.structured_content.unwrap();
+        assert_eq!(data["error"]["code"], "invalid_argument");
+        assert_eq!(
+            data["error"]["message"],
+            "catalog takes a literal scope, not a pattern"
+        );
+        assert!(!data.to_string().contains(name), "{data}");
+    }
+    cancel(client).await;
 }
 
 #[tokio::test]

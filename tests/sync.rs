@@ -2492,6 +2492,58 @@ fn whole_restore_validates_declarations_through_eof() {
 }
 
 #[test]
+fn late_scope_declarations_protect_file_and_stdin_batches() {
+    for input in ["file", "stdin"] {
+        for partial in [false, true] {
+            for mode in ["skip", "replace"] {
+                let case = format!("{input}, partial={partial}, mode={mode}");
+                let to = TestServer::new();
+                to.ok(&["write", "fixture already at normal", "--scope", "promoted"]);
+                let mut h = header();
+                h["partial"] = json!(partial);
+                let mut rows = vec![h, fixture_memory(1, "fresh"), fixture_memory(2, "promoted")];
+                rows.extend((3..=1000).map(|i| fixture_memory(i, "fresh")));
+                rows.extend([
+                    json!({"type":"invalid_record"}),
+                    restore_scope("fresh", Some("private")),
+                    restore_scope("promoted", Some("confidential")),
+                ]);
+                let restore = |rows: &[Value]| {
+                    if input == "file" {
+                        restore_rows(&to, mode, rows)
+                    } else {
+                        write_jsonl(&to, "restore.jsonl", rows);
+                        to.home.run_script(&format!(
+                            r#""$MEMI_BIN" import --on-conflict {mode} < restore.jsonl"#
+                        ))
+                    }
+                };
+                let output = restore(&rows);
+                assert_eq!(
+                    fault(&output, 1, "invalid_argument")["recovery"]["committed"],
+                    1000,
+                    "{case}"
+                );
+                let total = |privacy| to.ok(&["stats", "--privacy", privacy])["total"].clone();
+                assert_eq!(total("normal"), 0, "{case}");
+                assert_eq!(total("private"), 997, "{case}");
+                assert_eq!(total("confidential"), 999, "{case}");
+                rows.remove(1001);
+                let replay = restore(&rows);
+                assert!(replay.status.success(), "{case}: {replay:?}");
+                assert_eq!(
+                    value(&replay)["input_coverage"]["partial"],
+                    partial,
+                    "{case}"
+                );
+                assert_eq!(total("normal"), 0, "{case}");
+                assert_eq!(total("confidential"), 1001, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
 fn whole_restore_checks_coverage_and_merges_levels() {
     let to = TestServer::new();
     let file = to.home.path().join("restore.jsonl");
@@ -2713,6 +2765,91 @@ fn whole_restore_partial_cross_batch_merge_and_alias_round_trip() {
             assert_eq!(&export_all(&to, &[])[1..], &before[1..]);
         }
     }
+}
+
+#[test]
+fn partial_replace_keeps_local_history_and_links_without_rewriting_evidence() {
+    use support::server::ok;
+
+    let source = TestServer::new();
+    let wrote = source.ok(&["write", "Initial fixture", "--scope", "garden"]);
+    let id = wrote["memory"]["id"].as_str().unwrap();
+    let peer = source.ok(&["write", "Linked fixture", "--scope", "garden"]);
+    let peer_id = peer["memory"]["id"].as_str().unwrap();
+    source.ok(&["write", "Second fixture", "--id", id]);
+    source.ok(&["link", "add", id, peer_id, "--relation", "related"]);
+    let baseline = export_all(&source, &[]);
+    source.ok(&["write", "Third fixture", "--id", id]);
+    let subset = export_all(&source, &["--scope", "garden"]);
+    let destination = TestServer::new();
+    ok(&restore_rows(&destination, "skip", &baseline));
+    let omitted = destination.ok(&["write", "Omitted fixture", "--scope", "shed"]);
+    let omitted_id = omitted["memory"]["id"].as_str().unwrap();
+    destination.ok(&["link", "add", omitted_id, id, "--relation", "related"]);
+    let before = export_all(&destination, &[]);
+
+    let mut older = subset
+        .iter()
+        .find(|row| row["id"] == id && row["type"] == "memory")
+        .unwrap()
+        .clone();
+    older["version"] = json!(1);
+    fault(
+        &restore_rows(&destination, "replace", &[subset[0].clone(), older]),
+        3,
+        "conflict",
+    );
+    assert_eq!(export_all(&destination, &[])[1..], before[1..]);
+
+    // Keep a relation not selected by the backup, including its scope and endpoints.
+    let unrelated = before
+        .iter()
+        .find(|row| row["from"]["memory"] == omitted_id)
+        .unwrap();
+    let mut batched = subset.clone();
+    let child = batched
+        .iter()
+        .position(|row| row["type"] == "version")
+        .unwrap();
+    batched.splice(child..child, (100..1100).map(|i| fixture_memory(i, "fill")));
+    let result = ok(&restore_rows(&destination, "replace", &batched));
+    assert_eq!(result["replaced"], 1, "{result}");
+    assert_eq!(result["skipped"], 1, "{result}");
+    let restored = export_all(&destination, &[]);
+    assert!(restored.contains(unrelated));
+    for child in subset
+        .iter()
+        .filter(|row| matches!(row["type"].as_str(), Some("version" | "relation")))
+    {
+        assert!(restored.contains(child), "missing supplied child: {child}");
+    }
+    assert_eq!(
+        destination.ok(&["--no-touch", "get", id])["memories"][0]["text"],
+        "Third fixture"
+    );
+
+    destination.ok(&[
+        "link",
+        "add",
+        omitted_id,
+        peer_id,
+        "--relation",
+        "related",
+        "--evidence",
+        id,
+    ]);
+    let before = export_all(&destination, &[]);
+    let mut changed = subset
+        .into_iter()
+        .find(|row| row["id"] == id && row["type"] == "memory")
+        .unwrap();
+    changed["text"] = json!("Would change unsupplied evidence");
+    fault(
+        &restore_rows(&destination, "replace", &[batched[0].clone(), changed]),
+        3,
+        "conflict",
+    );
+    assert_eq!(export_all(&destination, &[])[1..], before[1..]);
 }
 
 #[test]

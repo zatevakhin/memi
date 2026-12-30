@@ -222,17 +222,35 @@ fn computed_view_is_not_a_page_and_stays_within_package_bindings() {
             "{result}"
         );
     }
-    let result = request(
+    for scope in ["test", "fleet:*", "fleet:a"] {
+        server.ok(&[
+            "maintenance",
+            "describe-scope",
+            scope,
+            "--privacy",
+            "confidential",
+        ]);
+    }
+    for params in [
+        json!({"scopes":["other"],"view":"answers.flag"}),
+        json!({"scopes":["*"],"view":"answers.flag"}),
+        json!({"scopes":["absent*"],"view":"answers.flag","parameters":{"unknown":true}}),
+    ] {
+        let result = request(&mut socket, "query", params);
+        assert_eq!(result["error"]["data"]["code"], "not_found", "{result}");
+    }
+    let nested = request(
+        &mut socket,
+        "lua.eval",
+        json!({"scopes":["other"],"lua":"return memi.view('answers.flag', {})"}),
+    );
+    assert!(nested.get("error").is_some(), "{nested}");
+    let exact = request(
         &mut socket,
         "query",
-        json!({"scopes":["other"],"view":"answers.flag"}),
+        json!({"scopes":["test"],"view":"answers.flag"}),
     );
-    assert_eq!(result["result"]["searched_scopes"], json!([]), "{result}");
-    assert_eq!(
-        result["result"].get("value"),
-        Some(&Value::Null),
-        "{result}"
-    );
+    assert_eq!(exact["result"]["value"], false, "{exact}");
 }
 
 #[test]

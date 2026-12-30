@@ -1020,12 +1020,14 @@ fn interrupted_import_keeps_committed_batches() {
 
     let server = TestServer::new();
     let file = server.home.path().join("big.jsonl");
-    let header = json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2025-01-01T00:00:00Z"});
+    let header = json!({"type":"header","format":"memi-export","version":4,"schema":4,"partial":true,"exported_at":"2025-01-01T00:00:00Z"});
     let mut jsonl = format!("{header}\n");
     for i in 0..5000 {
         let record = json!({"type":"memory","id":format!("01940000-0000-7000-8000-{i:012x}"),"scope":"s","text":"x","created_at":"2025-01-01T00:00:00Z"});
         jsonl.push_str(&format!("{record}\n"));
     }
+    let scope = json!({"type":"scope","name":"s","privacy":"confidential","created_at":"2025-01-01T00:00:00Z"});
+    jsonl.push_str(&scope.to_string());
     fs::write(file, jsonl).unwrap();
     let mut child = server
         .home
@@ -1037,8 +1039,8 @@ fn interrupted_import_keeps_committed_batches() {
         .unwrap();
     let until = Instant::now() + Duration::from_secs(25);
     loop {
-        let stats = server.ok(&["stats"]);
-        if stats["total"] == 1000 {
+        let stats = server.ok(&["stats", "--privacy", "confidential"]);
+        if stats["total"].as_u64().unwrap() >= 999 {
             break;
         }
         if child.try_wait().unwrap().is_some() {
@@ -1063,15 +1065,22 @@ fn interrupted_import_keeps_committed_batches() {
         fault(&output, 4, "interrupted")["recovery"]["committed"],
         1000
     );
-    assert_eq!(server.ok(&["stats"])["total"], 1000);
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+    assert_eq!(
+        server.ok(&["stats", "--privacy", "confidential"])["total"],
+        999
+    );
     let replay = server
         .home
         .run_bounded(&["import", "--in", "big.jsonl"], Duration::from_secs(25))
         .expect("import replay timed out");
     let result = ok(&replay);
-    assert_eq!(result["skipped"], 1000);
-    assert_eq!(result["imported"], 4000);
-    assert_eq!(server.ok(&["stats"])["total"], 5000);
+    assert_eq!(result["skipped"], 999);
+    assert_eq!(result["imported"], 4001);
+    assert_eq!(
+        server.ok(&["stats", "--privacy", "confidential"])["total"],
+        5000
+    );
 }
 
 #[test]
@@ -1486,6 +1495,132 @@ EOF"#,
     assert_eq!(lines[2]["total"], 1);
     assert_eq!(lines[3]["type"], "done");
     assert_eq!(lines[3]["succeeded"], 3);
+}
+
+fn hidden_orchard_view() -> TestServer {
+    use serde_json::json;
+
+    let server = TestServer::new();
+    let view = json!({"description":"orchard-view-canary","query":{}});
+    let definition =
+        json!({"name":"orchard","description":"Invented package","views":{"rows":view}});
+    fs::write(
+        server.home.path().join("orchard.json"),
+        definition.to_string(),
+    )
+    .unwrap();
+    server.ok(&["write", "orchard fixture", "--scope", "trees:a"]);
+    server.ok(&["write", "unbound fixture", "--scope", "fields"]);
+    server.ok(&["package", "apply", "--in", "orchard.json"]);
+    server.ok(&["package", "bind", "orchard", "trees:*"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "trees:a",
+        "--privacy",
+        "confidential",
+    ]);
+    server
+}
+
+#[test]
+fn cli_catalog_rejects_absent_scope_pattern_without_view_metadata() {
+    let server = hidden_orchard_view();
+    for name in ["orchard.rows", "orchard.missing"] {
+        let error = fault(
+            &server.run(&["catalog", "--scope", "absent*", "--view", name]),
+            1,
+            "invalid_argument",
+        );
+        assert_eq!(
+            error["message"],
+            "catalog takes a literal scope, not a pattern"
+        );
+        assert!(!error.to_string().contains(name), "{error}");
+    }
+}
+
+#[test]
+fn ineligible_declarative_views_are_not_resolved_by_query_or_exec() {
+    let server = hidden_orchard_view();
+    let unknown = fault(
+        &server.run(&["query", "--scope", "trees:a", "--view", "orchard.missing"]),
+        3,
+        "not_found",
+    );
+    assert_eq!(
+        unknown["message"],
+        "view `orchard.missing` not found in the selected scopes; check --scope, or --privacy if the task needs a higher level"
+    );
+    for scope in ["absent*", "*", "fields"] {
+        let error = fault(
+            &server.run(&["query", "--scope", scope, "--view", "orchard.rows"]),
+            3,
+            "not_found",
+        );
+        let missing = fault(
+            &server.run(&["query", "--scope", scope, "--view", "orchard.missing"]),
+            3,
+            "not_found",
+        );
+        assert_eq!(missing, unknown);
+        assert_eq!(
+            error.to_string().replace("orchard.rows", "orchard.missing"),
+            missing.to_string()
+        );
+    }
+    let exact = server.ok(&["query", "--scope", "trees:a", "--view", "orchard.rows"]);
+    assert_eq!(exact["view"]["name"], "orchard.rows");
+    assert_eq!(exact["view"]["version"], 1);
+    let list = server.ok(&["catalog", "--search", "orchard-view-canary"]);
+    assert!(list["views"].as_array().is_none_or(Vec::is_empty), "{list}");
+    let exact = server.ok(&["catalog", "--scope", "trees:a", "--view", "orchard.rows"]);
+    assert_eq!(exact["views"][0]["description"], "orchard-view-canary");
+    let output = server.home.run_script(
+        r#""$MEMI_BIN" exec <<'EOF'
+query --scope 'absent*' --view orchard.rows
+query --scope 'absent*' --view orchard.missing
+EOF"#,
+    );
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let rows = lines(&output);
+    assert_eq!(
+        rows[0]["error"]
+            .to_string()
+            .replace("orchard.rows", "orchard.missing"),
+        rows[1]["error"].to_string()
+    );
+    assert_eq!(rows[0]["error"]["code"], "not_found");
+}
+
+#[test]
+fn view_eligibility_precedes_definition_loading() {
+    let server = hidden_orchard_view();
+    // Invalid stored JSON would fail even generic catalog loading. A request with
+    // no eligible binding must fail before loading it, not just before binding args.
+    let db = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE package_views SET definition_json='{' WHERE package='orchard' AND name='rows'",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    for scope in ["fields", "*"] {
+        let result = server.ok(&["query", "--scope", scope]);
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    }
+    for name in ["orchard.rows", "orchard.missing"] {
+        fault(
+            &server.run(&["query", "--scope", "absent*", "--view", name]),
+            3,
+            "not_found",
+        );
+        fault(&server.run(&["catalog", "--view", name]), 3, "not_found");
+    }
+    let list = server.ok(&["catalog", "--search", "orchard-view-canary"]);
+    assert!(list["views"].as_array().is_none_or(Vec::is_empty), "{list}");
 }
 
 #[test]

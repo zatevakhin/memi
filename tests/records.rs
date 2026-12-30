@@ -2814,18 +2814,28 @@ fn package_bindings_constrain_a_view() {
     ]);
     assert_eq!(found["searched_scopes"], serde_json::json!(["work:a"]));
     assert_eq!(ids(&found), [bound]);
-    // An empty intersection does not fall back to another scope.
-    let none = server.ok(&[
-        "query",
-        "--scope",
-        "play:*",
-        "--view",
-        "commitments.by-person",
-        "--parameters",
-        parameters,
-    ]);
-    assert_eq!(none["searched_scopes"], serde_json::json!([]));
-    assert!(none["items"].as_array().unwrap().is_empty());
+    // An empty intersection neither falls back nor reveals the definition.
+    let none = |name| {
+        fault(
+            &server.run(&[
+                "query",
+                "--scope",
+                "play:*",
+                "--view",
+                name,
+                "--parameters",
+                r#"{"unknown":true}"#,
+            ]),
+            3,
+            "not_found",
+        )
+    };
+    assert_eq!(
+        none("commitments.by-person")
+            .to_string()
+            .replace("commitments.by-person", "commitments.missing"),
+        none("commitments.missing").to_string()
+    );
 }
 
 #[test]

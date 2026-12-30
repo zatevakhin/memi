@@ -1165,6 +1165,61 @@ async fn compare_a_view_with_an_agent() {
 }
 
 #[tokio::test]
+async fn web_query_does_not_discover_ineligible_views() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    commitments(&server);
+    let url = server.ui_url();
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "promises:demo",
+        "--privacy",
+        "confidential",
+    ]);
+    for (name, missing) in [
+        ("commitments.by-person", "commitments.missing"),
+        ("local.waiting", "local.missing"),
+    ] {
+        let (status, hidden) = post(
+            &http,
+            &url,
+            "query",
+            json!({"scopes":["absent*"],"view":name}),
+        )
+        .await;
+        let (absent_status, absent) = post(
+            &http,
+            &url,
+            "query",
+            json!({"scopes":["absent*"],"view":missing}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{hidden}");
+        assert_eq!(status, absent_status, "{absent}");
+        assert_eq!(
+            hidden["error"].to_string().replace(name, missing),
+            absent["error"].to_string()
+        );
+        let (status, pinned) = post(
+            &http,
+            &url,
+            "query",
+            json!({"scopes":["promises:demo"],"view":name,"pin":true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{pinned}");
+        let mut exact = json!({"scopes":["promises:demo"],"view":name});
+        if name.starts_with("commitments.") {
+            exact["parameters"] = json!({"person":"person:alex"});
+        }
+        let (status, visible) = post(&http, &url, "query", exact).await;
+        assert_eq!(status, StatusCode::OK, "{visible}");
+        assert_eq!(visible["view"]["name"], name);
+    }
+}
+
+#[tokio::test]
 async fn a_view_changes_between_pages() {
     let (home, _endpoint, http) = fixture("");
     let server = TestServer::start(home, &["--ui"], &[]);
