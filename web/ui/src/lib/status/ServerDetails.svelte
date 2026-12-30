@@ -70,14 +70,14 @@
         <p class="quiet">Search goes by words only. An <code>[embedding]</code> section in the configuration file switches them on.</p>
       {:else}
         <dl>
-          <dt>Provider</dt><dd>{embedding.provider === 'fastembed' ? 'FastEmbed (local)' : 'HTTP'}</dd>
+          <dt>Provider</dt><dd>{embedding.provider === 'local' ? 'Local' : 'HTTP'}</dd>
           {#if embedding.endpoint}<dt>Endpoint</dt><dd><Copy text={embedding.endpoint} label="the embedding endpoint" /></dd>{/if}
-          {#if embedding.provider === 'fastembed'}
-            <dt>Engine</dt><dd>{embedding.engine === 'candle' ? 'Candle' : embedding.engine ?? 'Unknown'}</dd>
+          {#if embedding.provider === 'local'}
+            <dt>Engine</dt><dd>{embedding.engine ?? 'llama.cpp'}</dd>
             <dt>Model state</dt><dd>{embedding.model_state ? modelState[embedding.model_state] : 'Unknown'}</dd>
             <dt>Device preference</dt><dd>{embedding.requested_device === 'auto' ? 'Automatic' : embedding.requested_device?.toUpperCase() ?? 'Unknown'}</dd>
-            <dt>Running on</dt><dd>{execution(embedding) ?? 'Not loaded'}</dd>
-            {#if embedding.fallback_reason}<dt>GPU fallback</dt><dd><Note tone="warn"><span class="wrap">{embedding.fallback_reason}</span></Note></dd>{/if}
+            <dt>Running on</dt><dd class="wrap">{execution(embedding) ?? 'Not loaded'}</dd>
+            {#if embedding.fallback_reason}<dt>GPU not used</dt><dd><Note tone="warn"><span class="wrap">{embedding.fallback_reason}</span></Note></dd>{/if}
           {/if}
           <dt>Model</dt><dd class="wrap">{embedding.model ?? 'Unknown'}</dd>
           <dt>Dimensions</dt><dd>{embedding.dims ?? 'Not known yet'}</dd>

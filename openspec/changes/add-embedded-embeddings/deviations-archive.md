@@ -1,14 +1,6 @@
 # Deviations archive
 
-## DEV-1: HTTP generation protection implemented ahead of local loading
-- Ref: tasks.md 2.1-2.4, 3.1-3.2 and 5.1-5.2
-- Planned: Finish local acquisition and inference before integrating generation protection and documenting the delivered provider choices.
-- Implemented: Model-first configuration and HTTP generation protection are in place, with migration documentation. FastEmbed build features resolve, but local startup still rejects local inference. Tasks that require a running local provider remain unticked.
-- Why: FastEmbed 8.1.2 has no path-based BERT or Gemma constructor. The Hub constructors can request absent files. This round protected the existing index without introducing a network-capable offline path or releasing a partial local provider.
-- Decision: arbiter
-- Status: accepted
-- Decided by: arbiter
-  > (Defer further integration) Dispatch explicitly requires task order, and `src/embed.rs:298` still rejects local inference. Preserve the existing HTTP safeguards, resume incomplete prerequisites in order, and leave unfinished tasks unticked.
+Superseded engine-only entries were removed with their implementation. Their identifiers remain retired and must not be reused.
 
 ## DEV-2: HTTP endpoint changes require a replacement probe
 - Ref: design.md "One semantic space" and tasks.md 3.1-3.2
@@ -30,16 +22,6 @@
 - Decided by: arbiter
   > (Require retrospective red-first verification) Dispatch explicitly requires red before green. Retain both regressions at `tests/embedding.rs:246` and `tests/embedding.rs:661`, demonstrate their intended failures against the pre-implementation behavior, then rerun green and document the retrospective verification.
 
-## DEV-4: Path-only Candle implementations for BERT and Gemma
-- Ref: design.md "Model and device choices" and task 2.1
-- Planned: Use FastEmbed's Candle text loaders with a cache-only loader or small upstream adaptation where required.
-- Implemented: In-tree Candle encoders load BERT CLS and EmbeddingGemma 2 from local paths. Gemma uses FastEmbed's config type and Qwen3 uses its public path-based loaders. Synthetic assets exercise inference without Hub calls.
-- Why: FastEmbed 8.1.2 keeps BERT and Gemma weight loading private. A Cargo path/git patch would not ship with a crates.io install.
-- Decision: arbiter
-- Status: accepted
-- Decided by: arbiter
-  > (Accept in-tree encoders) The path-only Candle loaders at `src/embed/local.rs:577` and `src/embed/local.rs:584` satisfy the permitted cache-only approach without requiring an upstream patch. Retain real-checkpoint verification under task 5.2 before claiming support.
-
 ## DEV-5: Cache acceptance fixtures live with the server-backed embedding tests
 - Ref: tasks.md 2.2
 - Planned: Exercise offline reuse, an offline miss and a refused or interrupted download in `tests/embedding.rs` and `tests/server.rs`.
@@ -49,16 +31,6 @@
 - Status: accepted
 - Decided by: arbiter
   > (Accept shared fixtures) The acquisition tests at `tests/embedding.rs:1156`, `tests/embedding.rs:1188` and `tests/embedding.rs:1209` exercise the actual server with isolated homes and a controlled Hub; separate server tests would duplicate coverage.
-
-## DEV-6: Device and idle work remains incomplete
-- Ref: tasks.md 2.3 and 3.1
-- Planned: Finish device selection, bounded CPU parallelism, fallback and idle acceptance before moving on to generations.
-- Implemented: Device selection, CPU fallback, idle release and coalesced reload compile. Injected initialization failure and idle reload pass. Candle pool wiring for `cpu_threads`, runtime failure tests and busy idle-boundary coverage remain outstanding.
-- Why: Work stopped during 2.3. The activation guard keeps unverified GPU-to-CPU fallback results separate from the old generation.
-- Decision: arbiter
-- Status: accepted
-- Decided by: arbiter
-  > (Retain partial implementation and activation guard) The guard at `src/embed/local.rs:258` prevents unverified backend changes from silently sharing vectors, as required by the specification. Leave tasks 2.3 and 3.1 unticked pending their remaining implementation and acceptance coverage.
 
 ## DEV-7: Local token splits retain deterministic source inputs
 - Ref: design.md "One semantic space"; task 2.4
@@ -117,27 +89,7 @@
 - Decided by: operator
   > DEV-11 dot >= 0.999 only, no component cutoff production and tests/live.rs, near-boundary tests above/below, tasks.md DEV-11 and backend paragraph docs/reference/embeddings.md; retain prior ruling deviations-archive.md mark replaced 2026-12-30 decision operator not owner. Record rationale: stock llama.cpp 1.2.0 EmbeddingGemma 2 1762 private-store texts minima Q8_0 AMD integrated vs CPU 0.999375, NVIDIA vs CPU 0.999637, AMD vs NVIDIA 0.999628, BF16 vs Q8_0 same NVIDIA 0.999621, BF16 NVIDIA vs Q8_0 CPU 0.999067. 260 short texts four platforms incl Jetson/Mac CPU/GPU 0.99978–0.99988. None real reached 0.99999 between devices; 0.9995 excludes two AMD/CPU even though 20 longest >=0.99975 (comparison samples three longest). Search overlap top-10 >=159 of 160 over 16 questions; 1479–1491 of 1500 over 150 others. Digest always separates files; preserve different_gguf_digest_rebuilds_without_device_comparison. Never change checkpoint-verification.md.
 
-- D1 release evidence: Qwen3 0.6B retained the index in both directions (activation dot 0.99945245 CPU to Vulkan and 0.99949538 back) even though a full fresh comparison over all 265 chunks measured an individual minimum of 0.99888744. Qwen3 4B rebuilt in both directions in the reviewed baseline; with context reuse the CPU-to-Vulkan switch rebuilt (0.99811894) and the Vulkan child exited unsuccessfully before the reverse switch. The 0.999 gate still applies at activation; the full-index result only describes this fixture and is no longer an acceptance assertion under DEV-21. See [D1 verification](llama-verification.md).
-
-## DEV-12: Bound the GGUF live queue and measure outside the default query budget
-- Ref: Task 5.2; Interactive demand during reindex.
-- Planned: Exercise the normal reindex workload and interactive recall on every checkpoint.
-- Implemented: Use 12 records, `batch_size=1` and a 50 s semantic budget for the GGUF hardware fixture only. Report warm CPU latency against the ordinary 3 s budget; do not count it as a pass at that budget.
-- Why: With the default batch ceiling, the original 68-record GGUF CPU exercise still had 52 pending at 180 s. Uncached single CPU queries averaged about 7.5 s with two threads. Production defaults, query handling and queue scheduling are unchanged.
-- Decision: arbiter
-- Status: accepted
-- Decided by: arbiter
-  > (Accept extended-budget evidence only) The reduced GGUF fixture demonstrates interactive overlap, but warm CPU inference took 7,484 ms against the default 3,000 ms budget. Record that budget miss explicitly; do not claim a default-budget pass or mark task 5.2 complete.
-
-## DEV-13: FastEmbed's Metal feature also selects its vision dependencies
-- Ref: design.md, Model and device choices; task 5.2 Metal follow-up
-- Planned: Enable text inference and the selected accelerator without image support or ONNX.
-- Implemented: memi `metal` forwards to FastEmbed 8.1.2's `metal`, which also pulls in `qwen3-vl` and `image`; memi still exposes only text inference. There is no ONNX in any graph, and default, CPU FastEmbed and CUDA do not enable vision.
-- Why: FastEmbed gates Qwen3's Metal kernels on its `metal` feature and offers no narrower feature for them. Direct Candle Metal support alone reproduced a missing-kernel error. CUDA has no analogous FastEmbed gate and remains unchanged.
-- Decision: arbiter
-- Status: accepted
-- Decided by: arbiter
-  > (accept) Retain `fastembed/metal` at `Cargo.toml:44` and accept its unavoidable Metal-only vision dependencies, as explicitly authorized by the user. Keep inference text-only, default and CPU dependency graphs unchanged, and ONNX excluded from every configuration.
+- Current sample and diagnostic results: [operator verification at `0a2e635`](llama-verification.md#operator-measurements-at-0a2e635).
 
 ## DEV-14: Rebuild unverifiable HTTP indexes from 0.3.0
 - Ref: design.md, One semantic space; task 5.1
@@ -148,14 +100,6 @@
 - Status: accepted
 - Decided by: user
   > Re-embedding explicitly permitted if impossible to prove compatibility, documented.
-
-## DEV-15: Qwen3 4B GGUF Apple CPU exception
-- Ref: `tasks.md`, task 5.2; `design.md`, Prototype acceptance and follow-ups.
-- Planned: Run the full Qwen3 4B GGUF live case on Apple Silicon CPU and Metal.
-- Implemented: Verified Metal inference without fallback in a standalone check. Qwen3 4B GGUF was not run on Apple CPU, so the full live case and CPU/Metal index reuse were not verified for this checkpoint. Intel Macs and Linux ARM were also untested.
-- Why: An Apple CPU run would not change the search recommendation: warm recall already averaged about 7.4 s on the faster Linux CPU against the 3 s default budget.
-- Decision: arbiter
-- Status: resolved
 
 ## DEV-16: Remove the explicit GPU device preference
 - Ref: `design.md`, Model and device choices; `specs/embedding-pipeline/spec.md`, Device selection is observable and recoverable; tasks 2.3 and 5.2.
@@ -181,7 +125,7 @@
 - Ref: `tasks.md`, tasks 2.3 and 3.1–3.4; `tests/embedding.rs`, local fixtures.
 - Planned: Exercise fault injection, a controlled clock, and batch instrumentation with synthetic inputs.
 - Implemented: Compile the hook-dependent cases only with `test-hooks`; keep CPU and HTTP cases that need no hooks in release-feature test runs. All gated cases still run in the full hook-enabled Cargo suite.
-- Why: The CPU Nix build and check phases intentionally enable only `fastembed`. Without this gate, tests wait for clocks, faults, and traces that the release binary does not implement.
+- Why: Nix package checks run without `test-hooks`. Without this gate, tests wait for clocks, faults, and traces that the release binary does not implement.
 - Decision: user
 - Status: resolved
 - Decided by: user
@@ -192,7 +136,7 @@
 - Planned: Prove source-only CPU and Vulkan builds before switching the engine.
 - User decision: Use only `llama-cpp-2 = { git = "https://github.com/dialai-ca/llama-cpp-rs", rev = "6edb00fcd64aae49e81687e9f1b3e8634a403e38", version = "0.1.161", optional = true, default-features = false }`. Do not build either rejected engine again.
 - Why: `llama-cpp-sys-4` missed the Linux Vulkan toolchain, linked without `ggml_backend_vk_reg`, and defaulted to downloading Shaderc and sources. The `0.35.0` split bindings family was rejected over CPU flag/toolchain handling and dependency maintenance breadth. The selected bindings have broader maintenance and adoption; their safe APIs still require correct model, context and backend lifetimes.
-- Publishing: Default source Cargo builds fetch the pin even though they do not compile the engine. The default unpacked crate builds; its `llama` variant resolves registry `0.1.161`, which lacks EmbeddingGemma 2 support and has two incompatible device API signatures. No registry adaptation was made. Remove the git pin when `0.1.162` is published with support; see [D1 build evidence](llama-verification.md#build-and-packaging).
+- Publishing: Default source Cargo builds fetch the pin even though they do not compile the engine. The default unpacked crate builds; its `llama` variant resolves registry `0.1.161`, which lacks EmbeddingGemma 2 support and has two incompatible device API signatures. No registry adaptation was made. Remove the git pin when `0.1.162` is published with support; see [build evidence](llama-verification.md#build-and-packaging).
 - Decision: user
 - Decided by: user
 - Status: resolved
@@ -201,7 +145,7 @@
 - Ref: `tasks.md`, tasks 1.1, 2.1–3.4 and 5.2.
 - Planned: Recheck device selection, cache, lifecycle, retrieval and transfer against the replacement local engine.
 - Implemented: Ported offline and live checks. [D1 evidence](llama-verification.md) covers CPU and RTX 3090 Vulkan, the BF16-to-Q8_0 digest rebuild and release reruns.
-- Why: Both Qwen fresh comparisons fell below 0.999. BF16 failed baseline teardown but passed one optimized rerun. Apple Silicon, AMD and Jetson remain unverified.
+- Why: At that checkpoint, some full-index comparisons fell below 0.999 and some platform cases were incomplete. Later operator runs supersede that hardware evidence; see [verification at `0a2e635`](llama-verification.md).
 - Decision: arbiter
 - Status: accepted
 - Decided by: arbiter
@@ -221,7 +165,7 @@
 - Ref: `tasks.md`, tasks 2.3 and 5.2; D1 RTX 3090 release rerun.
 - Planned: Exercise the full CPU/Vulkan lifecycle and both backend switches on the optimized build.
 - Implemented: Both optimized runs passed CPU indexing and recall, rebuilt on CPU to Vulkan at 0.99811894, found the recall targets, reported `unloaded`, and dropped VRAM from 2,486 to 63 MiB. Both children exited unsuccessfully. The optimized unchanged Vulkan restart, reverse switch and failed replacement remain unverified.
-- Why: The reviewer reproduced the exit assertion failure after the first Vulkan pass. Cause unknown; assertion retained. See [D1 verification](llama-verification.md).
+- Why: The reviewer reproduced the exit assertion failure after the first Vulkan pass. The assertion was retained. Later Vulkan shutdown fixes and the operator's `0a2e635` stop results supersede this historical result.
 - Decision: user
 - Status: accepted
 - Decided by: user
@@ -234,4 +178,50 @@
 - Why: The original archive was inside the removed packaging target. The restored archive preserves its entries, not the original compressed byte stream.
 - Decision: reviewer
 - Status: accepted
+- Decided by: reviewer
+
+## DEV-25: Separate retained coverage from index readiness and verify GPU moves
+- Ref: Tasks 3.1, 3.2 and 4.1–4.3; DEV-11.
+- Planned: Verify compatible backend changes and report index coverage and readiness.
+- Implemented: Compare a changed GPU name at the same 0.999 threshold. Store and report optional `device_name` separately. Count retained rows without enabling semantic reads or transfer during verification.
+- Why: Retained coverage is not a rebuild.
+- Decision: user
+- Status: accepted
+- Decided by: user
+  > DEV-25 and DEV-26 are accepted. Both are what the order for part 2 asks for: DEV-25 is points 4 and 7, DEV-26 is points 3 and 5. No further decision is needed.
+
+  > Report the real numbers and that the model is loading. `reembedding` is true only when memi really rebuilds.
+  >
+  > Remember the device name next to the identity and compare the sample when it is a different one, with the same limit. The identity itself and the export format stay as they are, so that vectors can still be imported from another machine.
+
+## DEV-26: Match the UI and package selection to llama.cpp
+- Ref: Tasks 4.3 and 5.1; design, What the user installs.
+- Planned: Describe FastEmbed/Candle and CUDA/Metal; keep the default Nix package unchanged.
+- Implemented: Show local llama.cpp and the actual Vulkan/Metal/CPU device. Add opt-in `.#full`; leave `.#default`, `.#lua`, Docker and release definitions without a local engine. Hosted CI was not triggered.
+- Why: Match the current runtime without adding engine dependencies to default installs.
+- Decision: user
+- Status: accepted
+- Decided by: user
+  > DEV-25 and DEV-26 are accepted. Both are what the order for part 2 asks for: DEV-25 is points 4 and 7, DEV-26 is points 3 and 5. No further decision is needed.
+
+  > Show it as local with llama.cpp, with the device and the reason for a fallback.
+  >
+  > One new package `full` with Lua and the engine: Vulkan on Linux, Metal on Apple Silicon, built for x86-64-v3 on x86-64.
+
+## DEV-27: Hand off documentation and the OpenSpec rewrite
+- Ref: Tasks 5.1 and 5.2.
+- Planned: Document and test current setup, replace superseded plan and evidence, and record the real-device matrix.
+- Implemented: Left those records and user-facing docs for the next round at the context warning. One read-only `nix eval --impure` lookup resolved an implicit path input; subsequent evals used the checkout flake installables directly. No `nix develop` used a path input.
+- Why: Finish the in-progress packaging group and run checks before starting another group.
+- Decision: reviewer
+- Status: accepted
+- Decided by: reviewer
+
+## DEV-28: Initial Nix red check allowed parallel derivations
+- Ref: Operator constraint to run one heavy build or test at a time; task 5.3.
+- Planned: Serialize heavy builds and tests with at least 25 GB available before each invocation.
+- Implemented: The initial red run started one VM check with 110,577 MiB available but let Nix build its two memi package dependencies concurrently. The final package and VM build uses `--max-jobs 1 --cores 8` and runs separately from Cargo and Playwright.
+- Why: The first invocation did not explicitly limit Nix's internal job scheduler.
+- Decision: reviewer
+- Status: resolved
 - Decided by: reviewer

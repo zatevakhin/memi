@@ -783,6 +783,55 @@ fn embedding_docs_minimal_local_setup() {
 }
 
 #[test]
+fn embedding_docs_exact_file_and_cpu_only() {
+    use support::server::ok;
+
+    let home = TestHome::new();
+    let config = tested("docs/reference/embeddings.md", "local-cpu-offline");
+    std::fs::write(home.path().join("config.toml"), config).unwrap();
+    let shown = ok(&home.run(&["config", "show"]));
+    let embedding = &shown["embedding"];
+    assert_eq!(embedding["provider"]["value"], "local");
+    assert_eq!(
+        embedding["model"]["value"],
+        "ggml-org/embeddinggemma-2-GGUF"
+    );
+    assert_eq!(embedding["file"]["value"], "embeddinggemma-2-Q8_0.gguf");
+    assert_eq!(embedding["device"]["value"], "cpu");
+    assert_eq!(embedding["auto_download"]["value"], false);
+    assert!(embedding.get("url").is_none());
+    assert!(!home.path().join("models").exists());
+}
+
+#[cfg(feature = "llama")]
+#[test]
+fn embedding_docs_inspect_local_status() {
+    let (home, _) = TestHome::local_gguf("cpu");
+    let server = TestServer::start(home, &[], &[]);
+    server.ok(&["write", "A fixture record", "--wait", "5s"]);
+    let commands = tested("docs/reference/embeddings.md", "local-status");
+    for (line, nested) in commands.lines().zip([false, true]) {
+        let args: Vec<_> = line
+            .strip_prefix("memi ")
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        let shown = server.ok(&args);
+        let status = if nested { &shown["embedding"] } else { &shown };
+        assert_eq!(status["provider"], "local");
+        assert_eq!(status["engine"], "llama.cpp");
+        assert_eq!(status["model_state"], "ready");
+        assert_eq!(status["requested_device"], "cpu");
+        assert_eq!(status["device"], "cpu");
+        assert_eq!(status["backend"], "cpu");
+        assert_eq!(status["embedded"], 1);
+        assert_eq!(status["reembedding"], false);
+        assert!(status["fallback_reason"].is_null());
+    }
+    assert_eq!(commands.lines().count(), 2);
+}
+
+#[test]
 fn embedding_docs_retired_presets_have_migration_guidance() {
     use support::server::{fault, ok};
 

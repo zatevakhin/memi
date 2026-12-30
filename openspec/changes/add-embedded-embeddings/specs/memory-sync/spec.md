@@ -9,9 +9,9 @@
 - **THEN** the imported vectors are not stored, and the imported memories are `pending`
 
 #### Scenario: Matching dimensions are insufficient
-- **WHEN** an export carrying 768-dimensional HTTP vectors is imported into a local store with the same model label and length, or a GGUF import differs only by file or tokenizer content
+- **WHEN** an export carrying 768-dimensional HTTP vectors is imported into a local store with the same model label and length, or a local import differs only by GGUF content
 - **THEN** the records survive, no incompatible vector becomes searchable and the live records are queued for fresh embeddings
 
 #### Scenario: Reuse an identical local space
 - **WHEN** a vector export is imported with the same effective model artifacts, tokenizer, input rules, dimension and normalization on a verified compatible device
-- **THEN** valid vectors for unchanged inputs are reused without inference, and neither cache paths nor credentials are needed in the export
+- **THEN** valid vectors for unchanged inputs are reused without inference, without changing the JSONL shape; neither device name, cache paths nor credentials are part of the transfer fingerprint

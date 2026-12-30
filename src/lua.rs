@@ -1807,6 +1807,7 @@ impl Host<'_, '_, '_> {
             self.conn,
             &self.server.policy,
             selection,
+            ops::read::local_embeddings(self.server),
         )?)
     }
 }

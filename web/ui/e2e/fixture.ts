@@ -81,7 +81,7 @@ export async function localStatus(page: Page, state: () => Partial<EmbeddingStat
   await page.route('**/ui/api/server.status', async (route) => {
     const response = await route.fetch();
     const json: ServerStatus = await response.json();
-    json.embedding = { ...json.embedding, provider: 'fastembed', endpoint: null, circuit: undefined, engine: 'candle', model: 'fixtures/encoder', requested_device: 'auto', ...state() };
+    json.embedding = { ...json.embedding, provider: 'local', endpoint: null, circuit: undefined, engine: 'llama.cpp', model: 'fixtures/encoder', requested_device: 'auto', ...state() };
     if (json.embedding.model_state === 'failed') {
       json.state = 'degraded';
       json.subsystems.embedding = { state: 'degraded', error: json.embedding.last_error ?? undefined };

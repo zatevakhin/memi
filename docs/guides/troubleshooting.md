@@ -8,7 +8,7 @@ memi doctor
 memi server status --pretty
 ```
 
-If embeddings are disabled, `warn` for `endpoint`, `dimension` and `embeddings` is expected. For FastEmbed, there is no endpoint to probe: check `memi embeddings status` for `model_state`, the actual `device` and `fallback_reason`. An unloaded model is idle, not broken. A working CPU fallback is a warning; failed preparation is an error. Neither diagnostics command wakes the model.
+If embeddings are disabled, `warn` for `endpoint`, `dimension` and `embeddings` is expected. For local llama.cpp there is no endpoint to probe: check `memi embeddings status` for `model_state`, the actual `device`, `backend`, `device_name` and `fallback_reason`. Set `device = "cpu"` under `[embedding]` and restart to bypass GPU initialization. An unloaded model is idle, not broken. A working CPU fallback is a warning; failed preparation is an error. Neither diagnostics command wakes the model.
 
 ## My agent does not use memi
 
@@ -32,7 +32,7 @@ If embeddings are disabled, `warn` for `endpoint`, `dimension` and `embeddings` 
 | `degraded: semantic: circuit_open` | The embedding service failed several times, and memi pauses for a moment. If it stays, `memi doctor` says why. |
 | `degraded: semantic: model_downloading` or `model_loading` | Local preparation is still running. Check status and try again after the model is ready; keyword search still works. |
 | `degraded: semantic: model_unavailable` | Check `memi embeddings status` for a missing asset, unsupported checkpoint or device failure. With downloads off, [prepare or copy the complete cache](../reference/embeddings.md#prepare-the-cache-and-check-status). |
-| `degraded: semantic: endpoint_timeout` | Either provider can exceed the search budget, including during local cold load. Try again once ready, or [choose a smaller CPU model](../reference/embeddings.md#checkpoints-and-resource-limits). The measured 4B GGUF averaged 7.4–7.5 s warm on CPU, too slow for the default 3 s budget. |
+| `degraded: semantic: endpoint_timeout` | Either provider can exceed the search budget, including during local cold load. Try again once ready, or [choose a smaller CPU model](../reference/embeddings.md#checkpoints-and-resource-limits). For NVIDIA, allow 10–20 seconds of shader compilation on the first one or two starts. If it persists on every start, check that the service user can write its [driver cache](../reference/server.md#gpu-driver-cache). |
 | `degraded: semantic: input_too_large` | Shorten the question to fit the local model's rendered token limit. |
 | `degraded: semantic: endpoint_unavailable` | Check the HTTP service with `memi doctor`. |
 | The list shows the old sentence after a change | You changed the text, but the summary is still the old one. Use `--supersede`, or give `--summary` too. |
@@ -42,7 +42,7 @@ If embeddings are disabled, `warn` for `endpoint`, `dimension` and `embeddings` 
 | What you see | What to do |
 | --- | --- |
 | `no memi server` | `memi server start` |
-| `invalid_config` naming FastEmbed support | Install a [local-capable server build](../reference/embeddings.md#local-inference), or select HTTP or leave embeddings off. |
+| `invalid_config` naming the `llama` feature | Install a [local-capable server build](../reference/embeddings.md#local-inference), or select HTTP or leave embeddings off. |
 | `invalid_config` naming `preset` | [Migrate to model selection](../reference/embeddings.md#migrating-from-presets), including any old environment override. |
 | The page in the browser does not open, or is empty | The page is off. [Turn it on for good](keep-it-running.md#1-always-show-the-page). `memi server restart --ui` does it once, and forgets options you gave before. |
 | `cannot bind the HTTP listener` | Another program has the port. Use another one: `memi server start --ui --http-port 3041`. |

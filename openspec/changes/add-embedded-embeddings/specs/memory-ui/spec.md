@@ -20,15 +20,15 @@ Home SHALL say in words whether the server runs and for how long, how the embedd
 
 ### Requirement: Show the actual execution device
 
-The existing Home status and server details SHALL distinguish provider, model state and indexing progress. For local inference show the actual device and backend, including a visible warning and reason when automatic selection falls back to CPU. Distinguish idle unloading, preparation, reindexing and failure. Do not equate absence of an endpoint with disabled search or infer hardware for HTTP. Reading status SHALL NOT load the model.
+The existing Home status and server details SHALL distinguish provider, model state and indexing progress. For local inference identify local llama.cpp and show the actual device, backend and reported device name, including a visible warning and reason when automatic selection falls back to CPU. Distinguish idle unloading, preparation, reindexing and failure. Do not equate absence of an endpoint with disabled search or infer hardware for HTTP. Reading status SHALL NOT load the model.
 
-#### Scenario: Metal to CPU fallback
-- **WHEN** a local model initially runs on Metal and then falls back to CPU
-- **THEN** the UI changes from `GPU` with `Metal` to `CPU` with a warning and reason, preserving the model, dimensions and coverage in details
+#### Scenario: Accelerator to CPU fallback
+- **WHEN** a local model initially runs on Vulkan or Metal and then falls back to CPU
+- **THEN** the UI changes from the reported GPU and backend to `CPU` with a warning and reason, preserving the model, dimensions and coverage in details
 
 #### Scenario: Loading is not a broken endpoint
-- **WHEN** FastEmbed is downloading, loading, unloaded or failed
-- **THEN** the UI names the reported state, shows an actionable error only on failure, and an idle model is not reported as disabled or disconnected
+- **WHEN** the local model is downloading, loading, unloaded or failed
+- **THEN** the UI names the reported state, shows an actionable error only on failure, and an idle model is not reported as disabled or disconnected; loading with retained vectors reports real counts without claiming a rebuild or usable semantic results
 
 ### Requirement: Off means no unusable semantic controls
 

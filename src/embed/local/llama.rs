@@ -218,6 +218,10 @@ impl Device {
         Ok(Self::choose(&devices, name))
     }
 
+    pub fn description(&self) -> &str {
+        &self.inner.description
+    }
+
     fn choose(devices: &[LlamaBackendDevice], name: &'static str) -> Option<Self> {
         let device = if name != "cpu" {
             // ggml_backend_metal_reg_get_name returns MTL in the pinned revision.

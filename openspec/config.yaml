@@ -14,8 +14,8 @@ context: |
   linked statically.
 
   Embeddings are off unless configured. The server uses one embedding provider: an external
-  OpenAI-compatible HTTP endpoint (`POST <base>/embeddings`) or explicit in-process FastEmbed
-  (Candle) in a build with local support. Model files are cached separately from SQLite. memi does
+  OpenAI-compatible HTTP endpoint (`POST <base>/embeddings`) or explicit in-process llama.cpp
+  inference with GGUF in a build with local support. Model files are cached separately from SQLite. memi does
   not generate language. Agents decide what to remember and how to consolidate; memi stores,
   indexes and retrieves.
 

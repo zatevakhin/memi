@@ -42,13 +42,21 @@ test('Intentional keyword-only deployment hides Map even with old vectors', asyn
 });
 
 test('Temporary unavailability leaves an explanation in Map', async ({ page, memi }) => {
-  await memi.configure('');
-  await memi.write({ text: 'A basket of winter apples.' });
-  await localStatus(page, () => ({ model_state: 'loading', pending: 1, reembedding: true }));
+  await fill(memi, ['garden']);
+  let ready = false;
+  await localStatus(page, () => ({ model_state: ready ? 'ready' : 'loading', pending: 0, reembedding: false }));
+  await page.route('**/ui/api/map', async (route) => {
+    if (ready) return route.continue();
+    await route.fulfill({ json: { rows: [], component_dim: 0, xy_f32le: '', components_f32le: '', terms: [], row_terms_u32le: '', row_term_starts_u32le: '' } });
+  });
+  await page.clock.install();
   await open(page, memi, 'map');
   await expect(page.getByRole('navigation', { name: 'Pages' }).getByRole('link', { name: 'Map' })).toBeVisible();
   await expect(page.getByText('Loading embedding model. No current vectors to place yet.')).toBeVisible();
   await expect(plot(page)).toHaveCount(0);
+  ready = true;
+  await page.clock.fastForward(16_000);
+  await expect(plot(page)).toBeVisible();
 });
 
 test('Map changes projection and colour grouping', async ({ page, memi }) => {

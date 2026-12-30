@@ -2,7 +2,7 @@
 
 ## Purpose
 memi optionally turns text into vectors using one configured provider: an OpenAI-compatible
-HTTP endpoint or in-process FastEmbed in a local-capable build. Model selection controls default
+HTTP endpoint or in-process llama.cpp with GGUF in a local-capable build. Model selection controls default
 formatting, with configurable task templates, vector truncation and chunking. A durable background
 queue processes embeddings without blocking writes and rebuilds when a compatible index cannot be
 retained. The server reports provider readiness and coverage separately from keyword search.

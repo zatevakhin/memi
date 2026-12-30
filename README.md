@@ -52,7 +52,7 @@ No agent yet? Run `memi write 'I like small commits.'`, or [look around with mad
 
 ## A closer look
 
-**Search** finds memories by their words as soon as memi runs, and says why it found them. To search by meaning too, [enable local embeddings or connect an HTTP service](docs/guides/search-by-meaning.md). The default install does not include a local model runtime or download weights.
+**Search** finds memories by their words as soon as memi runs, and says why it found them. To search by meaning too, [enable local llama.cpp embeddings or connect an HTTP service](docs/guides/search-by-meaning.md). Local inference uses a GGUF model and can run on CPU, Linux Vulkan or Apple Silicon Metal. Build from this checkout or use Nix `.#full`; the default install includes no local engine or weights.
 
 ![Search for "why was the payment page slow": the first result has the answer, with the reasons why it is first](docs/images/search.png)
 

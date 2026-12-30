@@ -2,7 +2,7 @@
 
 ### Requirement: config init writes a starter configuration
 
-`memi config init` SHALL write a commented `[embedding]` section using `--provider`, `--model` and `--url` as applicable. Infer HTTP from a URL, never FastEmbed from a model name. Keep `--force` necessary to overwrite. Neither `config init` nor `config show` SHALL load or download a model. Remove the public preset selector, not HTTP support.
+`memi config init` SHALL write a commented `[embedding]` section using `--provider`, `--model` and `--url` as applicable. Infer HTTP from a URL, never local inference from a model name. Keep `--force` necessary to overwrite. Neither `config init` nor `config show` SHALL load or download a model. Remove the public preset selector, not HTTP support.
 
 #### Scenario: Init with the EmbeddingGemma 2 preset
 - **WHEN** `memi config init --preset embeddinggemma-2 --url http://127.0.0.1:8091/v1` is used after the configuration change
@@ -13,8 +13,8 @@
 - **THEN** it exits 0, the file has the HTTP model and URL and `memi config show` reports them without a `preset` setting
 
 #### Scenario: Minimal local setup
-- **WHEN** `memi config init --provider fastembed` runs in a fresh home
-- **THEN** the resulting configuration selects FastEmbed without a URL, defaults to `google/embeddinggemma-2`, `device = "auto"`, `auto_download = true` and `idle_timeout = "10m"`, and a second init without `--force` leaves the file untouched
+- **WHEN** `memi config init --provider local` runs in a fresh home
+- **THEN** the resulting configuration selects local llama.cpp without a URL, defaults to `ggml-org/embeddinggemma-2-GGUF` with `embeddinggemma-2-Q8_0.gguf`, `device = "auto"`, `auto_download = true` and `idle_timeout = "10m"`, and a second init without `--force` leaves the file untouched
 
 ### Requirement: The wait command observes background embedding
 
@@ -29,7 +29,7 @@
 - **THEN** memi exits 0 after the last one is embedded, reporting 20 embedded and 0 failed
 
 #### Scenario: Cold start exceeds an explicit wait
-- **WHEN** FastEmbed is still loading after `memi write --wait 1s "x"` commits
+- **WHEN** the local GGUF is still loading after `memi write --wait 1s "x"` commits
 - **THEN** the CLI exits 4 with the committed ID in recovery, and background processing can finish later
 
 ### Requirement: Doctor reports health
@@ -60,7 +60,7 @@
 
 ### Requirement: Local settings are explicit and fail safely
 
-`memi config show` SHALL distinguish HTTP, FastEmbed and disabled configuration. Use `[embedding]` keys `provider`, `model`, `file`, `tokenizer`, `device`, `auto_download`, `idle_timeout`, `cpu_threads`, `max_tokens` and `batch_size`. Preserve existing URL, model, dimension and API key variable overrides. Reject conflicting provider settings and obsolete preset selectors with an actionable diagnostic, never silently change providers or apply different prompts.
+`memi config show` SHALL distinguish HTTP, local and disabled configuration. Use `[embedding]` keys `provider`, `model`, `file`, `device`, `auto_download`, `idle_timeout`, `cpu_threads`, `max_tokens` and `batch_size`. Preserve existing URL, model, dimension and API key variable overrides. Reject conflicting provider settings and obsolete preset selectors with an actionable diagnostic, never silently change providers or apply different prompts.
 
 #### Scenario: Retired presets have migration guidance
 - **WHEN** the user supplies `--preset`, `[embedding] preset` or `MEMI_EMBEDDING_PRESET`

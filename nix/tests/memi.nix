@@ -1,4 +1,4 @@
-{ pkgs, module, package }:
+{ pkgs, module, package, fullPackage ? null }:
 pkgs.testers.runNixOSTest {
   name = "memi";
   nodes.machine = { ... }: {
@@ -19,6 +19,15 @@ pkgs.testers.runNixOSTest {
       settings.default_scope = "test";
     };
   };
+  nodes.system = { ... }: {
+    imports = [ module ];
+    services.memi = {
+      enable = true;
+      mode = "system";
+      package = if fullPackage != null then fullPackage else package;
+      http.enable = false;
+    };
+  };
   testScript = ''
     machine.start()
     machine.wait_for_unit("user@1000.service", timeout=60)
@@ -33,5 +42,14 @@ pkgs.testers.runNixOSTest {
     machine.succeed("test $(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:3040/api) = 401")
     machine.succeed("memi --url http://127.0.0.1:3040 --token vm-api-token --deadline 2s stats")
     machine.fail("memi --url http://127.0.0.1:3040 --deadline 2s stats")
+
+    system.start()
+    system.wait_for_unit("memi.service", timeout=60)
+    env = "systemctl show -p Environment --value memi.service | tr ' ' '\\n'"
+    system.succeed(env + " | grep -Fx MEMI_HOME=/var/lib/memi")
+    system.succeed(env + " | grep -Fx XDG_CACHE_HOME=/var/cache/memi")
+    system.succeed("test -d /var/cache/memi && test $(stat -c %U:%G /var/cache/memi) = memi:memi")
+    system.succeed("runuser -u memi -- test -w /var/cache/memi")
+    system.wait_until_succeeds("runuser -u memi -- env MEMI_HOME=/var/lib/memi memi --deadline 1s stats", timeout=30)
   '';
 }

@@ -2,7 +2,7 @@
 
 ### Requirement: Embeddings come only from an external endpoint
 **Reason**: HTTP remains available, but an explicitly enabled server can now embed locally.
-**Migration**: Keep `url` and `model` for HTTP. Select `provider = "fastembed"` only for local inference. Leave embedding configuration absent to stay off.
+**Migration**: Keep `url` and `model` for HTTP. Select `provider = "local"` only for local inference. Leave embedding configuration absent to stay off.
 
 ### Requirement: Model presets define task templates
 **Reason**: Users select the model, not a second model selector.
@@ -12,7 +12,7 @@
 
 ### Requirement: One optional embedding provider
 
-With no embedding configuration memi SHALL run without inference. An HTTP URL and model SHALL select HTTP unless another provider is explicitly selected. Only explicit `provider = "fastembed"` SHALL enable in-process inference. The same provider and model SHALL serve background indexing, searches and every other embedding consumer. No provider SHALL silently fall back to another.
+With no embedding configuration memi SHALL run without inference. An HTTP URL and model SHALL select HTTP unless another provider is explicitly selected. Only explicit `provider = "local"` SHALL enable in-process inference. The same provider and model SHALL serve background indexing, searches and every other embedding consumer. No provider SHALL silently fall back to another.
 
 #### Scenario: Request shape
 - **WHEN** the worker embeds two memories with base URL `http://127.0.0.1:8091/v1` and model `embeddinggemma-2`
@@ -23,32 +23,40 @@ With no embedding configuration memi SHALL run without inference. An HTTP URL an
 - **THEN** each memory gets the vector whose `index` matches its input position
 
 #### Scenario: Local inference needs no listener
-- **WHEN** a capable server starts with only `provider = "fastembed"` in `[embedding]` and the model is available
-- **THEN** it uses `google/embeddinggemma-2` for both records and queries, without any embedding endpoint, extra server process or new listener
+- **WHEN** a capable server starts with only `provider = "local"` in `[embedding]` and the model is available
+- **THEN** it uses `embeddinggemma-2-Q8_0.gguf` from `ggml-org/embeddinggemma-2-GGUF` for both records and queries, without any embedding endpoint, extra server process or new listener
 
 ### Requirement: Cargo users can choose hardware support
 
-`cargo install memi --locked` SHALL retain disabled and HTTP modes without a local inference runtime. `--features fastembed` SHALL add CPU inference on Linux x86_64 and Apple Silicon macOS. `--features cuda` on Linux x86_64 and `--features metal` on Apple Silicon SHALL each include CPU inference plus the corresponding GPU backend. These features SHALL be independent of `ui`. No install SHALL fetch or bundle model weights.
+Default Cargo, Nix and Docker builds SHALL support disabled and HTTP modes without a local engine. Source builds with `llama` SHALL add CPU on Linux or Metal plus CPU on Apple Silicon; `vulkan` SHALL add Linux Vulkan plus CPU. These features are independent of `ui`. No install SHALL fetch or bundle model weights.
 
 #### Scenario: Distinguish absent support from unavailable hardware
-- **WHEN** a server built without `fastembed` is explicitly configured for local inference
+- **WHEN** a server built without `llama` is explicitly configured for local inference
 - **THEN** startup exits 1 with `invalid_config` naming the required build feature before modifying the store or contacting a model host; the same binary still supports HTTP and disabled operation
 
 #### Scenario: Install a local provider using Cargo
-- **WHEN** the CPU, CUDA and Metal variants are installed on their supported hosts with documented prerequisites
+- **WHEN** the Linux CPU, Linux Vulkan and Apple Silicon Metal variants are built from the full checkout on their supported hosts with documented prerequisites
 - **THEN** each can perform a local write and semantic lookup with its intended device, without HTTP inference, and the CPU variant requires no GPU runtime
+
+### Requirement: Nix offers a separate full package
+
+Nix `.#full` SHALL include Lua, plus Vulkan on Linux or Metal on Apple Silicon. On x86_64 it SHALL target x86-64-v3. The default package SHALL remain engine-free.
+
+#### Scenario: Persistent driver cache in system mode
+- **WHEN** a NixOS system service starts with the full package
+- **THEN** it keeps `MEMI_HOME=/var/lib/memi` and systemd creates `/var/cache/memi` writable by `memi` and assigns it to `XDG_CACHE_HOME`
 
 ### Requirement: Select an actual checkpoint
 
-`model` SHALL name a Hugging Face model repository for FastEmbed. Support compatible BERT CLS, EmbeddingGemma 2 and Qwen3 text checkpoints. `file` SHALL select an exact Qwen3 GGUF repository file, not a quantization alias. `tokenizer` SHALL identify the repository containing `tokenizer.json`, defaulting to `model`. Never infer a different repository, substitute weights or execute repository code.
+For local inference `model` SHALL name a Hugging Face model repository and `file` SHALL select an exact repository-relative GGUF filename, not a quantization alias. The GGUF SHALL supply the weights, tokenizer and pooling information. Support compatible BERT CLS, EmbeddingGemma 2 and Qwen3 text GGUFs. Never infer a different repository, substitute weights or execute repository code.
 
-#### Scenario: Explicit GGUF and separate tokenizer
-- **WHEN** `model = "Qwen/Qwen3-Embedding-4B-GGUF"`, `file = "Qwen3-Embedding-4B-Q4_K_M.gguf"` and `tokenizer = "Qwen/Qwen3-Embedding-4B"` are selected
-- **THEN** the exact quantized file and specified tokenizer are used for both indexing and queries without loading an unquantized alternative
+#### Scenario: Explicit GGUF
+- **WHEN** `model = "Qwen/Qwen3-Embedding-4B-GGUF"` and `file = "Qwen3-Embedding-4B-Q4_K_M.gguf"` are selected
+- **THEN** the exact file and its embedded tokenizer are used for indexing and queries without loading an alternate artifact
 
 #### Scenario: Missing tokenizer or unsupported checkpoint
-- **WHEN** the selected repository lacks a tokenizer, the named file is absent or the architecture or pooling is unsupported
-- **THEN** status identifies the problem and relevant setting, including how to supply `tokenizer` when missing; the old index is not discarded and keyword search still works
+- **WHEN** the selected GGUF lacks usable tokenizer data, the named file is absent or the architecture or pooling is unsupported
+- **THEN** status identifies the problem with the selected artifact; the old index is not discarded and keyword search still works
 
 #### Scenario: Compatible custom repository
 - **WHEN** an unlisted checkpoint has a supported architecture, compatible weights and tokenizer and an unambiguous pooling rule
@@ -59,7 +67,7 @@ With no embedding configuration memi SHALL run without inference. An HTTP URL an
 Memi SHALL render the query or document template exactly once before inference. `{text}` is the actual query or searchable record chunk and `{title}` is the explicit summary or `none` when defaulted. Use model-specific instructions for recognized models and plain text for unknown HTTP aliases unless overridden. Provider-side prompt helpers SHALL NOT add a second prefix.
 
 #### Scenario: EmbeddingGemma 2 document input
-- **WHEN** a record with summary "Prefs" and text "User likes terse answers" uses HTTP `embeddinggemma-2` or local `google/embeddinggemma-2`
+- **WHEN** a record with summary "Prefs" and text "User likes terse answers" uses HTTP `embeddinggemma-2` or local `ggml-org/embeddinggemma-2-GGUF`
 - **THEN** the model input is `title: Prefs | text: User likes terse answers`
 
 #### Scenario: Defaulted summary uses no title
@@ -83,7 +91,7 @@ Memi SHALL render the query or document template exactly once before inference. 
 - **THEN** the document input is `x` and the query input is `Instruct: Given a question, retrieve memories that answer it` followed by a newline and `Query: y`
 
 #### Scenario: Small English encoder
-- **WHEN** `BAAI/bge-small-en-v1.5` embeds the document "x" and query "y"
+- **WHEN** `CompendiumLabs/bge-small-en-v1.5-gguf` embeds the document "x" and query "y"
 - **THEN** inputs are `x` and `Represent this sentence for searching relevant passages: y` respectively, with 384 native components
 
 #### Scenario: Plain input
@@ -92,7 +100,7 @@ Memi SHALL render the query or document template exactly once before inference. 
 
 ### Requirement: Model acquisition is automatic and bounded to assets
 
-Local mode SHALL fetch missing assets from the selected repositories by default, using the latest available files on cache miss. It SHALL reuse complete cached files without update checks. `auto_download = false` SHALL forbid all model-host requests, including metadata and optional files. Model acquisition SHALL NOT transmit memory or query text, HTTP provider credentials or unrelated local files. Downloads SHALL NOT expose secrets in status, errors, logs or events.
+Local mode SHALL fetch the selected GGUF on cache miss by default. It SHALL reuse complete cached files without update checks. `auto_download = false` SHALL forbid all model-host requests, including metadata and optional files. Model acquisition SHALL NOT transmit memory or query text, HTTP provider credentials or unrelated local files. Downloads SHALL NOT expose secrets in status, errors, logs or events.
 
 #### Scenario: Cache once and restart offline
 - **WHEN** a fresh local server prepares its model, then restarts with a complete cache and no network
@@ -112,7 +120,7 @@ Local mode SHALL fetch missing assets from the selected repositories by default,
 
 #### Scenario: Prefer acceleration or choose CPU
 - **WHEN** the same model is run on a supported accelerator build with working hardware under `auto` and `cpu`
-- **THEN** status reports the actual GPU and CUDA or Metal for `auto` and CPU for `cpu`, not merely the requested preference
+- **THEN** status reports the actual GPU and Vulkan or Metal for `auto` and CPU for `cpu`, not merely the requested preference
 
 #### Scenario: Automatic accelerator fallback is visible
 - **WHEN** automatic mode on an accelerator build cannot use its accelerator or encounters a recoverable accelerator failure during initialization, model load, probing or inference
@@ -225,12 +233,12 @@ Use one compatible vector generation. Include provider, model, selected weights 
 - **THEN** the old query cache, Map, similarity results, near-duplicate pairs and late completions cannot contribute to the new generation; memory IDs, contents, history and usage are preserved
 
 #### Scenario: A compatible device change is not a model change
-- **WHEN** a model moves between CPU and GPU with verified compatible output and otherwise unchanged settings
-- **THEN** no reindex occurs solely for the device switch; an unverified incompatible execution path cannot silently share vectors
+- **WHEN** the backend or reported GPU name changes with otherwise unchanged embedding identity
+- **THEN** memi compares a sample of stored inputs including the longest on the new execution path and keeps the index only if it can compare and all normalized dot products are at least `0.999`; otherwise it rebuilds after a valid probe. Device name is stored separately from embedding identity and the JSONL format is unchanged.
 
 ### Requirement: Embedding status reports coverage
 
-`memi embeddings status` and `memi server status` SHALL identify provider (`disabled`, `http`, `fastembed`), model, dimension, embedded, pending and failed counts excluding forgotten records, reindex, last error, worker (`running`, `idle`, `backoff` or `disabled`) and HTTP endpoint and circuit when applicable. For local inference report engine, requested and active device, backend, fallback reason and model state independently of the worker.
+`memi embeddings status` and `memi server status` SHALL identify provider (`disabled`, `http`, `local`), model, dimension, embedded, pending and failed counts excluding forgotten records, `reembedding`, last error, worker (`running`, `idle`, `backoff` or `disabled`) and HTTP endpoint and circuit when applicable. For local inference report engine `llama.cpp`, requested and active device, backend, optional device name, fallback reason and model state independently of the worker. Retained counts while local preparation is underway SHALL NOT imply semantic readiness or vector transfer eligibility. `reembedding` SHALL be true only for an actual rebuild.
 
 #### Scenario: Status after failures
 - **WHEN** 10 memories are embedded, 2 are pending and 1 failed

@@ -59,7 +59,7 @@
   const stale = $derived(layout && layout.added >= Math.max(20, 0.05 * layout.rows.length));
   const embedding = $derived(status.value?.embedding);
   const counts = $derived(embeddings.value ?? embedding);
-  const none = $derived(!counts || !embedding ? '' : embedding.provider === 'fastembed' && ['downloading', 'loading', 'failed'].includes(embedding.model_state ?? '')
+  const none = $derived(!counts || !embedding ? '' : embedding.provider === 'local' && ['downloading', 'loading', 'failed'].includes(embedding.model_state ?? '')
     ? `${status.embeddings?.text}. ${embedding.model_state === 'failed' ? embedding.last_error?.message ?? '' : 'No current vectors to place yet.'}`
     : counts.pending ? `${counts.pending} ${counts.pending === 1 ? 'record is' : 'records are'} waiting to be embedded.` : counts.failed ? `${counts.failed} ${counts.failed === 1 ? 'record' : 'records'} could not be embedded.` : 'No record has an embedding.');
   let tall = $state(0);

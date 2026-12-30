@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 export default function setup() {
   // Cargo's build script builds the UI. The private target directory keeps this build away from `target/debug/memi`,
   // which a concurrent `cargo test` runs.
-  const features = [process.env.MEMI_UI_LUA === '1' ? 'lua' : '', process.env.MEMI_UI_FASTEMBED === '1' ? 'fastembed' : ''].filter(Boolean);
+  const features = [process.env.MEMI_UI_LUA === '1' ? 'lua' : '', process.env.MEMI_UI_LLAMA === '1' ? 'llama' : ''].filter(Boolean);
   const output = execFileSync('cargo', [
     'test', '--locked', '--target-dir', `target/${['e2e', ...features].join('-')}`, ...(features.length ? ['--features', features.join(',')] : []),
     '--test', 'ui_browser_fixture', '--no-run', '--message-format=json',

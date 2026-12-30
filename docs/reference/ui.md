@@ -55,7 +55,7 @@ If you open the page under another name, including through a proxy that preserve
 ui_hosts = ["memi.example.org"]
 ```
 
-This protects against websites whose names point at your memi; it is not a login. Anyone who can reach the port can send an allowed name, read the memory the server exposes, and search. If the server uses HTTP embeddings, it can send the visitor's question to that service; with local embeddings the inference stays in the server. MCP and API tokens do not protect the UI. The server logs a warning when the UI is reachable beyond loopback. Keep `http_host` on loopback and use a proxy with a login or an [SSH tunnel](server.md#ssh-tunnels) for access from another machine.
+This protects against websites whose names point at your memi; it is not a login. Anyone who can reach the port can send an allowed name, read the memory the server exposes, and search. If the server uses HTTP embeddings, it can send the visitor's question to that service; with local llama.cpp the inference stays in the server. MCP and API tokens do not protect the UI. The server logs a warning when the UI is reachable beyond loopback. Keep `http_host` on loopback and use a proxy with a login or an [SSH tunnel](server.md#ssh-tunnels) for access from another machine.
 
 ## On every page
 
@@ -94,7 +94,7 @@ The list of changes starts with the last 200 events. If that is not enough, it s
 
 When the HTTP embedding endpoint is down, the header says `Embeddings down` and opens the details. Status is read every 15 seconds while the page is visible. `Server` in Ctrl+K, or `?server` in the address, opens the details on any page: the parts of the server, the store, what can be reached and whether with a token, and the settings with their sources.
 
-Home and Server details distinguish the provider, local model state and indexing progress. Downloading and loading are preparation, not a broken endpoint. An unloaded model is idle, not off: reading status does not load it. A failed model shows the reason. For FastEmbed, check the actual CPU or GPU backend and the warning and reason if automatic selection fell back to CPU. HTTP status does not guess the service's hardware.
+Home and Server details distinguish the provider, local model state and indexing progress. Downloading and loading are preparation, not a broken endpoint. An unloaded model is idle, not off: reading status does not load it. A failed model shows the reason. For local inference, the UI names llama.cpp and the actual device and backend, with a warning and reason if automatic selection fell back to CPU. HTTP status does not guess the service's hardware.
 
 ## Search
 

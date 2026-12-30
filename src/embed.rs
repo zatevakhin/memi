@@ -290,9 +290,16 @@ pub(crate) struct LocalStatus {
     pub state: &'static str,
     pub requested_device: &'static str,
     pub backend: Option<&'static str>,
+    pub device_name: Option<String>,
     pub fallback_reason: Option<&'static str>,
     #[cfg(feature = "llama")]
     error: Option<Failure>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct LocalExecution {
+    pub identity: String,
+    pub device_name: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -409,10 +416,14 @@ impl EmbedClient {
     }
 
     pub(crate) fn local_identity(&self) -> Option<String> {
+        self.local_execution().map(|execution| execution.identity)
+    }
+
+    pub(super) fn local_execution(&self) -> Option<LocalExecution> {
         match &self.backend {
             Backend::Http { .. } => None,
             #[cfg(feature = "llama")]
-            Backend::Local(engine) => engine.identity(),
+            Backend::Local(engine) => engine.execution(),
         }
     }
 
@@ -424,10 +435,10 @@ impl EmbedClient {
         }
     }
 
-    pub(super) fn activate_local(&self, _identity: String) {
+    pub(super) fn activate_local(&self, _execution: LocalExecution) {
         #[cfg(feature = "llama")]
         if let Backend::Local(engine) = &self.backend {
-            engine.activate(_identity);
+            engine.activate(_execution);
         }
     }
 

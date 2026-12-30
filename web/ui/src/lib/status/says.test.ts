@@ -56,17 +56,17 @@ it('embeddings in words', () => {
 });
 
 it('shows local model readiness without an HTTP endpoint', () => {
-  const local = embedding({ endpoint: null, provider: 'fastembed', engine: 'candle' });
+  const local = embedding({ endpoint: null, provider: 'local', engine: 'llama.cpp' });
   const says = (model_state: EmbeddingStatus['model_state'], extra: Partial<EmbeddingStatus> = {}) => embeddingLine({ ...local, model_state, ...extra }, now);
   expect(says('downloading')).toMatchObject({ tone: 'busy', text: 'Downloading embedding model' });
-  expect(says('loading')).toMatchObject({ tone: 'busy', text: 'Loading embedding model' });
+  expect(says('loading', { pending: 2 })).toMatchObject({ tone: 'busy', text: 'Loading embedding model', detail: 'llama.cpp · 9 embedded · 2 waiting' });
   expect(says('unloaded')).toMatchObject({ tone: 'ok', text: 'Embedding model idle' });
-  expect(says('failed', { last_error: { code: 'model_unavailable', message: 'Prepare the model cache' } })).toMatchObject({ tone: 'bad', text: 'Embedding model failed', detail: expect.stringContaining('Prepare the model cache') });
+  expect(says('failed', { last_error: { code: 'model_unavailable', message: 'Prepare the model cache' } })).toMatchObject({ tone: 'bad', text: 'Embedding model failed', detail: 'llama.cpp · 9 embedded: Prepare the model cache; last success 2 h ago' });
 });
 
 it('puts CPU in the active fallback headline and keeps the reason on Home', () => {
-  const fallback = embedding({ provider: 'fastembed', model_state: 'ready', device: 'cpu', backend: 'cpu', fallback_reason: 'Accelerator inference failed' });
-  expect(embeddingLine(fallback, now)).toEqual({ tone: 'warn', text: 'Embeddings up to date (CPU fallback)', detail: 'GPU fallback: Accelerator inference failed' });
+  const fallback = embedding({ provider: 'local', model_state: 'ready', device: 'cpu', backend: 'cpu', fallback_reason: 'Accelerator inference failed' });
+  expect(embeddingLine(fallback, now)).toEqual({ tone: 'warn', text: 'Embeddings up to date (CPU fallback)', detail: 'GPU not used: Accelerator inference failed' });
 });
 
 it('settings, sizes and addresses', () => {

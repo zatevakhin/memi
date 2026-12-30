@@ -56,7 +56,7 @@ OKF needs one explicit literal `--scope` and a folder on the client. It cannot w
 
 `memi config init --provider local` writes a starter configuration for a local-capable build. It selects `ggml-org/embeddinggemma-2-GGUF` with `embeddinggemma-2-Q8_0.gguf`. For HTTP, use `memi config init --model NAME --url BASE`; a URL implies HTTP unless a provider is explicitly set. `--force` is required to overwrite an existing file. Neither `config init` nor `config show` loads a model. See [Migrating from presets](embeddings.md#migrating-from-presets) for the retired selectors.
 
-`memi config show` shows the selected provider and settings. `memi embeddings status` and `memi server status` show the running provider and indexing coverage, plus model and device state for FastEmbed. `memi doctor` probes an HTTP embedding service, but for FastEmbed it reads local readiness without starting inference: an idle model is healthy, a working CPU fallback is a warning, and failed preparation is a failed check.
+`memi config show` shows the selected provider and settings. `memi embeddings status` and `memi server status` show the running provider and indexing coverage, plus model and device state for local llama.cpp inference. `memi doctor` probes an HTTP embedding service, but for local inference it reads readiness without starting inference: an idle model is healthy, a working CPU fallback is a warning, and failed preparation is a failed check.
 
 An explicit `memi write --wait 1s 'text'` can time out during a local cold start. Exit 4 after a committed write includes the saved ID in `recovery`; the record remains saved and background indexing can finish later. Inspect it with `memi get ID` or wait for it with `memi wait --ids ID`.
 

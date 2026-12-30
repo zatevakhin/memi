@@ -178,14 +178,7 @@ impl TestHome {
 
     #[cfg(feature = "llama")]
     pub fn local_gguf(device: &str) -> (Self, PathBuf) {
-        let parent = Path::new("/tmp/memi-llama");
-        fs::create_dir_all(parent).unwrap();
-        let mut home = Self::new();
-        home.root = tempfile::Builder::new()
-            .prefix("fixture-")
-            .tempdir_in(parent)
-            .unwrap()
-            .into();
+        let home = Self::new();
         home.write_local_gguf_config(device);
         let selector =
             memi::embed::fingerprint(&["fixtures/encoder".into(), "weights.gguf".into()]);
@@ -217,19 +210,7 @@ impl TestHome {
 
     #[cfg(feature = "llama")]
     pub fn embedding_home() -> Self {
-        let parent = Path::new("/tmp/memi-llama");
-        fs::create_dir_all(parent).unwrap();
-        Self {
-            root: tempfile::Builder::new()
-                .prefix("home-")
-                .tempdir_in(parent)
-                .unwrap()
-                .into(),
-            xdg: false,
-            socket: None,
-            binary: None,
-            library_path: None,
-        }
+        Self::new()
     }
 
     #[cfg(feature = "llama")]

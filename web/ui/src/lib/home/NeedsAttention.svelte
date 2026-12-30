@@ -5,15 +5,17 @@
   import Icon from '../parts/Icon.svelte';
   import Note from '../parts/Note.svelte';
   import Waiting from '../parts/Waiting.svelte';
+  import { status } from '../status/status.svelte';
   import type { Attention } from './attention.svelte';
   let { attention, still }: { attention: Attention; still: Still } = $props();
   const list = new Hold(() => (attention.ready ? attention.found : undefined), (one) => one.check, untrack(() => still));
+  const serverProblem = $derived([status.server, status.embeddings].some((line) => line?.tone === 'warn' || line?.tone === 'bad'));
 </script>
 
 <section aria-labelledby={list.rows.length ? 'attention' : undefined}>
   <div class="heading">
     {#if list.rows.length}<h2 id="attention">Needs attention</h2>
-    {:else if !attention.failed && !list.waiting}<p class="quiet"><Note tone="ok">Nothing needs attention</Note></p>{/if}
+    {:else if !attention.failed && !list.waiting && !serverProblem}<p class="quiet"><Note tone="ok">Nothing needs attention</Note></p>{/if}
     <Waiting {list} />
   </div>
   {#if list.rows.length}

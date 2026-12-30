@@ -121,22 +121,21 @@ Without embedding configuration, search by meaning is off. An API key environmen
 
 | `[embedding]` | Environment | Default | Meaning |
 | --- | --- | --- | --- |
-| `provider` | `MEMI_EMBEDDING_PROVIDER` | `http` with a URL; otherwise off when unconfigured | `http` or explicitly `fastembed` |
-| `url` | `MEMI_EMBEDDING_URL` | Required for HTTP | Base of the API, usually ending in `/v1`; forbidden for FastEmbed |
-| `model` | `MEMI_EMBEDDING_MODEL` | Required for HTTP; `google/embeddinggemma-2` for FastEmbed | HTTP model name or Hugging Face repository |
+| `provider` | `MEMI_EMBEDDING_PROVIDER` | `http` with a URL; otherwise off when unconfigured | `http` or explicitly `local` |
+| `url` | `MEMI_EMBEDDING_URL` | Required for HTTP | Base of the API, usually ending in `/v1`; forbidden for `local` |
+| `model` | `MEMI_EMBEDDING_MODEL` | Required for HTTP; `ggml-org/embeddinggemma-2-GGUF` for `local` | HTTP model name or Hugging Face repository |
 | `dims` | `MEMI_EMBEDDING_DIMS` | From the model or its output | The length of a vector |
 | `api_key_env` | `MEMI_EMBEDDING_API_KEY_ENV` | Unset | HTTP only: name of the variable holding the key, never the key itself |
-| `file` | | Unset | FastEmbed: exact repository-relative Qwen3 GGUF filename; otherwise load safetensors |
-| `tokenizer` | | `model` | FastEmbed: repository containing `tokenizer.json` |
-| `device` | | `auto` | FastEmbed: `auto` prefers an available accelerator; `cpu` bypasses it |
-| `auto_download` | | `true` | FastEmbed: fetch missing assets; `false` forbids all model-host requests |
-| `idle_timeout` | | `"10m"` | FastEmbed: release the model after inactivity; `"0"` keeps it warm |
-| `cpu_threads` | | Automatic | FastEmbed: positive CPU thread limit |
-| `max_tokens` | | Model limit | FastEmbed: positive ceiling for rendered input, within model capacity |
+| `file` | | `embeddinggemma-2-Q8_0.gguf` for the default local model; required for another repository | Local only: exact repository-relative GGUF filename, with tokenizer inside |
+| `device` | | `auto` | Local only: `auto` prefers an available accelerator; `cpu` bypasses it |
+| `auto_download` | | `true` | Local only: fetch missing assets; `false` forbids all model-host requests |
+| `idle_timeout` | | `"10m"` | Local only: release the model after inactivity; `"0"` keeps it warm |
+| `cpu_threads` | | Automatic | Local only: positive CPU thread limit |
+| `max_tokens` | | Model limit | Local only: positive ceiling for rendered input, within model capacity |
 | `query_template` | | From the model | What is sent for a question; must contain `{text}` |
 | `document_template` | | From the model | What is sent for a record; must contain `{text}` |
 | `chunk_chars` | | 1500; 2000 with `qwen3-embedding` or `Qwen/Qwen3-Embedding-*` | Longer records are embedded in parts of this size |
-| `batch_size` | | 16 for HTTP; adaptive for FastEmbed | Input ceiling per batch, 1 to 16 |
+| `batch_size` | | 16 for HTTP; adaptive for `local` | Input ceiling per batch, 1 to 16 |
 | `max_attempts` | | 8 | Tries before a record counts as failed |
 | `circuit_failures` | | 3 | Failures in a row after which memi pauses its requests |
 | `circuit_cooldown_secs` | | 30 | How long that pause is |

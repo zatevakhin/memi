@@ -64,12 +64,12 @@ The stopped request fails with `interrupted`. Closing the connection stops every
 
 - `wait` takes `ids`, or `pending: true` and perhaps `scopes`. `timeout_ms` is 120000 unless you set it; 0 waits without a limit.
 - `write`, `maintenance.consolidate` and each batch of `import` take a `wait_ms` above zero.
-- A wait ends when none of its records is `pending`, also if some have `failed`. With `pending: true` it returns only the counts. With neither embedding provider configured it ends at once: with IDs it says `disabled`, with `pending: true` all counts are 0. FastEmbed preparation is not `disabled`; a wait can time out while work remains queued.
+- A wait ends when none of its records is `pending`, also if some have `failed`. With `pending: true` it returns only the counts. With neither embedding provider configured it ends at once: with IDs it says `disabled`, with `pending: true` all counts are 0. Local model preparation is not `disabled`; a wait can time out while work remains queued.
 - A write that waits first sends a `stream` item with `type: committed` and `recovery`, as soon as it is saved. Keep these IDs in case the connection breaks. If the wait then fails or takes too long, `error.data.recovery` has them too.
 
 ## Embedding status and search
 
-`embeddings.status` and `server.status` distinguish `disabled`, `http` and `fastembed`. HTTP endpoint and circuit details concern HTTP inference; a local provider does not require an endpoint. Local status includes the model state, engine, requested and active device, backend and fallback reason separately from the worker and queue. A status read does not trigger a load or download. See [Embedding backends](embeddings.md#prepare-the-cache-and-check-status).
+`embeddings.status` and `server.status` distinguish `disabled`, `http` and `local`. HTTP endpoint and circuit details concern HTTP inference; a local provider does not require an endpoint. Local status includes the model state, engine, requested and active device, backend, optional device name and fallback reason separately from the worker and queue. `reembedding` reports an actual rebuild, not model preparation. A status read does not trigger a load or download. See [Embedding backends](embeddings.md#prepare-the-cache-and-check-status).
 
 Search uses the configured provider and the same [degradation and error codes](retrieval.md#degradation-and-re-embedding) as the CLI. A semantic-only query that cannot be embedded returns `error.data.code: embedding_unavailable`, including for local inference failure.
 

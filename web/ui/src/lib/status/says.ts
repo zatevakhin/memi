@@ -36,31 +36,33 @@ const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 export function execution(status: EmbeddingStatus): string | undefined {
   if (!status.device) return undefined;
-  if (status.backend === 'metal') return 'GPU (Metal)';
-  if (status.backend === 'cuda') return 'GPU (CUDA)';
-  return status.device.toUpperCase();
+  if (status.device === 'cpu') return 'CPU';
+  const backend = status.backend === 'metal' ? 'Metal' : status.backend === 'vulkan' ? 'Vulkan' : undefined;
+  return [backend ? `GPU (${backend})` : 'GPU', status.device_name].filter(Boolean).join(' · ');
 }
 
 export const modelState = { downloading: 'Downloading', loading: 'Loading', ready: 'Ready', unloaded: 'Idle (unloaded)', failed: 'Failed' };
-export const activeCpuFallback = (status: EmbeddingStatus) => status.provider === 'fastembed'
+export const activeCpuFallback = (status: EmbeddingStatus) => status.provider === 'local'
   && status.model_state === 'ready' && status.device === 'cpu' && Boolean(status.fallback_reason);
 
 export function embeddingLine(status: EmbeddingStatus, now: number): Line {
   const { pending, failed, last_error } = status;
   const waiting = pending ? `${pending} waiting` : '';
   if (status.provider === 'disabled') return { tone: 'off', text: 'Embeddings switched off' };
-  if (status.provider === 'fastembed') {
+  if (status.provider === 'local') {
+    const engine = status.engine ?? 'llama.cpp';
     const running = execution(status);
-    const summary = ['FastEmbed', running, waiting].filter(Boolean).join(' · ');
-    if (status.model_state === 'failed') return { tone: 'bad', text: 'Embedding model failed', detail: `${summary}: ${[last_error?.message, lastSuccess(status, now)].filter(Boolean).join('; ')}` };
-    if (status.model_state === 'downloading' || status.model_state === 'loading') return { tone: 'busy', text: `${modelState[status.model_state]} embedding model`, detail: summary };
-    if (status.model_state === 'unloaded') return { tone: 'ok', text: 'Embedding model idle', detail: 'FastEmbed loads on demand' };
+    const summary = (...pieces: (string | undefined)[]) => [engine, running, ...pieces, waiting].filter(Boolean).join(' · ');
+    const embedded = status.embedded ? `${status.embedded} embedded` : undefined;
+    if (status.model_state === 'failed') return { tone: 'bad', text: 'Embedding model failed', detail: `${summary(embedded)}: ${[last_error?.message, lastSuccess(status, now)].filter(Boolean).join('; ')}` };
+    if (status.model_state === 'downloading' || status.model_state === 'loading') return { tone: 'busy', text: `${modelState[status.model_state]} embedding model`, detail: summary(embedded) };
+    if (status.model_state === 'unloaded') return { tone: 'ok', text: 'Embedding model idle', detail: `${engine} loads on demand` };
     const progress = coverage(status, waiting);
     if (activeCpuFallback(status)) return {
       tone: 'warn', text: `${progress.text} (CPU fallback)`,
-      detail: [`GPU fallback: ${status.fallback_reason}`, progress.detail].filter(Boolean).join('; '),
+      detail: [`GPU not used: ${status.fallback_reason}`, progress.detail].filter(Boolean).join('; '),
     };
-    return { ...progress, detail: [summary, failed ? last_error?.message : undefined].filter(Boolean).join('; ') };
+    return { ...progress, detail: [summary(), failed ? last_error?.message : undefined].filter(Boolean).join('; ') };
   }
   if (status.consecutive_failures) {
     const since = capital([waiting, lastSuccess(status, now)].filter(Boolean).join(', '));
@@ -84,7 +86,7 @@ export function sign(status: ServerStatus | undefined): string | undefined {
   const found = troubles(status);
   const other = found.find(({ key }) => key !== 'embedding');
   if (other) return `${partName(other.key)}: problem`;
-  return found.length ? (status.embedding.provider === 'fastembed' ? 'Embedding model failed' : 'Embeddings down') : undefined;
+  return found.length ? (status.embedding.provider === 'local' ? 'Embedding model failed' : 'Embeddings down') : undefined;
 }
 
 export function bytes(value: number) {

@@ -15,7 +15,7 @@ use std::{
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, Notify};
 
-use super::{EmbedResult, Failure, Settings, fingerprint};
+use super::{EmbedResult, Failure, LocalExecution, Settings, fingerprint};
 use crate::config::{EmbeddingConfig, safe_asset_path};
 
 pub(super) struct Engine {
@@ -74,9 +74,9 @@ struct Runtime {
     backend: Option<&'static str>,
     fallback: Option<&'static str>,
     error: Option<Failure>,
-    loaded_identity: Option<String>,
+    loaded: Option<LocalExecution>,
     backend_identities: Vec<String>,
-    active_identity: Option<String>,
+    active: Option<LocalExecution>,
     loaded_chunker: Option<Arc<DocumentChunker>>,
     active_chunker: Option<Arc<DocumentChunker>>,
 }
@@ -88,9 +88,9 @@ impl Default for Runtime {
             backend: None,
             fallback: None,
             error: None,
-            loaded_identity: None,
+            loaded: None,
             backend_identities: Vec::new(),
-            active_identity: None,
+            active: None,
             loaded_chunker: None,
             active_chunker: None,
         }
@@ -102,7 +102,7 @@ impl Runtime {
         self.state = "failed";
         self.backend = None;
         self.error = Some(error.clone());
-        self.loaded_identity = None;
+        self.loaded = None;
         self.loaded_chunker = None;
     }
 }
@@ -142,24 +142,25 @@ impl Engine {
                 "auto"
             },
             backend: runtime.backend,
+            device_name: runtime
+                .backend
+                .and_then(|_| runtime.loaded.as_ref()?.device_name.clone()),
             fallback_reason: runtime.fallback,
             error: runtime.error.clone(),
         }
     }
 
-    pub fn identity(&self) -> Option<String> {
+    pub fn execution(&self) -> Option<LocalExecution> {
         self.runtime
             .lock()
             .expect("model status poisoned")
-            .loaded_identity
+            .loaded
             .clone()
     }
 
     pub fn comparison_chunker(&self, prior: &str) -> Option<Arc<DocumentChunker>> {
         let runtime = self.runtime.lock().expect("model status poisoned");
-        if runtime.loaded_identity.as_deref()? == prior
-            || !runtime.backend_identities.iter().any(|id| id == prior)
-        {
+        if !runtime.backend_identities.iter().any(|id| id == prior) {
             return None;
         }
         runtime.loaded_chunker.clone()
@@ -167,22 +168,26 @@ impl Engine {
 
     pub fn needs_activation(&self) -> bool {
         let runtime = self.runtime.lock().expect("model status poisoned");
-        runtime.loaded_identity != runtime.active_identity
+        runtime.loaded != runtime.active
     }
 
-    pub fn activate(&self, identity: String) {
+    pub fn activate(&self, execution: LocalExecution) {
         let mut runtime = self.runtime.lock().expect("model status poisoned");
-        runtime.active_chunker = if runtime.loaded_identity.as_ref() == Some(&identity) {
+        runtime.active_chunker = if runtime.loaded.as_ref() == Some(&execution) {
             runtime.loaded_chunker.clone()
         } else {
             None
         };
-        runtime.active_identity = Some(identity);
+        runtime.active = Some(execution);
     }
 
     pub fn chunker(&self, identity: &str) -> Option<Arc<DocumentChunker>> {
         let runtime = self.runtime.lock().expect("model status poisoned");
-        if runtime.active_identity.as_deref() == Some(identity) {
+        if runtime
+            .active
+            .as_ref()
+            .is_some_and(|active| active.identity == identity)
+        {
             runtime.active_chunker.clone()
         } else {
             None
@@ -429,14 +434,14 @@ impl Engine {
                         status.state = "ready";
                         status.backend = Some(loaded.backend);
                         status.error = None;
-                        if status.loaded_identity.as_ref() != Some(&loaded.identity) {
-                            status.loaded_identity = Some(loaded.identity.clone());
+                        if status.loaded.as_ref() != Some(&loaded.execution) {
+                            status.loaded = Some(loaded.execution.clone());
                             status
                                 .backend_identities
                                 .clone_from(&loaded.backend_identities);
                             status.loaded_chunker = Some(loaded.chunker.clone());
                         }
-                        if !probing && status.loaded_identity != status.active_identity {
+                        if !probing && status.loaded != status.active {
                             result = Err(awaiting_activation());
                         }
                     }
@@ -456,7 +461,7 @@ impl Engine {
 struct Loaded {
     chunker: Arc<DocumentChunker>,
     inference: llama::Inference,
-    identity: String,
+    execution: LocalExecution,
     backend_identities: Vec<String>,
     backend: &'static str,
 }
@@ -631,7 +636,20 @@ impl Loaded {
                     "l2".into(),
                 ])
             };
-            let identity = identity_for(backend);
+            let device_name = (backend != "cpu").then(|| device.description().to_owned());
+            #[cfg(feature = "test-hooks")]
+            let device_name = if backend == "vulkan" && fault.as_deref() == Some("runtime") {
+                Some(
+                    std::env::var("MEMI_TEST_EMBEDDING_DEVICE_NAME")
+                        .unwrap_or_else(|_| "Test Vulkan device".into()),
+                )
+            } else {
+                device_name
+            };
+            let execution = LocalExecution {
+                identity: identity_for(backend),
+                device_name: device_name.filter(|name| !name.is_empty()),
+            };
             let backend_identities = ["cpu", "vulkan", "metal"]
                 .into_iter()
                 .map(identity_for)
@@ -639,7 +657,7 @@ impl Loaded {
             let loaded = Self {
                 chunker: metadata.chunker.clone(),
                 inference: llama::Inference::start(model, threads).map_err(unavailable)?,
-                identity,
+                execution,
                 backend_identities,
                 backend,
             };

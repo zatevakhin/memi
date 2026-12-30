@@ -110,6 +110,8 @@ pub struct StatusResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback_reason: Option<String>,
@@ -155,34 +157,35 @@ impl Operation for StatusRequest {
 }
 
 pub(crate) async fn status(server: &Server, _: StatusRequest) -> Result<StatusResult> {
-    use crate::embed::worker::meta;
-    let embed = server.embed.as_ref();
-    let (dims, rebuilding) = if embed.is_some() {
-        server
-            .store
-            .read(|conn| {
-                let tx = conn.unchecked_transaction()?;
-                if crate::embed::worker::replacing(&tx)? {
-                    return Ok((None, true));
-                }
-                Ok((
-                    meta(&tx, "embedding.dims")?.and_then(|d| d.parse().ok()),
-                    meta(&tx, "embedding.reembedding")?.as_deref() == Some("true"),
-                ))
-            })
-            .await?
-    } else {
-        (None, false)
-    };
-    let counts = if embed.is_some() {
-        super::read::stats(server, super::StatsRequest { scope: None })
-            .await?
-            .counts
-            .embedding
-    } else {
-        Default::default()
-    };
-    Ok(status_snapshot(server, dims, rebuilding, &counts))
+    use crate::embed::worker::{meta, replacing};
+    if server.embed.is_none() {
+        return Ok(status_snapshot(server, None, false, &Default::default()));
+    }
+    let policy = server.policy.clone();
+    let local = super::read::local_embeddings(server);
+    let (dims, rebuilding, preparing, counts) = server
+        .store
+        .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let preparing = replacing(&tx)?;
+            let dims = if preparing {
+                None
+            } else {
+                meta(&tx, "embedding.dims")?.and_then(|d| d.parse().ok())
+            };
+            let rebuilding =
+                !preparing && meta(&tx, "embedding.reembedding")?.as_deref() == Some("true");
+            let counts = super::read::stats_on(&tx, &policy, None, local)?
+                .counts
+                .embedding;
+            Ok((dims, rebuilding, preparing, counts))
+        })
+        .await?;
+    let mut status = status_snapshot(server, dims, rebuilding, &counts);
+    if preparing && status.model_state.as_deref() == Some("ready") {
+        status.model_state = Some("loading".into());
+    }
+    Ok(status)
 }
 
 pub(super) fn status_snapshot(
@@ -208,6 +211,7 @@ pub(super) fn status_snapshot(
         requested_device: local.as_ref().map(|state| state.requested_device.into()),
         device: backend.map(|backend| if backend == "cpu" { "cpu" } else { "gpu" }.into()),
         backend: backend.map(str::to_owned),
+        device_name: local.as_ref().and_then(|state| state.device_name.clone()),
         fallback_reason: local
             .and_then(|state| state.fallback_reason)
             .map(str::to_owned),

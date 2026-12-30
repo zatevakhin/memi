@@ -2,24 +2,22 @@
 
 At the end, a search for "automobile" finds "The car is parked in the garage."
 
-At first, memi finds memories by their words. To find them by meaning, choose an embedding model, which turns text into numbers. The memi server can run it locally with FastEmbed, or ask a separate HTTP service. Neither is on by default.
+At first, memi finds memories by their words. To find them by meaning, choose an embedding model, which turns text into numbers. The memi server can run it locally with llama.cpp, or ask a separate HTTP service. Neither is on by default.
 
 ## 1. Choose how to run the model
 
 ### Local inference
 
-On Linux x86_64, install the CPU build and write a starter configuration:
+Build from a complete checkout. On Linux x86_64 with Vulkan and an x86-64-v3 CPU, use `RUSTFLAGS='-C target-cpu=x86-64-v3' cargo install --path . --locked --features vulkan` from the repository root. See the [build table](../reference/embeddings.md#local-inference) for Linux CPU-only, Linux ARM, Apple Silicon, and Nix `.#full`. The local features are not yet installable from crates.io.
 
-```sh
-cargo install memi --locked --features fastembed
-```
+With the local-capable binary installed, write a starter configuration:
 
 <!-- tested: local-init -->
 ```sh
 memi config init --provider local
 ```
 
-If you already have `config.toml`, keep it and set `provider = "local"` in its `[embedding]` section instead. When switching from HTTP to the local defaults, replace the contents of `[embedding]` with just that line. Remove embedding environment overrides too: an old `MEMI_EMBEDDING_MODEL` alias would be treated as a repository name. The default is `embeddinggemma-2-Q8_0.gguf` from `ggml-org/embeddinggemma-2-GGUF` (about 310 MB). The server downloads missing files when it starts; there is no separate inference process and no memory text goes to the model host. See [local installation and cache setup](../reference/embeddings.md#local-inference) for hardware prerequisites, smaller models and offline setup.
+If you already have `config.toml`, keep it and set `provider = "local"` in its `[embedding]` section instead. When switching from HTTP to the local defaults, replace the contents of `[embedding]` with just that line. Remove HTTP embedding environment overrides too: an old `MEMI_EMBEDDING_MODEL` alias would be treated as a repository name. Expect a background re-embed when you switch providers or change the GGUF file. The default is `embeddinggemma-2-Q8_0.gguf` from `ggml-org/embeddinggemma-2-GGUF` (about 310 MB). The server downloads missing files when it starts; there is no separate inference process and no memory text goes to the model host. See [local installation and cache setup](../reference/embeddings.md#local-inference) for hardware prerequisites, smaller models and offline setup.
 
 ### HTTP inference
 
@@ -50,7 +48,7 @@ memi embeddings status
 memi wait --pending
 ```
 
-Use `memi server start` if no server runs yet. When replacing the binary with a FastEmbed build, stop the old server and start it with the new binary. `embeddings status` shows the provider and progress. `wait --pending` waits for the queue; its answer should say `"failed":0`. A first download or a large store may need a longer wait.
+Use `memi server start` if no server runs yet. When replacing the binary with a local-capable build, stop the old server and start it with the new binary. `embeddings status` shows the actual device, any CPU fallback reason and indexing progress. `wait --pending` waits for the queue; its answer should say `"failed":0`. A first download or a large store may need a longer wait. NVIDIA shader compilation can also take 10–20 seconds on the first one or two starts. Keyword search and writes still work while the model loads.
 
 ## 3. Try it
 

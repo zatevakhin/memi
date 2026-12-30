@@ -592,41 +592,68 @@ async fn prepare_replacement(store: &Store, client: &EmbedClient) -> Result<Prep
         return Ok(Preparation::Failed);
     };
     let settings = client.settings.clone();
-    let local_identity = client.local_identity();
-    let identity = local_identity
-        .clone()
-        .unwrap_or_else(|| http_identity(&settings));
+    let local = client.local_execution();
+    if local.is_none() && settings.endpoint.is_none() {
+        return Ok(Preparation::Failed);
+    }
+    let identity = local
+        .as_ref()
+        .map_or_else(|| http_identity(&settings), |local| local.identity.clone());
     let now = model::timestamp(model::now());
     let dims = settings.dims.unwrap_or(native);
+    let device_name = local.as_ref().and_then(|local| local.device_name.clone());
     #[cfg(feature = "llama")]
     let verified = if let super::Backend::Local(engine) = &client.backend {
-        let comparison = compare_backend(store, engine, &settings, dims).await?;
-        if engine.identity() != local_identity {
+        let prior = store
+            .read(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                Ok((
+                    meta(&tx, "embedding.fingerprint")?,
+                    meta(&tx, "embedding.device_name")?,
+                ))
+            })
+            .await?;
+        let comparison = match prior.0.as_deref() {
+            Some(prior_identity) if prior_identity != identity || prior.1 != device_name => {
+                compare_backend(store, engine, &settings, dims, prior_identity).await?
+            }
+            _ => None,
+        };
+        if engine.execution() != local {
             // A runtime error during the comparison can itself trigger a fallback.
             return Ok(Preparation::Failed);
         }
-        comparison
+        comparison.map(|(sample, min_dot)| (prior, sample, min_dot))
     } else {
         None
     };
+    let stored_device = device_name.clone();
     let preparation = store
         .write(move |tx, _| {
+            let prior_identity = meta(tx, "embedding.fingerprint")?;
+            let prior_device = meta(tx, "embedding.device_name")?;
+            let reuse =
+                prior_identity.as_deref() == Some(&identity) && prior_device == stored_device;
             #[cfg(feature = "llama")]
-            if let Some((prior, sample, min_dot)) = verified
-                && meta(tx, "embedding.fingerprint")?.as_deref() == Some(&prior)
+            let reuse = if let Some((prior, sample, min_dot)) = verified
+                && (prior_identity, prior_device) == prior
                 && switch_sample(tx, &now, sample.iter().map(|s| s.rowid))? == sample
             {
-                // The stored vectors are compatible with the new execution identity.
-                set_meta(tx, "embedding.fingerprint", &identity)?;
-                set_meta(tx, "embedding.replacement", "false")?;
-                queue_missing(tx, &now)?;
                 tracing::info!(
                     min_dot,
                     "embedding backend comparison passed; keeping index"
                 );
-                return Ok(Preparation::Reused);
+                true
+            } else {
+                reuse
+            };
+            if let Some(device) = &stored_device {
+                set_meta(tx, "embedding.device_name", device)?;
+            } else {
+                tx.execute("DELETE FROM meta WHERE key='embedding.device_name'", [])?;
             }
-            if meta(tx, "embedding.fingerprint")?.as_deref() == Some(&identity) {
+            if reuse {
+                set_meta(tx, "embedding.fingerprint", &identity)?;
                 set_meta(tx, "embedding.replacement", "false")?;
                 queue_missing(tx, &now)?;
                 return Ok(Preparation::Reused);
@@ -635,8 +662,8 @@ async fn prepare_replacement(store: &Store, client: &EmbedClient) -> Result<Prep
             Ok(Preparation::Activated)
         })
         .await?;
-    if let Some(identity) = local_identity {
-        client.activate_local(identity);
+    if let Some(execution) = local {
+        client.activate_local(execution);
     }
     Ok(preparation)
 }
@@ -754,14 +781,9 @@ async fn compare_backend(
     engine: &super::local::Engine,
     settings: &Settings,
     dims: usize,
-) -> Result<Option<(String, Vec<SwitchSample>, f64)>> {
-    let prior = store
-        .read(|conn| meta(conn, "embedding.fingerprint"))
-        .await?;
-    let Some(prior) = prior else {
-        return Ok(None);
-    };
-    let Some(chunker) = engine.comparison_chunker(&prior) else {
+    prior: &str,
+) -> Result<Option<(Vec<SwitchSample>, f64)>> {
+    let Some(chunker) = engine.comparison_chunker(prior) else {
         return Ok(None);
     };
     let rules = settings.clone();
@@ -805,7 +827,7 @@ async fn compare_backend(
             return Ok(None);
         }
     }
-    Ok(Some((prior, sample, min_dot)))
+    Ok(Some((sample, min_dot)))
 }
 
 #[cfg(feature = "llama")]

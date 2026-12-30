@@ -1113,6 +1113,16 @@ mod local {
 
     use super::{TestHome, remember, server::TestServer};
 
+    #[test]
+    fn embedding_fixtures_do_not_share_a_user_owned_parent() {
+        let empty = TestHome::embedding_home();
+        let (staged, _) = TestHome::local_gguf("cpu");
+        assert_ne!(empty.path(), staged.path());
+        for home in [&empty, &staged] {
+            assert_eq!(home.path().parent().unwrap(), std::path::Path::new("/tmp"));
+        }
+    }
+
     fn home(settings: &str) -> TestHome {
         let home = TestHome::embedding_home();
         configure_home(&home, false, settings);
@@ -1559,7 +1569,9 @@ mod local {
             "model = 'fixtures/encoder'\nfile = 'weights.gguf'\ndims = 768\n",
         );
         let mut failed = TestServer::start(home.clone(), &[], &[]);
-        assert_eq!(model_failure(&failed)["embedded"], 0);
+        let status = model_failure(&failed);
+        assert_eq!(status["embedded"], 1); // retained, not available to the replacement
+        assert_eq!(status["reembedding"], false);
         assert_eq!(failed.space_fingerprint(), fingerprint);
         let hybrid = failed.ok(&["recall", "invoice"]);
         assert_eq!(hybrid["results"][0]["id"], id);
@@ -1610,8 +1622,11 @@ mod local {
             server.ok(&["recall", "--mode", "keyword", "invoice"])["results"][0]["id"],
             id
         );
-        // The comparison replays the held document. Reuse does not emit another completion.
-        assert_eq!(server.ok(&["embeddings", "status"])["pending"], 1);
+        // Status reports retained coverage while the held comparison is still running.
+        let status = server.ok(&["embeddings", "status"]);
+        assert_eq!(status["embedded"], 1);
+        assert_eq!(status["pending"], 0);
+        assert_eq!(status["reembedding"], false);
         let waited = server.ok(&["wait", "--ids", &id, "--timeout", "3s"]);
         assert_eq!(waited["embedded"], 1);
         let until = Instant::now() + Duration::from_secs(8);
@@ -1634,11 +1649,88 @@ mod local {
 
     #[cfg(feature = "test-hooks")]
     #[test]
-    fn backend_switch_rebuilds_when_the_longest_input_disagrees() {
-        let repo = "fixtures/encoder";
-        let home = home("model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\n");
-        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
-        let mut prior = TestServer::start(home.clone(), &[], &[]);
+    fn same_backend_gpu_switch_compares_and_keeps_a_compatible_index() {
+        let (home, _) = TestHome::local_gguf("auto");
+        let start = |name| {
+            TestServer::start(
+                home.clone(),
+                &[],
+                &[
+                    ("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "runtime"),
+                    ("MEMI_TEST_EMBEDDING_DEVICE_NAME", name),
+                ],
+            )
+        };
+        let mut prior = start("Vulkan fixture A");
+        let id = remember(&prior, "invoice");
+        prior.wait_embedding(&id, "embedded");
+        let identity = prior.space_fingerprint();
+        let out = home.path().join("first.jsonl");
+        assert_eq!(
+            prior.ok(&[
+                "export",
+                "--include-vectors",
+                "--out",
+                out.to_str().unwrap()
+            ])["vectors"],
+            1
+        );
+        let original = fs::read_to_string(out).unwrap();
+        assert!(prior.stop().success());
+
+        let mut switched = start("Vulkan fixture B");
+        wait_for_log(
+            &switched,
+            "embedding backend comparison passed; keeping index",
+        );
+        switched.wait_embedding(&id, "embedded");
+        assert_eq!(switched.space_fingerprint(), identity);
+        let status = switched.ok(&["embeddings", "status"]);
+        assert_eq!(status["device_name"], "Vulkan fixture B");
+        assert_eq!(status["reembedding"], false);
+        assert!(!switched.stderr().contains("live memories queued"));
+        let out = home.path().join("second.jsonl");
+        assert_eq!(
+            switched.ok(&[
+                "export",
+                "--include-vectors",
+                "--out",
+                out.to_str().unwrap()
+            ])["vectors"],
+            1
+        );
+        let after = fs::read_to_string(out).unwrap();
+        let vector = |jsonl: &str| {
+            jsonl
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .find(|r| r["type"] == "vectors")
+                .unwrap()
+        };
+        assert_eq!(vector(&original), vector(&after));
+        assert!(switched.stop().success());
+
+        let same = start("Vulkan fixture B");
+        same.wait_embedding(&id, "embedded");
+        assert!(!same.stderr().contains("backend comparison"));
+        assert!(!same.stderr().contains("live memories queued"));
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn same_backend_gpu_switch_rebuilds_when_the_longest_input_disagrees() {
+        let (home, _) = TestHome::local_gguf("auto");
+        let start = |name| {
+            TestServer::start(
+                home.clone(),
+                &[],
+                &[
+                    ("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "runtime"),
+                    ("MEMI_TEST_EMBEDDING_DEVICE_NAME", name),
+                ],
+            )
+        };
+        let mut prior = start("Vulkan fixture A");
         let mut ids = super::remember_many(&prior, 4);
         // The plain template omits titles. Long summaries must not displace
         // the longest actual model input from the comparison sample.
@@ -1656,6 +1748,7 @@ mod local {
         for id in &ids {
             prior.wait_embedding(id, "embedded");
         }
+        let identity = prior.space_fingerprint();
         assert!(prior.stop().success());
         let runtime = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -1686,12 +1779,7 @@ mod local {
                 .unwrap();
             store.close().await.unwrap();
         });
-        fs::write(home.path().join("config.toml"), "[embedding]\nprovider='local'\nmodel='fixtures/encoder'\nfile='weights.gguf'\ndevice='auto'\nauto_download=false\n").unwrap();
-        let server = TestServer::start(
-            home,
-            &[],
-            &[("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "runtime")],
-        );
+        let server = start("Vulkan fixture B");
         wait_for_log(
             &server,
             "embedding backend comparison failed; rebuilding index",
@@ -1701,6 +1789,7 @@ mod local {
         }
         assert_eq!(server.ok(&["embeddings", "status"])["backend"], "vulkan");
         assert!(server.stderr().contains("live memories queued"));
+        assert_eq!(server.space_fingerprint(), identity);
     }
 
     #[cfg(feature = "test-hooks")]
@@ -2063,6 +2152,60 @@ mod local {
             .stderr()
             .matches("reading GGUF metadata and digest")
             .count()
+    }
+
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn restarted_local_status_reports_retained_coverage_without_serving_old_vectors() {
+        let (home, _) = TestHome::local_gguf("cpu");
+        let mut original = TestServer::start(home.clone(), &[], &[]);
+        let id = remember(&original, "invoice");
+        original.wait_embedding(&id, "embedded");
+        assert!(original.stop().success());
+
+        let mut restarted = TestServer::start(home, &[], &[("MEMI_TEST_NATIVE_LOAD_STOP", "1")]);
+        wait_for_log(&restarted, "test native model load held");
+        let pending = remember(&restarted, "new record");
+        let status = restarted.ok(&["embeddings", "status"]);
+        assert_eq!(status["model_state"], "loading");
+        assert_eq!(status["embedded"], 1);
+        assert_eq!(status["pending"], 1);
+        assert_eq!(status["reembedding"], false);
+        let stats = restarted.ok(&["stats"]);
+        assert_eq!(stats["embedding"]["embedded"], status["embedded"]);
+        assert_eq!(stats["embedding"]["pending"], status["pending"]);
+        let server_status = restarted.ok(&["server", "status"]);
+        for field in [
+            "embedded",
+            "pending",
+            "failed",
+            "reembedding",
+            "model_state",
+        ] {
+            assert_eq!(server_status["embedding"][field], status[field], "{field}");
+        }
+        let result = restarted.ok(&["recall", "invoice"]);
+        assert_eq!(result["results"][0]["id"], id);
+        assert_eq!(
+            result["results"][0]["matched_by"],
+            serde_json::json!(["keyword"])
+        );
+        assert_eq!(result["degraded"][0]["reason"], "model_loading");
+        assert_eq!(
+            restarted.ok(&["get", "--no-touch", &pending])["memories"][0]["embedding"]["state"],
+            "pending"
+        );
+        let out = restarted.home.path().join("held.jsonl");
+        assert_eq!(
+            restarted.ok(&[
+                "export",
+                "--include-vectors",
+                "--out",
+                out.to_str().unwrap()
+            ])["vectors"],
+            0
+        );
+        assert!(restarted.stop().success());
     }
 
     #[cfg(feature = "test-hooks")]

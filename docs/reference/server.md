@@ -93,7 +93,7 @@ Add the repository as a flake input and `inputs.memi.nixosModules.memi` to your 
 | Option | Meaning |
 | --- | --- |
 | `mode = "user"` | One server for each user, with the usual folders. Set `users.users.<name>.linger = true;` to start it before login. |
-| `mode = "system"` | One server that runs as the user `memi`, with `MEMI_HOME=/var/lib/memi` |
+| `mode = "system"` | One server that runs as `memi`, with `MEMI_HOME=/var/lib/memi` and `XDG_CACHE_HOME=/var/cache/memi` |
 | `http.enable`, `http.host`, `http.port` | The listener: on, `127.0.0.1`, `3040` |
 | `mcp.enable`, `api.enable`, `ui.enable` | The services: on, on, off |
 | `mcp.tokenFile`, `api.tokenFile` | Absolute paths of secret files, as strings, such as `"/run/secrets/memi-api-token"` |
@@ -103,6 +103,11 @@ Add the repository as a flake input and `inputs.memi.nixosModules.memi` to your 
 - In user mode all servers want the same port. With more than one user, set `http.enable = false`, or run the servers without the module.
 - To look into the store of system mode: `sudo -u memi env MEMI_HOME=/var/lib/memi memi stats`. To restart it: `systemctl restart memi.service`.
 - `settings` are the server's. A setting of the command line, such as another default scope, goes into the configuration of its user.
+- To enable local embeddings, set `services.memi.package = inputs.memi.packages.${pkgs.stdenv.hostPlatform.system}.full;` and `services.memi.settings.embedding.provider = "local";`. The default package does not include the engine.
+
+### GPU driver cache
+
+Keep the GPU driver's shader cache writable by the account running memi and persistent across starts. The NixOS system service sets `XDG_CACHE_HOME=/var/cache/memi` and systemd creates that directory for `memi` (`CacheDirectory=memi`). User services normally inherit the user's cache location, usually `~/.cache`. For a custom service or container with a read-only or absent home, give the service user a writable cache directory or volume and set `XDG_CACHE_HOME` to its path. This cache is separate from the GGUF model cache under `MEMI_HOME/models`. The standard Docker image does not include local inference; for a GPU-backed HTTP embedder in a separate container, provide the driver cache to that container instead.
 
 ## Docker
 
@@ -114,7 +119,7 @@ Make the two tokens first, one for agents and one for the command line:
 export MEMI_MCP_TOKEN=$(openssl rand -hex 32) MEMI_API_TOKEN=$(openssl rand -hex 32)
 ```
 
-Keep them: your clients need them too. These examples use the released 0.4 image, which still uses `MEMI_EMBEDDING_PRESET`. If you build an image from the unreleased source, use `MEMI_EMBEDDING_MODEL` instead (see [Migrating from presets](embeddings.md#migrating-from-presets)). Then start memi:
+Keep them: your clients need them too. These examples use the released 0.5 image, which still uses `MEMI_EMBEDDING_PRESET`. If you build an image from the unreleased source, use `MEMI_EMBEDDING_MODEL` instead (see [Migrating from presets](embeddings.md#migrating-from-presets)). Then start memi:
 
 ```sh
 docker run -d --name memi \

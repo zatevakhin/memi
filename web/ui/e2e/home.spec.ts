@@ -1,3 +1,4 @@
+import type { ServerStatus } from '../src/lib/types';
 import { expect, noSideways, open, panel, test } from './fixture';
 
 const line = 'main section[aria-labelledby=changes] a';
@@ -50,6 +51,16 @@ test('Incomplete does not mean false', async ({ page, memi }) => {
   await open(page, memi);
   await expect(page.getByText('Nothing needs attention')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Needs attention' })).toHaveCount(0);
+  await page.route('**/ui/api/server.status', async (route) => {
+    const response = await route.fetch();
+    const json: ServerStatus = await response.json();
+    json.state = 'degraded';
+    json.subsystems.store = { state: 'degraded', error: { code: 'io', message: 'Disk full' } };
+    await route.fulfill({ response, json });
+  });
+  await page.reload();
+  await expect(page.getByRole('main').getByRole('region', { name: 'Server', exact: true })).toContainText('Store reports a problem');
+  await expect(page.getByText('Nothing needs attention', { exact: true })).toHaveCount(0);
   await memi.write({ type: 'wug', fields: {}, text: 'Something is missing here' });
   const source = await memi.write({ text: 'A premise' });
   await memi.run('maintenance', 'consolidate', '--source', source, '--summary', 'A conclusion', '--insight', 'It follows from the premise');

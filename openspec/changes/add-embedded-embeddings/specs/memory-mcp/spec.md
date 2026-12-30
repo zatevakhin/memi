@@ -2,7 +2,7 @@
 
 ### Requirement: A health resource reports server state
 
-The server SHALL offer `memi://health`, listed by `resources/list`: JSON with server version and uptime, store status, embedding state (`ok`, `degraded`, `reembedding` or `disabled`) with last error, worker state, pending and failed counts, provider, model and dimension. For local inference include model state, engine, requested and active device, backend and fallback reason. Reading health SHALL NOT initiate inference or acquisition.
+The server SHALL offer `memi://health`, listed by `resources/list`: JSON with server version and uptime, store status, embedding state (`ok`, `degraded`, `reembedding` or `disabled`) with last error, worker state, embedded, pending and failed counts, provider, model and dimension. For local inference include model state, engine, requested and active device, backend, optional device name and fallback reason. Reading health SHALL NOT initiate inference or acquisition.
 
 #### Scenario: Health resource
 - **WHEN** a client reads `memi://health` while the embedding endpoint is down and 3 memories are pending
@@ -25,7 +25,7 @@ Initialization `instructions` SHALL begin with the habits, within the first 512 
 - **THEN** the instructions explain why semantic retrieval is off and keyword recall remains available
 
 #### Scenario: Local semantic search is discoverable
-- **WHEN** a session initializes with FastEmbed configured but no HTTP endpoint
+- **WHEN** a session initializes with the local provider configured but no HTTP endpoint
 - **THEN** it describes local semantic availability or the actual degradation reason, never a missing URL, and the primary tool list is unchanged
 
 #### Scenario: Reader guidance matches the available tools
