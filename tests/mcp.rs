@@ -1682,12 +1682,34 @@ async fn inline_export() {
         .structured_content
         .unwrap();
     assert_eq!(failure["error"]["code"], "invalid_argument");
+    let committed = &failure["error"]["recovery"]["committed"];
+    assert!(committed.is_null() || committed == 0, "{failure}");
     assert!(
-        !target.ok(&["catalog", "--scopes"])["scopes"]
+        !target.ok(&["catalog", "--scopes", "--all"])["scopes"]
             .as_array()
             .unwrap()
             .iter()
             .any(|row| row["scope"] == "fixture")
+    );
+    assert_eq!(
+        target.ok(&["stats", "--privacy", "confidential"])["total"],
+        1
+    );
+    // Even `catalog --scopes --all` hides a declaration with no memories.
+    let scope_count: i64 = rusqlite::Connection::open_with_flags(
+        target.home.path().join("memi.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+    .query_row(
+        "SELECT count(*) FROM scopes WHERE name = 'fixture'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap();
+    assert_eq!(
+        scope_count, 0,
+        "invalid import committed a scope declaration"
     );
     let hidden = json!({"type":"memory","id":"01940000-0000-7000-8000-000000000001",
         "scope":"fixture","text":"invented private sample","created_at":stamp});

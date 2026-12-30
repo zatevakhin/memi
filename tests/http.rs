@@ -76,11 +76,13 @@ fn round_trip(client: &TestHome, url: &str, token: Option<&str>) {
     assert!(export.status.success(), "{export:?}");
     let exported = lines(&export);
     assert!(exported.iter().any(|line| line["id"] == id), "{exported:?}");
+    let excluded_scope = "workbench";
+    let excluded_text = "excluded from selection";
     ok(&remote(
         client,
         url,
         token,
-        &["write", "excluded from selection", "--scope", "workbench"],
+        &["write", excluded_text, "--scope", excluded_scope],
     ));
     ok(&remote(
         client,
@@ -89,7 +91,7 @@ fn round_trip(client: &TestHome, url: &str, token: Option<&str>) {
         &[
             "maintenance",
             "describe-scope",
-            "workbench",
+            excluded_scope,
             "--privacy",
             "private",
         ],
@@ -101,7 +103,12 @@ fn round_trip(client: &TestHome, url: &str, token: Option<&str>) {
     assert_eq!(records[0]["included"], serde_json::json!({"normal":1}));
     assert_eq!(records[0]["omitted"], serde_json::json!({"private":1}));
     assert!(records.iter().any(|line| line["id"] == id));
-    assert!(!records.iter().any(|line| line["scope"] == "workbench"));
+    assert!(
+        !records.iter().any(|line| line["scope"] == excluded_scope
+            || line["name"] == excluded_scope
+            || line["text"] == excluded_text),
+        "selective export leaked excluded scope or text: {records:?}"
+    );
 }
 
 #[cfg(feature = "ui")]
