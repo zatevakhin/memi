@@ -2462,6 +2462,20 @@ mod local {
                 &[("RUST_LOG", "info,memi::embed::local::llama=debug")],
             );
             if reindex {
+                // `embeddings status` masks `ready` while the replacement flag is set.
+                let until = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let status = server.ok(&["--deadline", "1s", "embeddings", "status"]);
+                    if status["model_state"] == "ready" {
+                        break;
+                    }
+                    assert!(
+                        Instant::now() < until,
+                        "replacement model did not become ready: {status}; {}",
+                        server.stderr()
+                    );
+                    std::thread::sleep(Duration::from_millis(15));
+                }
                 server.ok(&["embeddings", "reindex"]);
             }
             for id in &ids {
