@@ -48,7 +48,7 @@ By default only your own machine can reach the UI. With another address, such as
 
 The UI accepts `Host` and, if sent, `Origin` only for `localhost`, loopback addresses (`127.0.0.0/8` or `::1`), a specific `http_host`, and names you add to `[server] ui_hosts`. Case and port do not matter. `0.0.0.0` and `::` are addresses to listen on, not names accepted by default.
 
-If you open the page under another name, including through a proxy that preserves it, add the name to [`ui_hosts`](settings.md#the-server) without a scheme or port, and restart memi:
+If you open the page under another name, including through a proxy that passes the original `Host`, add the name to [`ui_hosts`](settings.md#the-server) without a scheme or port, and restart memi:
 
 ```toml
 [server]
@@ -56,6 +56,8 @@ ui_hosts = ["memi.example.org"]
 ```
 
 This protects against websites whose names point at your memi; it is not a login. Anyone who can reach the port can send an allowed name, read the memory the server exposes, and search using your embedding service. MCP and API tokens do not protect the UI. Keep `http_host` on loopback and use a proxy with a login or an [SSH tunnel](server.md#ssh-tunnels) for access from another machine.
+
+The Privacy boxes keep nobody out: they filter broad reads, not access. Text copied into a normal scope is still visible.
 
 ## On every page
 
@@ -65,6 +67,9 @@ This protects against websites whose names point at your memi; it is not a login
 - **Colours and letters** stand for types, kinds and entity types. They are the same on every page. With more types than colours, a colour is used twice, with another letter. `untyped` stands beside a kind that has the name of a type.
 - **Times** are in your time zone. Exactly midnight UTC is a date without a time.
 - **Theme**: Auto, Light or Dark. Auto follows your system.
+- **Privacy** (beside Theme): neither box shows `normal`; **Show private** includes normal and private; **Show confidential** checks both and includes all three levels. The button highlights when either box is checked. The setting applies to every page in this tab, including Activity. Reloading keeps it; new and duplicated tabs start at normal. It never changes a stored scope level.
+
+Higher-level scopes and records are labeled when shown. An omission notice counts skipped scopes by level; click it to raise the tab to the highest level listed. Deliberately picking one allowed scope includes just that scope above the tab's level; All, groups and restored pins do not opt in. A deliberate open by known ID can show that record, not its excluded neighbours. Changing the tab level or a stored scope level refreshes results and live subscriptions; it cannot take back data already seen. See [Scope privacy](records.md#scope-privacy).
 
 ## Home
 

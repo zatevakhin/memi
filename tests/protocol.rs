@@ -902,6 +902,41 @@ fn export_stream() {
 }
 
 #[test]
+fn import_rejects_transfer_selectors() {
+    use serde_json::json;
+
+    let server = TestServer::new();
+    let mut stream = connect(&server);
+    let mut request = |id, method, params| {
+        let call = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
+        writeln!(stream.get_mut(), "{call}").unwrap();
+        read(&mut stream)
+    };
+    assert_eq!(request(1, "hello", json!({"protocol":2}))["id"], 1);
+    let params = json!({
+        "header":{"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2026-01-01T00:00:00Z"},
+        "records":[{
+            "type":"memory","scope":"orchard","id":"01940000-0000-7000-8000-000000000001",
+            "text":"Invented fixture","created_at":"2026-01-01T00:00:00Z"
+        }]
+    });
+    for (field, value) in [
+        ("scope", json!("orchard")),
+        ("scopes", json!(["orchard"])),
+        ("privacy", json!("normal")),
+    ] {
+        let mut selected = params.clone();
+        selected[field] = value;
+        let reply = request(2, "import", selected);
+        assert_eq!(
+            reply["error"]["data"]["code"], "invalid_argument",
+            "{reply}"
+        );
+    }
+    assert_eq!(request(3, "import", params)["result"]["imported"], 1);
+}
+
+#[test]
 fn export_rejects_malformed_selectors_before_streaming() {
     let server = TestServer::new();
     server.ok(&["write", "fixture", "--scope", "orchard"]);

@@ -113,8 +113,9 @@ const EXEC_HELP: &str = "Execute a batch of commands over one connection.
 
 The batch (--in FILE, or standard input) holds one CLI command per line, without the
 leading `memi`, shell-quoted as on a command line. Blank lines and lines starting with
-`#` are skipped. Global options given to `exec`, such as --scope, apply to lines
-without their own. The output is NDJSON: one result per command with its `line`
+`#` are skipped. Global options such as --scope normally apply to lines without
+one. JSONL export selectors must be explicit on the export line; import takes
+no selectors. The output is NDJSON: one result per command with its `line`
 number, then a {\"type\":\"done\",...} line with the `succeeded` and `failed` counts.
 
 Example batch file that writes two memories:
@@ -237,23 +238,48 @@ enum Cmd {
     Events(EventsArgs),
     /// Export portable JSONL or publish one scope as OKF Markdown.
     ///
-    /// OKF performs no redaction. Publish only what others may read, including names,
-    /// machines, places and authored text. Use JSONL for backups.
+    /// JSONL backs up all allowed scopes at all privacy levels by default, ignoring read
+    /// defaults. Select a partial backup with one literal --scope or an inclusive --privacy
+    /// limit. Forgotten records and stored vectors are opt-in. memi 0.5.0 and older ignore
+    /// privacy. Selection does not redact included text (including inferred text), history,
+    /// metadata, indirect references or definitions.
+    ///
+    /// Import restores the whole file: use an empty store for a faithful restore, otherwise
+    /// it merges. Replace overwrites included records; interrupted imports keep committed
+    /// batches. Use --out to keep any previous file until the new export completes.
+    ///
+    /// OKF is a public copy, not a backup. It needs one literal --scope and, above normal,
+    /// an explicit --privacy at least as high as the scope's level. Publish only what others
+    /// may read.
     Export {
         #[arg(long, value_enum, default_value = "jsonl")]
         format: ExportFormat,
         /// JSONL output file, or required publication folder for OKF.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Include forgotten records in JSONL.
         #[arg(long)]
         include_forgotten: bool,
+        /// Include stored vectors in JSONL.
         #[arg(long)]
         include_vectors: bool,
     },
-    /// Import portable JSONL in committed batches.
+    /// Restore the whole JSONL file in committed batches.
     ///
-    /// Import never lowers scope privacy, even with --on-conflict replace.
-    /// To lower it deliberately: memi maintenance describe-scope SCOPE --privacy normal
+    /// Export defaults to all allowed scopes at all levels; forgotten records and stored
+    /// vectors are opt-in. A partial header describes the export, not a restore selector.
+    /// memi 0.5.0 and older ignore privacy.
+    ///
+    /// Restore into an empty store for a faithful copy. In a populated store import merges:
+    /// skip keeps existing records; replace overwrites included records, not omitted data.
+    /// Interrupted imports keep committed batches (see recovery.committed).
+    ///
+    /// Import never lowers scope privacy, even with --on-conflict replace. It reports the
+    /// retained level when it is higher. To lower it deliberately:
+    /// memi maintenance describe-scope SCOPE --privacy normal
+    ///
+    /// Import does not add aliases to existing things. Review the conflict and use
+    /// memi entity alias deliberately before retrying.
     Import {
         #[arg(long = "in")]
         input: Option<PathBuf>,
@@ -1332,8 +1358,12 @@ impl Cli {
 
     async fn run(&self) -> Result<Outcome> {
         let no_options = ServeOptions::default();
-        if self.privacy.is_some() && matches!(self.command, Cmd::Import { .. }) {
-            return Err(Error::usage("--privacy is not supported on transfers yet"));
+        if matches!(self.command, Cmd::Import { .. })
+            && (self.privacy.is_some() || (!self.scope.is_empty() && !self.inherited_scope))
+        {
+            return Err(Error::usage(
+                "import takes the whole file; --scope and --privacy are export selectors",
+            ));
         }
         match &self.command {
             Cmd::Version => return Ok(Outcome::Version),
@@ -3418,7 +3448,32 @@ fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
         })
     }
     let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
-    let matches = group_help(add_render_flag(Cli::command())).try_get_matches_from(&args)?;
+    let command = group_help(add_render_flag(Cli::command()));
+    let global = |id| {
+        command
+            .get_arguments()
+            .find(|arg| arg.get_id() == id)
+            .expect("transfer selector is a global argument")
+            .clone()
+    };
+    let scope = global("scope");
+    let privacy = global("privacy");
+    let matches = command
+        .mut_subcommand("export", |sub| {
+            sub.arg(
+                scope
+                    .clone()
+                    .help("Export one literal scope; no pattern expansion"),
+            )
+            .arg(privacy.clone().help(
+                "Inclusive export limit: normal, private, confidential (JSONL default: all levels)",
+            ))
+        })
+        .mut_subcommand("import", |sub| {
+            // Recognize misplaced global selectors only to reject them, not as import options.
+            sub.arg(scope.hide(true)).arg(privacy.hide(true))
+        })
+        .try_get_matches_from(&args)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
     if let Cmd::Export { format, .. } = &cli.command {
         // Clap can shadow a global argument supplied on both sides of the subcommand.

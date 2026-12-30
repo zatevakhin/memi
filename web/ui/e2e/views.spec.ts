@@ -258,7 +258,7 @@ test('Inspect and explicitly run a saved program as passive data', async ({ page
     await run.click();
     await expect(result.locator('pre')).toBeVisible();
     expect(JSON.parse((await result.locator('pre').textContent())!)).toEqual({ data: [false, 0, null], label: 'initial', markup });
-    expect(seen).toEqual([{ view: 'local.answer', scopes: ['home'], parameters: { label: 'initial' }, max_answer_bytes: 1048576 }]);
+    expect(seen).toEqual([{ view: 'local.answer', scopes: ['home'], privacy: 'normal', parameters: { label: 'initial' }, max_answer_bytes: 1048576 }]);
   } else {
     await expect(unavailable).toBeVisible();
     await expect(run).toHaveCount(0);

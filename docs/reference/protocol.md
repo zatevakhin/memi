@@ -45,6 +45,16 @@ The socket needs no token. memi has no TLS.
 - An error of memi has the code `-32000`. Its `error.data` has a stable `code`, `retryable`, and sometimes `details` and `recovery`. An unknown method has `-32601`.
 - `_meta.timeout_ms` limits a request, counted from its arrival; the command line sets 30 seconds. `_meta.no_touch` records no use.
 
+## Scope privacy
+
+Content reads that accept `privacy` use it as an inclusive `normal`, `private`, or `confidential` limit on broad selections. The default is `normal`. Allowed exact scopes, effective defaults and direct record IDs follow the exceptions in [Scope privacy](records.md#scope-privacy). Omitted allowed scopes contribute one `warnings` entry with `code: privacy` and counts by level, not names. Scope discovery can still show allowed names and levels. `maintenance.describe_scope` sets a stored level, independently of request defaults.
+
+## JSONL transfer
+
+`export` streams format 4 JSONL across all allowed levels unless given one literal `scope`, an inclusive `privacy` limit, or both. `include_forgotten` and `include_vectors` are opt-in. Check `result.features.export_selection: true` in `hello` before a selective export; protocol 2 alone does not establish support. A client cannot rely on older peers to reject or honor the new selectors.
+
+Only export accepts selectors. `import` processes the entire supplied file in batches of at most 1,000 rows under the usual policy and conflict rules. Check `result.features.partial_import: true` before sending any rows of a file marked `partial: true`. If required support is missing, fail with `protocol_mismatch` and upgrade advice. Header `partial`, `included` and `omitted` describe allowed-scope coverage, not delivery or restore instructions. See [Export format](export-format.md) for staging, limits and recovery.
+
 ## Lua and saved definitions
 
 See [Lua: Control and MCP](lua.md#control-and-mcp) for `lua.eval`, `lua.write`, `saved.add`, `saved.remove` and invoking saved definitions. The socket and `/api` use the same request shapes.

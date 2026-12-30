@@ -1900,12 +1900,41 @@ async fn inline_export_selection_and_bounds() {
         "confidential",
     ]);
     let client = unix(&server.home, "/mcp/backup").await;
-    let tool = tools(&client)
-        .await
-        .into_iter()
-        .find(|t| t.name == "memory_export")
-        .unwrap();
-    assert!(tool.input_schema["properties"].get("privacy").is_some());
+    let listed = tools(&client).await;
+    for (name, export) in [("memory_export", true), ("memory_import", false)] {
+        let tool = listed.iter().find(|t| t.name == name).unwrap();
+        let properties = &tool.input_schema["properties"];
+        for selector in ["scope", "privacy"] {
+            assert_eq!(properties.get(selector).is_some(), export, "{name}");
+        }
+        assert!(properties.get("scopes").is_none(), "{name}");
+        let description = tool.description.as_deref().unwrap().to_lowercase();
+        for phrase in [
+            "all allowed scopes",
+            "partial",
+            "0.5.0 and older ignore privacy",
+            "empty store",
+            "overwrites included records",
+            "committed batches",
+        ] {
+            assert!(description.contains(phrase), "{name}: {phrase}");
+        }
+    }
+    let jsonl = "{\"type\":\"header\",\"format\":\"memi-export\",\"version\":4,\"schema\":4,\"exported_at\":\"2026-01-01T00:00:00Z\"}\n";
+    for (field, value) in [
+        ("scope", json!("outbox")),
+        ("scopes", json!(["outbox"])),
+        ("privacy", json!("normal")),
+    ] {
+        let mut args = json!({"jsonl":jsonl});
+        args[field] = value;
+        let reply = call(&client, "memory_import", args).await;
+        assert_eq!(reply.is_error, Some(true), "{field}: {reply:?}");
+        assert_eq!(
+            reply.structured_content.unwrap()["error"]["code"],
+            "invalid_argument"
+        );
+    }
     let full = call(&client, "memory_export", json!({}))
         .await
         .structured_content

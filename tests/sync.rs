@@ -2016,6 +2016,31 @@ fn export_selection_and_coverage() {
         fault(&output, 1, "invalid_argument");
         assert_eq!(fs::read(&path).unwrap(), original);
     }
+    let batch = server.home.path().join("batch");
+    fs::write(
+        &batch,
+        "export --scope annex --privacy private --out subset.jsonl\n",
+    )
+    .unwrap();
+    assert!(run(&["exec", "--in", "batch"]).status.success());
+    let subset = fs::read(server.home.path().join("subset.jsonl")).unwrap();
+    assert_eq!(decode(&subset)[0]["included"], json!({"private":1}));
+
+    let to = TestServer::new();
+    fs::write(to.home.path().join("subset.jsonl"), &subset).unwrap();
+    for selector in ["--scope annex", "--privacy normal"] {
+        fs::write(
+            to.home.path().join("batch"),
+            format!("import {selector} --in subset.jsonl\n"),
+        )
+        .unwrap();
+        let output = to.run(&["exec", "--in", "batch"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let results = decode(&output.stdout);
+        assert_eq!(results[0]["error"]["code"], "invalid_argument");
+        assert_eq!(results[1]["failed"], 1);
+        assert_eq!(to.ok(&["query", "--scope", "annex"])["items"], json!([]));
+    }
 }
 
 #[test]
@@ -2829,6 +2854,35 @@ fn whole_restore_all_levels_preserve_exported_rows() {
         &export_all(&to, &["--include-forgotten"])[1..],
         &backup[1..]
     );
+
+    let subset = export_all(&from, &["--privacy", "private", "--include-forgotten"]);
+    let to = TestServer::new();
+    to.ok(&["write", "Unrelated invented sample", "--scope", "loft"]);
+    to.ok(&["write", "Existing invented sample", "--scope", "orchard"]);
+    to.ok(&[
+        "maintenance",
+        "describe-scope",
+        "orchard",
+        "--privacy",
+        "confidential",
+    ]);
+    let before = export_all(&to, &[]);
+    for mode in ["skip", "replace"] {
+        let result = restore_rows(&to, mode, &subset);
+        assert!(result.status.success(), "{result:?}");
+        let report = value(&result);
+        assert_eq!(report["input_coverage"]["partial"], true);
+        assert_eq!(
+            report["retained_privacy"],
+            json!({"orchard":"confidential"})
+        );
+        let restored = export_all(&to, &["--include-forgotten"]);
+        for row in subset.iter().skip(1).chain(before.iter().skip(1)) {
+            if row["type"] != "scope" {
+                assert!(restored.contains(row), "{mode}: missing {row}");
+            }
+        }
+    }
 }
 
 /// The spec's store: `software` bound to `project:*`, a curated `host:node1` with an alias, and

@@ -917,7 +917,9 @@ fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
             "List and show entities (things named type:key) with their aliases and counts, or curate one: add, set name, description and metadata, alias, unalias, remove. Changes need an unrestricted scope policy."
         }
         "memory_events" => "Read memory change events after a sequence cursor, one page at a time.",
-        "memory_export" => "Export memories as inline JSONL, up to 5 MiB.",
+        "memory_export" => {
+            "Inline JSONL (5 MiB): all allowed scopes at all levels, regardless of read defaults. One literal scope or inclusive privacy limit makes a partial file, not a redacted one. Opt in to forgotten records and stored vectors. memi 0.5.0 and older ignore privacy. Restore to an empty store or merge; replace overwrites included records. Interrupted imports keep committed batches."
+        }
         "memory_forget" => {
             "Hide memories from retrieval without deleting them. memory_restore undoes it."
         }
@@ -927,7 +929,7 @@ fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
         }
         "memory_history" => "Read previous versions of a memory.",
         "memory_import" => {
-            "Import inline memi JSONL, up to 5 MiB. Existing records are skipped by default."
+            "Restore the whole JSONL file (5 MiB), even if marked partial. Exports default to all allowed scopes at all levels; forgotten records and stored vectors are opt-in. memi 0.5.0 and older ignore privacy. Use an empty store for restore; otherwise merge. Skip keeps records; replace overwrites included records, never lowering privacy. Interrupted imports keep committed batches."
         }
         "memory_invalidate" => {
             "Mark memories as no longer true. They are kept but excluded from normal recall."

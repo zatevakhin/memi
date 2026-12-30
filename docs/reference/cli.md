@@ -33,7 +33,7 @@ Each command is a short request to a running server. `memi <command> --help` lis
 | `similar` | Finds the records closest to a record or a text |
 | `maintenance` | `used`, `consolidate`, `invalidate`, `restore`, `forget`, `purge`, `describe-scope` |
 | `sources sync`, `list` | Keeps Markdown notes or [OKF references](records.md#sync-and-review-okf-references) in memi |
-| `export`, `import` | Writes and reads [JSONL backups](export-format.md); export can also publish one scope as [OKF Markdown](export-format.md#publish-as-okf-markdown) |
+| `export`, `import` | Exports all allowed levels or an explicit selection to [JSONL](export-format.md); imports the whole file with no scope or privacy selectors |
 | `exec` | Runs many commands from a file ([Batches](records.md#batches)) |
 | `events` | Reads or follows the [change feed](events.md) |
 | `embeddings status`, `reindex`, `retry` | Shows the embedding queue, makes all vectors again, or tries failed ones again ([Retrieval](retrieval.md#degradation-and-re-embedding)) |
@@ -50,7 +50,7 @@ Each command is a short request to a running server. `memi <command> --help` lis
 memi export --format okf --scope reading --out ./published
 ```
 
-OKF needs one explicit literal `--scope` and a folder on the client. It cannot write to stdout or include forgotten records or vectors. Use JSONL for backups.
+OKF needs one explicit literal `--scope` and a folder on the client. A scope above normal also needs explicit `--privacy` at least as high as its stored level. No read default supplies it. OKF cannot write to stdout or include forgotten records or vectors. Use JSONL for backups.
 
 ## Output
 

@@ -483,6 +483,53 @@ fn help_without_a_server() {
 }
 
 #[test]
+fn transfer_help_and_import_selector_rejection() {
+    let home = TestHome::new();
+    let help = |args: &[&str]| {
+        let output = home.run(args);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for (command, export) in [("export", true), ("import", false)] {
+        let help = help(&[command, "--help"]);
+        for selector in ["--scope", "--privacy"] {
+            assert_eq!(
+                help.lines()
+                    .any(|line| line.trim_start().starts_with(selector)),
+                export,
+                "{help}"
+            );
+        }
+        let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in [
+            "all allowed scopes",
+            "forgotten records",
+            "stored vectors",
+            "partial",
+            "0.5.0 and older ignore privacy",
+            "empty store",
+            "overwrites included records",
+            "committed batches",
+        ] {
+            assert!(words.to_lowercase().contains(phrase), "{phrase}: {help}");
+        }
+        if !export {
+            assert!(words.contains("memi maintenance describe-scope SCOPE --privacy normal"));
+            assert!(words.contains("never lowers scope privacy"));
+        }
+    }
+    let exec = help(&["exec", "--help"]);
+    assert!(exec.contains("export selectors must be explicit"), "{exec}");
+    for (flag, value) in [("--scope", "orchard"), ("--privacy", "normal")] {
+        for args in [[flag, value, "import"], ["import", flag, value]] {
+            let output = home.run(&args);
+            let error = fault(&output, 1, "invalid_argument");
+            assert!(error.to_string().contains("import takes the whole file"));
+        }
+    }
+}
+
+#[test]
 fn flag_beats_environment() {
     let home = TestHome::new();
     fs::write(home.path().join("config.toml"), "default_scope = 'a'\n").unwrap();
