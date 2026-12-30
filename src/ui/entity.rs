@@ -17,7 +17,7 @@ use super::{
 use crate::{
     error::{Error, Result},
     ops::{
-        feed::{SELECT_EVENT, visible_event},
+        feed::{SELECT_EVENT, Visibility, visible_event},
         graph::{GraphEdge, GraphNode, relations_of},
     },
 };
@@ -57,9 +57,11 @@ pub(super) async fn changes(State(ui): State<Ui>, body: Body<ChangesRequest>) ->
     let limit = page_size(request.limit)?;
     let server = ui.server()?;
     let policy = server.policy.clone();
+    let privacy = server.default_privacy;
     let read = server.store.read(move |conn| {
         let tx = conn.unchecked_transaction()?;
-        let (entity, _) = relations_of(&tx, &policy, &request.entity)?;
+        let visibility = Visibility::new(&tx, &policy, privacy, &[])?;
+        let (entity, _) = relations_of(&tx, &visibility.policy, &request.entity)?;
         let mut own: HashSet<String> = tx
             .prepare_cached(
                 "SELECT m.public_id FROM memory_entities me JOIN memories m ON m.id=me.memory_id
@@ -75,7 +77,7 @@ pub(super) async fn changes(State(ui): State<Ui>, body: Body<ChangesRequest>) ->
         ))?;
         let mut rows = statement.query([request.before])?;
         while let Some(row) = rows.next()? {
-            let Some(mut event) = visible_event(&tx, &policy, row, |kind, _| !technical(kind))?
+            let Some(mut event) = visible_event(&tx, &visibility, row, |kind, _| !technical(kind))?
             else {
                 continue;
             };
@@ -93,7 +95,7 @@ pub(super) async fn changes(State(ui): State<Ui>, body: Body<ChangesRequest>) ->
             events.push(event);
         }
         Ok(Changes {
-            events: describe(&tx, &policy, events)?,
+            events: describe(&tx, &visibility.policy, events)?,
             more,
         })
     });

@@ -457,6 +457,89 @@ async fn ui_honors_the_existing_scope_policy() {
 }
 
 #[tokio::test]
+async fn activity_privacy_filters_before_enriching_and_advances_the_cursor() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    let original = server.ok(&["write", "Fixture original"]);
+    let old = original["memory"]["id"].as_str().unwrap();
+    let replacement = server.ok(&[
+        "write",
+        "--supersede",
+        old,
+        "--scope",
+        "fixture-a",
+        "--entity",
+        "person:excluded",
+        "Excluded replacement",
+    ]);
+    let hidden = replacement["memory"]["id"].as_str().unwrap();
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "fixture-a",
+        "--privacy",
+        "private",
+    ]);
+    let (status, _) = post(
+        &http,
+        &server.ui_url(),
+        "changes",
+        json!({"entity":"person:excluded"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    server.ok(&["entity", "add", "person:fixture"]);
+    let removed = server.ok(&["entity", "show", "person:fixture"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server.ok(&["entity", "remove", "person:fixture"]);
+    server.ok(&["wait", "--pending"]);
+    let newest = server.ok(&["events"])["next_since"].to_string();
+    let mut response = http
+        .get(format!(
+            "{}/ui/api/activity?privacy=normal&kind=memory.superseded&kind=entity.changed",
+            server.ui_url()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut raw = String::new();
+    while !raw.contains("\n\n") {
+        raw.push_str(std::str::from_utf8(&response.chunk().await.unwrap().unwrap()).unwrap());
+    }
+    let recent = raw.split("\n\n").next().unwrap();
+    assert!(recent.contains("event: recent"), "{recent}");
+    assert!(recent.contains(&format!("id: {newest}\n")), "{recent}");
+    assert!(
+        !recent.contains(old) && !recent.contains(hidden) && !recent.contains(&removed),
+        "{recent}"
+    );
+    let payload: Value = serde_json::from_str(
+        recent
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(payload["events"], json!([]));
+    assert_eq!(payload["warnings"][0]["counts"], json!({"private":1}));
+    assert_eq!(payload["warnings"].as_array().unwrap().len(), 1);
+    for invalid in ["1.25", "2e1", "unknown"] {
+        let response = http
+            .get(format!(
+                "{}/ui/api/activity?privacy={invalid}",
+                server.ui_url()
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
 async fn ui_serves_the_graph_read() {
     let (home, _endpoint, http) = fixture("");
     let server = TestServer::start(home, &["--ui"], &[("MEMI_TEST_SCALE", "0.01")]);

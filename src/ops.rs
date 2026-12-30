@@ -225,6 +225,8 @@ pub(crate) fn accepts_read_privacy(method: &str) -> bool {
             | "doctor"
             | "wait"
             | "server.status"
+            | "events"
+            | "events.follow"
             | "lua.eval"
             | "lua.write"
     )

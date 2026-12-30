@@ -33,7 +33,8 @@ export type Change = {
   seq: number; time: string; kind: string; scope: string | null; ids: string[]; data: Record<string, unknown>;
   records: ActivityRecord[]; entities?: ActivityEntity[]; undescribed: number;
 };
-export type Recent = { events: Change[]; covers_from: string | null; expired: boolean };
+export type ActivityPrivacy = { reset?: boolean; warnings?: { code: string; message: string }[] };
+export type Recent = ActivityPrivacy & { events: Change[]; covers_from: string | null; expired: boolean };
 
 export type List<T> = { items: T[]; total: number };
 export type Member = { id: string; key?: string; label: string; fields?: Record<string, unknown>; text?: string; connections: number; /** Only records that are not current mention it. */ past?: boolean };

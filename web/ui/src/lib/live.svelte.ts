@@ -1,6 +1,6 @@
 import { browser } from '$app/env';
 import { join } from './activity/join';
-import type { Change, Recent } from './types';
+import type { ActivityPrivacy, Change, Recent } from './types';
 
 /** A hidden tab gives its connection back after this long: browsers allow six per host. */
 const HIDDEN_FOR = 60_000;
@@ -19,6 +19,10 @@ export class Stream {
   coversFrom = $state<string | null>(null);
   /** Changes after this time and before the first of `events` may be missing. */
   gap = $state<string>();
+  omission = $state<string>();
+  // Activity may be holding an older presentation of events while the reader is on a row.
+  reset = $state(0);
+  #cursor = '';
   #source: EventSource | undefined;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #listeners = new Set<Listener>();
@@ -76,22 +80,53 @@ export class Stream {
 
   #tell(change: Change | null) { for (const listener of this.#listeners) listener(change); }
 
+  #clear() {
+    clearTimeout(this.#flush);
+    this.#flush = undefined;
+    this.#held = [];
+    this.#keep([], null);
+    this.gap = undefined;
+    this.reset++;
+  }
+
+  #privacy(result: ActivityPrivacy) {
+    if (result.reset) this.#clear();
+    this.omission = result.warnings?.find((warning) => warning.code === 'privacy')?.message;
+  }
+
   #open() {
     this.#close();
-    const source = new EventSource(`/ui/api/activity${this.query && `?${this.query}`}`);
+    const query = new URLSearchParams(this.query);
+    if (!query.has('privacy')) query.set('privacy', 'normal');
+    if (this.#cursor) query.set('resume', this.#cursor);
+    const source = new EventSource(`/ui/api/activity?${query}`);
     this.#source = source;
     source.addEventListener('recent', (event) => {
+      if (this.#source !== source) return;
+      this.#cursor = event.lastEventId;
       const recent = JSON.parse(event.data) as Recent;
       const first = this.status === 'waiting';
-      const known = join({ events: [...this.events, ...this.#held], coversFrom: this.coversFrom }, recent);
+      const next = join({ events: [...this.events, ...this.#held], coversFrom: this.coversFrom }, recent);
+      this.#privacy(recent);
       this.#held = [];
-      this.#keep(known.events, known.coversFrom);
-      this.gap = known.gap ?? this.gap;
+      this.#keep(next.events, next.coversFrom);
+      this.gap = next.gap ?? this.gap;
       this.status = 'up';
       if (!first) this.#tell(null);
     });
-    source.addEventListener('ready', () => { this.status = 'up'; });
+    source.addEventListener('ready', () => { if (this.#source === source) this.status = 'up'; });
+    source.addEventListener('checkpoint', (event) => {
+      if (this.#source === source) this.#cursor = event.lastEventId;
+    });
+    source.addEventListener('privacy', (event) => {
+      if (this.#source !== source) return;
+      const update = JSON.parse(event.data) as ActivityPrivacy;
+      this.#privacy(update);
+      this.#tell(null);
+    });
     source.onmessage = (event) => {
+      if (this.#source !== source) return;
+      this.#cursor = event.lastEventId;
       const change = JSON.parse(event.data) as Change;
       this.#held.push(change);
       this.#flush ??= setTimeout(() => {
@@ -102,10 +137,11 @@ export class Stream {
       }, 1000);
       this.#tell(change);
     };
-    source.addEventListener('done', () => this.#retry());
-    source.addEventListener('feed-error', () => this.#retry());
+    const retry = () => { if (this.#source === source) this.#retry(); };
+    source.addEventListener('done', retry);
+    source.addEventListener('feed-error', retry);
     // The browser would retry by itself, but not after an HTTP error such as a proxy's 502.
-    source.onerror = () => this.#retry();
+    source.onerror = retry;
   }
 }
 

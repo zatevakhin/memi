@@ -100,6 +100,38 @@ test('The page says when it is disconnected and recovers', async ({ page, memi }
   await expect(page.getByRole('status').getByText('Disconnected')).toHaveCount(0);
 });
 
+test('A reconnect does not replay skipped Activity sequences after a level change', async ({ page, memi }) => {
+  await memi.write({ text: 'Initial normal record' });
+  await memi.write({ text: 'Already omitted', scope: 'sample' });
+  await memi.run('maintenance', 'describe-scope', 'sample', '--privacy', 'private');
+  await page.addInitScript(() => {
+    const Real = EventSource;
+    window.EventSource = class extends Real {
+      constructor(url: string | URL) {
+        super(url);
+        this.addEventListener('checkpoint', (event) => { document.body.dataset.checkpoint = event.lastEventId; });
+      }
+    };
+  });
+  await open(page, memi, 'activity');
+  const titles = page.locator('main .event .title');
+  await expect(titles).toHaveText(['Initial normal record']);
+  await memi.write({ text: 'Skipped while connected', scope: 'sample' });
+  await memi.run('wait', '--pending');
+  const { next_since } = await memi.run<{ next_since: number }>('events');
+  await expect(page.locator('body')).toHaveAttribute('data-checkpoint', String(next_since));
+  const requests = '**/ui/api/activity*';
+  await page.route(requests, (route) => route.abort());
+  await memi.server('stop');
+  await expect(page.getByText('Disconnected, trying again')).toBeVisible();
+  await memi.server('start');
+  await memi.run('maintenance', 'describe-scope', 'sample', '--privacy', 'normal');
+  await memi.write({ text: 'Eligible after reconnect', scope: 'sample' });
+  await page.unroute(requests);
+  await expect(titles).toHaveText(['Eligible after reconnect', 'Scope sample', 'Initial normal record'], { timeout: 15_000 });
+  await expect(page.getByText(/^1 private scope not searched/)).toHaveCount(0);
+});
+
 test('A hidden tab gives its connection back and reads afresh', async ({ page, memi }) => {
   await page.clock.install();
   await page.addInitScript(() => {

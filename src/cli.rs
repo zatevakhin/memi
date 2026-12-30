@@ -2809,22 +2809,48 @@ impl Cli {
         }
     }
 
-    async fn follow(&self, config: &Config, request: FollowRequest) -> Result<Outcome> {
+    async fn follow(&self, config: &Config, mut request: FollowRequest) -> Result<Outcome> {
         if self.pretty || self.text {
             return Err(Error::usage("streams require NDJSON output"));
         }
         let has_count = request.until_count.is_some();
-        let mut cursor = request.events.since.unwrap_or(0);
-        let mut count = 0;
         let mut client = self.connect(config).await?;
-        let params = ops::request(request)?;
+        let mut cursor = if let Some(since) = request.events.since {
+            since
+        } else {
+            // An empty kind matches no events, so the page reports just the current head.
+            let deadline = tokio::time::Instant::now()
+                .checked_add(config.deadline.value)
+                .ok_or_else(|| Error::usage("deadline is too large"))?;
+            let head = client
+                .request(
+                    EventsRequest::META.method,
+                    json!({"kinds":[""]}),
+                    deadline,
+                    self.no_touch,
+                    false,
+                )
+                .await?;
+            let since = head["next_since"]
+                .as_i64()
+                .ok_or_else(|| Error::new("connection_lost", "invalid event cursor from server"))?;
+            request.events.since = Some(since);
+            since
+        };
+        let mut count = 0;
+        let mut params = ops::request(request)?;
+        self.apply_read_privacy(FollowRequest::META.method, &mut params);
         let completed = tokio::select! {
             result = client.exchange(FollowRequest::META.method, params, false, |event| {
+                write_ndjson(&event)?;
                 cursor = event["seq"].as_i64().unwrap_or(cursor);
                 count += 1;
-                write_ndjson(&event)
+                Ok(())
             }) => result?,
-            _ = tokio::signal::ctrl_c() => json!({"type":"done", "reason":"interrupted", "next_since":cursor,"count":count}),
+            _ = tokio::signal::ctrl_c() => json!({
+                "type":"done", "reason":"interrupted", "complete":false,
+                "next_since":cursor, "count":count, "omitted":null,
+            }),
         };
         write_ndjson(&completed)?;
         let code = match completed["reason"].as_str() {
