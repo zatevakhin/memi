@@ -12,13 +12,13 @@ use crate::{
     error::{Error, Result},
 };
 
-#[cfg(feature = "fastembed")]
+#[cfg(feature = "llama")]
 mod local;
 pub(crate) mod queue;
 pub(crate) mod worker;
 
-#[cfg(feature = "fastembed")]
-pub(crate) use local::configure_cpu_threads;
+#[cfg(feature = "llama")]
+pub(crate) use local::llama::configure_backend;
 
 pub const MAX_BATCH: usize = 16;
 const MAX_CHUNKS: usize = 16;
@@ -44,7 +44,10 @@ impl ModelProfile {
             chunk_chars: 1500,
         };
         match name.as_str() {
-            "embeddinggemma-2" | "embeddinggemma" | "google/embeddinggemma-2" => Self {
+            "embeddinggemma-2"
+            | "embeddinggemma"
+            | "google/embeddinggemma-2"
+            | "ggml-org/embeddinggemma-2-gguf" => Self {
                 dims: Some(768),
                 mrl: &[512, 256, 128],
                 query: "task: search result | query: {text}",
@@ -58,7 +61,7 @@ impl ModelProfile {
                 document: "search_document: {text}",
                 ..plain
             },
-            "baai/bge-small-en-v1.5" => Self {
+            "baai/bge-small-en-v1.5" | "compendiumlabs/bge-small-en-v1.5-gguf" => Self {
                 dims: Some(384),
                 query: "Represent this sentence for searching relevant passages: {text}",
                 ..plain
@@ -167,7 +170,7 @@ impl Settings {
         render(&self.query_template, "none", text)
     }
 
-    #[cfg(feature = "fastembed")]
+    #[cfg(feature = "llama")]
     fn local_probe(&self) -> String {
         // A short context may leave room for only one token after formatting.
         self.query("a")
@@ -279,7 +282,7 @@ enum Backend {
         client: Client,
         authorization: Option<HeaderValue>,
     },
-    #[cfg(feature = "fastembed")]
+    #[cfg(feature = "llama")]
     Local(Box<local::Engine>),
 }
 
@@ -288,7 +291,7 @@ pub(crate) struct LocalStatus {
     pub requested_device: &'static str,
     pub backend: Option<&'static str>,
     pub fallback_reason: Option<&'static str>,
-    #[cfg(feature = "fastembed")]
+    #[cfg(feature = "llama")]
     error: Option<Failure>,
 }
 
@@ -326,9 +329,7 @@ impl EmbedClient {
             .timeout(Duration::from_secs(30))
             .redirect(reqwest::redirect::Policy::none());
         let endpoint = settings.endpoint.as_ref().ok_or_else(|| {
-            Error::config(
-                "local embedding requires the Cargo feature `fastembed` and a server cache",
-            )
+            Error::config("local embedding requires the Cargo feature `llama` and a server cache")
         })?;
         if endpoint.scheme() == "http" {
             // Plain HTTP uses no TLS: do not require system CA certificates, which minimal
@@ -350,7 +351,7 @@ impl EmbedClient {
 
     pub(crate) fn for_server(config: &EmbeddingConfig, _cache: std::path::PathBuf) -> Result<Self> {
         let settings = Settings::resolve(config)?;
-        #[cfg(feature = "fastembed")]
+        #[cfg(feature = "llama")]
         if config.is_local() {
             return Ok(Self {
                 settings,
@@ -361,7 +362,7 @@ impl EmbedClient {
         Self::new(settings)
     }
 
-    #[cfg(feature = "fastembed")]
+    #[cfg(feature = "llama")]
     pub(crate) fn local_chunker(
         &self,
         identity: &str,
@@ -375,7 +376,7 @@ impl EmbedClient {
     pub(super) fn background_batch_size(&self) -> usize {
         if self.settings.adaptive_batch {
             match self.local_status().and_then(|status| status.backend) {
-                Some("cuda" | "metal") => 8,
+                Some("vulkan" | "metal") => 8,
                 _ => 4,
             }
         } else {
@@ -386,7 +387,7 @@ impl EmbedClient {
     pub(crate) fn local_status(&self) -> Option<LocalStatus> {
         match &self.backend {
             Backend::Http { .. } => None,
-            #[cfg(feature = "fastembed")]
+            #[cfg(feature = "llama")]
             Backend::Local(engine) => Some(engine.status()),
         }
     }
@@ -394,7 +395,7 @@ impl EmbedClient {
     pub(super) fn unload_idle(&self) -> Option<Duration> {
         match &self.backend {
             Backend::Http { .. } => None,
-            #[cfg(feature = "fastembed")]
+            #[cfg(feature = "llama")]
             Backend::Local(engine) => engine.unload_idle(),
         }
     }
@@ -402,7 +403,7 @@ impl EmbedClient {
     pub(super) async fn model_activity(&self) {
         match &self.backend {
             Backend::Http { .. } => std::future::pending().await,
-            #[cfg(feature = "fastembed")]
+            #[cfg(feature = "llama")]
             Backend::Local(engine) => engine.activity().await,
         }
     }
@@ -410,7 +411,7 @@ impl EmbedClient {
     pub(crate) fn local_identity(&self) -> Option<String> {
         match &self.backend {
             Backend::Http { .. } => None,
-            #[cfg(feature = "fastembed")]
+            #[cfg(feature = "llama")]
             Backend::Local(engine) => engine.identity(),
         }
     }
@@ -418,13 +419,13 @@ impl EmbedClient {
     pub(super) fn local_needs_activation(&self) -> bool {
         match &self.backend {
             Backend::Http { .. } => false,
-            #[cfg(feature = "fastembed")]
+            #[cfg(feature = "llama")]
             Backend::Local(engine) => engine.needs_activation(),
         }
     }
 
     pub(super) fn activate_local(&self, _identity: String) {
-        #[cfg(feature = "fastembed")]
+        #[cfg(feature = "llama")]
         if let Backend::Local(engine) = &self.backend {
             engine.activate(_identity);
         }
@@ -436,7 +437,7 @@ impl EmbedClient {
             .lock()
             .expect("embedding health poisoned")
             .clone();
-        #[cfg(feature = "fastembed")]
+        #[cfg(feature = "llama")]
         if let Some(local) = self.local_status() {
             return Health {
                 last_error: local.error,
@@ -499,7 +500,7 @@ impl EmbedClient {
                 self.request(&[self.settings.query("embedding dimension probe")])
                     .await?
             }
-            #[cfg(feature = "fastembed")]
+            #[cfg(feature = "llama")]
             Backend::Local(engine) => {
                 engine
                     .request(
@@ -540,7 +541,7 @@ impl EmbedClient {
                 client,
                 authorization,
             } => (client, authorization),
-            #[cfg(feature = "fastembed")]
+            #[cfg(feature = "llama")]
             Backend::Local(engine) => {
                 return engine
                     .request(
@@ -628,7 +629,7 @@ impl EmbedClient {
         }
         let authorization = match &self.backend {
             Backend::Http { authorization, .. } => authorization.as_ref(),
-            #[cfg(feature = "fastembed")]
+            #[cfg(feature = "llama")]
             Backend::Local(_) => None,
         };
         let secret = authorization

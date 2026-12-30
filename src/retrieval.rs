@@ -942,7 +942,7 @@ fn search_on(
             ));
         }
         ranked.truncate(limit);
-        #[cfg(feature = "fastembed")]
+        #[cfg(feature = "llama")]
         let chunker = if let Some(embed) = server
             .embed
             .as_ref()
@@ -1037,7 +1037,7 @@ fn search_on(
                         let character_window = || {
                             crate::embed::chunk(body, size).parts.get(hit.chunk).copied().unwrap_or(body)
                         };
-                        #[cfg(feature = "fastembed")]
+                        #[cfg(feature = "llama")]
                         let window = if let Some((chunker, settings)) = &chunker {
                             let title: Option<String> = tx.query_row(
                                 "SELECT CASE WHEN NOT summary_defaulted THEN summary END FROM memories WHERE id=?1", [hit.id], |r| r.get(0),
@@ -1047,7 +1047,7 @@ fn search_on(
                         } else {
                             character_window()
                         };
-                        #[cfg(not(feature = "fastembed"))]
+                        #[cfg(not(feature = "llama"))]
                         let window = character_window();
                         window
                     } else {

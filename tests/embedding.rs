@@ -1103,7 +1103,7 @@ fn only_changed_typed_inputs_are_embedded_again() {
     );
 }
 
-#[cfg(feature = "fastembed")]
+#[cfg(feature = "llama")]
 mod local {
     use std::{
         fs,
@@ -1121,12 +1121,12 @@ mod local {
 
     fn configure_home(home: &TestHome, download: bool, settings: &str) {
         fs::write(home.path().join("config.toml"), format!(
-            "[embedding]\nprovider = \"fastembed\"\ndevice = \"cpu\"\nauto_download = {download}\n{settings}"
+            "[embedding]\nprovider = \"local\"\ndevice = \"cpu\"\nauto_download = {download}\n{settings}"
         )).unwrap();
     }
 
-    fn snapshot(home: &TestHome, model: &str, file: &str, tokenizer: &str) -> std::path::PathBuf {
-        let selector = memi::embed::fingerprint(&[model.into(), file.into(), tokenizer.into()]);
+    fn snapshot(home: &TestHome, model: &str, file: &str) -> std::path::PathBuf {
+        let selector = memi::embed::fingerprint(&[model.into(), file.into()]);
         home.path().join("models").join(selector)
     }
 
@@ -1136,80 +1136,12 @@ mod local {
         fs::write(path, data).unwrap();
     }
 
-    fn tokenizer(root: &Path) {
+    fn bert(root: &Path, pooling: bool) {
         write_asset(
             root,
-            "tokenizer.json",
-            r###"{
-            "version":"1.0", "truncation":null, "padding":null, "added_tokens":[],
-            "normalizer":null, "pre_tokenizer":{"type":"Whitespace"},
-            "post_processor":{"type":"BertProcessing","sep":["[SEP]",2],"cls":["[CLS]",1]},
-            "decoder":null,
-            "model":{"type":"WordPiece","unk_token":"[UNK]","continuing_subword_prefix":"##",
-            "max_input_chars_per_word":100,"vocab":{"[UNK]":0,"[CLS]":1,"[SEP]":2,"invoice":3}}
-        }"###,
+            "weights.gguf",
+            super::server::bert_gguf(4, pooling.then_some(1)),
         );
-    }
-
-    fn bert(root: &Path, cls: bool) {
-        write_asset(
-            root,
-            "config.json",
-            r#"{
-            "model_type":"bert","vocab_size":4,"hidden_size":4,"num_hidden_layers":0,
-            "num_attention_heads":1,"intermediate_size":4,"max_position_embeddings":32,
-            "type_vocab_size":1,"layer_norm_eps":0.00001,"pad_token_id":0
-        }"#,
-        );
-        write_asset(
-            root,
-            "1_Pooling/config.json",
-            serde_json::json!({
-                "pooling_mode_cls_token":cls,"pooling_mode_mean_tokens":!cls
-            })
-            .to_string(),
-        );
-        tokenizer(root);
-        let tensors = [
-            (
-                "word_embeddings.weight",
-                vec![4, 4],
-                [1_f32, 2., 4., 8.].repeat(4),
-            ),
-            ("position_embeddings.weight", vec![32, 4], vec![0.; 128]),
-            ("token_type_embeddings.weight", vec![1, 4], vec![0.; 4]),
-            ("LayerNorm.weight", vec![4], vec![1.; 4]),
-            ("LayerNorm.bias", vec![4], vec![0.; 4]),
-        ];
-        write_weights(
-            root,
-            tensors
-                .into_iter()
-                .map(|(name, shape, values)| (format!("embeddings.{name}"), shape, values)),
-        );
-    }
-
-    fn write_weights(
-        root: &Path,
-        tensors: impl IntoIterator<Item = (String, Vec<usize>, Vec<f32>)>,
-    ) {
-        let mut header = serde_json::Map::new();
-        let mut data = Vec::new();
-        for (name, shape, values) in tensors {
-            let start = data.len();
-            data.extend(values.into_iter().flat_map(f32::to_le_bytes));
-            header.insert(
-                name,
-                serde_json::json!({
-                    "dtype":"F32", "shape":shape, "data_offsets":[start,data.len()]
-                }),
-            );
-        }
-        let header = serde_json::to_vec(&header).unwrap();
-        let mut weights = (header.len() as u64).to_le_bytes().to_vec();
-        weights.extend(header);
-        weights.extend(data);
-        write_asset(root, "model.safetensors", weights);
     }
 
     #[cfg(feature = "test-hooks")]
@@ -1232,7 +1164,7 @@ mod local {
             response::Response,
         };
 
-        const MODEL: &str = "model = \"fixtures/encoder\"\n";
+        const MODEL: &str = "model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\n";
         const REV: &str = "1234567890123456789012345678901234567890";
         const TOKEN: &str = "synthetic-hub-token";
 
@@ -1314,15 +1246,14 @@ mod local {
             if path == "/api/models/fixtures/encoder/revision/main" {
                 return Response::new(Body::from(
                     serde_json::json!({"sha": REV, "siblings": [
-                        {"rfilename":"config.json"}, {"rfilename":"model.safetensors"},
-                        {"rfilename":"tokenizer.json"}, {"rfilename":"1_Pooling/config.json"},
+                        {"rfilename":"weights.gguf"},
                         {"rfilename":"unrelated.bin"}
                     ]})
                     .to_string(),
                 ));
             }
             if let Some(name) = path.strip_prefix(&format!("/fixtures/encoder/resolve/{REV}/")) {
-                if name == "model.safetensors" && assets.refuse.load(Ordering::Relaxed) {
+                if name == "weights.gguf" && assets.refuse.load(Ordering::Relaxed) {
                     return Response::builder()
                         .status(403)
                         .body(Body::from(TOKEN))
@@ -1414,7 +1345,7 @@ mod local {
                 status["last_error"]["message"]
                     .as_str()
                     .unwrap()
-                    .contains("model.safetensors"),
+                    .contains("weights.gguf"),
                 "{status}"
             );
             assert!(!status.to_string().contains(TOKEN));
@@ -1425,9 +1356,9 @@ mod local {
             assert!(fs::read_dir(&cache).unwrap().next().is_none());
             hub.assets.refuse.store(false, Ordering::Relaxed);
             // A successful HTTP transfer can still contain a truncated checkpoint.
-            let weights = hub.assets.source.join("model.safetensors");
+            let weights = hub.assets.source.join("weights.gguf");
             let complete = fs::read(&weights).unwrap();
-            fs::write(&weights, &complete[..complete.len() - 1]).unwrap();
+            fs::write(&weights, &complete[..64]).unwrap();
             let mut truncated = hub.server(&home);
             model_failure(&truncated);
             assert!(truncated.stop().success());
@@ -1455,9 +1386,11 @@ mod local {
 
     #[test]
     fn compatible_custom_repository() {
-        let home = home("model = \"fixtures/encoder\"\ndocument_template = \"invoice {text}\"\n");
+        let home = home(
+            "model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\ndocument_template = \"invoice {text}\"\n",
+        );
         let model = "fixtures/encoder";
-        bert(&snapshot(&home, model, "", model).join(model), true);
+        bert(&snapshot(&home, model, "weights.gguf").join(model), true);
         let server = TestServer::start(home, &["--http=false"], &[]);
         let id = remember(&server, "invoice due Friday");
         server.wait_embedding(&id, "embedded");
@@ -1472,24 +1405,23 @@ mod local {
         let repo = "fixtures/encoder";
         let input = "private-diagnostic-input";
         let secret = "hf_fake_diagnostic_secret";
-        let payload = format!("{input}\nhttps://example.invalid/?token={secret}");
         for (stage, detail) in [
-            ("load", "checkpoint tensor not found"),
-            ("probe", "no metal implementation for qk-norm-rope"),
+            ("load", "accelerator could not load this model"),
+            ("probe", "accelerator could not probe this model"),
         ] {
             let home = TestHome::new();
             fs::write(
                 home.path().join("config.toml"),
-                "[embedding]\nprovider = \"fastembed\"\nmodel = \"fixtures/encoder\"\ndevice = \"auto\"\nauto_download = false\n",
+                "[embedding]\nprovider = \"local\"\nmodel = \"fixtures/encoder\"\nfile = \"weights.gguf\"\ndevice = \"auto\"\nauto_download = false\n",
             )
             .unwrap();
-            bert(&snapshot(&home, repo, "", repo).join(repo), true);
+            bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
             let server = TestServer::start(
                 home,
                 &[],
                 &[
                     ("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", stage),
-                    ("MEMI_TEST_EMBEDDING_ENGINE_PAYLOAD", &payload),
+                    ("RUST_LOG", "info,memi::embed::local=debug"),
                     ("HF_TOKEN", secret),
                 ],
             );
@@ -1498,6 +1430,7 @@ mod local {
             let log = server.stderr();
             assert!(!log.contains(input));
             assert!(!log.contains(secret));
+            assert!(server.stdout().is_empty(), "{}", server.stdout());
             let diagnostics: Vec<_> = log
                 .lines()
                 .filter(|line| line.contains("local embedding accelerator engine error"))
@@ -1508,7 +1441,7 @@ mod local {
                 "missing or repeated {stage} diagnostic: {log}"
             );
             assert!(diagnostics[0].contains(detail), "{log}");
-            assert!(diagnostics[0].contains("backend=\"metal\""), "{log}");
+            assert!(diagnostics[0].contains("backend=\"vulkan\""), "{log}");
             assert!(
                 diagnostics[0].contains(&format!("stage=\"{stage}\"")),
                 "{log}"
@@ -1539,9 +1472,9 @@ mod local {
         write_asset(
             home.path(),
             "config.toml",
-            "[embedding]\nprovider = 'fastembed'\nmodel = 'fixtures/encoder'\nauto_download = false\n",
+            "[embedding]\nprovider = 'local'\nmodel = 'fixtures/encoder'\nfile = 'weights.gguf'\nauto_download = false\n",
         );
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(
             home,
             &[],
@@ -1565,9 +1498,10 @@ mod local {
     fn automatic_fallback_reports_initialization_failure() {
         let repo = "fixtures/encoder";
         let home = TestHome::embedding_home();
-        fs::write(home.path().join("config.toml"), "[embedding]\nprovider = \"fastembed\"\nmodel = \"fixtures/encoder\"\ndevice = \"auto\"\nauto_download = false\n").unwrap();
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
-        let server = TestServer::start(home, &[], &[("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "1")]);
+        fs::write(home.path().join("config.toml"), "[embedding]\nprovider = \"local\"\nmodel = \"fixtures/encoder\"\nfile = \"weights.gguf\"\ndevice = \"auto\"\nauto_download = false\n").unwrap();
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
+        let server =
+            TestServer::start(home, &[], &[("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "init")]);
         let id = remember(&server, "invoice");
         server.wait_embedding(&id, "embedded");
         let status = server.ok(&["embeddings", "status"]);
@@ -1618,8 +1552,12 @@ mod local {
         let fingerprint = original.space_fingerprint();
         assert!(original.stop().success());
         let repo = "fixtures/encoder";
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
-        configure_home(&home, false, "model = 'fixtures/encoder'\ndims = 768\n");
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
+        configure_home(
+            &home,
+            false,
+            "model = 'fixtures/encoder'\nfile = 'weights.gguf'\ndims = 768\n",
+        );
         let mut failed = TestServer::start(home.clone(), &[], &[]);
         assert_eq!(model_failure(&failed)["embedded"], 0);
         assert_eq!(failed.space_fingerprint(), fingerprint);
@@ -1646,8 +1584,8 @@ mod local {
     fn compatible_runtime_gpu_fallback_keeps_the_index() {
         let repo = "fixtures/encoder";
         let home = TestHome::embedding_home();
-        fs::write(home.path().join("config.toml"), "[embedding]\nprovider = \"fastembed\"\nmodel = \"fixtures/encoder\"\ndevice = \"auto\"\nauto_download = false\n").unwrap();
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        fs::write(home.path().join("config.toml"), "[embedding]\nprovider = \"local\"\nmodel = \"fixtures/encoder\"\nfile = \"weights.gguf\"\ndevice = \"auto\"\nauto_download = false\n").unwrap();
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(
             home,
             &[],
@@ -1658,7 +1596,7 @@ mod local {
         );
         let id = remember(&server, "hold invoice");
         server.wait_embedding(&id, "embedded");
-        assert_eq!(server.ok(&["embeddings", "status"])["backend"], "cuda");
+        assert_eq!(server.ok(&["embeddings", "status"])["backend"], "vulkan");
         let result = server.ok(&["recall", "fallback invoice"]);
         assert_eq!(result["degraded"][0]["reason"], "reembedding");
         assert!(result["results"].as_array().unwrap().iter().all(|hit| {
@@ -1698,8 +1636,8 @@ mod local {
     #[test]
     fn backend_switch_rebuilds_when_the_longest_input_disagrees() {
         let repo = "fixtures/encoder";
-        let home = home("model = \"fixtures/encoder\"\n");
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        let home = home("model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\n");
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let mut prior = TestServer::start(home.clone(), &[], &[]);
         let mut ids = super::remember_many(&prior, 4);
         // The plain template omits titles. Long summaries must not displace
@@ -1748,7 +1686,7 @@ mod local {
                 .unwrap();
             store.close().await.unwrap();
         });
-        fs::write(home.path().join("config.toml"), "[embedding]\nprovider='fastembed'\nmodel='fixtures/encoder'\ndevice='auto'\nauto_download=false\n").unwrap();
+        fs::write(home.path().join("config.toml"), "[embedding]\nprovider='local'\nmodel='fixtures/encoder'\nfile='weights.gguf'\ndevice='auto'\nauto_download=false\n").unwrap();
         let server = TestServer::start(
             home,
             &[],
@@ -1761,7 +1699,7 @@ mod local {
         for id in ids {
             server.wait_embedding(&id, "embedded");
         }
-        assert_eq!(server.ok(&["embeddings", "status"])["backend"], "cuda");
+        assert_eq!(server.ok(&["embeddings", "status"])["backend"], "vulkan");
         assert!(server.stderr().contains("live memories queued"));
     }
 
@@ -1770,8 +1708,8 @@ mod local {
     fn runtime_gpu_and_cpu_failure_degrades_without_retrying() {
         let repo = "fixtures/encoder";
         let home = TestHome::embedding_home();
-        fs::write(home.path().join("config.toml"), "[embedding]\nprovider = \"fastembed\"\nmodel = \"fixtures/encoder\"\ndevice = \"auto\"\nauto_download = false\n").unwrap();
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        fs::write(home.path().join("config.toml"), "[embedding]\nprovider = \"local\"\nmodel = \"fixtures/encoder\"\nfile = \"weights.gguf\"\ndevice = \"auto\"\nauto_download = false\n").unwrap();
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(
             home,
             &["--http=false"],
@@ -1782,7 +1720,7 @@ mod local {
         );
         let id = remember(&server, "invoice");
         server.wait_embedding(&id, "embedded");
-        assert_eq!(server.ok(&["embeddings", "status"])["backend"], "cuda");
+        assert_eq!(server.ok(&["embeddings", "status"])["backend"], "vulkan");
         assert_eq!(
             server.ok(&["recall", "fallback invoice"])["degraded"][0]["reason"],
             "model_unavailable"
@@ -1828,8 +1766,8 @@ mod local {
     #[test]
     fn unload_and_wake_on_demand() {
         let repo = "fixtures/encoder";
-        let home = home("model = \"fixtures/encoder\"\n");
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        let home = home("model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\n");
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let clock = home.path().join("idle-clock-ms");
         set_idle_clock(&clock, 0);
         let args: &[&str] = if cfg!(feature = "ui") { &["--ui"] } else { &[] };
@@ -1945,9 +1883,9 @@ mod local {
     fn local_cold_start_falls_back_and_discards_late_results() {
         let repo = "fixtures/encoder";
         let home = home(
-            "model = \"fixtures/encoder\"\nidle_timeout = \"500ms\"\n[retrieval]\nsemantic_budget_ms = 80\n",
+            "model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\nidle_timeout = \"500ms\"\n[retrieval]\nsemantic_budget_ms = 80\n",
         );
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let clock = home.path().join("idle-clock-ms");
         set_idle_clock(&clock, 0);
         let server = TestServer::start(
@@ -1997,8 +1935,8 @@ mod local {
     #[test]
     fn cpu_threads_limit_native_pools() {
         let repo = "fixtures/encoder";
-        let home = home("model = \"fixtures/encoder\"\ncpu_threads = 2\n");
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        let home = home("model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\ncpu_threads = 2\n");
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(
             home,
             &[],
@@ -2020,8 +1958,9 @@ mod local {
     #[test]
     fn keep_warm_or_busy() {
         let repo = "fixtures/encoder";
-        let home = home("model = \"fixtures/encoder\"\nidle_timeout = \"0\"\n");
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        let home =
+            home("model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\nidle_timeout = \"0\"\n");
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(home, &[], &[]);
         let id = remember(&server, "invoice");
         server.wait_embedding(&id, "embedded");
@@ -2033,8 +1972,10 @@ mod local {
     #[test]
     fn busy_at_the_idle_boundary() {
         let repo = "fixtures/encoder";
-        let home = home("model = \"fixtures/encoder\"\nidle_timeout = \"500ms\"\n");
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        let home = home(
+            "model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\nidle_timeout = \"500ms\"\n",
+        );
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let clock = home.path().join("idle-clock-ms");
         set_idle_clock(&clock, 0);
         let server = TestServer::start(
@@ -2069,8 +2010,8 @@ mod local {
     #[test]
     fn stop_during_long_inference() {
         let repo = "fixtures/encoder";
-        let home = home("model = \"fixtures/encoder\"\n");
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        let home = home("model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\n");
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let mut server = TestServer::start(
             home.clone(),
             &[],
@@ -2097,8 +2038,8 @@ mod local {
     #[test]
     fn late_local_batch_cannot_embed_an_edited_record() {
         let repo = "fixtures/encoder";
-        let home = home("model = \"fixtures/encoder\"\n");
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        let home = home("model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\n");
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(home, &[], &[("MEMI_TEST_EMBEDDING_HOLD_MS", "600")]);
         let id = remember(&server, "hold invoice");
         wait_for_held_inference(&server);
@@ -2114,6 +2055,68 @@ mod local {
         let current = server.ok(&["get", &id]);
         assert_eq!(current["memories"][0]["text"], "updated payment terms");
         assert_eq!(current["memories"][0]["embedding"]["attempts"], 1);
+    }
+
+    #[test]
+    fn local_context_reuse_preserves_vectors_across_batch_shapes() {
+        let repo = "fixtures/encoder";
+        let file = "weights.gguf";
+        let home = TestHome::embedding_home();
+        let mut seed = TestServer::start(home.clone(), &[], &[]);
+        let ids: Vec<_> = (1..=13)
+            .map(|n| {
+                seed.ok(&["write", &format!("{}invoice", "a ".repeat(n))])["memory"]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert!(seed.stop().success());
+        bert(&snapshot(&home, repo, file).join(repo), true);
+        let vectors = || {
+            let path = home.path().join("memi.db");
+            let _store = memi::store::Store::open(&path).unwrap();
+            let conn = rusqlite::Connection::open(path).unwrap();
+            let mut query = conn
+                .prepare("SELECT embedding FROM memory_vectors ORDER BY memory_id, chunk")
+                .unwrap();
+            query
+                .query_map([], |row| row.get::<_, Vec<u8>>(0))
+                .unwrap()
+                .collect::<rusqlite::Result<Vec<_>>>()
+                .unwrap()
+        };
+        let run = |batch_size, reindex| {
+            configure_home(
+                &home,
+                false,
+                &format!("model = '{repo}'\nfile = '{file}'\nbatch_size = {batch_size}\n"),
+            );
+            let mut server = TestServer::start(
+                home.clone(),
+                &[],
+                &[("RUST_LOG", "info,memi::embed::local::llama=debug")],
+            );
+            if reindex {
+                server.ok(&["embeddings", "reindex"]);
+            }
+            for id in &ids {
+                server.wait_embedding(id, "embedded");
+            }
+            assert!(server.stop().success());
+            server.stderr()
+        };
+        run(1, false);
+        let single = vectors();
+        assert_eq!(single.len(), ids.len());
+        assert_ne!(single.first(), single.last());
+        let logs = run(4, true);
+        assert_eq!(single, vectors());
+        let allocations = logs.matches("created local embedding context").count();
+        assert!(
+            (2..=5).contains(&allocations),
+            "context allocations: {allocations}\n{logs}"
+        );
     }
 
     #[cfg(feature = "test-hooks")]
@@ -2151,9 +2154,9 @@ mod local {
         configure_home(
             &home,
             false,
-            &format!("model = \"{repo}\"\ncpu_threads = 2\n{config}"),
+            &format!("model = \"{repo}\"\nfile = \"weights.gguf\"\ncpu_threads = 2\n{config}"),
         );
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(home, &[], &[("MEMI_TEST_EMBEDDING_BATCH_TRACE", "1")]);
         for id in ids {
             server.wait_embedding(&id, "embedded");
@@ -2173,9 +2176,9 @@ mod local {
     fn interactive_demand_during_reindex() {
         let repo = "fixtures/encoder";
         let home = home(
-            "model = \"fixtures/encoder\"\ncpu_threads = 2\nbatch_size = 1\n[retrieval]\nsemantic_budget_ms = 1800\n",
+            "model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\ncpu_threads = 2\nbatch_size = 1\n[retrieval]\nsemantic_budget_ms = 1800\n",
         );
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let clock = home.path().join("idle-clock-ms");
         set_idle_clock(&clock, 0);
         let server = TestServer::start(
@@ -2254,8 +2257,8 @@ mod local {
     #[test]
     fn short_context_one_body_token() {
         let repo = "fixtures/encoder";
-        let home = home("model = \"fixtures/encoder\"\nmax_tokens = 3\n");
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        let home = home("model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\nmax_tokens = 3\n");
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(home, &[], &[]);
         let id = remember(&server, &"invoice ".repeat(12));
         let embedding = server.wait_embedding(&id, "embedded");
@@ -2271,14 +2274,10 @@ mod local {
     fn short_context_and_dense_text() {
         let repo = "fixtures/encoder";
         let home = home(
-            "model = \"fixtures/encoder\"\nmax_tokens = 12\ndocument_template = \"{title}: {text}\"\n",
+            "model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\nmax_tokens = 12\ndocument_template = \"{title}: {text}\"\n",
         );
-        let assets = snapshot(&home, repo, "", repo).join(repo);
+        let assets = snapshot(&home, repo, "weights.gguf").join(repo);
         bert(&assets, true);
-        let definition = fs::read_to_string(assets.join("tokenizer.json"))
-            .unwrap()
-            .replace("\"invoice\":3", "\"invoice\":3,\"a\":3,\"##a\":3");
-        write_asset(&assets, "tokenizer.json", definition);
         let server = TestServer::start(home, &[], &[]);
 
         let text = format!(
@@ -2300,8 +2299,8 @@ mod local {
     #[test]
     fn appending_past_the_last_character_chunk_marks_omission() {
         let repo = "fixtures/encoder";
-        let home = home("model = \"fixtures/encoder\"\nchunk_chars = 8\n");
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        let home = home("model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\nchunk_chars = 8\n");
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(home, &[], &[]);
         let text = "x".repeat(8 + 15 * 4);
         let id = remember(&server, &text);
@@ -2318,9 +2317,9 @@ mod local {
         let start = || {
             let repo = "fixtures/encoder";
             let home = home(
-                "model = \"fixtures/encoder\"\nmax_tokens = 6\ndocument_template = \"{title} {text}\"\n",
+                "model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\nmax_tokens = 6\ndocument_template = \"{title} {text}\"\n",
             );
-            bert(&snapshot(&home, repo, "", repo).join(repo), true);
+            bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
             let server = TestServer::start(home, &[], &[]);
             server.wait_embedding(&remember(&server, "warm"), "embedded");
             server
@@ -2344,9 +2343,9 @@ mod local {
     fn short_context_title_boundary_changes_split() {
         let repo = "fixtures/encoder";
         let home = home(
-            "model = \"fixtures/encoder\"\nmax_tokens = 6\ndocument_template = \"{title} {text}\"\n",
+            "model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\nmax_tokens = 6\ndocument_template = \"{title} {text}\"\n",
         );
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(home, &[], &[]);
         let write = server.ok(&["write", "--summary", "one", "two three four invoice"]);
         let id = write["memory"]["id"].as_str().unwrap();
@@ -2369,9 +2368,9 @@ mod local {
     fn full_title_budget_cannot_hide_a_merged_body_token() {
         let repo = "fixtures/encoder";
         let home = home(
-            "model = \"fixtures/encoder\"\nmax_tokens = 4\ndocument_template = \"{title}{text}\"\n",
+            "model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\nmax_tokens = 4\ndocument_template = \"{title}{text}\"\n",
         );
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(home, &[], &[]);
         // Both the title and the full document tokenize as the same two unknown words.
         let write = server.ok(&["write", "--summary", "one two", "invoice"]);
@@ -2384,9 +2383,9 @@ mod local {
     fn oversized_query_or_title() {
         let repo = "fixtures/encoder";
         let home = home(
-            "model = \"fixtures/encoder\"\nmax_tokens = 8\ndocument_template = \"{title}: {text}\"\n",
+            "model = \"fixtures/encoder\"\nfile = \"weights.gguf\"\nmax_tokens = 8\ndocument_template = \"{title}: {text}\"\n",
         );
-        bert(&snapshot(&home, repo, "", repo).join(repo), true);
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(home, &[], &[]);
         let title = "عنوان 長い 見出し titre title heading";
         let id = server.ok(&["write", "--summary", title, "invoice"])["memory"]["id"]
@@ -2417,93 +2416,20 @@ mod local {
     }
 
     fn gemma_fixture(model: &Path) {
-        tokenizer(model);
         write_asset(
             model,
-            "1_Pooling/config.json",
-            r#"{"embedding_dimension":768,"pooling_mode":"mean","include_prompt":true}"#,
-        );
-        write_asset(
-            model,
-            "config.json",
-            r#"{
-            "model_type":"embedding_gemma2",
-            "text_config":{
-                "attention_bias":false,"head_dim":4,"hidden_activation":"gelu_pytorch_tanh",
-                "hidden_size":4,"intermediate_size":4,"num_attention_heads":1,"num_hidden_layers":1,
-                "num_key_value_heads":1,"rms_norm_eps":0.000001,"vocab_size":4,"max_position_embeddings":32,
-                "sliding_window":3,"layer_types":["sliding_attention"],
-                "rope_parameters":{"sliding_attention":{"rope_theta":10000.0}},
-                "hidden_size_per_layer_input":4,"embedding_dim":768
-            }
-        }"#,
-        );
-        let identity = vec![
-            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-        ];
-        let mut tensors = vec![
-            (
-                "embed_tokens.weight",
-                vec![4, 4],
-                [[1., 2., 4., 8.]; 3]
-                    .into_iter()
-                    .chain([[8., 4., 2., 1.]])
-                    .flatten()
-                    .collect(),
-            ),
-            (
-                "ple.per_layer_model_projection.weight",
-                vec![4, 4],
-                identity.clone(),
-            ),
-            ("ple.per_layer_projection_norm.weight", vec![4], vec![1.; 4]),
-            ("norm.weight", vec![4], vec![1.; 4]),
-            (
-                "embedding_projection.weight",
-                vec![768, 4],
-                identity.repeat(192),
-            ),
-            ("layers.0.layer_scalar", vec![1], vec![1.]),
-        ];
-        for name in [
-            "layers.0.self_attn.q_proj.weight",
-            "layers.0.self_attn.k_proj.weight",
-            "layers.0.self_attn.v_proj.weight",
-            "layers.0.self_attn.o_proj.weight",
-            "layers.0.mlp.gate_proj.weight",
-            "layers.0.mlp.up_proj.weight",
-            "layers.0.mlp.down_proj.weight",
-            "layers.0.ple_block.per_layer_input_gate.weight",
-            "layers.0.ple_block.per_layer_projection.weight",
-        ] {
-            tensors.push((name, vec![4, 4], identity.clone()));
-        }
-        for name in [
-            "layers.0.self_attn.q_norm.weight",
-            "layers.0.self_attn.k_norm.weight",
-            "layers.0.input_layernorm.weight",
-            "layers.0.post_attention_layernorm.weight",
-            "layers.0.pre_feedforward_layernorm.weight",
-            "layers.0.post_feedforward_layernorm.weight",
-            "layers.0.ple_block.post_per_layer_input_norm.weight",
-        ] {
-            tensors.push((name, vec![4], vec![1.; 4]));
-        }
-        write_weights(
-            model,
-            tensors
-                .into_iter()
-                .map(|(name, shape, data)| (format!("language_model.{name}"), shape, data)),
+            "embeddinggemma-2-Q8_0.gguf",
+            super::server::bert_gguf(768, Some(1)),
         );
     }
 
     #[test]
     fn semantic_recall_returns_later_token_window() {
-        let repo = "google/embeddinggemma-2";
+        let repo = "fixtures/encoder";
         let home = home(
-            "max_tokens = 6\ndocument_template = \"{title} {text}\"\nquery_template = \"heading {text}\"\n",
+            "model = 'fixtures/encoder'\nfile = 'weights.gguf'\nmax_tokens = 6\ndocument_template = \"{title} {text}\"\nquery_template = \"heading {text}\"\n",
         );
-        gemma_fixture(&snapshot(&home, repo, "", repo).join(repo));
+        bert(&snapshot(&home, repo, "weights.gguf").join(repo), true);
         let server = TestServer::start(home, &[], &[]);
         let write = server.ok(&[
             "write",
@@ -2533,11 +2459,16 @@ mod local {
         write_asset(
             home.path(),
             "config.toml",
-            "[embedding]\nprovider = \"fastembed\"\n",
+            "[embedding]\nprovider = \"local\"\n",
         );
-        let repo = "google/embeddinggemma-2";
-        gemma_fixture(&snapshot(&home, repo, "", repo).join(repo));
-        let server = TestServer::start(home, &["--http=false"], &[]);
+        let repo = "ggml-org/embeddinggemma-2-GGUF";
+        gemma_fixture(&snapshot(&home, repo, "embeddinggemma-2-Q8_0.gguf").join(repo));
+        // The default-provider smoke test must not depend on GPU drivers or shader startup.
+        let server = TestServer::start(
+            home,
+            &["--http=false"],
+            &[("GGML_DISABLE_VULKAN", "1"), ("GGML_METAL_DEVICES", "0")],
+        );
         let id = remember(&server, "invoice");
         server.wait_embedding(&id, "embedded");
         let result = server.ok(&["recall", "--mode", "semantic", "invoice"]);
@@ -2546,7 +2477,7 @@ mod local {
         assert_eq!(status["model"], repo);
         assert_eq!(status["requested_device"], "auto");
         assert!(status["endpoint"].is_null());
-        #[cfg(not(any(feature = "cuda", feature = "metal")))]
+        #[cfg(not(any(feature = "vulkan", all(target_os = "macos", target_arch = "aarch64"))))]
         {
             assert_eq!(status["backend"], "cpu");
             assert!(status["fallback_reason"].is_null());
@@ -2560,34 +2491,57 @@ mod local {
     }
 
     #[test]
-    fn explicit_gguf_and_separate_tokenizer() {
-        let home = home(
-            "model = \"fixtures/quantized\"\nfile = \"weights/exact.gguf\"\ntokenizer = \"fixtures/tokenizer\"\n",
+    fn rejects_split_gguf_with_unhashed_sibling_weights() {
+        let home = home("model = 'fixtures/split'\nfile = 'm-00001-of-00002.gguf'\n");
+        let model =
+            snapshot(&home, "fixtures/split", "m-00001-of-00002.gguf").join("fixtures/split");
+        for i in 0..2 {
+            write_asset(
+                &model,
+                &format!("m-{:05}-of-00002.gguf", i + 1),
+                super::server::bert_gguf_part(4, Some(1), Some(i)),
+            );
+        }
+        let server = TestServer::start(home, &[], &[]);
+        assert_eq!(
+            model_failure(&server)["last_error"]["message"],
+            "embedding.file must be a single GGUF file; split GGUF models are not supported"
         );
-        // A corrupt exact file must fail as GGUF; neither the model's missing tokenizer
-        // nor valid safetensors next to it should be consulted instead.
-        let snapshot = snapshot(
-            &home,
-            "fixtures/quantized",
-            "weights/exact.gguf",
-            "fixtures/tokenizer",
+    }
+
+    #[test]
+    fn rejects_renamed_split_gguf() {
+        let home = home("model = 'fixtures/split'\nfile = 'weights.gguf'\n");
+        let model = snapshot(&home, "fixtures/split", "weights.gguf").join("fixtures/split");
+        write_asset(
+            &model,
+            "weights.gguf",
+            super::server::bert_gguf_part(4, Some(1), Some(0)),
         );
-        let model = snapshot.join("fixtures/quantized");
-        bert(&model, true);
-        fs::remove_file(model.join("tokenizer.json")).unwrap();
-        write_asset(&model, "weights/exact.gguf", b"not GGUF");
-        tokenizer(&snapshot.join("fixtures/tokenizer"));
+        let server = TestServer::start(home, &[], &[]);
+        assert_eq!(
+            model_failure(&server)["last_error"]["message"],
+            "embedding.file must be a single GGUF file; split GGUF models are not supported"
+        );
+    }
+
+    #[test]
+    fn explicit_gguf_uses_its_own_tokenizer() {
+        let repo = "fixtures/quantized";
+        let filename = "weights/exact.gguf";
+        let home = home("model = 'fixtures/quantized'\nfile = 'weights/exact.gguf'\n");
+        let model = snapshot(&home, repo, filename).join(repo);
+        write_asset(&model, "other.gguf", super::server::tiny_bert_gguf());
+        write_asset(&model, filename, b"not GGUF");
         let mut server = TestServer::start(home.clone(), &[], &[]);
-        let status = model_failure(&server);
         assert!(
-            status["last_error"]["message"]
+            model_failure(&server)["last_error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("weights/exact.gguf"),
-            "{status}"
+                .contains("embedding.file")
         );
         assert!(server.stop().success());
-        qwen_gguf(&model.join("weights/exact.gguf"));
+        write_asset(&model, filename, super::server::tiny_bert_gguf());
         let server = TestServer::start(home, &[], &[]);
         let id = remember(&server, "invoice due Friday");
         server.wait_embedding(&id, "embedded");
@@ -2595,83 +2549,25 @@ mod local {
             server.ok(&["recall", "--mode", "semantic", "invoice"])["results"][0]["id"],
             id
         );
-        assert_eq!(server.ok(&["embeddings", "status"])["dims"], 32);
+        assert_eq!(server.ok(&["embeddings", "status"])["dims"], 4);
     }
 
     #[test]
-    fn qwen_safetensors_with_model_prefix() {
-        let home = home("model = \"fixtures/qwen\"\n");
-        let repo = "fixtures/qwen";
-        let root = snapshot(&home, repo, "", repo).join(repo);
-        tokenizer(&root);
-        write_asset(
-            &root,
-            "config.json",
-            r#"{
-            "model_type":"qwen3","attention_bias":false,"attention_dropout":0.0,
-            "head_dim":4,"hidden_act":"silu","hidden_size":4,"intermediate_size":4,
-            "max_position_embeddings":32,"num_attention_heads":1,"num_hidden_layers":1,
-            "num_key_value_heads":1,"rms_norm_eps":0.000001,"rope_theta":10000.0,"vocab_size":4
-        }"#,
-        );
-        let mut tensors = vec![
-            (
-                "model.embed_tokens.weight".into(),
-                vec![4, 4],
-                [1., 2., 4., 8.].repeat(4),
-            ),
-            ("model.norm.weight".into(), vec![4], vec![1.; 4]),
-        ];
-        let identity = vec![
-            1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1.,
-        ];
-        for name in [
-            "self_attn.q_proj",
-            "self_attn.k_proj",
-            "self_attn.v_proj",
-            "self_attn.o_proj",
-            "mlp.gate_proj",
-            "mlp.up_proj",
-            "mlp.down_proj",
-        ] {
-            tensors.push((
-                format!("model.layers.0.{name}.weight"),
-                vec![4, 4],
-                identity.clone(),
-            ));
-        }
-        for name in [
-            "self_attn.q_norm",
-            "self_attn.k_norm",
-            "input_layernorm",
-            "post_attention_layernorm",
-        ] {
-            tensors.push((
-                format!("model.layers.0.{name}.weight"),
-                vec![4],
-                vec![1.; 4],
-            ));
-        }
-        write_weights(&root, tensors);
-        write_asset(
-            &root,
-            "1_Pooling/config.json",
-            r#"{"pooling_mode_mean_tokens":true}"#,
-        );
+    fn explicit_gguf_pooling_controls_output() {
+        let repo = "fixtures/encoder";
+        let file = "weights.gguf";
+        let home = home("model = 'fixtures/encoder'\nfile = 'weights.gguf'\n");
+        let model = snapshot(&home, repo, file).join(repo);
+        write_asset(&model, file, super::server::bert_gguf(4, Some(4)));
         let mut incompatible = TestServer::start(home.clone(), &[], &[]);
-        let status = model_failure(&incompatible);
         assert!(
-            status["last_error"]["message"]
+            model_failure(&incompatible)["last_error"]["message"]
                 .as_str()
                 .unwrap()
                 .contains("pooling")
         );
         assert!(incompatible.stop().success());
-        write_asset(
-            &root,
-            "1_Pooling/config.json",
-            r#"{"pooling_mode_lasttoken":true}"#,
-        );
+        write_asset(&model, file, super::server::bert_gguf(4, Some(3)));
         let server = TestServer::start(home, &[], &[]);
         let id = remember(&server, "invoice");
         server.wait_embedding(&id, "embedded");
@@ -2681,62 +2577,12 @@ mod local {
         );
     }
 
-    fn qwen_gguf(path: &Path) {
-        use candle_core::{
-            Device, Tensor,
-            quantized::{
-                GgmlDType, QTensor,
-                gguf_file::{self, Value},
-            },
-        };
-        let int = Value::U32;
-        let meta = [
-            ("general.architecture", Value::String("qwen3".into())),
-            ("qwen3.embedding_length", int(32)),
-            ("qwen3.attention.head_count", int(1)),
-            ("qwen3.feed_forward_length", int(32)),
-            ("qwen3.context_length", int(32)),
-            ("qwen3.block_count", int(1)),
-            ("qwen3.attention.head_count_kv", int(1)),
-            ("qwen3.attention.layer_norm_rms_epsilon", Value::F32(1e-6)),
-            ("qwen3.rope.freq_base", Value::F32(10000.0)),
-        ];
-        let table = Tensor::from_vec(
-            (0..4 * 32).map(|i| (i % 32 + 1) as f32).collect::<Vec<_>>(),
-            (4, 32),
-            &Device::Cpu,
-        )
-        .unwrap();
-        let norm = Tensor::new(&[1_f32; 32], &Device::Cpu).unwrap();
-        let matrix = Tensor::eye(32, candle_core::DType::F32, &Device::Cpu).unwrap();
-        let tokens = QTensor::quantize(&table, GgmlDType::Q4_0).unwrap();
-        let norms = QTensor::quantize(&norm, GgmlDType::F32).unwrap();
-        let dense = QTensor::quantize(&matrix, GgmlDType::Q4_0).unwrap();
-        let tensors = [
-            ("token_embd.weight", &tokens),
-            ("output_norm.weight", &norms),
-            ("blk.0.attn_q_norm.weight", &norms),
-            ("blk.0.attn_k_norm.weight", &norms),
-            ("blk.0.attn_norm.weight", &norms),
-            ("blk.0.ffn_norm.weight", &norms),
-            ("blk.0.attn_q.weight", &dense),
-            ("blk.0.attn_k.weight", &dense),
-            ("blk.0.attn_v.weight", &dense),
-            ("blk.0.attn_output.weight", &dense),
-            ("blk.0.ffn_gate.weight", &dense),
-            ("blk.0.ffn_up.weight", &dense),
-            ("blk.0.ffn_down.weight", &dense),
-        ];
-        let mut file = fs::File::create(path).unwrap();
-        let meta: Vec<_> = meta.iter().map(|(key, value)| (*key, value)).collect();
-        gguf_file::write(&mut file, &meta, &tensors).unwrap();
-    }
-
     #[test]
-    fn missing_tokenizer_or_unsupported_checkpoint() {
-        let home = home("model = \"fixtures/unsupported\"\n");
+    fn missing_pooling_or_unsupported_checkpoint() {
         let repo = "fixtures/unsupported";
-        let model = snapshot(&home, repo, "", repo).join(repo);
+        let file = "weights.gguf";
+        let home = home("model = 'fixtures/unsupported'\nfile = 'weights.gguf'\n");
+        let model = snapshot(&home, repo, file).join(repo);
         bert(&model, false);
         let mut server = TestServer::start(home.clone(), &[], &[]);
         let status = model_failure(&server);
@@ -2753,15 +2599,14 @@ mod local {
             id
         );
         assert!(server.stop().success());
-        bert(&model, true);
-        fs::remove_file(model.join("tokenizer.json")).unwrap();
+        fs::remove_file(model.join(file)).unwrap();
         let server = TestServer::start(home, &[], &[]);
         let status = model_failure(&server);
         assert!(
             status["last_error"]["message"]
                 .as_str()
                 .unwrap()
-                .contains("embedding.tokenizer"),
+                .contains(file),
             "{status}"
         );
     }

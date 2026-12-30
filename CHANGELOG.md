@@ -4,7 +4,7 @@
 
 - The web UI now checks `Host` and `Origin` to protect against websites that point their names at memi. If you open it under another name, add it to `[server] ui_hosts` and restart. This is not a login; MCP and the CLI API are unchanged.
 - breaking: embedding configuration uses `model` instead of `preset`. HTTP vectors from 0.4.1 and earlier are re-embedded because their fingerprint cannot verify compatibility. See [Migrating from presets](docs/reference/embeddings.md#migrating-from-presets).
-- opt-in [local embeddings](docs/reference/embeddings.md#local-inference) with FastEmbed: a separate embedding service is no longer required. Default builds and keyword-only setup are unchanged. Status reports local loading, device, CPU fallback and indexing progress.
+- opt-in local GGUF embeddings with llama.cpp: build with `llama` (CPU and Apple Silicon Metal) or `vulkan` (Linux Vulkan plus CPU) and set `embedding.provider = "local"`. Select an exact Hugging Face repository and GGUF file, or omit both to use EmbeddingGemma 2 Q8_0. Default builds and keyword-only setup remain engine-free. Status reports local loading, device, CPU fallback and indexing progress.
 - a failed replacement embedding probe no longer discards the previous vector index; switching local backends keeps the index only if a compatibility check passes on that server
 - JSONL vector imports now verify both the embedding space and the record input with the existing fingerprint field; unverifiable vectors are re-embedded
 

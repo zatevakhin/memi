@@ -1,8 +1,7 @@
 //! Local inference consumes explicit file paths. No loader in this module can fetch assets.
 
-mod bert;
 mod cache;
-mod gemma;
+pub(super) mod llama;
 
 use std::{
     fs::{self, File},
@@ -12,12 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use candle_core::{DType, Device, quantized::gguf_file};
-use candle_nn::VarBuilder;
-use fastembed::{EmbeddingGemma2Config, Qwen3Config, Qwen3Model, Qwen3TextEmbedding};
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use tokenizers::{EncodeOptions, Override, Tokenizer};
 use tokio::sync::{Mutex, Notify};
 
 use super::{EmbedResult, Failure, Settings, fingerprint};
@@ -370,7 +364,7 @@ impl Engine {
                 .map_err(Clone::clone)
                 .and_then(|loaded| {
                     #[cfg(feature = "test-hooks")]
-                    if loaded.backend == "cuda"
+                    if loaded.backend == "vulkan"
                         && std::env::var_os("MEMI_TEST_EMBEDDING_DEVICE_FAILURE").as_deref()
                             == Some(std::ffi::OsStr::new("runtime"))
                         && inputs
@@ -380,7 +374,7 @@ impl Engine {
                         return Err(unavailable(INFERENCE_FAILED));
                     }
                     loaded.chunker.check_overheads(&overheads)?;
-                    loaded.embed(&inputs, None)
+                    loaded.embed(&inputs)
                 });
             if matches!(slot.model, Some(Ok(ref model)) if model.backend != "cpu")
                 && result
@@ -448,7 +442,7 @@ impl Engine {
 
 struct Loaded {
     chunker: Arc<DocumentChunker>,
-    model: Model,
+    inference: llama::Inference,
     identity: String,
     backend_identities: Vec<String>,
     backend: &'static str,
@@ -456,7 +450,7 @@ struct Loaded {
 
 // Keep only the tokenizer and limit for cached recall after the model unloads.
 pub(crate) struct DocumentChunker {
-    tokenizer: Tokenizer,
+    tokenizer: llama::Model,
     cap: usize,
 }
 
@@ -470,26 +464,6 @@ fn awaiting_activation() -> Failure {
     )
 }
 
-pub(crate) unsafe fn configure_cpu_threads(configured: Option<usize>) {
-    let threads = configured.unwrap_or_else(|| {
-        std::thread::available_parallelism().map_or(1, |count| count.get().min(2))
-    });
-    // FastEmbed enables the tokenizer's separate pool, which does not read Rayon settings.
-    tokenizers::parallelism::set_max_threads(threads);
-    let threads = threads.to_string();
-    // SAFETY: the caller configures the CLI before starting the runtime or native pools.
-    unsafe {
-        std::env::set_var("RAYON_NUM_THREADS", &threads);
-        std::env::set_var("CANDLE_NUM_THREADS", &threads);
-    }
-}
-
-enum Model {
-    Bert(Box<bert::Model>),
-    Gemma(Box<gemma::Model>),
-    Qwen(Box<Qwen3TextEmbedding>),
-}
-
 impl Loaded {
     fn prepare(
         root: &Path,
@@ -498,212 +472,157 @@ impl Loaded {
         fallback: &mut Option<&'static str>,
     ) -> EmbedResult<Self> {
         #[cfg(feature = "test-hooks")]
+        tracing::info!("test local model preparation started");
+        #[cfg(feature = "test-hooks")]
+        if *fallback == Some("accelerator inference failed")
+            && std::env::var_os("MEMI_TEST_EMBEDDING_CPU_FAILURE").is_some()
         {
-            tracing::info!("test local model preparation started");
-            if *fallback == Some("accelerator inference failed")
-                && std::env::var_os("MEMI_TEST_EMBEDDING_CPU_FAILURE").is_some()
-            {
-                return Err(unavailable("CPU could not load or probe this model"));
-            }
-            if let Ok(expected) = std::env::var("MEMI_TEST_EMBEDDING_EXPECT_CPU_THREADS") {
-                let expected: usize = expected.parse().expect("test thread count");
-                let lanes = std::sync::atomic::AtomicUsize::new(0);
-                candle_core::utils::barrier_pool().execute(|_| {
-                    lanes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                });
-                if candle_core::utils::get_num_threads() != expected
-                    || lanes.into_inner() != expected
-                    || tokenizers::parallelism::max_threads() != expected
-                {
-                    return Err(unavailable("incorrect native CPU thread limit"));
-                }
-            }
+            return Err(unavailable("CPU could not load or probe this model"));
         }
-        let assets = Assets::open(root, config, &settings.model)?;
-        let bad_tokenizer = "invalid tokenizer.json; check embedding.tokenizer";
-        let mut definition: serde_json::Map<String, serde_json::Value> =
-            read_json(&assets.tokenizer, bad_tokenizer)?;
-        definition.insert("padding".into(), serde_json::Value::Null);
-        definition.insert("truncation".into(), serde_json::Value::Null);
-        let bytes = serde_json::to_vec(&definition).map_err(|_| unavailable(bad_tokenizer))?;
-        let tokenizer = tokenizers::from_bytes(bytes).map_err(|_| unavailable(bad_tokenizer))?;
-        let digest = assets.digest()?;
-        let prepare = |device: &Device, accelerator| {
-            let loaded = Self::load(
-                &assets,
-                &tokenizer,
-                &digest,
-                device,
-                config,
-                settings,
-                accelerator,
-            )?;
-            let probe = loaded
-                .embed(&[settings.local_probe()], accelerator)?
-                .pop()
-                .ok_or_else(|| unavailable("local model probe returned no vector"))?;
-            let dims = settings.dims.unwrap_or(probe.len());
-            settings.normalize(probe, dims).map_err(|error| {
-                if error.code == "dimension_mismatch" {
-                    unavailable(error.message)
-                } else {
-                    unavailable("local model probe returned an invalid vector")
-                }
-            })?;
-            Ok(loaded)
-        };
-        if fallback.is_none() && config.device.as_deref() != Some("cpu") {
-            #[cfg(feature = "test-hooks")]
-            if std::env::var_os("MEMI_TEST_EMBEDDING_DEVICE_FAILURE").as_deref()
-                == Some(std::ffi::OsStr::new("runtime"))
-            {
-                // Exercise accelerator state transitions without an accelerator in offline tests.
-                let mut loaded = prepare(&Device::Cpu, None)?;
-                loaded.backend = "cuda";
-                loaded.identity = fingerprint(&["test accelerator".into(), loaded.identity]);
-                return Ok(loaded);
-            }
-            #[cfg(feature = "test-hooks")]
-            let simulate_metal = matches!(
-                std::env::var("MEMI_TEST_EMBEDDING_DEVICE_FAILURE").as_deref(),
-                Ok("load" | "probe")
-            );
-            #[cfg(not(feature = "test-hooks"))]
-            let simulate_metal = false;
-            let device = if simulate_metal {
-                Ok(Some(Device::Cpu))
-            } else {
-                gpu()
-            };
-            let accelerator_expected = cfg!(any(feature = "cuda", feature = "metal"));
-            #[cfg(feature = "test-hooks")]
-            let accelerator_expected = accelerator_expected
-                || std::env::var_os("MEMI_TEST_EMBEDDING_DEVICE_FAILURE")
-                    .is_some_and(|failure| failure == "unavailable");
-            match device {
-                Ok(Some(device)) => {
-                    let backend = if device.is_cuda() { "cuda" } else { "metal" };
-                    if let Ok(loaded) = prepare(&device, Some(backend)) {
-                        return Ok(loaded);
-                    }
-                    *fallback = Some("accelerator could not load or probe this model");
-                }
-                Ok(None) if accelerator_expected => {
-                    *fallback = Some("accelerator backend is unavailable on this platform")
-                }
-                Err(reason) => *fallback = Some(reason),
-                Ok(None) => {}
-            }
-        }
-        prepare(&Device::Cpu, None)
-    }
+        let file = config.file_name();
+        let path = asset(root, &settings.model, file)?;
+        llama::Model::check_file(&path).map_err(unavailable)?;
+        let mut reader = BufReader::new(
+            File::open(&path).map_err(|_| unavailable("could not read cached GGUF"))?,
+        );
+        let mut hash = Sha256::new();
+        io::copy(&mut reader, &mut hash).map_err(|_| unavailable("could not read cached GGUF"))?;
+        let digest = format!("{:x}", hash.finalize());
+        #[cfg(feature = "test-hooks")]
+        let fault = std::env::var("MEMI_TEST_EMBEDDING_DEVICE_FAILURE").ok();
+        #[cfg(not(feature = "test-hooks"))]
+        let fault: Option<String> = None;
 
-    fn load(
-        assets: &Assets,
-        tokenizer: &Tokenizer,
-        digest: &str,
-        device: &Device,
-        config: &EmbeddingConfig,
-        settings: &Settings,
-        accelerator: Option<&'static str>,
-    ) -> EmbedResult<Self> {
-        let backend = if device.is_cuda() {
-            "cuda"
-        } else if device.is_metal() {
-            "metal"
-        } else {
-            "cpu"
-        };
-        let (model, capacity) = assets.load(tokenizer, device, accelerator)?;
+        let cpu = llama::Device::select(false)
+            .map_err(unavailable)?
+            .ok_or_else(|| unavailable("no llama.cpp CPU device"))?;
+        // The small vocabulary-only handle survives idle unload without retaining weights.
+        let tokenizer = llama::Model::load(&path, &cpu, true).map_err(unavailable)?;
+        let capacity = tokenizer.capacity();
         let cap = config.max_tokens.unwrap_or(capacity);
         if cap == 0 || cap > capacity {
             return Err(unavailable(format!(
                 "embedding.max_tokens must be within the model capacity of {capacity}"
             )));
         }
-        // v5 makes the boundaries independent of other records in the batch.
-        let identity_for = |backend: &str| {
-            let version = if backend == "cuda" && matches!(&model, Model::Bert(_) | Model::Gemma(_))
-            {
-                "fastembed-candle-0.11.0/local-v6"
-            } else {
-                "fastembed-candle-0.11.0/local-v5"
+        let chunker = Arc::new(DocumentChunker { tokenizer, cap });
+        let threads = config.cpu_threads.unwrap_or_else(|| {
+            std::thread::available_parallelism().map_or(1, |count| count.get().min(2))
+        });
+        let threads = i32::try_from(threads)
+            .map_err(|_| unavailable("embedding.cpu_threads exceeds llama.cpp's thread range"))?;
+        let prepare = |device: &llama::Device, backend: &'static str| {
+            let diagnostic = |stage, error: Failure| {
+                if backend != "cpu" {
+                    tracing::debug!(backend, stage, reason = %error.message, "local embedding accelerator engine error");
+                }
+                error
             };
-            fingerprint(&[
-                version.into(),
-                backend.into(),
-                settings.model.clone(),
-                config.file.clone().unwrap_or_default(),
-                config.tokenizer.as_ref().unwrap_or(&settings.model).clone(),
-                digest.into(),
-                settings.dims.map(|d| d.to_string()).unwrap_or_default(),
-                settings.query_template.clone(),
-                settings.document_template.clone(),
-                settings.chunk_chars.to_string(),
-                cap.to_string(),
-                "l2".into(),
-            ])
+            let model = if backend != "cpu" && fault.as_deref() == Some("load") {
+                Err(unavailable("accelerator could not load this model"))
+            } else {
+                llama::Model::load(&path, device, false).map_err(unavailable)
+            }
+            .map_err(|error| diagnostic("load", error))?;
+            let identity_for = |backend: &str| {
+                fingerprint(&[
+                    "llama.cpp/6edb00f/local-v1".into(),
+                    backend.into(),
+                    settings.model.clone(),
+                    file.into(),
+                    digest.clone(),
+                    model.pooling().into(),
+                    settings.dims.map(|d| d.to_string()).unwrap_or_default(),
+                    settings.query_template.clone(),
+                    settings.document_template.clone(),
+                    settings.chunk_chars.to_string(),
+                    cap.to_string(),
+                    "l2".into(),
+                ])
+            };
+            let identity = identity_for(backend);
+            let backend_identities = ["cpu", "vulkan", "metal"]
+                .into_iter()
+                .map(identity_for)
+                .collect();
+            let loaded = Self {
+                chunker: chunker.clone(),
+                inference: llama::Inference::start(model, threads).map_err(unavailable)?,
+                identity,
+                backend_identities,
+                backend,
+            };
+            if backend != "cpu" && fault.as_deref() == Some("probe") {
+                return Err(diagnostic(
+                    "probe",
+                    unavailable("accelerator could not probe this model"),
+                ));
+            }
+            let batch_size = if settings.adaptive_batch {
+                if backend == "cpu" { 4 } else { 8 }
+            } else {
+                settings.batch_size
+            };
+            let probe_error = |error| diagnostic("probe", error);
+            let search = loaded
+                .embed(&[settings.local_probe()])
+                .map_err(probe_error)?;
+            let batch = loaded
+                .embed(&vec![settings.document(None, "a"); batch_size])
+                .map_err(probe_error)?;
+            let dims = settings.dims.unwrap_or(search[0].len());
+            for vector in search.into_iter().chain(batch) {
+                settings
+                    .normalize(vector, dims)
+                    .map_err(|error| probe_error(unavailable(error.message)))?;
+            }
+            Ok(loaded)
         };
-        let identity = identity_for(backend);
-        let backend_identities: Vec<_> = ["cpu", "cuda", "metal"]
-            .into_iter()
-            .map(identity_for)
-            .collect();
-        #[cfg(feature = "test-hooks")]
-        let backend_identities = if std::env::var_os("MEMI_TEST_EMBEDDING_DEVICE_FAILURE")
-            .as_deref()
-            == Some(std::ffi::OsStr::new("runtime"))
-        {
-            let mut ids = backend_identities;
-            ids.push(fingerprint(&[
-                "test accelerator".into(),
-                identity_for("cpu"),
-            ]));
-            ids
-        } else {
-            backend_identities
-        };
-        Ok(Self {
-            chunker: Arc::new(DocumentChunker {
-                tokenizer: tokenizer.clone(),
-                cap,
-            }),
-            model,
-            identity,
-            backend_identities,
-            backend,
-        })
-    }
-
-    fn embed(
-        &self,
-        inputs: &[String],
-        accelerator_probe: Option<&'static str>,
-    ) -> EmbedResult<Vec<Vec<f32>>> {
-        let encodings = self.chunker.encode(inputs)?;
-        for input in &encodings {
-            if !self.chunker.fits(input) {
-                return Err(oversized_input());
+        if fallback.is_none() && config.device.as_deref() != Some("cpu") {
+            if fault.as_deref() == Some("runtime") {
+                return prepare(&cpu, "vulkan");
+            }
+            if matches!(fault.as_deref(), Some("load" | "probe")) {
+                return prepare(&cpu, "vulkan").or_else(|_| {
+                    *fallback = Some("accelerator could not load or probe this model");
+                    prepare(&cpu, "cpu")
+                });
+            }
+            let selected = match fault.as_deref() {
+                Some("init") => Err("accelerator initialization failed"),
+                Some("unavailable") => Ok(None),
+                _ => llama::Device::select(true),
+            };
+            match selected {
+                Ok(Some(device)) => match prepare(&device, device.name) {
+                    Ok(loaded) => return Ok(loaded),
+                    Err(_) => {
+                        *fallback = Some("accelerator could not load or probe this model");
+                    }
+                },
+                Ok(None)
+                    if llama::ACCELERATOR.is_some() || fault.as_deref() == Some("unavailable") =>
+                {
+                    *fallback = Some("accelerator backend is unavailable on this platform");
+                }
+                Ok(None) => {}
+                Err(reason) => *fallback = Some(reason),
             }
         }
-        let run = || match &self.model {
-            Model::Bert(model) => encodings
-                .iter()
-                .map(|input| model.embed(input.ids()))
-                .collect(),
-            Model::Gemma(model) => encodings
-                .iter()
-                .map(|input| model.embed(input.ids()))
-                .collect(),
-            Model::Qwen(model) => model.embed(inputs),
-        };
-        let result = || {
-            #[cfg(feature = "test-hooks")]
-            test_accelerator_error(accelerator_probe, "probe")?;
-            run()
-        };
-        result().map_err(|error| {
-            log_accelerator_error(accelerator_probe, "probe", &error);
+        prepare(&cpu, "cpu")
+    }
+
+    fn embed(&self, inputs: &[String]) -> EmbedResult<Vec<Vec<f32>>> {
+        let sequences = self.chunker.encode(inputs)?;
+        if sequences.iter().any(|tokens| !self.chunker.fits(tokens)) {
+            return Err(oversized_input());
+        }
+        self.inference.embed(sequences).map_err(|reason| {
+            tracing::debug!(
+                backend = self.backend,
+                reason,
+                "local embedding inference failed"
+            );
             unavailable(INFERENCE_FAILED)
         })
     }
@@ -712,12 +631,7 @@ impl Loaded {
 impl DocumentChunker {
     // A body adjacent to the title can merge into its final token.
     fn check_overheads(&self, overheads: &[String]) -> EmbedResult<()> {
-        if !overheads.is_empty()
-            && self
-                .encode(overheads)?
-                .iter()
-                .any(|e| e.ids().len() >= self.cap)
-        {
+        if !overheads.is_empty() && self.encode(overheads)?.iter().any(|e| e.len() >= self.cap) {
             return Err(oversized_input());
         }
         Ok(())
@@ -776,267 +690,15 @@ impl DocumentChunker {
         Ok(chunks)
     }
 
-    fn fits(&self, input: &tokenizers::Encoding) -> bool {
-        (1..=self.cap).contains(&input.ids().len())
+    fn fits(&self, input: &llama::Tokens) -> bool {
+        (1..=self.cap).contains(&input.len())
     }
 
-    fn encode(&self, inputs: &[String]) -> EmbedResult<Vec<tokenizers::Encoding>> {
-        let mut options = EncodeOptions::default();
-        options.padding = Override::Off;
-        options.truncation = Override::Off;
-        self.tokenizer
-            .encode(
-                inputs.iter().map(String::as_str).collect::<Vec<_>>(),
-                &options,
-            )
-            .wait()
-            .map_err(|_| unavailable("local tokenizer rejected an input"))
-    }
-}
-
-fn gpu() -> std::result::Result<Option<Device>, &'static str> {
-    #[cfg(feature = "test-hooks")]
-    if let Some(failure) = std::env::var_os("MEMI_TEST_EMBEDDING_DEVICE_FAILURE") {
-        if failure == "unavailable" {
-            return Ok(None);
-        }
-        return Err("accelerator initialization failed");
-    }
-    #[cfg(all(feature = "cuda", target_os = "linux", target_arch = "x86_64"))]
-    // A resident model moves between blocking workers; use a stream that is not
-    // implicitly selected by the calling thread, including when freeing tensors.
-    return Device::new_cuda_with_stream(0)
-        .map(Some)
-        .map_err(|_| "CUDA initialization failed");
-    #[cfg(all(feature = "metal", target_os = "macos", target_arch = "aarch64"))]
-    return Device::new_metal(0)
-        .map(Some)
-        .map_err(|_| "Metal initialization failed");
-    #[cfg(not(any(
-        all(feature = "cuda", target_os = "linux", target_arch = "x86_64"),
-        all(feature = "metal", target_os = "macos", target_arch = "aarch64"),
-    )))]
-    Ok(None)
-}
-
-struct Assets {
-    tokenizer: PathBuf,
-    weights: Vec<PathBuf>,
-    config: Option<PathBuf>,
-    index: Option<PathBuf>,
-    pooling: Option<PathBuf>,
-    selection: Selection,
-}
-
-enum Selection {
-    Bert(bert::Config),
-    Gemma(Box<EmbeddingGemma2Config>),
-    Qwen(Box<Qwen3Config>),
-    Gguf(String),
-}
-
-#[derive(Deserialize)]
-struct WeightIndex {
-    weight_map: std::collections::BTreeMap<String, String>,
-}
-
-impl WeightIndex {
-    fn shards(&self) -> EmbedResult<std::collections::BTreeSet<&str>> {
-        let names = self
-            .weight_map
-            .values()
-            .map(String::as_str)
-            .collect::<std::collections::BTreeSet<_>>();
-        if names.is_empty()
-            || names
-                .iter()
-                .any(|name| !safe_asset_path(name) || !name.ends_with(".safetensors"))
-        {
-            return Err(unavailable(
-                "invalid shards in model.safetensors.index.json",
-            ));
-        }
-        Ok(names)
-    }
-}
-
-impl Assets {
-    fn open(root: &Path, config: &EmbeddingConfig, model: &str) -> EmbedResult<Self> {
-        let tokenizer = asset(root, config.tokenizer.as_deref().unwrap_or(model), "tokenizer.json")
-            .map_err(|_| unavailable("tokenizer.json is missing or unsafe; prepare the cache or set embedding.tokenizer to its repository"))?;
-        if let Some(file) = &config.file {
-            return Ok(Self {
-                tokenizer,
-                weights: vec![asset(root, model, file)?],
-                config: None,
-                index: None,
-                pooling: None,
-                selection: Selection::Gguf(file.clone()),
-            });
-        }
-        let cfg = asset(root, model, "config.json")?;
-        let bytes = fs::read(&cfg).map_err(|_| unavailable("could not read cached config.json"))?;
-        let parsed: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|_| unavailable("invalid cached config.json"))?;
-        let pooling = match root.join(model).join("1_Pooling").symlink_metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-            _ => Some(asset(root, model, "1_Pooling/config.json")?),
-        };
-        let selection = match parsed["model_type"].as_str() {
-            Some("bert") => {
-                if let Some(path) = &pooling {
-                    check_pooling(path, "pooling_mode_cls_token")?;
-                } else if model != "BAAI/bge-small-en-v1.5" {
-                    return Err(unavailable(
-                        "BERT pooling is ambiguous: missing 1_Pooling/config.json",
-                    ));
-                }
-                let cfg = serde_json::from_value(parsed)
-                    .map_err(|_| unavailable("invalid BERT config.json"))?;
-                Selection::Bert(cfg)
-            }
-            Some("embedding_gemma2") => {
-                let cfg = serde_json::from_value(parsed)
-                    .map_err(|_| unavailable("invalid EmbeddingGemma 2 config.json"))?;
-                if let Some(path) = &pooling {
-                    check_pooling(path, "pooling_mode_mean_tokens")?;
-                }
-                Selection::Gemma(Box::new(cfg))
-            }
-            Some("qwen3") => {
-                let cfg = serde_json::from_value(parsed)
-                    .map_err(|_| unavailable("invalid Qwen3 config.json"))?;
-                if let Some(path) = &pooling {
-                    check_pooling(path, "pooling_mode_lasttoken")?;
-                }
-                Selection::Qwen(Box::new(cfg))
-            }
-            _ => {
-                return Err(unavailable(
-                    "unsupported architecture in embedding.model config.json",
-                ));
-            }
-        };
-        let single = "model.safetensors";
-        let (weights, index) = if let Ok(path) = asset(root, model, single) {
-            (vec![path], None)
-        } else {
-            let index = asset(root, model, "model.safetensors.index.json")
-                .map_err(|_| unavailable("missing or unsafe model.safetensors and model.safetensors.index.json; prepare the model cache"))?;
-            let manifest: WeightIndex = read_json(&index, "invalid model.safetensors.index.json")?;
-            let weights = manifest
-                .shards()?
-                .into_iter()
-                .map(|name| asset(root, model, name))
-                .collect::<EmbedResult<_>>()?;
-            (weights, Some(index))
-        };
-        Ok(Self {
-            tokenizer,
-            weights,
-            config: Some(cfg),
-            index,
-            pooling,
-            selection,
-        })
-    }
-
-    fn load(
-        &self,
-        tokenizer: &Tokenizer,
-        device: &Device,
-        accelerator: Option<&'static str>,
-    ) -> EmbedResult<(Model, usize)> {
-        let failed = |error, message| {
-            log_accelerator_error(accelerator, "load", &error);
-            unavailable(message)
-        };
-        let vb = || {
-            let weights = || {
-                #[cfg(feature = "test-hooks")]
-                test_accelerator_error(accelerator, "load")?;
-                // Candle maps these read-only files. Published files must not be modified in place.
-                unsafe { VarBuilder::from_mmaped_safetensors(&self.weights, DType::F32, device) }
-            };
-            weights()
-                .map_err(|error| failed(error, "invalid cached safetensors for embedding.model"))
-        };
-        match &self.selection {
-            Selection::Bert(config) => {
-                let capacity = config.max_position_embeddings;
-                let model = bert::Model::load(config.clone(), vb()?).map_err(|error| {
-                    failed(
-                        error,
-                        "unsupported BERT checkpoint or incompatible cached weights",
-                    )
-                })?;
-                Ok((Model::Bert(Box::new(model)), capacity))
-            }
-            Selection::Gemma(config) => {
-                let capacity = config.text().max_position_embeddings.min(8192);
-                let model = gemma::Model::load(config, vb()?).map_err(|error| {
-                    failed(
-                        error,
-                        "unsupported EmbeddingGemma 2 checkpoint or incompatible cached weights",
-                    )
-                })?;
-                Ok((Model::Gemma(Box::new(model)), capacity))
-            }
-            Selection::Qwen(config) => {
-                let capacity = config.max_position_embeddings;
-                let vb = vb()?;
-                let vb = if vb.contains_tensor("model.embed_tokens.weight") {
-                    vb.pp("model")
-                } else {
-                    vb
-                };
-                let model = Qwen3Model::new(*config.clone(), vb).map_err(|error| {
-                    failed(
-                        error,
-                        "unsupported Qwen3 checkpoint or incompatible cached weights",
-                    )
-                })?;
-                Ok((
-                    Model::Qwen(Box::new(Qwen3TextEmbedding::new(model, tokenizer.clone()))),
-                    capacity,
-                ))
-            }
-            Selection::Gguf(name) => {
-                let bad = |error| {
-                    log_accelerator_error(accelerator, "load", &error);
-                    unavailable(format!(
-                        "unsupported Qwen3 checkpoint in embedding.file {name}"
-                    ))
-                };
-                let mut file = File::open(&self.weights[0])
-                    .map_err(|_| unavailable("could not open embedding.file"))?;
-                let content = gguf_file::Content::read(&mut file).map_err(bad)?;
-                let model = Qwen3Model::from_gguf(&content, &mut file, device).map_err(bad)?;
-                let capacity = model.config().max_position_embeddings;
-                Ok((
-                    Model::Qwen(Box::new(Qwen3TextEmbedding::new(model, tokenizer.clone()))),
-                    capacity,
-                ))
-            }
-        }
-    }
-
-    fn digest(&self) -> EmbedResult<String> {
-        let mut digests = Vec::new();
-        for path in [&self.tokenizer]
-            .into_iter()
-            .chain(self.config.iter())
-            .chain(self.pooling.iter())
-            .chain(self.index.iter())
-            .chain(&self.weights)
-        {
-            let read_failed = |_| unavailable("could not read cached model assets");
-            let mut reader = BufReader::new(File::open(path).map_err(read_failed)?);
-            let mut hash = Sha256::new();
-            io::copy(&mut reader, &mut hash).map_err(read_failed)?;
-            digests.push(format!("{:x}", hash.finalize()));
-        }
-        Ok(fingerprint(&digests))
+    fn encode(&self, inputs: &[String]) -> EmbedResult<Vec<llama::Tokens>> {
+        inputs
+            .iter()
+            .map(|input| self.tokenizer.tokenize(input).map_err(unavailable))
+            .collect()
     }
 }
 
@@ -1069,107 +731,12 @@ fn asset(root: &Path, repo: &str, name: &str) -> EmbedResult<PathBuf> {
     Ok(path)
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path, message: &'static str) -> EmbedResult<T> {
-    let mut file = BufReader::new(File::open(path).map_err(|_| unavailable(message))?);
-    serde_json::from_reader(&mut file).map_err(|_| unavailable(message))
-}
-
-fn check_pooling(path: &Path, expected: &str) -> EmbedResult<()> {
-    let settings: serde_json::Map<String, serde_json::Value> =
-        read_json(path, "invalid embedding.model pooling metadata")?;
-    let named = match expected {
-        "pooling_mode_cls_token" => "cls",
-        "pooling_mode_mean_tokens" => "mean",
-        "pooling_mode_lasttoken" => "lasttoken",
-        _ => unreachable!("known pooling mode"),
-    };
-    let mode_matches = match settings.get("pooling_mode") {
-        Some(mode) => {
-            mode.as_str() == Some(named) && settings.get(expected).is_none_or(|value| value == true)
-        }
-        None => settings.get(expected).is_some_and(|value| value == true),
-    };
-    if !mode_matches
-        || settings.iter().any(|(key, value)| {
-            key.starts_with("pooling_mode_") && key != expected && value != false
-        })
-    {
-        return Err(unavailable(format!(
-            "unsupported embedding.model pooling: expected {expected}"
-        )));
-    }
-    Ok(())
-}
-
 fn oversized_input() -> Failure {
     Failure::new(
         "input_too_large",
         "formatted input does not fit the local model",
         false,
     )
-}
-
-fn log_accelerator_error(backend: Option<&str>, stage: &str, error: &candle_core::Error) {
-    let Some(backend) = backend else { return };
-    use candle_core::Error;
-    // Never format an engine error. Paths, tensor names and free-form messages can
-    // contain private data. Strip context wrappers and emit only fixed descriptions.
-    let mut cause = error;
-    let detail = loop {
-        break match cause {
-            Error::WithPath { inner, .. }
-            | Error::WithBacktrace { inner, .. }
-            | Error::Context { inner, .. } => {
-                cause = inner;
-                continue;
-            }
-            // Candle's default custom-op implementation returns MetalError::Message.
-            Error::Metal(candle_core::MetalError::Message(message)) | Error::Msg(message)
-                if message == "no metal implementation for qk-norm-rope" =>
-            {
-                "no metal implementation for qk-norm-rope"
-            }
-            Error::CannotFindTensor { .. } => "checkpoint tensor not found",
-            Error::SafeTensor(_) => "safetensors error",
-            Error::Io(_) => "engine I/O error",
-            Error::Cuda(_) => "CUDA driver or kernel error",
-            Error::Metal(_) => "Metal driver or kernel error",
-            Error::NotCompiledWithCudaSupport => "Candle built without CUDA support",
-            Error::NotCompiledWithMetalSupport => "Candle built without Metal support",
-            Error::UnexpectedShape { .. }
-            | Error::UnexpectedNumberOfDims { .. }
-            | Error::ShapeMismatch { .. }
-            | Error::ShapeMismatchBinaryOp { .. } => "tensor shape mismatch",
-            Error::UnexpectedDType { .. }
-            | Error::UnsupportedDTypeForOp(..)
-            | Error::DTypeMismatchBinaryOp { .. } => "unsupported or incompatible tensor dtype",
-            _ => "unclassified Candle error (details withheld)",
-        };
-    };
-    tracing::warn!(
-        backend,
-        stage,
-        detail,
-        "local embedding accelerator engine error"
-    );
-}
-
-#[cfg(feature = "test-hooks")]
-fn test_accelerator_error(backend: Option<&str>, stage: &str) -> candle_core::Result<()> {
-    if backend != Some("metal")
-        || std::env::var("MEMI_TEST_EMBEDDING_DEVICE_FAILURE").as_deref() != Ok(stage)
-    {
-        return Ok(());
-    }
-    let payload = std::env::var("MEMI_TEST_EMBEDDING_ENGINE_PAYLOAD").unwrap_or_default();
-    if stage == "load" {
-        Err(candle_core::Error::CannotFindTensor { path: payload })
-    } else {
-        Err(
-            candle_core::Error::Metal("no metal implementation for qk-norm-rope".to_owned().into())
-                .context(payload),
-        )
-    }
 }
 
 fn unavailable(message: impl Into<String>) -> Failure {

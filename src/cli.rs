@@ -3226,13 +3226,12 @@ pub unsafe fn main() -> ExitCode {
     let serve = if let Cmd::Serve(options) = &cli.command {
         let prepared = Config::load(cli.overrides(options))
             .and_then(|config| Ok((config, cli.serve_args(options)?)));
-        #[cfg(feature = "fastembed")]
+        #[cfg(feature = "llama")]
         if let Ok((config, _)) = &prepared
             && let Some(embedding) = config.embedding.as_ref().filter(|e| e.is_local())
         {
-            // SAFETY: this is still the single-threaded entry point. Candle reads these
-            // process settings when constructing its native pools, including on fallback.
-            unsafe { crate::embed::configure_cpu_threads(embedding.cpu_threads) };
+            // SAFETY: no runtime or native backend has started at this point.
+            unsafe { crate::embed::configure_backend(embedding.device.as_deref() == Some("cpu")) };
         }
         Some(prepared)
     } else {

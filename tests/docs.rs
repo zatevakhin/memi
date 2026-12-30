@@ -767,8 +767,12 @@ fn embedding_docs_minimal_local_setup() {
     let original = std::fs::read_to_string(&path).unwrap();
     let shown = ok(&home.run(&["config", "show"]));
     let embedding = &shown["embedding"];
-    assert_eq!(embedding["provider"]["value"], "fastembed");
-    assert_eq!(embedding["model"]["value"], "google/embeddinggemma-2");
+    assert_eq!(embedding["provider"]["value"], "local");
+    assert_eq!(
+        embedding["model"]["value"],
+        "ggml-org/embeddinggemma-2-GGUF"
+    );
+    assert_eq!(embedding["file"]["value"], "embeddinggemma-2-Q8_0.gguf");
     assert_eq!(embedding["device"]["value"], "auto");
     assert_eq!(embedding["auto_download"]["value"], true);
     assert_eq!(embedding["idle_timeout"]["value"], "10m");

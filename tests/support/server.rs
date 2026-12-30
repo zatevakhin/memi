@@ -10,6 +10,157 @@ use std::{
 use serde_json::Value;
 use tempfile::TempDir;
 
+/// The tensors are invented. The WordPiece vocabulary and EOS afford an offline fixture.
+#[cfg(feature = "llama")]
+pub fn tiny_bert_gguf() -> Vec<u8> {
+    bert_gguf(4, Some(1))
+}
+
+#[cfg(feature = "llama")]
+pub fn bert_gguf(dims: usize, pooling: Option<u32>) -> Vec<u8> {
+    bert_gguf_part(dims, pooling, None)
+}
+
+#[cfg(feature = "llama")]
+pub fn bert_gguf_part(dims: usize, pooling: Option<u32>, part: Option<u16>) -> Vec<u8> {
+    enum Value {
+        Short(u16),
+        Signed(i32),
+        Int(u32),
+        Float(f32),
+        Text(&'static str),
+        Texts(&'static [&'static str]),
+        Bool(bool),
+    }
+    use Value::*;
+    fn string(out: &mut Vec<u8>, value: &str) {
+        out.extend((value.len() as u64).to_le_bytes());
+        out.extend(value.as_bytes());
+    }
+    let mut meta = vec![
+        ("general.architecture", Text("bert")),
+        ("bert.context_length", Int(32)),
+        ("bert.embedding_length", Int(dims as u32)),
+        ("bert.feed_forward_length", Int(dims as u32)),
+        ("bert.block_count", Int(1)),
+        ("bert.attention.head_count", Int(1)),
+        ("bert.attention.layer_norm_epsilon", Float(1e-5)),
+        ("tokenizer.ggml.model", Text("bert")),
+        (
+            "tokenizer.ggml.tokens",
+            Texts(&[
+                "[UNK]",
+                "[CLS]",
+                "[SEP]",
+                "\u{2581}invoice",
+                "\u{2581}a",
+                "a",
+            ]),
+        ),
+        ("tokenizer.ggml.token_type_count", Int(1)),
+        ("tokenizer.ggml.unknown_token_id", Int(0)),
+        ("tokenizer.ggml.bos_token_id", Int(1)),
+        ("tokenizer.ggml.eos_token_id", Int(2)),
+        ("tokenizer.ggml.seperator_token_id", Int(2)),
+        ("tokenizer.ggml.add_bos_token", Bool(false)),
+        ("tokenizer.ggml.add_eos_token", Bool(true)),
+    ];
+    if let Some(pooling) = pooling {
+        meta.push(("bert.pooling_type", Int(pooling)));
+    }
+    let mut words = [1., 2., 4., 8.].repeat(dims / 4 * 6);
+    for component in words[3 * dims..4 * dims].as_chunks_mut::<4>().0 {
+        component[1] = 4.;
+    }
+    let mut tensors = vec![
+        ("token_embd.weight", vec![dims, 6], words),
+        ("position_embd.weight", vec![dims, 32], vec![0.; dims * 32]),
+        ("token_embd_norm.weight", vec![dims], vec![1.; dims]),
+        ("token_embd_norm.bias", vec![dims], vec![0.; dims]),
+    ];
+    for name in [
+        "attn_q",
+        "attn_k",
+        "attn_v",
+        "attn_output",
+        "ffn_up",
+        "ffn_down",
+    ] {
+        tensors.push((name, vec![dims, dims], vec![0.; dims * dims]));
+    }
+    for (weight, bias) in [
+        ("attn_output_norm.weight", "attn_output_norm.bias"),
+        ("layer_output_norm.weight", "layer_output_norm.bias"),
+    ] {
+        tensors.push((weight, vec![dims], vec![1.; dims]));
+        tensors.push((bias, vec![dims], vec![0.; dims]));
+    }
+    if let Some(index) = part {
+        meta.push(("split.no", Short(index)));
+        meta.push(("split.count", Short(2)));
+        meta.push(("split.tensors.count", Signed(tensors.len() as i32)));
+        let second = tensors.split_off(1);
+        if index == 1 {
+            tensors = second;
+        }
+    }
+    let mut out = b"GGUF".to_vec();
+    out.extend(3u32.to_le_bytes());
+    out.extend((tensors.len() as u64).to_le_bytes());
+    out.extend((meta.len() as u64).to_le_bytes());
+    for (key, value) in meta {
+        string(&mut out, key);
+        let kind: u32 = match value {
+            Short(_) => 2,
+            Signed(_) => 5,
+            Int(_) => 4,
+            Float(_) => 6,
+            Bool(_) => 7,
+            Text(_) => 8,
+            Texts(_) => 9,
+        };
+        out.extend(kind.to_le_bytes());
+        match value {
+            Short(value) => out.extend(value.to_le_bytes()),
+            Signed(value) => out.extend(value.to_le_bytes()),
+            Int(value) => out.extend(value.to_le_bytes()),
+            Float(value) => out.extend(value.to_le_bytes()),
+            Text(text) => string(&mut out, text),
+            Texts(texts) => {
+                out.extend(8u32.to_le_bytes());
+                out.extend((texts.len() as u64).to_le_bytes());
+                for text in texts {
+                    string(&mut out, text);
+                }
+            }
+            Bool(value) => out.push(u8::from(value)),
+        }
+    }
+    let mut data = Vec::new();
+    for (i, (name, dimensions, values)) in tensors.into_iter().enumerate() {
+        let i = i + usize::from(part == Some(1));
+        let name = if i < 4 {
+            name.to_owned()
+        } else if name.ends_with(".bias") || name.ends_with(".weight") {
+            format!("blk.0.{name}")
+        } else {
+            format!("blk.0.{name}.weight")
+        };
+        string(&mut out, &name);
+        out.extend((dimensions.len() as u32).to_le_bytes());
+        for dim in dimensions {
+            out.extend((dim as u64).to_le_bytes());
+        }
+        out.extend(0u32.to_le_bytes()); // GGML_TYPE_F32
+        out.extend((data.len() as u64).to_le_bytes());
+        data.extend(values.into_iter().flat_map(f32::to_le_bytes));
+        data.resize(data.len().next_multiple_of(32), 0);
+    }
+    out.resize(out.len().next_multiple_of(32), 0);
+    out.extend(data);
+    out
+}
+
 #[derive(Clone)]
 pub struct TestHome {
     root: std::sync::Arc<TempDir>,
@@ -20,69 +171,33 @@ pub struct TestHome {
 }
 
 impl TestHome {
-    // Tiny local checkpoint with invented weights. No model host or GPU is involved.
-    #[cfg(all(feature = "fastembed", feature = "test-hooks"))]
-    pub fn local_encoder(device: &str) -> Self {
-        use serde_json::json;
+    #[cfg(feature = "llama")]
+    pub fn write_local_gguf_config(&self, device: &str) {
+        fs::write(self.path().join("config.toml"), format!("[embedding]\nprovider = 'local'\nmodel = 'fixtures/encoder'\nfile = 'weights.gguf'\ndevice = '{device}'\nauto_download = false\n")).unwrap();
+    }
 
-        let home = Self::new();
-        let repo = "fixtures/encoder";
-        fs::write(home.path().join("config.toml"), format!("[embedding]\nprovider = 'fastembed'\nmodel = '{repo}'\ndevice = '{device}'\nauto_download = false\n")).unwrap();
-        let selector = memi::embed::fingerprint(&[repo.into(), String::new(), repo.into()]);
-        let assets = home.path().join("models").join(selector).join(repo);
-        fs::create_dir_all(assets.join("1_Pooling")).unwrap();
-        fs::write(
-            assets.join("config.json"),
-            json!({
-                "model_type":"bert", "vocab_size":4, "hidden_size":4, "num_hidden_layers":0,
-                "num_attention_heads":1, "intermediate_size":4, "max_position_embeddings":32,
-                "type_vocab_size":1, "layer_norm_eps":0.00001, "pad_token_id":0,
-            })
-            .to_string(),
-        )
-        .unwrap();
-        fs::write(
-            assets.join("1_Pooling/config.json"),
-            r#"{"pooling_mode_cls_token":true}"#,
-        )
-        .unwrap();
-        fs::write(
-            assets.join("tokenizer.json"),
-            r###"{
-            "version":"1.0", "truncation":null, "padding":null, "added_tokens":[],
-            "normalizer":null, "pre_tokenizer":{"type":"Whitespace"}, "decoder":null,
-            "post_processor":{"type":"BertProcessing","sep":["[SEP]",2],"cls":["[CLS]",1]},
-            "model":{"type":"WordPiece","unk_token":"[UNK]","continuing_subword_prefix":"##",
-            "max_input_chars_per_word":100,"vocab":{"[UNK]":0,"[CLS]":1,"[SEP]":2,"invoice":3}}
-        }"###,
-        )
-        .unwrap();
-        let mut data = Vec::new();
-        let mut header = serde_json::Map::new();
-        for (name, shape, values) in [
-            (
-                "word_embeddings.weight",
-                vec![4, 4],
-                [1_f32, 2., 4., 8.].repeat(4),
-            ),
-            ("position_embeddings.weight", vec![32, 4], vec![0.; 128]),
-            ("token_type_embeddings.weight", vec![1, 4], vec![0.; 4]),
-            ("LayerNorm.weight", vec![4], vec![1.; 4]),
-            ("LayerNorm.bias", vec![4], vec![0.; 4]),
-        ] {
-            let start = data.len();
-            data.extend(values.into_iter().flat_map(f32::to_le_bytes));
-            header.insert(
-                format!("embeddings.{name}"),
-                json!({"dtype":"F32", "shape":shape, "data_offsets":[start,data.len()]}),
-            );
-        }
-        let header = serde_json::to_vec(&header).unwrap();
-        let mut weights = (header.len() as u64).to_le_bytes().to_vec();
-        weights.extend(header);
-        weights.extend(data);
-        fs::write(assets.join("model.safetensors"), weights).unwrap();
-        home
+    #[cfg(feature = "llama")]
+    pub fn local_gguf(device: &str) -> (Self, PathBuf) {
+        let parent = Path::new("/tmp/memi-llama");
+        fs::create_dir_all(parent).unwrap();
+        let mut home = Self::new();
+        home.root = tempfile::Builder::new()
+            .prefix("fixture-")
+            .tempdir_in(parent)
+            .unwrap()
+            .into();
+        home.write_local_gguf_config(device);
+        let selector =
+            memi::embed::fingerprint(&["fixtures/encoder".into(), "weights.gguf".into()]);
+        let assets = home
+            .path()
+            .join("models")
+            .join(selector)
+            .join("fixtures/encoder");
+        fs::create_dir_all(&assets).unwrap();
+        let file = assets.join("weights.gguf");
+        fs::write(&file, tiny_bert_gguf()).unwrap();
+        (home, file)
     }
 
     pub fn new() -> Self {
@@ -100,9 +215,9 @@ impl TestHome {
         }
     }
 
-    #[cfg(feature = "fastembed")]
+    #[cfg(feature = "llama")]
     pub fn embedding_home() -> Self {
-        let parent = Path::new("/tmp/memi-embeddings");
+        let parent = Path::new("/tmp/memi-llama");
         fs::create_dir_all(parent).unwrap();
         Self {
             root: tempfile::Builder::new()
@@ -117,7 +232,7 @@ impl TestHome {
         }
     }
 
-    #[cfg(feature = "fastembed")]
+    #[cfg(feature = "llama")]
     pub fn with_installed_binary(mut self, binary: PathBuf) -> Self {
         assert!(binary.is_absolute() && binary.is_file(), "{binary:?}");
         self.binary = Some(binary);
@@ -399,9 +514,9 @@ impl TestServer {
     pub fn wait_embedding(&self, id: &str, state: &str) -> Value {
         let until = Instant::now() + Duration::from_secs(10);
         loop {
-            let embedding = self.ok(&["--deadline", "1s", "get", "--no-touch", id])["memories"][0]
-                ["embedding"]
-                .clone();
+            let output = self.run(&["--deadline", "1s", "get", "--no-touch", id]);
+            assert!(output.status.success(), "{output:?}; {}", self.stderr());
+            let embedding = value(&output)["memories"][0]["embedding"].clone();
             if embedding["state"] == state {
                 return embedding;
             }

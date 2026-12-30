@@ -47,7 +47,11 @@
           src = pkgs.lib.cleanSource ./.;
           # The build script embeds this prebuilt directory instead of running npm.
           MEMI_UI_DIST = "${ui}/dist";
-          cargoLock.lockFile = ./Cargo.lock;
+          cargoLock = {
+            lockFile = ./Cargo.lock;
+            # Both crates come from the same git tree, including the llama.cpp submodule.
+            outputHashes."llama-cpp-2-0.1.162" = "sha256-kIwdo7EOB7Vpo35CK8+9bWsHC6EgHj+7mZ7IuIjKhFE=";
+          };
           MEMI_BUILD_SHA = inputs.self.shortRev or inputs.self.dirtyShortRev or "unknown";
           # Keep SQLite and reqwest's AWS-LC provider bundled as in Cargo builds.
           dontCargoUseSystemLibs = true;
@@ -85,6 +89,18 @@
           shellHook = ''
             export PS1="(dev:rust) $PS1"
           '';
+        };
+
+        devShells.local = pkgs.mkShell {
+          inputsFrom = [inputs.self.devShells.${system}.default];
+          packages = [pkgs.cmake]
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+              (pkgs.lib.getBin pkgs.shaderc)
+              pkgs.spirv-headers
+              pkgs.vulkan-headers
+              pkgs.vulkan-loader
+            ];
+          LIBCLANG_PATH = "${pkgs.lib.getLib pkgs.llvmPackages.libclang}/lib";
         };
       };
     };

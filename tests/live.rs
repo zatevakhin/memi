@@ -213,18 +213,35 @@ fn live_llama_cpp_reduces_chunk_size_at_batch_limit() {
     );
 }
 
-#[cfg(feature = "fastembed")]
+#[cfg(feature = "llama")]
 mod checkpoints {
     use super::*;
     use std::{collections::BTreeMap, fs, path::PathBuf, process::Command, thread, time::Instant};
 
-    const BGE: (&str, &str, &str, usize) = ("BAAI/bge-small-en-v1.5", "", "", 384);
-    const GEMMA: (&str, &str, &str, usize) = ("google/embeddinggemma-2", "", "", 768);
-    const QWEN: (&str, &str, &str, usize) = ("Qwen/Qwen3-Embedding-0.6B", "", "", 1024);
+    const BGE: (&str, &str, &str, usize) = (
+        "CompendiumLabs/bge-small-en-v1.5-gguf",
+        "bge-small-en-v1.5-f16.gguf",
+        "d32f8c040ea3b516330eeb75b72bcc2d3a780ab7",
+        384,
+    );
+    const GEMMA: (&str, &str, &str, usize) = (
+        "ggml-org/embeddinggemma-2-GGUF",
+        "embeddinggemma-2-BF16.gguf",
+        "6ea3e3a309d12a4779cfda98b8c19800d2d5da71",
+        768,
+    );
+    const GEMMA_Q8: (&str, &str, &str, usize) =
+        (GEMMA.0, "embeddinggemma-2-Q8_0.gguf", GEMMA.2, 768);
+    const QWEN: (&str, &str, &str, usize) = (
+        "Qwen/Qwen3-Embedding-0.6B-GGUF",
+        "Qwen3-Embedding-0.6B-Q8_0.gguf",
+        "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
+        1024,
+    );
     const GGUF: (&str, &str, &str, usize) = (
         "Qwen/Qwen3-Embedding-4B-GGUF",
         "Qwen3-Embedding-4B-Q4_K_M.gguf",
-        "Qwen/Qwen3-Embedding-4B",
+        "f4602530db1d980e16da9d7d3a70294cf5c190be",
         2560,
     );
     const PAIRS: [(&str, &str); 3] = [
@@ -256,6 +273,12 @@ mod checkpoints {
     #[ignore = "downloads public assets; requires isolated installed binaries"]
     fn live_checkpoint_gemma() {
         exercise(GEMMA);
+    }
+
+    #[test]
+    #[ignore = "requires staged public assets and isolated installed binaries"]
+    fn live_checkpoint_gemma_q8() {
+        exercise(GEMMA_Q8);
     }
 
     #[test]
@@ -412,63 +435,52 @@ mod checkpoints {
             ])
             .output()
             .ok()?;
-        assert!(output.status.success(), "nvidia-smi: {:?}", output.stderr);
-        Some(
-            String::from_utf8_lossy(&output.stdout)
-                .lines()
-                .filter_map(|line| {
-                    let (owner, mib) = line.split_once(',')?;
-                    if owner.trim().parse::<u32>().ok()? != pid {
-                        return None;
-                    }
-                    Some(mib.trim().parse::<u64>().expect("per-process GPU memory"))
-                })
-                .sum(),
-        )
+        if !output.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (owner, mib) = line.split_once(',')?;
+                (owner.trim().parse::<u32>().ok()? == pid).then(|| mib.trim().parse::<u64>().ok())
+            })
+            .sum()
     }
 
-    fn report_assets(home: &TestHome, checkpoint: (&str, &str, &str, usize)) {
+    fn cache_asset(home: &TestHome, checkpoint: (&str, &str, &str, usize)) {
         use sha2::{Digest, Sha256};
-        let (model, file, tokenizer, _) = checkpoint;
-        let tokenizer = if tokenizer.is_empty() {
-            model
-        } else {
-            tokenizer
-        };
-        let slot = memi::embed::fingerprint(&[model.into(), file.into(), tokenizer.into()]);
-        let root = home.path().join("models").join(slot);
-        let files = if file.is_empty() {
-            vec![
-                (tokenizer, "tokenizer.json"),
-                (model, "config.json"),
-                (model, "1_Pooling/config.json"),
-                (model, "model.safetensors"),
-            ]
-        } else {
-            vec![(tokenizer, "tokenizer.json"), (model, file)]
-        };
-        let mut digests = Vec::new();
-        let mut bytes = 0;
-        for (repo, name) in files {
-            let path = root.join(repo).join(name);
-            let mut reader = std::io::BufReader::new(fs::File::open(&path).unwrap());
-            let mut hash = Sha256::new();
-            bytes += std::io::copy(&mut reader, &mut hash).unwrap();
-            digests.push(format!("{:x}", hash.finalize()));
-        }
+        let (model, file, revision, _) = checkpoint;
+        let dir = PathBuf::from(
+            std::env::var_os("MEMI_LIVE_MODEL_DIR")
+                .expect("set MEMI_LIVE_MODEL_DIR to the directory containing the pinned GGUFs"),
+        );
+        let source = dir.join(revision).join(file);
+        let slot = memi::embed::fingerprint(&[model.into(), file.into()]);
+        let target = home.path().join("models").join(slot).join(model).join(file);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::hard_link(&source, &target).unwrap_or_else(|_| {
+            fs::copy(&source, &target).unwrap();
+        });
+        let mut reader = std::io::BufReader::new(fs::File::open(&target).unwrap());
+        let mut hash = Sha256::new();
+        let bytes = std::io::copy(&mut reader, &mut hash).unwrap();
         eprintln!(
-            "asset_id={} bytes={bytes}",
-            memi::embed::fingerprint(&digests)
+            "asset={model}/{file} revision={revision} sha256={:x} bytes={bytes}",
+            hash.finalize()
         );
     }
 
-    fn compare(cpu: &Vectors, other: &Vectors) -> (f64, f32) {
-        assert!(cpu.keys().eq(other.keys()), "stored document chunks differ");
+    fn compare(cpu: &Vectors, other: &Vectors) -> Option<(f64, f32)> {
+        if cpu.is_empty() || !cpu.keys().eq(other.keys()) {
+            return None;
+        }
         let mut min_dot: f64 = 1.0;
         let mut max_delta: f32 = 0.0;
         for (key, a) in cpu {
             let b = &other[key];
-            assert_eq!(a.len(), b.len());
+            if a.len() != b.len() {
+                return None;
+            }
             min_dot = min_dot.min(
                 a.iter()
                     .zip(b)
@@ -479,35 +491,50 @@ mod checkpoints {
                 max_delta = max_delta.max((a - b).abs());
             }
         }
-        (min_dot, max_delta)
+        Some((min_dot, max_delta))
     }
 
     fn config(
         home: &TestHome,
         checkpoint: (&str, &str, &str, usize),
         device: &str,
-        download: bool,
+        _download: bool,
         tokens: usize,
     ) {
-        let (model, file, tokenizer, _) = checkpoint;
+        let (model, file, _, _) = checkpoint;
         let mut settings = format!(
-            "[embedding]\nprovider='fastembed'\nmodel='{model}'\ndevice='{device}'\nauto_download={download}\ncpu_threads=2\nidle_timeout='{}s'\nmax_tokens={tokens}\n",
+            "[embedding]\nprovider='local'\ndevice='{device}'\nauto_download=false\ncpu_threads=2\nidle_timeout='{}s'\nmax_tokens={tokens}\n",
             IDLE.as_secs()
         );
-        if !file.is_empty() {
-            settings.push_str(&format!("file='{file}'\ntokenizer='{tokenizer}'\nbatch_size=1\n[retrieval]\nsemantic_budget_ms=50000\n"));
+        if checkpoint != GEMMA_Q8 {
+            settings.push_str(&format!("model='{model}'\nfile='{file}'\n"));
+        }
+        if checkpoint == GGUF {
+            settings.push_str("batch_size=1\n[retrieval]\nsemantic_budget_ms=50000\n");
         }
         fs::write(home.path().join("config.toml"), settings).unwrap();
     }
 
     fn switch_reuse(state: &Value, log: &str, total: usize) -> Option<bool> {
-        if log.contains("embedding backend comparison passed; keeping index") {
-            // Success is logged inside the transaction. Wait for committed coverage.
-            return (state["pending"] == 0 && state["embedded"] == total).then_some(true);
-        }
-        if log.contains("embedding backend comparison") {
+        if let Some(line) = log
+            .lines()
+            .find(|line| line.contains("embedding backend comparison"))
+        {
+            let min_dot: f64 = line
+                .split_whitespace()
+                .find_map(|field| field.strip_prefix("min_dot="))
+                .and_then(|value| value.parse().ok())
+                .unwrap_or_else(|| panic!("expected a measured activation sample: {line}"));
+            assert!(min_dot.is_finite(), "{line}");
+            let keep = min_dot >= 0.999;
+            if keep {
+                assert!(line.contains("passed; keeping index"), "{line}");
+                // Success is logged inside the transaction. Wait for committed coverage.
+                return (state["pending"] == 0 && state["embedded"] == total).then_some(true);
+            }
+            assert!(line.contains("failed; rebuilding index"), "{line}");
             // Even a rebuild that already drained is not reuse.
-            return Some(false);
+            return log.contains("live memories queued").then_some(false);
         }
         assert!(
             state["reembedding"] == true && state["embedded"] == 0,
@@ -520,13 +547,15 @@ mod checkpoints {
     fn switch_waits_for_comparison_and_commit() {
         let ready = serde_json::json!({"model_state":"ready", "dims":384, "embedded":0, "pending":260, "reembedding":true});
         let committed = serde_json::json!({"embedded":260, "pending":0, "reembedding":false});
-        let passed = "embedding backend comparison passed; keeping index";
-        let failed = "embedding backend comparison failed; rebuilding index";
+        let passed = "embedding backend comparison passed; keeping index min_dot=0.999";
+        let failed = "embedding backend comparison failed; rebuilding index min_dot=0.998999";
         assert_eq!(switch_reuse(&ready, "", 260), None);
         assert_eq!(switch_reuse(&ready, passed, 260), None);
         assert_eq!(switch_reuse(&committed, passed, 260), Some(true));
-        assert_eq!(switch_reuse(&ready, failed, 260), Some(false));
-        assert_eq!(switch_reuse(&committed, failed, 260), Some(false));
+        assert_eq!(switch_reuse(&ready, failed, 260), None);
+        let rebuilt = format!("{failed}\nembedding configuration changed; live memories queued");
+        assert_eq!(switch_reuse(&ready, &rebuilt, 260), Some(false));
+        assert_eq!(switch_reuse(&committed, &rebuilt, 260), Some(false));
     }
 
     fn rebuild_logged(log: &str) -> bool {
@@ -596,14 +625,21 @@ mod checkpoints {
                 .expect("set MEMI_LIVE_CPU_BIN to the locked install"),
         );
         let accelerator = std::env::var_os("MEMI_LIVE_GPU_BIN").map(PathBuf::from);
-        let backend = std::env::var("MEMI_LIVE_GPU_BACKEND").unwrap_or_else(|_| "cuda".into());
-        assert!(matches!(backend.as_str(), "cuda" | "metal"));
+        let backend = std::env::var("MEMI_LIVE_GPU_BACKEND").unwrap_or_else(|_| "vulkan".into());
+        assert!(matches!(backend.as_str(), "vulkan" | "metal"));
         let home = TestHome::embedding_home();
+        cache_asset(&home, checkpoint);
+        let driver = std::env::var("VK_DRIVER_FILES").ok();
+        let driver_env: Vec<_> = driver
+            .as_deref()
+            .into_iter()
+            .map(|path| ("VK_DRIVER_FILES", path))
+            .collect();
         let start = |bin: &PathBuf| {
             TestServer::start(
                 home.clone().with_installed_binary(bin.clone()),
                 &["--http=false"],
-                &[],
+                &driver_env,
             )
         };
         let mut seed = start(&cpu);
@@ -636,7 +672,7 @@ mod checkpoints {
                 1,
             ),
         ];
-        let backlog = if checkpoint == GGUF { 8 } else { BACKLOG };
+        let backlog = BACKLOG;
         for n in 0..backlog {
             let topic = [
                 "train schedules",
@@ -648,13 +684,7 @@ mod checkpoints {
                 "boat repairs",
                 "lunar craters",
             ][n % 8];
-            let mut entry = format!("Catalog entry {n} describes {topic} in the reference guide.");
-            if checkpoint == GGUF && n >= backlog - 3 {
-                // Keep enough work at the end of the CUDA queue without timing out CPU drain.
-                entry.push_str(
-                    &" The entry is filed under reference material for review.".repeat(8),
-                );
-            }
+            let entry = format!("Catalog entry {n} describes {topic} in the reference guide.");
             insert(&seed, &entry);
         }
         assert!(seed.stop().success());
@@ -662,7 +692,12 @@ mod checkpoints {
             .enable_all()
             .build()
             .unwrap();
-        let mut passes = vec![(&cpu, "cpu", "cpu"), (&cpu, "auto", "cpu")];
+        let mut passes = vec![(&cpu, "cpu", "cpu")];
+        if backend != "metal" {
+            // Linux's llama-only binary has no accelerator. On Apple Silicon the
+            // llama binary includes Metal; the CPU control must explicitly bypass it.
+            passes.push((&cpu, "auto", "cpu"));
+        }
         if let Some(bin) = &accelerator {
             passes.extend([
                 (bin, "auto", backend.as_str()),
@@ -674,10 +709,11 @@ mod checkpoints {
         let mut baseline = None;
         let mut previous_generation = None;
         let mut previous_backend = None;
-        let mut previous_index = None;
+        let mut previous_index: Option<StoredIndex> = None;
         let mut problems = Vec::new();
         for (index, (bin, device, expected)) in passes.into_iter().enumerate() {
             let mut unchanged_backend = false;
+            let mut measured_reindex = false;
             let start_load = Instant::now();
             config(&home, checkpoint, device, index == 0, 64);
             let mut server = start(bin);
@@ -707,10 +743,18 @@ mod checkpoints {
                         checkpoint.0,
                         cold.as_millis()
                     );
+                    if let Some(selected) = server
+                        .stderr()
+                        .lines()
+                        .rfind(|line| line.contains("selected local embedding device"))
+                    {
+                        eprintln!("{selected}");
+                    }
                     let actual = ready["backend"].as_str().unwrap();
                     if actual != expected {
                         problems.push(format!("pass {index}: expected {expected}, got {ready}"));
                     }
+                    assert_eq!(ready["model"], checkpoint.0);
                     assert_eq!(ready["requested_device"], device);
                     assert_eq!(ready["device"], if actual == "cpu" { "cpu" } else { "gpu" });
                     assert!(ready["endpoint"].is_null());
@@ -724,6 +768,18 @@ mod checkpoints {
                         if unchanged_backend {
                             wait_for_restart_reuse(&server, names.len());
                             reused = true;
+                            if actual != "cpu" && actual == expected {
+                                // Verify the restart before generating fresh device vectors. A
+                                // snapshot of a reused CPU index cannot measure GPU equivalence.
+                                assert_restart_reused(
+                                    previous_index.as_ref().unwrap(),
+                                    &tokio.block_on(stored_index(&home)),
+                                    &server.stderr(),
+                                );
+                                let reindex = run(&server, &["embeddings", "reindex"]);
+                                assert_eq!(reindex["queued"], names.len());
+                                measured_reindex = true;
+                            }
                         } else {
                             until(&server, Duration::from_secs(180), false, |s| {
                                 let Some(kept) = switch_reuse(s, &server.stderr(), names.len())
@@ -733,10 +789,31 @@ mod checkpoints {
                                 reused = kept;
                                 true
                             });
+                            let log = server.stderr();
+                            let decision = log
+                                .lines()
+                                .find(|line| line.contains("embedding backend comparison"))
+                                .unwrap();
+                            eprintln!("activation pass={index} {prior}->{actual} {decision}");
+                            let old = previous_index.as_ref().unwrap();
+                            let new = tokio.block_on(stored_index(&home));
+                            assert_ne!(old.fingerprint, new.fingerprint);
+                            if reused {
+                                assert!(!rebuild_logged(&log), "{log}");
+                                assert!(
+                                    old.rows == new.rows,
+                                    "activation changed retained vectors"
+                                );
+                            }
                         }
                     }
                     let mut rate = None;
-                    if !reused {
+                    if !reused || measured_reindex {
+                        let (batch_start, at_start) = if measured_reindex {
+                            (Instant::now(), status(&server))
+                        } else {
+                            (observed_ready, ready.clone())
+                        };
                         let (observed_drain, end) = thread::scope(|scope| {
                             let drain = scope.spawn(|| {
                                 let end = until(&server, Duration::from_secs(300), false, drained);
@@ -744,8 +821,8 @@ mod checkpoints {
                             });
                             // Both targets were queued first. Wait for them, not the whole queue.
                             let has_targets = |s: &Value| s["embedded"].as_u64().unwrap() >= 2;
-                            let before = if has_targets(&ready) {
-                                ready["pending"].as_u64().unwrap()
+                            let before = if has_targets(&at_start) {
+                                at_start["pending"].as_u64().unwrap()
                             } else {
                                 until(&server, Duration::from_secs(180), false, has_targets)["pending"]
                                     .as_u64()
@@ -793,8 +870,8 @@ mod checkpoints {
                             problems.extend(queries.into_iter().filter_map(|q| q.join().unwrap()));
                             drain.join().unwrap()
                         });
-                        let elapsed = observed_drain.duration_since(observed_ready);
-                        let from = ready["embedded"].as_u64().unwrap();
+                        let elapsed = observed_drain.duration_since(batch_start);
+                        let from = at_start["embedded"].as_u64().unwrap();
                         let to = end["embedded"].as_u64().unwrap();
                         // Work completed before the first ready observation is outside this interval.
                         rate = (to > from).then(|| (to - from) as f64 / elapsed.as_secs_f64());
@@ -826,7 +903,7 @@ mod checkpoints {
                     if let Some(prior) = previous_generation.replace(generation.clone()) {
                         assert_eq!(
                             prior == generation,
-                            reused,
+                            reused && !measured_reindex,
                             "coverage and generation disagree"
                         );
                     }
@@ -859,12 +936,19 @@ mod checkpoints {
                         ));
                     }
                     if let Some((cpu_vectors, cpu_ranks)) = &baseline {
-                        let (dot, delta) = compare(cpu_vectors, &vectors);
-                        let same = cpu_ranks == &ranks;
-                        let equivalent = dot >= 0.99999 && delta <= 0.001;
-                        eprintln!(
-                            "compare stored min_dot={dot:.8} max_delta={delta:.8} ranks_equal={same} equivalent={equivalent}"
-                        );
+                        if actual == expected && actual != "cpu" && (!reused || measured_reindex) {
+                            let same = cpu_ranks == &ranks;
+                            if let Some((dot, delta)) = compare(cpu_vectors, &vectors) {
+                                eprintln!(
+                                    "compare fresh (diagnostic) chunks={} min_dot={dot:.8} max_delta={delta:.8} ranks_equal={same}",
+                                    vectors.len()
+                                );
+                            } else {
+                                eprintln!(
+                                    "compare fresh (diagnostic) skipped: CPU and GPU vector shapes differ; ranks_equal={same}"
+                                );
+                            }
+                        }
                     } else {
                         baseline = Some((vectors, ranks));
                     }
@@ -876,23 +960,29 @@ mod checkpoints {
                     });
                     assert!(unloaded["device"].is_null());
                     let (hwm, idle_rss) = ram(pid);
-                    let idle_vram = vram(pid);
+                    let mut idle_vram = vram(pid);
+                    let unload_elapsed = idle.elapsed();
+                    // NVIDIA's per-process counter need not update in the same poll as
+                    // model_state. The residual driver context can outlive the model.
+                    if actual == "vulkan"
+                        && let Some(warm_vram) = warm_vram
+                    {
+                        while idle_vram.is_some_and(|mib| mib >= warm_vram)
+                            && idle.elapsed() < IDLE + Duration::from_secs(4)
+                        {
+                            thread::sleep(Duration::from_millis(100));
+                            idle_vram = vram(pid);
+                        }
+                        if idle_vram.is_none_or(|mib| mib >= warm_vram) {
+                            problems.push(format!(
+                                "pass {index}: no Vulkan memory decrease observed after unload"
+                            ));
+                        }
+                    }
                     eprintln!(
                         "idle_ms={} ram_kib={hwm:?}/{warm_rss:?}/{idle_rss:?} vram_mib={warm_vram:?}->{idle_vram:?}",
-                        idle.elapsed().as_millis()
+                        unload_elapsed.as_millis()
                     );
-                    // Driver context memory can outlive the model. Even the smallest
-                    // checkpoint should release substantially more than its scratch buffers.
-                    if actual == "cuda"
-                        && warm_vram
-                            .unwrap_or_default()
-                            .saturating_sub(idle_vram.unwrap_or(u64::MAX))
-                            < 64
-                    {
-                        problems.push(format!(
-                            "pass {index}: CUDA allocations not observed or released"
-                        ));
-                    }
                 }));
                 monitor.store(false, std::sync::atomic::Ordering::Relaxed);
                 let peak = sampler.join().unwrap();
@@ -902,21 +992,18 @@ mod checkpoints {
                 }
                 peak
             });
-            if expected == "cuda" && peak.unwrap_or_default() == 0 {
-                problems.push(format!("pass {index}: no per-PID CUDA allocations"));
+            if expected == "vulkan" && peak == Some(0) {
+                problems.push(format!("pass {index}: no per-PID Vulkan allocations"));
             }
             if expected == "cpu" && peak.unwrap_or_default() != 0 {
                 problems.push(format!("pass {index}: CPU run allocated GPU memory"));
             }
             assert!(server.stop().success());
             let stored = tokio.block_on(stored_index(&home));
-            if unchanged_backend {
+            if unchanged_backend && !measured_reindex {
                 assert_restart_reused(previous_index.as_ref().unwrap(), &stored, &server.stderr());
             }
             previous_index = Some(stored);
-            if index == 0 {
-                report_assets(&home, checkpoint);
-            }
         }
 
         let before = tokio.block_on(snapshot(&home));
@@ -960,6 +1047,24 @@ mod checkpoints {
             tokio.block_on(snapshot(&home)),
             "the original configuration did not reuse its vectors"
         );
+        if checkpoint == GEMMA {
+            cache_asset(&home, GEMMA_Q8);
+            config(&home, GEMMA_Q8, "cpu", false, 64);
+            let mut switched = start(&cpu);
+            until(&switched, Duration::from_secs(300), false, |s| {
+                s["backend"] == "cpu" && s["pending"] == 0 && s["embedded"] == names.len()
+            });
+            until(&switched, IDLE + Duration::from_secs(4), false, |s| {
+                s["model_state"] == "unloaded"
+            });
+            assert!(switched.stop().success());
+            let log = switched.stderr();
+            assert!(rebuild_logged(&log), "{log}");
+            assert!(!log.contains("embedding backend comparison"), "{log}");
+            let after = tokio.block_on(snapshot(&home));
+            assert_ne!(before.0, after.0);
+            eprintln!("BF16 to Q8_0 rebuilt without a backend comparison");
+        }
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 }

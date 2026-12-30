@@ -1375,72 +1375,14 @@ fn transfer_re_embeds_with_an_invalid_fingerprint() {
     });
 }
 
-#[cfg(all(feature = "fastembed", feature = "test-hooks"))]
+#[cfg(all(feature = "llama", feature = "test-hooks"))]
 mod local_transfer {
     use super::*;
 
     const MODEL: &str = "fixtures/encoder";
 
     fn local_home() -> TestHome {
-        let home = TestHome::new();
-        fs::write(home.path().join("config.toml"), format!(
-            "[embedding]\nprovider='fastembed'\nmodel='{MODEL}'\ndevice='cpu'\nauto_download=false\n"
-        )).unwrap();
-        let selector = memi::embed::fingerprint(&[MODEL.into(), String::new(), MODEL.into()]);
-        let root = home.path().join("models").join(selector).join(MODEL);
-        fs::create_dir_all(root.join("1_Pooling")).unwrap();
-        fs::write(
-            root.join("config.json"),
-            r#"{
-            "model_type":"bert","vocab_size":4,"hidden_size":4,"num_hidden_layers":0,
-            "num_attention_heads":1,"intermediate_size":4,"max_position_embeddings":32,
-            "type_vocab_size":1,"layer_norm_eps":0.00001,"pad_token_id":0
-        }"#,
-        )
-        .unwrap();
-        fs::write(
-            root.join("1_Pooling/config.json"),
-            r#"{"pooling_mode_cls_token":true}"#,
-        )
-        .unwrap();
-        fs::write(
-            root.join("tokenizer.json"),
-            r###"{
-            "version":"1.0","pre_tokenizer":{"type":"Whitespace"},
-            "post_processor":{"type":"BertProcessing","sep":["[SEP]",2],"cls":["[CLS]",1]},
-            "model":{"type":"WordPiece","unk_token":"[UNK]","continuing_subword_prefix":"##",
-            "max_input_chars_per_word":100,"vocab":{"[UNK]":0,"[CLS]":1,"[SEP]":2,"invoice":3}}
-        }"###,
-        )
-        .unwrap();
-        let mut header = serde_json::Map::new();
-        let mut data = Vec::new();
-        for (name, shape, values) in [
-            (
-                "word_embeddings.weight",
-                vec![4, 4],
-                [1_f32, 2., 4., 8.].repeat(4),
-            ),
-            ("position_embeddings.weight", vec![32, 4], vec![0.; 128]),
-            ("token_type_embeddings.weight", vec![1, 4], vec![0.; 4]),
-            ("LayerNorm.weight", vec![4], vec![1.; 4]),
-            ("LayerNorm.bias", vec![4], vec![0.; 4]),
-        ] {
-            let start = data.len();
-            data.extend(values.into_iter().flat_map(f32::to_le_bytes));
-            header.insert(
-                format!("embeddings.{name}"),
-                json!({
-                    "dtype":"F32", "shape":shape, "data_offsets":[start,data.len()]
-                }),
-            );
-        }
-        let header = serde_json::to_vec(&header).unwrap();
-        let mut weights = (header.len() as u64).to_le_bytes().to_vec();
-        weights.extend(header);
-        weights.extend(data);
-        fs::write(root.join("model.safetensors"), weights).unwrap();
-        home
+        TestHome::local_gguf("cpu").0
     }
 
     fn local_target() -> TestServer {

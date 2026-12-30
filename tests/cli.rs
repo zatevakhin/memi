@@ -159,12 +159,12 @@ fn wait_times_out_after_a_committed_write() {
     );
 }
 
-#[cfg(all(feature = "fastembed", feature = "test-hooks"))]
+#[cfg(all(feature = "llama", feature = "test-hooks"))]
 #[test]
 fn cold_start_exceeds_an_explicit_wait() {
     use std::time::{Duration, Instant};
 
-    let home = TestHome::local_encoder("cpu");
+    let (home, _) = TestHome::local_gguf("cpu");
     let clock = home.path().join("idle-clock-ms");
     fs::write(&clock, "0").unwrap();
     let server = TestServer::start(
@@ -469,6 +469,7 @@ fn version_in_an_empty_home() {
         .unwrap()
         .strip_suffix(")\n")
         .unwrap();
+    let git = git.strip_suffix("-dirty").unwrap_or(git);
     assert!(
         git.len() >= 7 && git.bytes().all(|b| b.is_ascii_hexdigit()),
         "{output}"
@@ -573,14 +574,18 @@ fn init_with_the_embeddinggemma_2_model() {
 #[test]
 fn minimal_local_setup() {
     let home = TestHome::new();
-    let args = ["config", "init", "--provider", "fastembed"];
+    let args = ["config", "init", "--provider", "local"];
     ok(&home.run(&args));
     let path = home.path().join("config.toml");
     let original = fs::read_to_string(&path).unwrap();
     let shown = ok(&home.run(&["config", "show"]));
     let embedding = &shown["embedding"];
-    assert_eq!(embedding["provider"]["value"], "fastembed");
-    assert_eq!(embedding["model"]["value"], "google/embeddinggemma-2");
+    assert_eq!(embedding["provider"]["value"], "local");
+    assert_eq!(
+        embedding["model"]["value"],
+        "ggml-org/embeddinggemma-2-GGUF"
+    );
+    assert_eq!(embedding["file"]["value"], "embeddinggemma-2-Q8_0.gguf");
     assert_eq!(embedding["device"]["value"], "auto");
     assert_eq!(embedding["auto_download"]["value"], true);
     assert_eq!(embedding["idle_timeout"]["value"], "10m");

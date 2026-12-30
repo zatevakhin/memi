@@ -2589,19 +2589,19 @@ async fn health_resource() {
     cancel(client).await;
 }
 
-#[cfg(all(feature = "fastembed", feature = "test-hooks"))]
+#[cfg(all(feature = "llama", feature = "test-hooks"))]
 #[tokio::test]
 async fn local_status_without_a_url_after_automatic_fallback() {
-    let home = TestHome::local_encoder("auto");
+    let (home, _) = TestHome::local_gguf("auto");
     let server = TestServer::start(
         home,
         &["--mcp"],
-        &[("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "1")],
+        &[("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "init")],
     );
     server.ok(&["write", "invoice", "--wait", "15s"]);
     let cli = server.ok(&["embeddings", "status"]);
-    assert_eq!(cli["provider"], "fastembed");
-    assert_eq!(cli["engine"], "candle");
+    assert_eq!(cli["provider"], "local");
+    assert_eq!(cli["engine"], "llama.cpp");
     assert_eq!(cli["model_state"], "ready");
     assert_eq!(cli["requested_device"], "auto");
     assert_eq!(cli["device"], "cpu");
@@ -2642,12 +2642,12 @@ async fn local_status_without_a_url_after_automatic_fallback() {
     cancel(client).await;
 }
 
-#[cfg(feature = "fastembed")]
+#[cfg(feature = "llama")]
 fn failed_local_server() -> TestServer {
     let home = TestHome::new();
     fs::write(
         home.path().join("config.toml"),
-        "[embedding]\nprovider = 'fastembed'\nmodel = 'fixtures/encoder'\nauto_download = false\n",
+        "[embedding]\nprovider = 'local'\nmodel = 'fixtures/encoder'\nfile = 'weights.gguf'\nauto_download = false\n",
     )
     .unwrap();
     let server = TestServer::start(home, &["--mcp"], &[]);
@@ -2663,7 +2663,7 @@ fn failed_local_server() -> TestServer {
     server
 }
 
-#[cfg(feature = "fastembed")]
+#[cfg(feature = "llama")]
 #[tokio::test]
 async fn local_semantic_search_is_discoverable() {
     let server = failed_local_server();
@@ -2687,8 +2687,8 @@ async fn local_semantic_search_is_discoverable() {
         .unwrap();
     let cli = server.ok(&["embeddings", "status"]);
     assert_eq!(health["embedding"]["state"], "degraded");
-    assert_eq!(status["provider"], "fastembed");
-    assert_eq!(status["engine"], "candle");
+    assert_eq!(status["provider"], "local");
+    assert_eq!(status["engine"], "llama.cpp");
     for key in [
         "provider",
         "engine",
@@ -2718,7 +2718,7 @@ async fn local_semantic_search_is_discoverable() {
     cancel(client).await;
 }
 
-#[cfg(feature = "fastembed")]
+#[cfg(feature = "llama")]
 #[tokio::test]
 async fn failed_local_inference_is_not_a_negative_answer() {
     let server = failed_local_server();

@@ -79,14 +79,13 @@ struct ClientConfig {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct EmbeddingConfig {
     #[doc(hidden)]
     #[serde(skip_serializing)]
     pub preset: Option<toml::Value>,
     pub provider: Option<String>,
     pub file: Option<String>,
-    pub tokenizer: Option<String>,
     pub device: Option<String>,
     pub auto_download: Option<bool>,
     pub idle_timeout: Option<String>,
@@ -105,7 +104,8 @@ pub struct EmbeddingConfig {
     pub circuit_cooldown_secs: Option<u64>,
 }
 
-pub(crate) const DEFAULT_LOCAL_MODEL: &str = "google/embeddinggemma-2";
+pub(crate) const DEFAULT_LOCAL_MODEL: &str = "ggml-org/embeddinggemma-2-GGUF";
+pub(crate) const DEFAULT_LOCAL_FILE: &str = "embeddinggemma-2-Q8_0.gguf";
 const PRESET_MIGRATION: &str =
     "Keep a custom HTTP model alias and set explicit templates for its previous prompts.";
 
@@ -120,7 +120,7 @@ pub(crate) fn preset_flag_migration(preset: &str) -> String {
 
 impl EmbeddingConfig {
     pub(crate) fn is_local(&self) -> bool {
-        self.provider.as_deref() == Some("fastembed")
+        self.provider.as_deref() == Some("local")
     }
 
     pub(crate) fn model_name(&self) -> Option<&str> {
@@ -129,16 +129,19 @@ impl EmbeddingConfig {
             .or_else(|| self.is_local().then_some(DEFAULT_LOCAL_MODEL))
     }
 
+    #[cfg(feature = "llama")]
+    pub(crate) fn file_name(&self) -> &str {
+        self.file.as_deref().unwrap_or(DEFAULT_LOCAL_FILE)
+    }
+
     fn validate(&self) -> Result<()> {
         if self.preset.is_some() {
             return Err(Error::config(format!(
                 "[embedding] preset was removed; use embedding.model. {PRESET_MIGRATION}"
             )));
         }
-        if !matches!(self.provider.as_deref(), None | Some("http" | "fastembed")) {
-            return Err(Error::config(
-                "embedding.provider must be http or fastembed",
-            ));
+        if !matches!(self.provider.as_deref(), None | Some("http" | "local")) {
+            return Err(Error::config("embedding.provider must be http or local"));
         }
         if self.is_local() {
             for (field, present) in [
@@ -147,21 +150,30 @@ impl EmbeddingConfig {
             ] {
                 if present {
                     return Err(Error::config(format!(
-                        "embedding.{field} is not allowed with fastembed"
+                        "embedding.{field} is not allowed with local"
                     )));
                 }
             }
-            for (field, repo) in [
-                ("model", self.model_name()),
-                ("tokenizer", self.tokenizer.as_deref()),
-            ] {
-                if let Some(repo) = repo
-                    && (!safe_asset_path(repo) || repo.split('/').count() > 2)
-                {
-                    return Err(Error::config(format!(
-                        "embedding.{field} must be a model repository ID"
-                    )));
+            match (&self.model, &self.file) {
+                (Some(_), None) => {
+                    return Err(Error::config(
+                        "embedding.model requires embedding.file with the exact .gguf filename",
+                    ));
                 }
+                (None, Some(_)) => {
+                    return Err(Error::config(
+                        "embedding.file requires embedding.model with the Hugging Face repository ID",
+                    ));
+                }
+                _ => {}
+            }
+            if self
+                .model_name()
+                .is_some_and(|repo| !safe_asset_path(repo) || repo.split('/').count() != 2)
+            {
+                return Err(Error::config(
+                    "embedding.model must be a Hugging Face repository ID (owner/repo)",
+                ));
             }
             if self
                 .file
@@ -195,7 +207,6 @@ impl EmbeddingConfig {
         } else {
             for (field, present) in [
                 ("file", self.file.is_some()),
-                ("tokenizer", self.tokenizer.is_some()),
                 ("device", self.device.is_some()),
                 ("auto_download", self.auto_download.is_some()),
                 ("idle_timeout", self.idle_timeout.is_some()),
@@ -204,7 +215,7 @@ impl EmbeddingConfig {
             ] {
                 if present {
                     return Err(Error::config(format!(
-                        "embedding.{field} requires provider fastembed"
+                        "embedding.{field} requires provider local"
                     )));
                 }
             }
@@ -613,6 +624,7 @@ impl Config {
         };
         if config.is_local() {
             default("model", json!(DEFAULT_LOCAL_MODEL));
+            default("file", json!(DEFAULT_LOCAL_FILE));
             default("device", json!("auto"));
             default("auto_download", json!(true));
             default("idle_timeout", json!("10m"));

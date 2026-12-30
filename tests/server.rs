@@ -187,13 +187,13 @@ fn stale_socket_after_a_crash() {
     server.ok(&["server", "stop"]);
 }
 
-#[cfg(not(feature = "fastembed"))]
+#[cfg(not(feature = "llama"))]
 #[test]
 fn distinguish_absent_support_from_unavailable_hardware() {
     let home = TestHome::new();
     fs::write(
         home.path().join("config.toml"),
-        "[embedding]\nprovider = 'fastembed'\n",
+        "[embedding]\nprovider = 'local'\n",
     )
     .unwrap();
     let error = fault(&home.run(&["serve"]), 1, "invalid_config");
@@ -201,7 +201,7 @@ fn distinguish_absent_support_from_unavailable_hardware() {
         error["message"]
             .as_str()
             .unwrap()
-            .contains("Cargo feature `fastembed`")
+            .contains("Cargo feature `llama`")
     );
     assert!(!home.path().join("memi.db").exists());
     assert!(!home.socket().exists());
@@ -216,12 +216,12 @@ fn invalid_local_configuration_never_sends_data() {
         ("cpu_threads", "0".into()),
         ("max_tokens", "0".into()),
         ("idle_timeout", "'-1s'".into()),
-        ("file", "'../escape.gguf'".into()),
+        ("file", "'../escape.gguf'\nmodel = 'fixtures/model'".into()),
     ] {
         let home = TestHome::new();
         fs::write(
             home.path().join("config.toml"),
-            format!("[embedding]\nprovider = 'fastembed'\n{setting} = {value}\n"),
+            format!("[embedding]\nprovider = 'local'\n{setting} = {value}\n"),
         )
         .unwrap();
         let error = fault(&home.run(&["serve"]), 1, "invalid_config");
@@ -233,11 +233,26 @@ fn invalid_local_configuration_never_sends_data() {
         );
         assert!(!home.path().join("memi.db").exists());
     }
+    let model_only = TestHome::new();
+    fs::write(
+        model_only.path().join("config.toml"),
+        "[embedding]\nprovider = 'local'\nmodel = 'fixtures/model'\n",
+    )
+    .unwrap();
+    let error = fault(&model_only.run(&["serve"]), 1, "invalid_config");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("embedding.file")
+    );
+    assert!(!model_only.socket().exists());
+
     for device in ["invalid", "gpu"] {
         let home = TestHome::new();
         fs::write(
             home.path().join("config.toml"),
-            format!("[embedding]\nprovider = 'fastembed'\ndevice = '{device}'\n"),
+            format!("[embedding]\nprovider = 'local'\ndevice = '{device}'\n"),
         )
         .unwrap();
         // Validate without starting a service even if a bad preference is accepted.
@@ -250,7 +265,7 @@ fn invalid_local_configuration_never_sends_data() {
     let home = TestHome::new();
     fs::write(
         home.path().join("config.toml"),
-        "[embedding]\nprovider = 'fastembed'\n",
+        "[embedding]\nprovider = 'local'\n",
     )
     .unwrap();
     let output = home
@@ -263,6 +278,47 @@ fn invalid_local_configuration_never_sends_data() {
     assert!(error.contains("embedding.api_key_env"));
     assert!(!error.contains("synthetic-private-key"));
     assert!(fake.requests().is_empty());
+}
+
+#[cfg(all(feature = "llama", feature = "test-hooks"))]
+#[test]
+fn different_gguf_digest_rebuilds_without_device_comparison() {
+    let (home, file) = TestHome::local_gguf("cpu");
+    let mut before = TestServer::start(home.clone(), &[], &[]);
+    let written = before.ok(&["write", "invoice"]);
+    let id = written["memory"]["id"].as_str().unwrap();
+    before.wait_embedding(id, "embedded");
+    let vector = || -> Vec<u8> {
+        // Opening a Store registers sqlite-vec for subsequent SQLite connections.
+        let _store = memi::store::Store::open(&home.path().join("memi.db")).unwrap();
+        let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+        conn.query_row("SELECT embedding FROM memory_vectors", [], |row| row.get(0))
+            .unwrap()
+    };
+    let original = vector();
+    assert!(!original.is_empty());
+    assert!(before.stop().success());
+
+    // A non-semantic trailing byte changes the digest, but no tensor or tokenizer.
+    use std::io::Write;
+    fs::OpenOptions::new()
+        .append(true)
+        .open(file)
+        .unwrap()
+        .write_all(&[0])
+        .unwrap();
+    home.write_local_gguf_config("auto");
+    let after = TestServer::start(
+        home.clone(),
+        &[],
+        &[("MEMI_TEST_EMBEDDING_DEVICE_FAILURE", "runtime")],
+    );
+    after.wait_embedding(id, "embedded");
+    assert_eq!(after.ok(&["embeddings", "status"])["backend"], "vulkan");
+    assert_eq!(original, vector());
+    let logs = after.stderr();
+    assert!(logs.contains("live memories queued"), "{logs}");
+    assert!(!logs.contains("embedding backend comparison"), "{logs}");
 }
 
 #[test]

@@ -199,11 +199,11 @@ pub(super) fn status_snapshot(
     let provider = match (embed.is_some(), local.is_some()) {
         (false, _) => "disabled",
         (true, false) => "http",
-        (true, true) => "fastembed",
+        (true, true) => "local",
     };
     StatusResult {
         provider: provider.into(),
-        engine: local.as_ref().map(|_| "candle".into()),
+        engine: local.as_ref().map(|_| "llama.cpp".into()),
         model_state: local.as_ref().map(|state| state.state.into()),
         requested_device: local.as_ref().map(|state| state.requested_device.into()),
         device: backend.map(|backend| if backend == "cpu" { "cpu" } else { "gpu" }.into()),

@@ -315,7 +315,7 @@ async fn resize(
     dims: usize,
     already_rejected: bool,
 ) -> EmbedResult<Output> {
-    #[cfg(feature = "fastembed")]
+    #[cfg(feature = "llama")]
     if let super::Backend::Local(engine) = &client.backend {
         let input = engine
             .split_document(&client.settings, &job.text, job.title.as_deref(), job.size)
@@ -598,7 +598,7 @@ async fn prepare_replacement(store: &Store, client: &EmbedClient) -> Result<Prep
         .unwrap_or_else(|| http_identity(&settings));
     let now = model::timestamp(model::now());
     let dims = settings.dims.unwrap_or(native);
-    #[cfg(feature = "fastembed")]
+    #[cfg(feature = "llama")]
     let verified = if let super::Backend::Local(engine) = &client.backend {
         let comparison = compare_backend(store, engine, &settings, dims).await?;
         if engine.identity() != local_identity {
@@ -611,8 +611,8 @@ async fn prepare_replacement(store: &Store, client: &EmbedClient) -> Result<Prep
     };
     let preparation = store
         .write(move |tx, _| {
-            #[cfg(feature = "fastembed")]
-            if let Some((prior, sample)) = verified
+            #[cfg(feature = "llama")]
+            if let Some((prior, sample, min_dot)) = verified
                 && meta(tx, "embedding.fingerprint")?.as_deref() == Some(&prior)
                 && switch_sample(tx, &now, sample.iter().map(|s| s.rowid))? == sample
             {
@@ -620,7 +620,10 @@ async fn prepare_replacement(store: &Store, client: &EmbedClient) -> Result<Prep
                 set_meta(tx, "embedding.fingerprint", &identity)?;
                 set_meta(tx, "embedding.replacement", "false")?;
                 queue_missing(tx, &now)?;
-                tracing::info!("embedding backend comparison passed; keeping index");
+                tracing::info!(
+                    min_dot,
+                    "embedding backend comparison passed; keeping index"
+                );
                 return Ok(Preparation::Reused);
             }
             if meta(tx, "embedding.fingerprint")?.as_deref() == Some(&identity) {
@@ -638,7 +641,7 @@ async fn prepare_replacement(store: &Store, client: &EmbedClient) -> Result<Prep
     Ok(preparation)
 }
 
-#[cfg(feature = "fastembed")]
+#[cfg(feature = "llama")]
 #[derive(PartialEq, Eq)]
 struct SwitchSample {
     rowid: i64,
@@ -649,7 +652,7 @@ struct SwitchSample {
     vectors: Vec<(i64, Vec<u8>)>,
 }
 
-#[cfg(feature = "fastembed")]
+#[cfg(feature = "llama")]
 fn sample_ids(
     conn: &Connection,
     now: &str,
@@ -699,7 +702,7 @@ fn sample_ids(
     Ok(best.into_iter().map(|(_, id)| id).collect())
 }
 
-#[cfg(feature = "fastembed")]
+#[cfg(feature = "llama")]
 fn switch_sample(
     conn: &Connection,
     now: &str,
@@ -745,13 +748,13 @@ fn switch_sample(
     Ok(sample)
 }
 
-#[cfg(feature = "fastembed")]
+#[cfg(feature = "llama")]
 async fn compare_backend(
     store: &Store,
     engine: &super::local::Engine,
     settings: &Settings,
     dims: usize,
-) -> Result<Option<(String, Vec<SwitchSample>)>> {
+) -> Result<Option<(String, Vec<SwitchSample>, f64)>> {
     let prior = store
         .read(|conn| meta(conn, "embedding.fingerprint"))
         .await?;
@@ -775,71 +778,82 @@ async fn compare_backend(
             switch_sample(&tx, &now, ids.into_iter())
         })
         .await?;
-    // Delegate the exact token-window replay and the normalized comparison to the
-    // prepared local engine. A missing proof is not treated as a match.
-    for input in &sample {
-        if queue::inputs(settings, &input.text, input.title.as_deref(), input.size)
-            .hash(settings, input.title.as_deref())
-            != input.hash
-            || !compare_input(engine, settings, input, dims).await
-        {
-            tracing::info!("embedding backend comparison failed; rebuilding index");
-            return Ok(None);
-        }
-    }
     if sample.is_empty() {
         tracing::info!("embedding backend comparison unavailable; rebuilding index");
         return Ok(None);
     }
-    Ok(Some((prior, sample)))
+    let mut min_dot = f64::INFINITY;
+    for input in &sample {
+        if queue::inputs(settings, &input.text, input.title.as_deref(), input.size)
+            .hash(settings, input.title.as_deref())
+            != input.hash
+        {
+            tracing::info!("embedding backend comparison unavailable; rebuilding index");
+            return Ok(None);
+        }
+        let Some(dot) = compare_input(engine, settings, input, dims).await else {
+            tracing::info!("embedding backend comparison unavailable; rebuilding index");
+            return Ok(None);
+        };
+        min_dot = min_dot.min(dot);
+        if !backend_sample_matches(min_dot) {
+            // This measured pair alone proves the sample would fail.
+            tracing::info!(
+                min_dot,
+                "embedding backend comparison failed; rebuilding index"
+            );
+            return Ok(None);
+        }
+    }
+    Ok(Some((prior, sample, min_dot)))
 }
 
-#[cfg(feature = "fastembed")]
+#[cfg(feature = "llama")]
 async fn compare_input(
     engine: &super::local::Engine,
     settings: &Settings,
     sample: &SwitchSample,
     dims: usize,
-) -> bool {
-    let Ok(input) = engine
+) -> Option<f64> {
+    let input = engine
         .split_document(settings, &sample.text, sample.title.as_deref(), sample.size)
         .await
-    else {
-        return false;
-    };
+        .ok()?;
     if input.items.len() != sample.vectors.len() {
-        return false;
+        return None;
     }
-    let Some((chunk, longest)) = input
+    let (chunk, longest) = input
         .items
         .into_iter()
         .enumerate()
-        .max_by_key(|(_, text)| text.chars().count())
-    else {
-        return false;
-    };
+        .max_by_key(|(_, text)| text.chars().count())?;
     let (ordinal, old) = &sample.vectors[chunk];
     if *ordinal != chunk as i64 || old.len() != dims * size_of::<f32>() {
-        return false;
+        return None;
     }
-    let Ok(mut current) = engine
+    let mut current = engine
         .request(settings, &[longest], super::local::Demand::Probe, &[])
         .await
-    else {
-        return false;
-    };
-    let Some(current) = current.pop().and_then(|v| settings.normalize(v, dims).ok()) else {
-        return false;
-    };
-    let mut dot = 0.0;
-    for (&old, new) in old.as_chunks::<4>().0.iter().zip(current) {
-        let old = f32::from_le_bytes(old);
-        if !old.is_finite() || (f64::from(old) - f64::from(new)).abs() > 0.001 {
-            return false;
-        }
-        dot += f64::from(old) * f64::from(new);
-    }
-    dot >= 0.99999
+        .ok()?;
+    let current = settings.normalize(current.pop()?, dims).ok()?;
+    backend_vector_dot(old, &current)
+}
+
+#[cfg(feature = "llama")]
+fn backend_vector_dot(stored: &[u8], current: &[f32]) -> Option<f64> {
+    let dot: f64 = stored
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(current)
+        .map(|(&old, &new)| f64::from(f32::from_le_bytes(old)) * f64::from(new))
+        .sum();
+    dot.is_finite().then_some(dot)
+}
+
+#[cfg(feature = "llama")]
+fn backend_sample_matches(dot: f64) -> bool {
+    dot >= 0.999
 }
 
 pub(crate) fn reset(tx: &Transaction<'_>, dims: Option<usize>, now: &str) -> Result<usize> {
@@ -878,4 +892,31 @@ fn create_table(tx: &Transaction<'_>, dims: usize) -> Result<()> {
 
 pub(crate) fn vector_blob(vector: &[f32]) -> Vec<u8> {
     vector.iter().flat_map(|x| x.to_ne_bytes()).collect()
+}
+
+#[cfg(all(test, feature = "llama"))]
+mod tests {
+    use super::{backend_sample_matches, backend_vector_dot};
+
+    #[test]
+    fn backend_dot_accepts_just_above_threshold_without_component_cutoff() {
+        let dot = 0.999_001_f32;
+        let other = (1.0 - dot * dot).sqrt();
+        assert!(other > 0.001);
+        let stored = [1.0_f32, 0.0].map(f32::to_le_bytes).concat();
+        assert!(backend_sample_matches(
+            backend_vector_dot(&stored, &[dot, other]).unwrap()
+        ));
+        assert!(backend_sample_matches(0.999));
+    }
+
+    #[test]
+    fn backend_dot_rejects_just_below_threshold() {
+        let dot = 0.998_999_f32;
+        let other = (1.0 - dot * dot).sqrt();
+        let stored = [1.0_f32, 0.0].map(f32::to_le_bytes).concat();
+        assert!(!backend_sample_matches(
+            backend_vector_dot(&stored, &[dot, other]).unwrap()
+        ));
+    }
 }

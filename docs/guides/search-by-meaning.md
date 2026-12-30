@@ -16,10 +16,10 @@ cargo install memi --locked --features fastembed
 
 <!-- tested: local-init -->
 ```sh
-memi config init --provider fastembed
+memi config init --provider local
 ```
 
-If you already have `config.toml`, keep it and set `provider = "fastembed"` in its `[embedding]` section instead. When switching from HTTP to the local defaults, replace the contents of `[embedding]` with just that line. Remove embedding environment overrides too: an old `MEMI_EMBEDDING_MODEL` alias would be treated as a repository name. The default model is `google/embeddinggemma-2` (about 1.52 GB of assets). The server downloads missing files when it starts; there is no separate inference process and no memory text goes to the model host. See [local installation and cache setup](../reference/embeddings.md#local-inference) for hardware prerequisites, smaller models and offline setup.
+If you already have `config.toml`, keep it and set `provider = "local"` in its `[embedding]` section instead. When switching from HTTP to the local defaults, replace the contents of `[embedding]` with just that line. Remove embedding environment overrides too: an old `MEMI_EMBEDDING_MODEL` alias would be treated as a repository name. The default is `embeddinggemma-2-Q8_0.gguf` from `ggml-org/embeddinggemma-2-GGUF` (about 310 MB). The server downloads missing files when it starts; there is no separate inference process and no memory text goes to the model host. See [local installation and cache setup](../reference/embeddings.md#local-inference) for hardware prerequisites, smaller models and offline setup.
 
 ### HTTP inference
 

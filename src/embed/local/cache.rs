@@ -6,13 +6,12 @@ use reqwest::{Client, Url, header::HeaderValue};
 use serde::Deserialize;
 use tokio::{fs, io::AsyncWriteExt};
 
-use super::{EmbedResult, EmbeddingConfig, WeightIndex, fingerprint, safe_asset_path, unavailable};
+use super::{EmbedResult, EmbeddingConfig, fingerprint, safe_asset_path, unavailable};
 
 pub(super) fn slot(root: &Path, config: &EmbeddingConfig, model: &str) -> PathBuf {
     root.join(fingerprint(&[
         model.to_owned(),
-        config.file.clone().unwrap_or_default(),
-        config.tokenizer.as_deref().unwrap_or(model).to_owned(),
+        config.file_name().to_owned(),
     ]))
 }
 
@@ -39,65 +38,10 @@ pub(super) async fn download(
         .prefix(".partial-")
         .tempdir_in(root)
         .map_err(cache_error)?;
-    let stage = staged.path();
     let hub = Hub::new()?;
     let checkpoint = hub.revision(model).await?;
-    let tokenizer = cfg.tokenizer.as_deref().unwrap_or(model);
-    let tokenizer_revision = if tokenizer == model {
-        None
-    } else {
-        Some(hub.revision(tokenizer).await?)
-    };
-    hub.asset(
-        stage,
-        tokenizer,
-        tokenizer_revision.as_ref().unwrap_or(&checkpoint),
-        "tokenizer.json",
-    )
-    .await?;
-
-    if let Some(name) = &cfg.file {
-        hub.asset(stage, model, &checkpoint, name).await?;
-    } else {
-        let config_path = hub.asset(stage, model, &checkpoint, "config.json").await?;
-        let parse_config = |_| unavailable("could not read downloaded config.json");
-        let bytes = fs::read(config_path).await.map_err(parse_config)?;
-        let cfg: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|_| unavailable("invalid downloaded config.json"))?;
-        match cfg["model_type"].as_str() {
-            Some("bert" | "embedding_gemma2" | "qwen3") => {
-                let name = "1_Pooling/config.json";
-                if checkpoint.has(name) {
-                    hub.asset(stage, model, &checkpoint, name).await?;
-                } else if cfg["model_type"] == "bert" && model != "BAAI/bge-small-en-v1.5" {
-                    return Err(unavailable(
-                        "BERT pooling is ambiguous: missing 1_Pooling/config.json",
-                    ));
-                }
-            }
-            _ => {
-                return Err(unavailable(
-                    "unsupported architecture in embedding.model config.json",
-                ));
-            }
-        }
-        if checkpoint.has("model.safetensors") {
-            hub.asset(stage, model, &checkpoint, "model.safetensors")
-                .await?;
-        } else {
-            let index = hub
-                .asset(stage, model, &checkpoint, "model.safetensors.index.json")
-                .await?;
-            let bytes = fs::read(index)
-                .await
-                .map_err(|_| unavailable("could not read downloaded weights index"))?;
-            let index: WeightIndex =
-                serde_json::from_slice(&bytes).map_err(|_| unavailable("invalid weights index"))?;
-            for name in index.shards()? {
-                hub.asset(stage, model, &checkpoint, name).await?;
-            }
-        }
-    }
+    hub.asset(staged.path(), model, &checkpoint, cfg.file_name())
+        .await?;
     Ok(staged)
 }
 
@@ -208,13 +152,8 @@ impl Hub {
             return Err(unavailable("unsafe repository asset path"));
         }
         if !revision.has(name) {
-            let remedy = if name == "tokenizer.json" {
-                "; set embedding.tokenizer to its repository"
-            } else {
-                ""
-            };
             return Err(unavailable(format!(
-                "repository snapshot lacks {name}{remedy}"
+                "repository snapshot lacks {name}; check embedding.file"
             )));
         }
         let path = stage.join(repo).join(name);

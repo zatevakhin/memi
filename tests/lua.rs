@@ -1277,7 +1277,7 @@ fn lua_writer_allows_local_retrieval_only() {
     assert_eq!(&response["result"]["value"], id, "{response}");
 }
 
-#[cfg(all(feature = "lua", feature = "fastembed"))]
+#[cfg(all(feature = "lua", feature = "llama"))]
 #[test]
 fn local_embeddings_failed_replacement_in_scripts_and_saved_views() {
     let home = TestHome::new();
@@ -1310,7 +1310,7 @@ fn local_embeddings_failed_replacement_in_scripts_and_saved_views() {
     assert!(original.stop().success());
 
     fs::write(home.path().join("config.toml"),
-        "[lua]\nenabled=true\n[embedding]\nprovider='fastembed'\nmodel='fixtures/encoder'\nauto_download=false\n").unwrap();
+        "[lua]\nenabled=true\n[embedding]\nprovider='local'\nmodel='fixtures/encoder'\nfile='weights.gguf'\nauto_download=false\n").unwrap();
     let server = TestServer::start(home, &[], &[]);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while server.ok(&["embeddings", "status"])["model_state"] != "failed" {
@@ -1365,12 +1365,12 @@ fn local_embeddings_failed_replacement_in_scripts_and_saved_views() {
     assert_eq!(server.ok(&["get", id])["memories"][0]["text"], "invoice");
 }
 
-#[cfg(all(feature = "lua", feature = "fastembed", feature = "test-hooks"))]
+#[cfg(all(feature = "lua", feature = "llama", feature = "test-hooks"))]
 #[test]
 fn local_embeddings_snapshot_budget_and_cancellation() {
     use std::{io::Write, time::Instant};
 
-    let home = TestHome::local_encoder("cpu");
+    let (home, _) = TestHome::local_gguf("cpu");
     let config = home.path().join("config.toml");
     let mut file = fs::OpenOptions::new().append(true).open(config).unwrap();
     write!(
