@@ -24,7 +24,7 @@ memi server stop
 ```
 
 - `memi server status` has the address in `ui.url`. Open that one.
-- `memi config show` says for `server.ui`, `http_host` and `http_port` where each value comes from. It shows the port you asked for; `0` asks for a free one.
+- `memi config show` says for `server.ui`, `ui_hosts`, `http_host` and `http_port` where each value comes from. It shows the port you asked for; `0` asks for a free one.
 - `memi server restart` keeps explicit server flags unless you override them one by one. You do not need to repeat `--ui` to change the port. `--timeout` applies only to the current command. `memi server restart --ui=false` turns the UI off.
 - If the port is taken, the start fails with `invalid_config` and names the address and the settings.
 
@@ -46,9 +46,16 @@ By default only your own machine can reach the UI. With another address, such as
 - text, metadata, history, use and the change feed,
 - the server's status: paths, process ID, options and settings, without secrets.
 
-The tokens for MCP and the API do not protect the UI, and it does not check `Origin` or `Host`. A visitor can also search, which sends the question to your embedding service. The server logs a warning when it starts like this. `0.0.0.0` is an address to listen on, not to open: use a name or address of the machine.
+The UI accepts `Host` and, if sent, `Origin` only for `localhost`, loopback addresses (`127.0.0.0/8` or `::1`), a specific `http_host`, and names you add to `[server] ui_hosts`. Case and port do not matter. `0.0.0.0` and `::` are addresses to listen on, not names accepted by default.
 
-From another machine, better use an [SSH tunnel](server.md#ssh-tunnels).
+If you open the page under another name, including through a proxy that preserves it, add the name to [`ui_hosts`](settings.md#the-server) without a scheme or port, and restart memi:
+
+```toml
+[server]
+ui_hosts = ["memi.example.org"]
+```
+
+This protects against websites whose names point at your memi; it is not a login. Anyone who can reach the port can send an allowed name, read the memory the server exposes, and search using your embedding service. MCP and API tokens do not protect the UI. Keep `http_host` on loopback and use a proxy with a login or an [SSH tunnel](server.md#ssh-tunnels) for access from another machine.
 
 ## On every page
 

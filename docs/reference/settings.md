@@ -30,6 +30,7 @@ http_port = 3040
 mcp = true
 api = true
 ui = false
+ui_hosts = []
 read_only = false
 max_text_bytes = 262144
 
@@ -89,6 +90,7 @@ max_answer_bytes = 131072
 | `[server] mcp` | `MEMI_MCP` | `--mcp[=BOOL]` | `true` | Serve MCP |
 | `[server] api` | `MEMI_API` | `--api[=BOOL]` | `true` | Serve the API for the command line on other machines |
 | `[server] ui` | `MEMI_UI` | `--ui[=BOOL]` | `false` | Serve the web UI, which has no login |
+| `[server] ui_hosts` | | | `[]` | Extra host names or IP addresses for the [web UI](ui.md#who-can-see-it), without a scheme, port or path. File only; restart to apply. |
 | `[server] mcp_token` | `MEMI_MCP_TOKEN` | `--mcp-token` | Unset | The token MCP clients must send |
 | `[server] api_token` | `MEMI_API_TOKEN` | `--api-token` | Unset | The token remote command lines must send |
 | `[server] read_only` | `MEMI_READ_ONLY` | `--read-only` | `false` | Refuse all changes. [Use](records.md#use) is still counted. |

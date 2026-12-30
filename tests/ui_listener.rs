@@ -143,6 +143,28 @@ async fn stopping_the_server_closes_the_ui() {
 }
 
 #[test]
+fn ui_hosts_reject_invalid_settings() {
+    for host in [
+        "https://memi.example.org",
+        "memi.example.org:80",
+        "memi.example.org/path",
+        "memi host",
+        "*.example.org",
+        "",
+    ] {
+        let (home, _endpoint) = fixture(&format!("[server]\nui_hosts = [{host:?}]\n"));
+        let error = fault(&home.run(&["config", "show"]), 1, "invalid_config");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .contains("server.ui_hosts"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn server_ui_settings_are_shown() {
     let (home, _endpoint) = fixture("");
     ok(&home.run(&["server", "start", "--ui"]));
