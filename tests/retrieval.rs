@@ -1031,139 +1031,130 @@ fn insights_excluded() {
 }
 
 #[test]
-fn narrow_recall_uses_shared_lexical_scores_and_order_without_withholding() {
-    let server = TestServer::new();
-    let quartz = remember(&server, "quartz", &["--scope", "selected"]);
-    let topaz = remember(&server, "topaz", &["--scope", "selected"]);
-    for _ in 0..4 {
-        remember(&server, "topaz aggregate", &["--scope", "elsewhere"]);
-    }
-    let scores = |scope| {
-        let hits = recall(
-            &server,
-            "quartz topaz",
-            &["--scope", scope, "--explain", "--no-touch"],
+fn persisted_privacy_keeps_hidden_records_out_of_search_and_briefing_slots() {
+    const QUERY: &str = "quartz topaz";
+    const VISIBLE_SCOPE: &str = "slot:visible";
+    const HIDDEN_SCOPE: &str = "slot:withheld";
+    const MARKER: &str = "slotcanary";
+    const BUDGET: usize = 195;
+    let visible_texts = ["quartz latch", "topaz hinge", "spare fasteners"];
+    // All 41 hidden records outrank the visible ones on both query-term coverage and
+    // vector similarity. A recall page of 2 or 3 uses a 40-candidate cut.
+    let hidden_texts = (0..41)
+        .map(|i| format!("{QUERY} {MARKER}{i}"))
+        .collect::<Vec<_>>();
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    fake.configure(|b| {
+        b.dimensions = Some(2);
+        b.vectors.insert(
+            format!("task: search result | query: {QUERY}"),
+            vec![1.0, 0.0],
         );
-        let mut selected = hits
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|hit| hit["id"] == quartz || hit["id"] == topaz)
-            .map(|hit| {
-                (
-                    hit["explain"]["keyword"]["rank"].as_u64().unwrap(),
-                    hit["id"].clone(),
-                    hit["explain"]["keyword"]["score"].clone(),
-                )
-            })
-            .collect::<Vec<_>>();
-        selected.sort_by_key(|hit| hit.0);
-        selected
+        for (text, vector) in visible_texts
             .into_iter()
-            .map(|(_, id, score)| (id, score))
-            .collect::<Vec<_>>()
-    };
-    let shared = scores("*");
-    assert_eq!(shared[0].0, quartz);
-    assert_eq!(scores("selected"), shared);
-
-    // A withheld scope changes neither the score nor the contribution of the
-    // visible, unselected scope. Check both selection shapes against the same corpus.
-    remember(&server, &"quartz ".repeat(90), &["--scope", "hidden"]);
+            .zip([[0.8, 0.6], [0.6, 0.8], [0.96, 0.28]])
+            .chain(hidden_texts.iter().map(|text| (text.as_str(), [1.0, 0.0])))
+        {
+            b.vectors
+                .insert(format!("title: none | text: {text}"), vector.to_vec());
+        }
+    });
+    home.embedding_config(&fake.url, "dims = 2");
+    let server = TestServer::start(home, &[], &[]);
+    let visible = visible_texts.map(|text| remember(&server, text, &["--scope", VISIBLE_SCOPE]));
+    let hidden = hidden_texts
+        .iter()
+        .map(|text| remember(&server, text, &["--scope", HIDDEN_SCOPE, "--pin"]))
+        .collect::<Vec<_>>();
     server.ok(&[
         "maintenance",
         "describe-scope",
-        "hidden",
+        HIDDEN_SCOPE,
         "--privacy",
         "confidential",
     ]);
-    assert_eq!(scores("selected"), shared);
-    assert_eq!(scores("*"), shared);
-}
-
-#[test]
-fn persisted_privacy_keeps_lexical_scores_and_briefing_stable() {
-    let (server, _fake) = semantic_fixture();
-    for i in 0..44 {
-        let term = if i % 2 == 0 { "quartz" } else { "topaz" };
-        let id = remember(&server, &format!("{term} fixture {i}"), &[]);
-        server.wait_embedding(&id, "embedded");
+    for id in visible.iter().chain(&hidden) {
+        server.wait_embedding(id, "embedded");
     }
-    let pinned = remember(&server, "quartz topaz", &["--pin"]);
-    server.wait_embedding(&pinned, "embedded");
-    // Pinning boosts the final score, not the lexical candidate cut. This long match
-    // must lose at the 40-candidate cut but surface when the cut is raised.
-    let witness = remember(
-        &server,
-        &format!("quartz {}", "padding ".repeat(90)),
-        &["--pin", "--summary", "Long fixture"],
-    );
-    server.wait_embedding(&witness, "embedded");
-    let snapshot = || {
-        let scores = ["keyword", "hybrid"].map(|mode| {
-            ["10", "11", "50"].map(|limit| {
-                let result = server.ok(&[
-                    "recall",
-                    "--mode",
-                    mode,
-                    "--scope",
-                    "*",
-                    "--scope",
-                    "nonexistent",
-                    "--limit",
-                    limit,
-                    "--no-touch",
-                    "--explain",
-                    "quartz topaz",
-                ]);
-                assert_eq!(result["searched_scopes"], json!(["global", "nonexistent"]));
-                assert!(result.get("degraded").is_none(), "{result}");
-                result["results"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|hit| json!([hit["id"], hit["explain"]["keyword"]]))
-                    .collect::<Vec<_>>()
-            })
-        });
-        let brief = [false, true].map(|task| {
-            let mut args = vec!["context", "--scope", "*", "--budget", "100"];
-            if task {
-                args.extend(["--query", "quartz topaz"]);
-            }
-            let result = server.ok(&args);
-            json!([
-                result["items"],
-                result["text"],
-                result["used_chars"],
-                result["truncated"]
-            ])
-        });
-        (scores, brief)
+
+    let assert_filtered = |result: &Value| {
+        assert_eq!(result["searched_scopes"], json!([VISIBLE_SCOPE]));
+        assert!(result.get("degraded").is_none(), "{result}");
+        let output = result.to_string();
+        for marker in [MARKER, HIDDEN_SCOPE]
+            .into_iter()
+            .chain(hidden.iter().map(String::as_str))
+        {
+            assert!(!output.contains(marker), "leaked {marker}: {result}");
+        }
     };
-    let before = snapshot();
-    assert_eq!(before.0[0][0].len(), 10);
-    assert_eq!(before.0[0][2].len(), 46);
-    assert!(!before.0[0][0].iter().any(|hit| hit[0] == witness));
-    assert!(before.0[0][2][..10].iter().any(|hit| hit[0] == witness));
-    assert_eq!(before.1[0][0][0]["id"], witness);
-    assert_eq!(before.1[1][3], true);
+    let assert_slots = |items: &Value, expected: &[String], label: &str| {
+        let mut actual = ids(items);
+        let mut expected = expected.iter().map(String::as_str).collect::<Vec<_>>();
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected, "{label}: {items}");
+    };
+    for (mode, count) in [("keyword", 2), ("hybrid", 3), ("semantic", 3)] {
+        let limit = count.to_string();
+        let args = [
+            "recall",
+            QUERY,
+            "--mode",
+            mode,
+            "--scope",
+            "slot:*",
+            "--limit",
+            &limit,
+            "--no-touch",
+        ];
+        let result = server.ok(&args);
+        assert_filtered(&result);
+        assert_slots(&result["results"], &visible[..count], mode);
+        for hit in result["results"].as_array().unwrap() {
+            let signals = match mode {
+                "keyword" => json!(["keyword"]),
+                "hybrid" if hit["id"] != visible[2] => json!(["keyword", "semantic"]),
+                _ => json!(["semantic"]),
+            };
+            assert_eq!(hit["matched_by"], signals, "{mode}: {hit}");
+        }
 
-    let hidden = remember(&server, "quartz fixture", &["--scope", "excluded", "--pin"]);
-    server.ok(&[
-        "maintenance",
-        "describe-scope",
-        "excluded",
-        "--privacy",
-        "confidential",
-    ]);
-    server.wait_embedding(&hidden, "embedded");
-    assert_eq!(before, snapshot());
+        let mut admitted_args = args.to_vec();
+        admitted_args.extend(["--privacy", "confidential"]);
+        let admitted = server.ok(&admitted_args);
+        assert!(admitted.get("degraded").is_none(), "{admitted}");
+        let top = ids(&admitted["results"]);
+        assert_eq!(top.len(), count, "{mode}: {admitted}");
+        assert!(
+            top.iter().all(|id| hidden.iter().any(|h| h == id)),
+            "{mode}: {admitted}"
+        );
+    }
 
-    let changed = server.ok(&["write", "--id", &hidden, &"topaz ".repeat(90)]);
-    assert_eq!(changed["memory"]["id"], hidden);
-    server.wait_embedding(&hidden, "embedded");
-    assert_eq!(before, snapshot());
+    let budget = BUDGET.to_string();
+    let args = [
+        "context", "--query", QUERY, "--scope", "slot:*", "--budget", &budget,
+    ];
+    let brief = server.ok(&args);
+    assert_filtered(&brief);
+    assert_slots(&brief["items"], &visible, "task briefing");
+    let text = brief["text"].as_str().unwrap();
+    assert!(visible.iter().all(|id| text.contains(id)));
+    assert!(text.chars().count() <= BUDGET);
+    assert_eq!(brief["used_chars"], text.chars().count());
+    assert_eq!(brief["truncated"], false);
+
+    // Opting in proves hidden records would actually compete for this same budget.
+    let mut admitted_args = args.to_vec();
+    admitted_args.extend(["--privacy", "confidential"]);
+    let admitted = server.ok(&admitted_args);
+    assert!(
+        admitted["text"].as_str().unwrap().contains(MARKER),
+        "{admitted}"
+    );
+    assert_eq!(admitted["truncated"], true);
 }
 
 #[test]
