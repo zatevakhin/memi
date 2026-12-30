@@ -1754,7 +1754,7 @@ impl Batch<'_, '_> {
                     [&pattern],
                     |row| row.get(0),
                 )?;
-                if pattern.contains('*')
+                if model::is_scope_pattern(&pattern)
                     || !self.binding_scopes.contains(&pattern)
                     || local_data
                     || stored

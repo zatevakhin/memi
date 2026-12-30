@@ -2906,6 +2906,26 @@ fn software_store(server: &TestServer) -> String {
 }
 
 #[test]
+fn partial_restore_keeps_an_interior_asterisk_literal() {
+    let from = TestServer::new();
+    let to = TestServer::new();
+    from.ok(&["package", "apply", "--in", SOFTWARE]);
+    from.ok(&["package", "bind", "software", "project:*"]);
+    from.ok(&["write", "--scope", "project:a*b", "sample"]);
+    let file = to.home.path().join("transfer.jsonl");
+    let path = file.to_str().unwrap();
+    from.ok(&["export", "--scope", "project:a*b", "--out", path]);
+    let result = to.ok(&["import", "--in", path]);
+    assert_eq!(result["imported"], 1);
+    let bindings: Vec<_> = export_all(&to, &[])
+        .into_iter()
+        .filter(|row| row["type"] == "binding")
+        .map(|row| row["pattern"].clone())
+        .collect();
+    assert_eq!(bindings, [json!("project:a*b")]);
+}
+
+#[test]
 fn export_holds_vocabularies_entities_and_relations() {
     let server = TestServer::new();
     let id = software_store(&server);
