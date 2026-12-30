@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The web UI now checks `Host` and `Origin` to protect against websites that point their names at memi. If you open it under another name, add it to `[server] ui_hosts` and restart. This is not a login; MCP and the CLI API are unchanged.
+
 ## 0.5.0
 
 - Keep a standalone `reference` to a web page, local file or other place, with your own summary. Nothing is fetched.

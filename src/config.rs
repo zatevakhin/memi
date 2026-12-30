@@ -1,6 +1,7 @@
 use std::{
     env, fs,
     io::{self, Write},
+    net::Ipv6Addr,
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::Path,
     time::Duration,
@@ -62,6 +63,7 @@ struct ServerConfig {
     mcp: Option<bool>,
     api: Option<bool>,
     ui: Option<bool>,
+    ui_hosts: Option<Vec<String>>,
     mcp_token: Option<String>,
     api_token: Option<String>,
 }
@@ -151,6 +153,7 @@ pub struct Config {
     pub(crate) mcp: Setting<bool>,
     pub(crate) api: Setting<bool>,
     pub(crate) ui: Setting<bool>,
+    pub(crate) ui_hosts: Setting<Vec<String>>,
     pub(crate) lua_enabled: Setting<bool>,
     pub(crate) lua_max_rows: Setting<u32>,
     pub(crate) lua_max_answer_bytes: Setting<u32>,
@@ -402,6 +405,7 @@ impl Config {
             mcp,
             api,
             ui,
+            ui_hosts: choose(None, None, file.server.ui_hosts, Vec::new()),
             lua_enabled: choose(None, None, file.lua.enabled, false),
             lua_max_rows,
             lua_max_answer_bytes,
@@ -440,7 +444,7 @@ impl Config {
             "db":{"value":self.paths.db,"source":self.db_source}, "read_only":self.read_only, "max_text_bytes":self.max_text_bytes,
             "semantic_budget_ms":self.semantic_budget_ms, "near_duplicate_threshold":self.near_duplicate_threshold, "recall_counts_as_use": self.recall_counts_as_use, "weights":self.retrieval_weights, "allowed_scopes":self.allowed_scopes, "events":self.event_retention,
             "embedding":self.embedding_settings(), "http":self.http, "http_host":self.http_host, "http_port":self.http_port,
-            "mcp":self.mcp, "api":self.api, "ui":self.ui, "lua":{"enabled":self.lua_enabled,"max_rows":self.lua_max_rows,"max_answer_bytes":self.lua_max_answer_bytes},
+            "mcp":self.mcp, "api":self.api, "ui":self.ui, "ui_hosts":self.ui_hosts, "lua":{"enabled":self.lua_enabled,"max_rows":self.lua_max_rows,"max_answer_bytes":self.lua_max_answer_bytes},
             "mcp_token":token_presence(&self.mcp_token), "api_token":token_presence(&self.api_token),
             "mcp_output_schema":self.mcp_output_schema})
     }
@@ -637,7 +641,37 @@ fn read_file(path: &Path) -> Result<Option<FileConfig>> {
             path.display()
         ))
     })?;
+    if let Some(hosts) = &file.server.ui_hosts
+        && hosts.iter().any(|host| bare_host(host).is_none())
+    {
+        return Err(Error::config(
+            "server.ui_hosts must contain only host names or IP addresses without a scheme or port",
+        ));
+    }
     Ok(Some(file))
+}
+
+/// Validates a host without a port, removing optional IPv6 brackets.
+pub(crate) fn bare_host(host: &str) -> Option<&str> {
+    if host.contains(':') {
+        let address = host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(host);
+        return address.parse::<Ipv6Addr>().ok().map(|_| address);
+    }
+    let name = host.strip_suffix('.').unwrap_or(host);
+    (name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }))
+    .then_some(host)
 }
 
 fn validate_file(file: Option<FileConfig>) -> Result<Option<FileConfig>> {

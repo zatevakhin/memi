@@ -141,10 +141,15 @@ pub(crate) fn router(
     }
     #[cfg(feature = "ui")]
     if config.ui.value {
-        app = app.merge(crate::ui::router(
-            Arc::downgrade(server),
-            config.deadline.value,
-        ));
+        let names = UiNames {
+            bind_host: config.http_host.value.clone(),
+            extra: config.ui_hosts.value.clone(),
+        };
+        app = app.merge(
+            crate::ui::router(Arc::downgrade(server), config.deadline.value)
+                .fallback(|| async { StatusCode::NOT_FOUND })
+                .layer(middleware::from_fn_with_state(Arc::new(names), ui_guard)),
+        );
     }
     app
 }
@@ -193,6 +198,108 @@ async fn upgrade(State(upgrades): State<mpsc::Sender<Upgraded>>, mut request: Re
         .into_response()
 }
 
+fn loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+#[cfg(feature = "ui")]
+struct UiNames {
+    bind_host: String,
+    extra: Vec<String>,
+}
+
+#[cfg(feature = "ui")]
+impl UiNames {
+    fn allows(&self, host: &str) -> bool {
+        let ip = host.parse::<IpAddr>().ok();
+        let matches_host = |configured| {
+            crate::config::bare_host(configured).is_some_and(|name| {
+                host.eq_ignore_ascii_case(name) || ip.is_some_and(|ip| name.parse() == Ok(ip))
+            })
+        };
+        loopback_host(host)
+            || (!ip.is_some_and(|ip| ip.is_unspecified()) && matches_host(&self.bind_host))
+            || self.extra.iter().any(|name| matches_host(name))
+    }
+}
+
+#[cfg(feature = "ui")]
+fn authority_host(value: &str) -> Option<&str> {
+    let host_end = if value.starts_with('[') {
+        value.find(']')? + 1
+    } else {
+        value.find(':').unwrap_or(value.len())
+    };
+    let (host, suffix) = value.split_at(host_end);
+    if !suffix.is_empty() {
+        let port = suffix.strip_prefix(':')?;
+        if !port.bytes().all(|b| b.is_ascii_digit()) || port.parse::<u16>().is_err() {
+            return None;
+        }
+    }
+    crate::config::bare_host(host)
+}
+
+#[cfg(feature = "ui")]
+fn origin_host(value: &str) -> Option<&str> {
+    let (scheme, authority) = value.split_once("://")?;
+    (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        .then(|| authority_host(authority))
+        .flatten()
+}
+
+#[cfg(feature = "ui")]
+async fn ui_guard(State(names): State<Arc<UiNames>>, request: Request, next: Next) -> Response {
+    fn refused(header: &str, host: Option<&str>) -> Response {
+        let reason = match host {
+            Some(host) => format!("The memi web UI does not accept the {header} name `{host}`."),
+            None => format!("The memi web UI requires a single valid {header} header here."),
+        };
+        (
+            StatusCode::FORBIDDEN,
+            format!(
+                "{reason} Add the name you use to `ui_hosts` in the settings, then restart memi.\n"
+            ),
+        )
+            .into_response()
+    }
+
+    // The fallback also sees unknown paths outside the UI after the routers are merged.
+    let path = request.uri().path();
+    if !(matches!(path, "/" | "/ui/api")
+        || path.starts_with("/assets/")
+        || path.starts_with("/ui/api/"))
+    {
+        return next.run(request).await;
+    }
+
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let host = hosts
+        .next()
+        .and_then(|value| authority_host(value.to_str().ok()?));
+    if hosts.next().is_some() {
+        return refused("Host", None);
+    }
+    if !host.is_some_and(|host| names.allows(host)) {
+        return refused("Host", host);
+    }
+    let mut origins = request.headers().get_all(header::ORIGIN).iter();
+    if let Some(origin) = origins.next() {
+        if origins.next().is_some() {
+            return refused("Origin", None);
+        }
+        let host = origin.to_str().ok().and_then(origin_host);
+        if !host.is_some_and(|host| names.allows(host)) {
+            return refused("Origin", host);
+        }
+    }
+    next.run(request).await
+}
+
 /// Refuses non-loopback browser origins and, with a token hash, requests without that bearer token.
 pub(crate) async fn guard(
     State(token): State<Option<[u8; 32]>>,
@@ -211,13 +318,7 @@ pub(crate) async fn guard(
                 && url.path() == "/"
                 && url.query().is_none()
                 && url.fragment().is_none()
-                && url.host_str().is_some_and(|host| {
-                    host.eq_ignore_ascii_case("localhost")
-                        || host
-                            .trim_matches(['[', ']'])
-                            .parse::<IpAddr>()
-                            .is_ok_and(|ip| ip.is_loopback())
-                })
+                && url.host_str().is_some_and(loopback_host)
         }) {
             return StatusCode::FORBIDDEN.into_response();
         }
@@ -242,4 +343,27 @@ pub(crate) async fn guard(
     }
     request.headers_mut().remove(header::AUTHORIZATION);
     next.run(request).await
+}
+
+#[cfg(all(test, feature = "ui"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ui_accepts_a_specific_bind_address_but_not_a_wildcard() {
+        for (bind_host, host, allowed) in [
+            ("192.0.2.1", "192.0.2.1", true),
+            ("192.0.2.1", "192.0.2.10", false),
+            ("2001:0db8::1", "2001:db8::1", true),
+            ("0.0.0.0", "0.0.0.0", false),
+            ("::", "::", false),
+            ("::", "2001:db8::1", false),
+        ] {
+            let names = UiNames {
+                bind_host: bind_host.into(),
+                extra: Vec::new(),
+            };
+            assert_eq!(names.allows(host), allowed, "{bind_host} / {host}");
+        }
+    }
 }

@@ -4,10 +4,14 @@
 mod fake_embedder;
 mod support;
 
-use std::time::Duration;
+use std::{
+    io::{Read, Write},
+    net::TcpStream,
+    time::Duration,
+};
 
 use fake_embedder::FakeEmbedder;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Method, StatusCode, header};
 use serde_json::{Value, json};
 use support::server::{TestHome, TestServer};
 
@@ -36,29 +40,12 @@ async fn post(http: &Client, url: &str, operation: &str, args: Value) -> (Status
 
 #[tokio::test]
 async fn embedded_page_and_catalog_reads() {
-    let (home, _endpoint, _) = fixture("");
+    let (home, _endpoint, http) = fixture("");
     let server = TestServer::start(home, &["--ui"], &[]);
     let record = server.ok(&["write", "browser inspection"]);
     // Settle the embedding first: the two `stats` reads below must see the same pending/embedded counts.
     server.wait_embedding(record["memory"]["id"].as_str().unwrap(), "embedded");
     let url = server.ui_url();
-    let http = Client::builder()
-        .tls_certs_only([]) // Plain HTTP; the Nix build sandbox has no CA certificates.
-        .no_proxy()
-        .timeout(Duration::from_secs(3))
-        .default_headers(
-            [
-                (
-                    reqwest::header::ORIGIN,
-                    "http://other.example.test".parse().unwrap(),
-                ),
-                (reqwest::header::HOST, "other.example.test".parse().unwrap()),
-            ]
-            .into_iter()
-            .collect(),
-        )
-        .build()
-        .unwrap();
     let html = http
         .get(&url)
         .send()
@@ -106,6 +93,174 @@ async fn embedded_page_and_catalog_reads() {
         .0,
         StatusCode::NOT_FOUND
     );
+}
+
+#[tokio::test]
+async fn foreign_host_is_refused_on_every_ui_route() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    server.ok(&["write", "private test memory"]);
+    let url = server.ui_url();
+    let html = http.get(&url).send().await.unwrap().text().await.unwrap();
+    let asset = html
+        .split_once("href=\"/assets/")
+        .unwrap()
+        .1
+        .split_once('"')
+        .unwrap()
+        .0;
+    for (method, path) in [
+        (Method::GET, "/"),
+        (Method::GET, &format!("/assets/{asset}")),
+        (Method::POST, "/ui/api/stats"),
+        (Method::GET, "/ui/api/activity"),
+        (Method::POST, "/ui/api/not-an-operation"),
+        (Method::GET, "/ui/api/not/an/operation"),
+    ] {
+        let response = http
+            .request(method, format!("{url}{path}"))
+            .header(header::HOST, "other.example.test:8080")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/plain; charset=utf-8"
+        );
+        assert_eq!(
+            response.text().await.unwrap(),
+            concat!(
+                "The memi web UI does not accept the Host name `other.example.test`. ",
+                "Add the name you use to `ui_hosts` in the settings, then restart memi.\n",
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn ui_accepts_only_loopback_and_configured_names() {
+    let (home, _endpoint, http) = fixture("[server]\nui_hosts = [\"memi.example.org\"]\n");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    let url = server.ui_url();
+    assert_eq!(
+        server.ok(&["config", "show"])["server"]["ui_hosts"],
+        json!({"value":["memi.example.org"],"source":"file"})
+    );
+    for (name, origin) in [
+        ("localhost", "http://localhost"),
+        ("LOCALHOST:5173", "http://localhost:5174"),
+        ("127.0.0.1", "http://127.0.0.1"),
+        ("127.0.0.1:5173", "http://127.0.0.42:5174"),
+        ("[::1]", "http://[::1]"),
+        ("[::1]:5173", "http://[::1]:5174"),
+        ("memi.example.org", "https://memi.example.org"),
+        ("MEMI.EXAMPLE.ORG:8443", "https://MEMI.EXAMPLE.ORG:443"),
+    ] {
+        let response = http
+            .post(format!("{url}/ui/api/stats"))
+            .header(header::HOST, name)
+            .header(header::ORIGIN, origin)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{name} / {origin}");
+    }
+    for name in ["memi.example.org.other.test", "xmemi.example.org"] {
+        let response = http
+            .get(&url)
+            .header(header::HOST, name)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{name}");
+    }
+    for origin in [
+        "http://other.example.test:8080",
+        "null",
+        "ftp://localhost",
+        "http://localhost/",
+        "http://localhost?question",
+        "http://localhost#fragment",
+        "http://user@localhost",
+        "http://localhost http://localhost",
+    ] {
+        let response = http
+            .get(&url)
+            .header(header::ORIGIN, origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin}");
+        let body = response.text().await.unwrap();
+        assert!(body.contains("Origin"), "{body}");
+        if origin.starts_with("http://other.example.test") {
+            assert!(body.contains("`other.example.test`"));
+        } else {
+            assert!(!body.contains(origin), "{body}");
+        }
+    }
+}
+
+#[test]
+fn ui_requires_one_readable_host_header() {
+    let (home, _endpoint, _) = fixture("");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    let url = server.ui_url();
+    for headers in [
+        &b""[..],
+        b"Host: localhost\r\nHost: localhost\r\n",
+        b"Host: localhost, localhost\r\n",
+        b"Host: localhost:+80\r\n",
+        b"Host: localhost\xff\r\n",
+    ] {
+        let mut connection = TcpStream::connect(url.strip_prefix("http://").unwrap()).unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        connection
+            .write_all(b"GET / HTTP/1.1\r\nConnection: close\r\n")
+            .unwrap();
+        connection.write_all(headers).unwrap();
+        connection.write_all(b"\r\n").unwrap();
+        let mut response = String::new();
+        connection.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        let (_, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(
+            body.starts_with("The memi web UI requires a single valid Host header"),
+            "{body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn agent_paths_ignore_ui_host_names() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    let url = server.ui_url();
+    for path in ["/api", "/mcp"] {
+        let local = http
+            .get(format!("{url}{path}"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert!(!matches!(
+            local,
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ));
+        let foreign = http
+            .get(format!("{url}{path}"))
+            .header(header::HOST, "other.example.test")
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(foreign, local, "{path}");
+    }
 }
 
 #[tokio::test]
