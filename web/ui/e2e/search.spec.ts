@@ -9,6 +9,27 @@ async function ask(page: Page, text: string) {
   await page.keyboard.press('Enter');
 }
 
+test('Partial semantic coverage is not a words-only search', async ({ page, memi }) => {
+  await memi.write({ text: 'Keep the paper lanterns dry.' });
+  await memi.run('wait', '--pending');
+  await page.route('**/ui/api/{search,context}', async (route) => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.degraded = [{ signal: 'semantic', reason: 'reembedding' }];
+    await route.fulfill({ response, json });
+  });
+  await open(page, memi, 'search');
+  await ask(page, 'lanterns');
+  await expect(page.getByText('Search by meaning may be incomplete')).toBeVisible();
+  await expect(page.getByText(/Searched by words only/)).toHaveCount(0);
+  await open(page, memi, 'context');
+  const task = page.getByRole('textbox', { name: 'Task' });
+  await task.fill('lanterns');
+  await task.press('Enter');
+  await expect(page.getByText('Search by meaning may be incomplete')).toBeVisible();
+  await expect(page.getByText(/Searched by words only/)).toHaveCount(0);
+});
+
 test('Temporary unavailability in Search is not off', async ({ page, memi }) => {
   await memi.configure('');
   await memi.write({ text: 'Keep the paper lanterns dry.' });

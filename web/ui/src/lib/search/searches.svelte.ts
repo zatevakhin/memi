@@ -70,7 +70,11 @@ export class Search {
       const limit = Math.min(100, shown);
       const answer = await ask<RecallResult>('search', { ...request, query, limit, related: true, include_text: true, untyped: Boolean(filters.kind), ...(state ? { state } : {}) });
       // A slow answer to an earlier question is not what the Map should mark.
-      if (turn === searches.turn && question === this.question) searches.latest = { query, ids: answer.results.map((record) => record.id), semantic: !answer.degraded?.some((one) => one.signal === 'semantic') };
+      if (turn === searches.turn && question === this.question) {
+        const semantic = !answer.degraded?.some((one) => one.signal === 'semantic')
+          || answer.results.some((record) => record.explain.semantic.rank !== null);
+        searches.latest = { query, ids: answer.results.map((record) => record.id), semantic };
+      }
       return {
         question, asked, records: answer.results, more: answer.results.length === limit && limit < 100, others: [], called: await named(answer.results),
         ranked: { query, matches: answer.results, degraded: answer.degraded ?? [], warnings: answer.warnings },

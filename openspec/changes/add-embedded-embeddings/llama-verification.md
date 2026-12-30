@@ -45,12 +45,12 @@ Build from a complete checkout with the [platform flags and tools](../../../docs
 
 The locked source default, `llama` and `lua,vulkan` builds passed at Rust 1.89.0 on Linux. Default source resolves the Git pin on a fresh Cargo cache (about 660 MB) without compiling llama.cpp. An unpacked crate built with default features; optional registry builds remain blocked pending `llama-cpp-2` 0.1.162 (0.1.161 lacks EmbeddingGemma 2 and the required device signatures). Earlier native amd64 Docker source build passed; native ARM64 Docker, hosted CI and a new release were not run.
 
-The x86_64-linux Nix build and two-node NixOS test passed. The system node ran `.#full`, served a local `stats` request, and the test verified both environment variables and service-user ownership and writability of `/var/cache/memi`. The user-mode API and socket checks still passed.
+The x86_64-linux Nix builds and two-node NixOS test passed serially with `--cores 8 --max-jobs 1` at `329de46` plus the review fixes. The table gives file sizes from `stat` and closure sizes from `nix path-info -S`. The system node ran `.#full`, served a local `stats` request, and the test verified both environment variables and service-user ownership and writability of `/var/cache/memi`. The user-mode API and socket checks still passed.
 
 | Nix build | `bin/memi` bytes | Runtime closure bytes |
 | --- | ---: | ---: |
-| `.#default` | 38,697,944 | 87,950,320 |
-| `.#lua` | 41,175,904 | 90,428,280 |
-| `.#full` | 86,718,704 | 136,756,456 |
+| `.#default` | 38,755,984 | 88,008,360 |
+| `.#lua` | 41,167,704 | 90,420,080 |
+| `.#full` | 86,752,976 | 136,790,728 |
 
-Separately from the `0a2e635` benchmarks, this round's x86_64-linux `.#full` reported `local`, `llama.cpp`, `gpu`, `vulkan` and `NVIDIA GeForce RTX 3090`. With a temporary home, writable driver cache and pre-staged offline BGE Small, it embedded a record, found it by semantic-only recall, and stopped successfully. No timing comparison is implied.
+Separately from the `0a2e635` benchmarks, an earlier x86_64-linux `.#full` smoke test reported `local`, `llama.cpp`, `gpu`, `vulkan` and `NVIDIA GeForce RTX 3090`. With a temporary home, writable driver cache and pre-staged offline BGE Small, it embedded a record, found it by semantic-only recall, and stopped successfully. No timing comparison is implied.

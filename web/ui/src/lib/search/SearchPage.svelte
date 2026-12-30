@@ -107,11 +107,13 @@
     </div>
     {#if read.error}<Trouble {read} />{:else if !found}<Trouble {read} />{/if}
     {#if found && !failed}
-      {#each found.ranked?.degraded ?? [] as one (one.signal)}
+      {#each found.ranked?.degraded ?? [] as one}
         {#if one.signal === 'semantic' && off}
           <p class="note quiet">Searched by words. Embeddings are switched off.</p>
+        {:else if one.reason === 'reembedding'}
+          <p class="note"><Note tone="warn">Search by meaning may be incomplete<span class="quiet">: the embedding index is changing</span></Note></p>
         {:else}
-          <p class="note"><Note tone="warn">{one.signal === 'semantic' ? 'Searched by words only, not by meaning' : `The search ran without ${one.signal}`}<span class="quiet">: {one.reason === 'reembedding' ? 'the server is still embedding records' : one.message ?? one.reason.replace(/_/g, ' ')}</span></Note></p>
+          <p class="note"><Note tone="warn">{one.signal === 'semantic' ? 'Searched by words only, not by meaning' : `The search ran without ${one.signal}`}<span class="quiet">: {one.message ?? one.reason.replace(/_/g, ' ')}</span></Note></p>
         {/if}
       {/each}
       {#if leftOut}<p class="note"><Note tone="warn">{leftOut === 1 ? '1 record is left out' : `${leftOut} records are left out`}: <a href={to.list('check', 'evidence')}>changed evidence</a></Note></p>{/if}

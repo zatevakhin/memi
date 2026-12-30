@@ -95,7 +95,7 @@ A new text can be found by its words at once. Its vector follows in the backgrou
 | `model_downloading`, `model_loading` | The local model is being prepared |
 | `model_unavailable` | Local preparation or inference failed; check `memi embeddings status` |
 | `input_too_large` | The full rendered query does not fit the local model's input limit |
-| `reembedding` | The vectors are being made again; only completed vectors in the new generation are searched |
+| `reembedding` | A replacement is awaiting activation or a rebuild is in progress. Only completed vectors in the active generation can contribute, so results by meaning may be incomplete |
 
 The command line also warns on standard error, unless you use `--quiet`. If the query cannot be embedded, `semantic` mode returns `embedding_unavailable` in the CLI and MCP, not an empty success or a fallback to another provider. Keyword queries and reads that only use existing vectors (such as similarity by embedded ID and a Map read without query text) do not wake an unloaded model.
 

@@ -126,7 +126,7 @@ Without embedding configuration, search by meaning is off. An API key environmen
 | `model` | `MEMI_EMBEDDING_MODEL` | Required for HTTP; `ggml-org/embeddinggemma-2-GGUF` for `local` | HTTP model name or Hugging Face repository |
 | `dims` | `MEMI_EMBEDDING_DIMS` | From the model or its output | The length of a vector |
 | `api_key_env` | `MEMI_EMBEDDING_API_KEY_ENV` | Unset | HTTP only: name of the variable holding the key, never the key itself |
-| `file` | | `embeddinggemma-2-Q8_0.gguf` for the default local model; required for another repository | Local only: exact repository-relative GGUF filename, with tokenizer inside |
+| `file` | | `embeddinggemma-2-Q8_0.gguf` when both `model` and `file` are omitted; otherwise specify both | Local only: exact repository-relative GGUF filename, with tokenizer inside |
 | `device` | | `auto` | Local only: `auto` prefers an available accelerator; `cpu` bypasses it |
 | `auto_download` | | `true` | Local only: fetch missing assets; `false` forbids all model-host requests |
 | `idle_timeout` | | `"10m"` | Local only: release the model after inactivity; `"0"` keeps it warm |

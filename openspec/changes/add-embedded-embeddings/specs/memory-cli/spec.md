@@ -2,7 +2,7 @@
 
 ### Requirement: config init writes a starter configuration
 
-`memi config init` SHALL write a commented `[embedding]` section using `--provider`, `--model` and `--url` as applicable. Infer HTTP from a URL, never local inference from a model name. Keep `--force` necessary to overwrite. Neither `config init` nor `config show` SHALL load or download a model. Remove the public preset selector, not HTTP support.
+`memi config init` SHALL write a commented example `[embedding]` section when no embedding options are given, or an active section using `--provider`, `--model` and `--url` as applicable. Infer HTTP from a URL, never local inference from a model name. Keep `--force` necessary to overwrite. Neither `config init` nor `config show` SHALL load or download a model. Remove the public preset selector, not HTTP support.
 
 #### Scenario: Init with the EmbeddingGemma 2 preset
 - **WHEN** `memi config init --preset embeddinggemma-2 --url http://127.0.0.1:8091/v1` is used after the configuration change
