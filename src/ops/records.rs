@@ -232,6 +232,8 @@ pub struct WriteResult {
     /// For `writes`: the ordered results; `memory` is the first item's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items: Option<Vec<WriteResult>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<crate::typed::LengthDiagnostic>,
 }
 
 impl WriteResult {
@@ -245,6 +247,7 @@ impl WriteResult {
             differences: None,
             content_matches: None,
             items: None,
+            warnings: Vec::new(),
         }
     }
 }
@@ -511,13 +514,17 @@ impl PreparedWrite {
                 } else {
                     "updated"
                 };
-                Ok(WriteResult::new(result, false, updated.memory))
+                Ok(WriteResult {
+                    warnings: updated.warnings,
+                    ..WriteResult::new(result, false, updated.memory)
+                })
             }
             Self::Replace(request) => {
                 charge()?;
                 let replaced = super::changes::supersede_in(tx, outbox, request, ctx)?;
                 Ok(WriteResult {
                     previous: Some(replaced.previous),
+                    warnings: replaced.warnings,
                     ..WriteResult::new("superseded", true, replaced.memory)
                 })
             }
@@ -704,6 +711,13 @@ fn write_one(
     typed_write::check_kind(tx, scope, kind.as_str())?;
     let supplied = typed_fields.as_ref().is_some_and(|map| !map.is_empty());
     let supplied_fields = typed_fields.clone();
+    let warnings = if let Some(typed) = &typed {
+        crate::typed::check_lengths(&typed.ty, fields.summary.as_deref(), |name| {
+            supplied_fields.as_ref()?.get(name)
+        })?
+    } else {
+        Vec::new()
+    };
     let text = text.unwrap_or_default();
     let has_text = !text.trim().is_empty();
     if typed.is_some() && !has_text && !supplied {
@@ -762,7 +776,7 @@ fn write_one(
         prepared.definition_revision = Some(typed.revision);
         let rendered = crate::typed::render(&merged.fields, &prepared.text);
         if fields.summary.is_none() {
-            prepared.summary = model::default_summary(&rendered);
+            prepared.summary = crate::typed::generated_summary(&typed.ty, &rendered);
         }
         prepared.fields = merged.fields;
         prepared.validation = model::Validation::of(merged.issues);
@@ -835,6 +849,7 @@ fn write_one(
         )?;
         return Ok(WriteResult {
             reason: Some("current_patched".into()),
+            warnings: updated.warnings,
             ..WriteResult::new("updated", false, updated.memory)
         });
     }
@@ -863,7 +878,10 @@ fn write_one(
         vec![prepared.id.clone()],
         json!({}),
     )?;
-    Ok(WriteResult::new("created", true, prepared))
+    Ok(WriteResult {
+        warnings,
+        ..WriteResult::new("created", true, prepared)
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

@@ -936,6 +936,84 @@ fn export_file(from: &TestServer, to: &TestServer, flags: &[&str]) -> PathBuf {
 }
 
 #[test]
+fn a_stricter_length_limit_does_not_refuse_or_trim_a_backup_record() {
+    let install = |server: &TestServer, threshold: Option<u32>, description: &str| {
+        let file = server.home.path().join("samples.toml");
+        let mut package = format!(
+            "name = 'samples'\ndescription = '{description}'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.fields.label]\ntype = 'string'\n"
+        );
+        if let Some(n) = threshold {
+            package.push_str(&format!("[types.sample_note.limits]\nsummary = {{ refuse_above = {n} }}\n[types.sample_note.limits.fields]\nlabel = {{ refuse_above = {n} }}\n"));
+        }
+        fs::write(&file, package).unwrap();
+        server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+        server.ok(&["package", "bind", "samples", "myapp"]);
+    };
+    for incoming in [None, Some(40)] {
+        let from = TestServer::new();
+        install(&from, incoming, "Synthetic");
+        let original = from.ok(&[
+            "write",
+            "--scope",
+            "myapp",
+            "--type",
+            "sample_note",
+            "--summary",
+            "Long title",
+            "--fields",
+            r#"{"label":"old label"}"#,
+            "old body",
+        ]);
+        let id = original["memory"]["id"].as_str().unwrap();
+        let rows = export_all(&from, &["--scope", "myapp"]);
+        for mode in ["skip", "replace"] {
+            for local in [None, Some(2), Some(40)] {
+                let to = TestServer::new();
+                install(&to, local, "Synthetic");
+                let package = || to.ok(&["catalog", "--package", "samples"]);
+                let before = package();
+                let result = support::server::ok(&restore_rows(&to, mode, &rows));
+                let different = if incoming == local {
+                    json!([])
+                } else {
+                    json!(["samples"])
+                };
+                assert_eq!(
+                    result.get("packages_differ").cloned().unwrap_or(json!([])),
+                    different
+                );
+                assert_eq!(package(), before);
+                let read = to.ok(&["get", id]);
+                assert_eq!(read["memories"][0]["summary"], "Long title");
+                assert_eq!(read["memories"][0]["fields"]["label"], "old label");
+                to.ok(&["write", "--id", id, "--pin"]);
+                let check = to.ok(&["package", "check"]);
+                assert_eq!(
+                    check["check"]["total"],
+                    if local == Some(2) { 2 } else { 0 }
+                );
+            }
+            let to = TestServer::new();
+            install(&to, Some(2), "Structural difference");
+            let row = to.ok(&["write", "--scope", "myapp", "fixture before edit"]);
+            to.ok(&[
+                "write",
+                "--id",
+                row["memory"]["id"].as_str().unwrap(),
+                "fixture after edit",
+            ]);
+            to.ok(&["entity", "add", "host:original"]);
+            to.ok(&["entity", "alias", "host:original", "host:owned"]);
+            let snapshot = || (export_all(&to, &[])[1..].to_vec(), to.ok(&["events"]));
+            let before = snapshot();
+            let error = fault(&restore_rows(&to, mode, &rows), 3, "conflict");
+            assert_eq!(error["recovery"]["committed"], 0);
+            assert_eq!(snapshot(), before);
+        }
+    }
+}
+
+#[test]
 fn export_preserves_literal_metadata_and_integer_tokens() {
     let from = TestServer::new();
     let to = TestServer::new();

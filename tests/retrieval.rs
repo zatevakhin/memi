@@ -2329,6 +2329,38 @@ fn two_claims_share_one_conversation() {
 }
 
 #[test]
+fn shortened_automatic_summary_preserves_keyword_matches_and_evidence() {
+    let server = TestServer::new();
+    let file = server.home.path().join("limits.toml");
+    let plain = "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n";
+    std::fs::write(&file, plain).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let premise = server.ok(&["write", "--type", "sample_note", "Start beyondshortsummary"]);
+    let source = premise["memory"]["id"].as_str().unwrap();
+    let claim = server.ok(&[
+        "write",
+        "--type",
+        "sample_note",
+        "--evidence",
+        source,
+        "A derived note",
+    ]);
+    let id = claim["memory"]["id"].as_str().unwrap();
+    let before = server.ok(&["get", id])["memories"][0]["support"].clone();
+    assert!(before.to_string().contains("supported"), "{before}");
+    std::fs::write(
+        &file,
+        format!("{plain}[types.sample_note.limits]\nsummary = {{ warn_above = 3 }}\n"),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    let found = server.ok(&["recall", "beyondshortsummary", "--mode", "keyword"]);
+    assert!(ids(&found["results"]).contains(&source), "{found}");
+    assert_eq!(server.ok(&["get", id])["memories"][0]["support"], before);
+}
+
+#[test]
 fn a_record_made_only_of_fields_is_searchable() {
     let server = TestServer::new();
     server.ok(&["package", "apply", "--in", &package("infrastructure")]);

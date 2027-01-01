@@ -54,6 +54,82 @@ fn patch(server: &TestServer, id: &str, version: i64, fields: Value) -> Value {
 }
 
 #[test]
+fn typed_length_limits_preserve_authored_values_and_rebuild_only_automatic_summaries() {
+    let server = TestServer::new();
+    let path = server.home.path().join("demo_limits.json");
+    let mut definition = json!({
+        "name":"demo_limits", "description":"Synthetic limits",
+        "types":{"sample_note":{"kind":"note", "behavior":"record", "description":"Sample",
+            "fields":{"summary":{"type":"string"}}}}
+    });
+    let install = |definition: &Value| {
+        fs::write(&path, definition.to_string()).unwrap();
+        server.ok(&["package", "apply", "--in", path.to_str().unwrap()]);
+    };
+    install(&definition);
+    server.ok(&["package", "bind", "demo_limits", "notes"]);
+    let body = format!("{} searchableword", "z".repeat(220));
+    let automatic = write(
+        &server,
+        json!({"scope":"notes","type":"sample_note","text":body}),
+    );
+    let authored = write(
+        &server,
+        json!({"scope":"notes","type":"sample_note","text":"example","summary":body}),
+    );
+    assert_eq!(
+        automatic["memory"]["summary"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        201
+    );
+
+    definition["types"]["sample_note"]["limits"] = json!({
+        "summary":{"warn_above":200}, "fields":{"summary":{"warn_above":1,"refuse_above":2}}
+    });
+    install(&definition);
+    let get = |write: &Value| {
+        let response = server.ok(&["get", write["memory"]["id"].as_str().unwrap()]);
+        response["memories"][0].clone()
+    };
+    let shortened = get(&automatic);
+    assert_eq!(shortened["summary"], format!("{}\u{2026}", "z".repeat(199)));
+    assert_eq!(shortened["version"], automatic["memory"]["version"]);
+    assert_eq!(shortened["updated_at"], automatic["memory"]["updated_at"]);
+    assert_eq!(get(&authored)["summary"], body);
+    let written = write(
+        &server,
+        json!({"scope":"notes","type":"sample_note","fields":{"summary":"\u{e9}\u{6c34}"}}),
+    );
+    assert_eq!(written["warnings"][0]["path"], "fields.summary");
+    assert_eq!(written["warnings"][0]["length"], 2);
+    let refused = write_fails(
+        &server,
+        json!({"scope":"notes","writes":[
+            {"type":"sample_note","text":"rolledbackmarker"},
+            {"type":"sample_note","fields":{"summary":"\u{e9}\u{6c34}\u{e9}"}}
+        ]}),
+    );
+    assert_eq!(refused["code"], "invalid_argument");
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("writes[1]: fields.summary has 3 characters")
+    );
+    let check = server.ok(&["package", "check"]);
+    assert_eq!(check["check"]["total"], 2);
+    definition["types"]["sample_note"]
+        .as_object_mut()
+        .unwrap()
+        .remove("limits");
+    install(&definition);
+    assert_eq!(get(&automatic)["summary"], automatic["memory"]["summary"]);
+}
+
+#[test]
 fn starter_packages_apply_and_bind_together() {
     let server = TestServer::new();
     apply_starters(&server);

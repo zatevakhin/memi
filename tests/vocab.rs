@@ -1323,6 +1323,56 @@ fn apply_text(server: &TestServer, name: &str, text: &str) -> std::process::Outp
 }
 
 #[test]
+fn invalid_type_limits_leave_definition_binding_records_and_events_unchanged() {
+    let server = TestServer::new();
+    let definition = json!({"name":"testlimits", "description":"Synthetic limits",
+        "types":{"sample_note":{"kind":"note", "behavior":"record", "description":"Sample",
+            "fields":{"rating":{"type":"integer"}}}}});
+    apply(&server, &definition);
+    server.ok(&["package", "bind", "testlimits", "samples"]);
+    let written = server.ok(&[
+        "write",
+        "--scope",
+        "samples",
+        "--type",
+        "sample_note",
+        "record",
+    ]);
+    let id = written["memory"]["id"].as_str().unwrap();
+    let catalog = || server.ok(&["catalog", "--scope", "samples", "--type", "sample_note"]);
+    let get = || server.ok(&["get", id])["memories"][0]["summary"].clone();
+    let events = || server.ok(&["events", "--limit", "20"]);
+    let before = (catalog(), get(), events());
+    assert!(before.0["types"][0].get("limits").is_none());
+    for (limits, path) in [
+        (json!({}), "types.sample_note.limits"),
+        (json!({"summary":{}}), "types.sample_note.limits.summary"),
+        (
+            json!({"summary":{"warn_above":0}}),
+            "types.sample_note.limits.summary.warn_above",
+        ),
+        (
+            json!({"summary":{"refuse_above":-1}}),
+            "types.sample_note.limits.summary.refuse_above",
+        ),
+        (
+            json!({"text":{"warn_above":1}}),
+            "types.sample_note.limits.text",
+        ),
+        (
+            json!({"fields":{"rating":{"warn_above":2}}}),
+            "types.sample_note.limits.fields.rating",
+        ),
+    ] {
+        let mut invalid = definition.clone();
+        invalid["types"]["sample_note"]["limits"] = limits;
+        let error = fault(&ok_or_fault(&server, &invalid), 1, "invalid_argument");
+        assert!(error["message"].as_str().unwrap().contains(path), "{error}");
+        assert_eq!((catalog(), get(), events()), before);
+    }
+}
+
+#[test]
 fn the_same_package_from_json_yaml_and_toml_is_one_definition() {
     let server = TestServer::new();
     let first = ok(&apply_text(&server, "demo.json", DEMO_JSON));

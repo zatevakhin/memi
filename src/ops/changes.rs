@@ -45,6 +45,8 @@ pub struct MemoryResult {
     #[serde(skip)]
     #[schemars(skip)]
     pub promoted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<crate::typed::LengthDiagnostic>,
 }
 
 pub(crate) const fn write_meta(
@@ -256,6 +258,13 @@ pub(crate) fn update_in(
             )));
         }
     }
+    let warnings = if let Some(typed) = &target {
+        crate::typed::check_lengths(&typed.ty, request.fields.summary.as_deref(), |name| {
+            request.typed_fields.as_ref()?.get(name)
+        })?
+    } else {
+        Vec::new()
+    };
     let (rowid, scope_id, mut summary_defaulted): (i64, i64, bool) = tx.query_row(
         "SELECT id,scope_id,summary_defaulted FROM memories WHERE public_id=?1",
         [&memory.id],
@@ -361,7 +370,7 @@ pub(crate) fn update_in(
         memory.validation = model::Validation::of(merged.issues);
         let rendered = crate::typed::render(&memory.fields, &memory.text);
         if summary_defaulted && (!typed.core_reference || promote) {
-            memory.summary = model::default_summary(&rendered);
+            memory.summary = crate::typed::generated_summary(&typed.ty, &rendered);
         }
         content_changed |= old_rendered.as_deref() != Some(rendered.as_str());
         memory.rendered_text = Some(rendered);
@@ -433,6 +442,7 @@ pub(crate) fn update_in(
     Ok(MemoryResult {
         memory,
         promoted: promote,
+        warnings,
     })
 }
 
@@ -588,6 +598,8 @@ pub struct SupersedeRequest {
 pub struct SupersedeResult {
     pub previous: Memory,
     pub memory: Memory,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<crate::typed::LengthDiagnostic>,
 }
 
 pub(crate) fn supersede_in(
@@ -717,7 +729,11 @@ pub(crate) fn supersede_in(
         )?;
         previous.state = "superseded".into();
         previous.updated_at = now;
-        return Ok(SupersedeResult { previous, memory });
+        return Ok(SupersedeResult {
+            previous,
+            memory,
+            warnings: written.warnings,
+        });
     }
     let mut fields = request.fields;
     // D8: only entities the call sets are checked; inherited ones are not set by it.
@@ -759,7 +775,11 @@ pub(crate) fn supersede_in(
     )?;
     previous.state = "superseded".into();
     previous.updated_at = now;
-    Ok(SupersedeResult { previous, memory })
+    Ok(SupersedeResult {
+        previous,
+        memory,
+        warnings: Vec::new(),
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

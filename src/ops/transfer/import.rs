@@ -1720,12 +1720,18 @@ impl Batch<'_, '_> {
         let catalog = Catalog::load(tx)?;
         match catalog.get(&name) {
             Some(stored) if stored.definition == definition => {}
-            Some(_) if self.partial && !self.policy.restricted() => {
-                return Err(unsafe_merge(
-                    "partial import requires a compatible local package",
-                ));
-            }
-            Some(_) => {
+            Some(stored) => {
+                if self.partial
+                    && !self.policy.restricted()
+                    && (stored.definition.clone().normalized().without_limits()
+                        != definition.clone().without_limits()
+                        || catalog.validate_install(&definition).is_err()
+                        || catalog.validate_install(&stored.definition).is_err())
+                {
+                    return Err(unsafe_merge(
+                        "partial import requires a compatible local package",
+                    ));
+                }
                 if !self.result.packages_differ.contains(&name) {
                     self.result.packages_differ.push(name);
                 }

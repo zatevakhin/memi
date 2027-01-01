@@ -207,6 +207,28 @@ const CORE_JSON: &str = r####"{
 "####;
 
 #[test]
+fn type_limits_have_the_same_shape_in_all_three_formats() {
+    let json = json(
+        r#"{"kind":"note","description":"Sample","behavior":"record","limits":{"summary":{"warn_above":100}}}"#,
+    );
+    let yaml = parse(Format::Yaml, "kind: note\ndescription: Sample\nbehavior: record\nlimits:\n  summary:\n    warn_above: 100\n").unwrap();
+    let toml = toml(
+        "kind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[limits]\nsummary = { warn_above = 100 }\n",
+    );
+    for input in [json, yaml, toml] {
+        let ty: memi::vocab::MemoryType = serde_json::from_value(input).unwrap();
+        let output = serde_json::to_value(ty).unwrap();
+        assert_eq!(
+            output["limits"],
+            serde_json::json!({"summary":{"warn_above":100}})
+        );
+        for unset in ["embed", "expire", "forget"] {
+            assert!(output.get(unset).is_none());
+        }
+    }
+}
+
+#[test]
 fn software_toml_is_the_former_json() {
     assert_eq!(
         toml(include_str!("../docs/packages/software.toml")),

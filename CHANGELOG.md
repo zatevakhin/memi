@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Types can set character limits for written summaries and declared string fields. Warnings leave values intact; refusals leave the write unchanged. Automatic summaries fit the configured limit.
+- Before returning to 0.6.0 or older, reapply definitions without the new type setting keys using the newer server, or restore the pre-update backup. Unknown type keys can cause `store_unavailable` at startup. Without the new keys, 0.6.0 can open otherwise compatible stores. Removing settings does not recover forgotten records.
+
 ## 0.6.0
 
 - The web UI now checks `Host` and `Origin` to protect against websites that point their names at memi. If you open it under another name, add it to `[server] ui_hosts` and restart. This is not a login; MCP and the CLI API are unchanged.

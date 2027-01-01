@@ -429,6 +429,7 @@ pub async fn dispatch(
                     }
                 }
             }
+            crate::vocab::check_settings_shape(&params["definition"])?;
             encode(vocab::apply(server, decode_preserving_numbers(&params)?, context).await?)
         }
         method if method == vocab::PackageBindRequest::META.method => {

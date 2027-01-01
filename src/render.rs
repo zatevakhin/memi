@@ -154,7 +154,15 @@ fn body(method: &str, result: &Value) -> String {
         if let Some(items) = result["items"].as_array() {
             return items
                 .iter()
-                .filter_map(write_rows)
+                .filter_map(|item| {
+                    let mut row = write_rows(item)?;
+                    for warning in item["warnings"].as_array().into_iter().flatten() {
+                        if let Some(message) = warning["message"].as_str() {
+                            row.push_str(&format!("\n  warning: {}", one_line(message)));
+                        }
+                    }
+                    Some(row)
+                })
                 .collect::<Vec<_>>()
                 .join("\n");
         }

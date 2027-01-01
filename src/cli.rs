@@ -2483,6 +2483,7 @@ impl Cli {
                     .transpose()
                     .map_err(|e| Error::usage(format!("invalid Lua sources: {e}")))?
                     .unwrap_or_default();
+                crate::vocab::check_settings_shape(&value)?;
                 let definition = serde_json::from_value(value).map_err(|error| {
                     Error::usage(format!("invalid package file {}: {error}", input.display()))
                 })?;

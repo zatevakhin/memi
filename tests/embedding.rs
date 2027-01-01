@@ -1045,6 +1045,33 @@ fn okf_sync_embeds_only_reference_data() {
 }
 
 #[test]
+fn applying_summary_limits_does_not_send_new_embedding_work() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let file = server.home.path().join("limits.toml");
+    let plain = "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n";
+    std::fs::write(&file, plain).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let written = server.ok(&["write", "--type", "sample_note", "Long automatic summary"]);
+    let id = written["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "embedded");
+    let calls = fake.requests().len();
+    std::fs::write(
+        &file,
+        format!("{plain}[types.sample_note.limits]\nsummary = {{ warn_above = 3 }}\n"),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    let got = server.ok(&["get", id]);
+    assert_eq!(got["memories"][0]["summary"], "Lo\u{2026}");
+    assert_eq!(got["memories"][0]["embedding"]["state"], "embedded");
+    assert_eq!(fake.requests().len(), calls);
+}
+
+#[test]
 fn only_changed_typed_inputs_are_embedded_again() {
     let home = TestHome::new();
     let fake = FakeEmbedder::start();

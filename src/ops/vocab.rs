@@ -66,6 +66,8 @@ pub struct CheckItem {
     pub pattern: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<crate::typed::LengthDiagnostic>,
 }
 
 impl CheckItem {
@@ -128,8 +130,13 @@ pub(crate) fn check_on(
     };
     let mut items = collect(conn, &catalog, request.name.as_deref(), &selected, policy)?;
     // Field diagnostics are reported, never used to refuse a definition change: a new
-    // required field must not block its own package.
-    items.extend(field_items(conn, &catalog, &selected)?);
+    // required field or limit must not block its own package.
+    items.extend(field_items(
+        conn,
+        &catalog,
+        &selected,
+        request.name.as_deref(),
+    )?);
     // D5 rule 1, as on writes: an untyped string matching one visible entity suggests it.
     let mut matches = HashMap::<String, Option<String>>::new();
     for item in &mut items {
@@ -152,9 +159,11 @@ fn field_items(
     conn: &Connection,
     catalog: &Catalog,
     selected: &dyn Fn(&str) -> bool,
+    package_filter: Option<&str>,
 ) -> Result<Vec<CheckItem>> {
     let mut statement = conn.prepare(
-        "SELECT m.public_id,s.name,m.type,m.fields_json,m.issues_json FROM memories m
+        "SELECT m.public_id,s.name,m.type,m.fields_json,m.issues_json,
+            CASE WHEN NOT m.summary_defaulted THEN m.summary END FROM memories m
         JOIN scopes s ON s.id=m.scope_id WHERE m.type IS NOT NULL AND m.status<>'forgotten'
         ORDER BY s.name,m.public_id",
     )?;
@@ -166,12 +175,13 @@ fn field_items(
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, Option<String>>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let invalid = || Error::new("store_unavailable", "invalid stored fields");
     let mut items = Vec::new();
-    for (id, scope, type_name, fields, issues) in rows {
+    for (id, scope, type_name, fields, issues, summary) in rows {
         if !selected(&scope) {
             continue;
         }
@@ -189,6 +199,7 @@ fn field_items(
             package,
             pattern: None,
             suggestion: None,
+            length: None,
         };
         let Some((package, ty)) = catalog.memory_type(&scope, &type_name) else {
             items.push(item(type_name.clone(), "type_inactive", None));
@@ -202,6 +213,20 @@ fn field_items(
                 &issue.code,
                 Some(package.definition.name.clone()),
             ));
+        }
+        if package_filter.is_none_or(|name| package.definition.name == name) {
+            for diagnostic in
+                crate::typed::length_diagnostics(ty, summary.as_deref(), |name| fields.get(name))
+            {
+                let mut finding = item(
+                    diagnostic.path.clone(),
+                    &diagnostic.code,
+                    Some(package.definition.name.clone()),
+                );
+                finding.suggestion = Some(diagnostic.message.clone());
+                finding.length = Some(diagnostic);
+                items.push(finding);
+            }
         }
     }
     Ok(items)
@@ -290,6 +315,7 @@ fn collect(
                 package: violation.package,
                 pattern: violation.pattern,
                 suggestion: violation.suggestion,
+                length: None,
             });
         }
     }
@@ -378,6 +404,7 @@ fn collect(
                 package: violation.package,
                 pattern: None,
                 suggestion: None,
+                length: None,
             });
         }
     }
@@ -694,6 +721,57 @@ fn narrowing_parts(tx: &Transaction<'_>, before: &Definition, after: &Definition
     ))
 }
 
+fn regenerate_summaries(
+    tx: &Transaction<'_>,
+    before: &Catalog,
+    after: &Catalog,
+    now: &str,
+) -> Result<()> {
+    let mut statement = tx.prepare(
+        "SELECT m.id, s.name, m.type FROM memories m JOIN scopes s ON s.id=m.scope_id
+         WHERE m.type IS NOT NULL AND m.summary_defaulted",
+    )?;
+    let records = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let limits =
+        |ty: &vocab::MemoryType| ty.limits.as_ref().and_then(|l| l.summary.as_ref()).cloned();
+    for (rowid, scope, name) in records {
+        let Some((_, ty)) = after.memory_type(&scope, &name) else {
+            continue;
+        };
+        let old_limit = before
+            .memory_type(&scope, &name)
+            .and_then(|(_, ty)| limits(ty));
+        if limits(ty) == old_limit {
+            continue;
+        }
+        let Some(row) = crate::store::records::find(tx, now, "WHERE m.id=?1", [rowid])? else {
+            continue;
+        };
+        let mut memory = row.memory;
+        let summary = crate::typed::generated_summary(
+            ty,
+            memory.rendered_text.as_deref().unwrap_or(&memory.text),
+        );
+        if memory.summary != summary {
+            memory.summary = summary;
+            tx.execute(
+                "UPDATE memories SET summary=?1 WHERE id=?2",
+                params![memory.summary, rowid],
+            )?;
+            crate::store::records::write_text_index(tx, rowid, &memory)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn apply(
     server: &Server,
     request: PackageApplyRequest,
@@ -787,6 +865,10 @@ pub(crate) async fn apply(
                 1
             };
             record(tx, outbox, &now, &name, version, "apply", json!(definition))?;
+            if definition.types.values().any(|ty| ty.limits.as_ref().is_some_and(|l| l.summary.is_some()))
+                || existing.as_ref().is_some_and(|p| p.definition.types.values().any(|ty| ty.limits.as_ref().is_some_and(|l| l.summary.is_some()))) {
+                regenerate_summaries(tx, &catalog, &Catalog::load(tx)?, &now)?;
+            }
             crate::store::entities::reindex(tx)?;
             Ok(PackageChangeResult { package: name, version, changed: true })
         })
@@ -835,6 +917,14 @@ pub(crate) async fn bind(
                     "INSERT INTO package_bindings (package,pattern,created_at) VALUES (?1,?2,?3)",
                     params![package, pattern, now],
                 )?;
+                if stored
+                    .definition
+                    .types
+                    .values()
+                    .any(|ty| ty.limits.as_ref().is_some_and(|l| l.summary.is_some()))
+                {
+                    regenerate_summaries(tx, &catalog, &Catalog::load(tx)?, &now)?;
+                }
             } else {
                 let mut after = catalog.clone();
                 if let Some(entry) = after

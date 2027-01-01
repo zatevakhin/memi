@@ -176,6 +176,72 @@ pub struct DeriveRule {
     pub to: String,
 }
 
+/// Character thresholds for a single supplied string.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LengthLimit {
+    /// Save a longer value with a warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warn_above: Option<usize>,
+    /// Refuse a longer value without changing the store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refuse_above: Option<usize>,
+}
+
+/// Separate limits for the record summary and for declared string fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TypeLimits {
+    /// Limits for the record's own summary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<LengthLimit>,
+    /// Limits by declared string field name.
+    #[serde(
+        default,
+        deserialize_with = "unique_keys",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub fields: BTreeMap<String, LengthLimit>,
+}
+
+impl TypeLimits {
+    fn validate(&self, path: &str, fields: &BTreeMap<String, FieldDef>) -> Result<()> {
+        let check = |path: &str, limit: &LengthLimit| match (limit.warn_above, limit.refuse_above) {
+            (None, None) => Err(Error::usage(format!(
+                "{path}: set warn_above or refuse_above to a positive integer"
+            ))),
+            (Some(0), _) => Err(Error::usage(format!(
+                "{path}.warn_above: use a positive integer"
+            ))),
+            (_, Some(0)) => Err(Error::usage(format!(
+                "{path}.refuse_above: use a positive integer"
+            ))),
+            _ => Ok(()),
+        };
+        if self.summary.is_none() && self.fields.is_empty() {
+            return Err(Error::usage(format!(
+                "{path}: configure summary or a declared string field, or remove limits"
+            )));
+        }
+        if let Some(limit) = &self.summary {
+            check(&format!("{path}.summary"), limit)?;
+        }
+        for (field, limit) in &self.fields {
+            let path = format!("{path}.fields.{field}");
+            if fields
+                .get(field)
+                .is_none_or(|def| def.field_type != "string")
+            {
+                return Err(Error::usage(format!(
+                    "{path}: choose a declared string field"
+                )));
+            }
+            check(&path, limit)?;
+        }
+        Ok(())
+    }
+}
+
 /// A memory type: a kind, a behavior and named fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -198,6 +264,71 @@ pub struct MemoryType {
     /// Relations projected between entity fields of live records.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derive: Vec<DeriveRule>,
+    /// Optional character thresholds for supplied text values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<TypeLimits>,
+}
+
+/// Name the setting's full path before the generic request decoder handles field types.
+pub(crate) fn check_settings_shape(definition: &Value) -> Result<()> {
+    let Some(types) = definition["types"].as_object() else {
+        return Ok(());
+    };
+    fn settings_object<'a>(
+        value: &'a Value,
+        path: &str,
+        remedy: &str,
+    ) -> Result<&'a serde_json::Map<String, Value>> {
+        value
+            .as_object()
+            .ok_or_else(|| Error::usage(format!("{path}: {remedy}")))
+    }
+    fn threshold_shape(value: &Value, path: &str) -> Result<()> {
+        for (name, threshold) in settings_object(
+            value,
+            path,
+            "set warn_above or refuse_above to a positive integer",
+        )? {
+            let known = matches!(name.as_str(), "warn_above" | "refuse_above");
+            if !known {
+                return Err(Error::usage(format!(
+                    "{path}.{name}: use warn_above or refuse_above"
+                )));
+            }
+            if !threshold
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .is_some_and(|n| n > 0)
+            {
+                return Err(Error::usage(format!(
+                    "{path}.{name}: use a positive integer"
+                )));
+            }
+        }
+        Ok(())
+    }
+    for (name, ty) in types {
+        if let Some(value) = ty.get("limits") {
+            let path = format!("types.{name}.limits");
+            for (key, value) in
+                settings_object(value, &path, "set summary or fields, or omit limits")?
+            {
+                match key.as_str() {
+                    "summary" => threshold_shape(value, &format!("{path}.summary"))?,
+                    "fields" => {
+                        let path = format!("{path}.fields");
+                        for (name, limit) in
+                            settings_object(value, &path, "use a map of declared string fields")?
+                        {
+                            threshold_shape(limit, &format!("{path}.{name}"))?;
+                        }
+                    }
+                    _ => return Err(Error::usage(format!("{path}.{key}: use summary or fields"))),
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A package definition: the file `memi package apply` reads.
@@ -238,6 +369,13 @@ impl Definition {
     pub fn normalized(mut self) -> Self {
         self.entities.sort_by(|a, b| a.name.cmp(&b.name));
         self.relations.sort_by(|a, b| a.name.cmp(&b.name));
+        self
+    }
+
+    pub(crate) fn without_limits(mut self) -> Self {
+        for ty in self.types.values_mut() {
+            ty.limits = None;
+        }
         self
     }
 }
@@ -735,6 +873,9 @@ impl Catalog {
                 let path = format!("{path}.fields.{field}");
                 slug(field, "field")?;
                 validate_field(&path, def)?;
+            }
+            if let Some(limits) = &ty.limits {
+                limits.validate(&format!("{path}.limits"), &ty.fields)?;
             }
             if ty.behavior == "current" {
                 if ty.identity.is_empty() {
