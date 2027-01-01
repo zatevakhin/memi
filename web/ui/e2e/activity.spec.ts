@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, noSideways, open, panel, pick, test } from './fixture';
+import { expect, leftOut, noSideways, open, panel, pick, showLeftOut, test } from './fixture';
 
 const lines = (page: Page) => page.locator('main .event');
 const title = (page: Page) => page.locator('main .event .title');
@@ -58,12 +58,12 @@ test('Activity drops stale rows even while held and reports omissions once', asy
   await memi.run('maintenance', 'describe-scope', 'sample', '--privacy', 'private');
   await expect(title(page)).toHaveCount(0);
   await expect(page.getByRole('button', { name: / new$/ })).toHaveCount(0);
-  await expect(page.getByText(/^1 private scope not searched/)).toHaveCount(1);
+  await leftOut(page, '1 private scope');
   await memi.write({ text: 'Not delivered', scope: 'sample' });
   await memi.write({ text: 'Still visible' });
   await page.getByRole('button', { name: '1 new' }).click();
   await expect(title(page)).toHaveText(['Still visible']);
-  await expect(page.getByText(/^1 private scope not searched/)).toHaveCount(1);
+  await leftOut(page, '1 private scope');
 });
 
 test('New lines wait while the reader is on a line or further down', async ({ page, memi }) => {
@@ -167,7 +167,7 @@ limits.summary = { warn_above = 20 }
   for (const text of [/forgotten by type\s*100 records/, /forgotten by type\s*3 records/, /A single note that \u2026/]) await expect(steps.filter({ hasText: text })).toHaveCount(1);
   await expect(lines(page).filter({ hasText: 'Put aside' }).first()).not.toContainText('by type');
   await expect(page.getByText(/Behind the door|type_cleanup/)).toHaveCount(0);
-  await expect(page.getByText(/^1 private scope not searched/)).toHaveCount(1);
+  await leftOut(page, '1 private scope');
   const many = steps.filter({ hasText: '100 records' });
   for (const width of [1440, 390]) { await page.setViewportSize({ width, height: 800 }); await expect(many).toBeVisible(); expect(await many.locator('.what').evaluate((what) => what.scrollWidth - what.clientWidth), 'the reason is not cut').toBeLessThanOrEqual(0); await noSideways(page); }
   await many.focus();
@@ -178,7 +178,7 @@ limits.summary = { warn_above = 20 }
   await expect(page.getByText('100 records', { exact: true })).toBeVisible();
   // A reader who asks for the private scope sees its step too.
   await open(page, memi, 'activity');
-  await page.getByText(/^1 private scope not searched/).click();
+  await showLeftOut(page);
   await expect(steps).toHaveCount(4);
   await expect(steps.filter({ hasText: '2 records' })).toHaveCount(1);
 });

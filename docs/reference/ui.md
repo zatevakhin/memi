@@ -69,7 +69,7 @@ The Privacy boxes keep nobody out: they filter broad reads, not access. Text cop
 - **Theme**: Auto, Light or Dark. Auto follows your system.
 - **Privacy** (beside Theme): neither box shows `normal`; **Show private** includes normal and private; **Show confidential** checks both and includes all three levels. The button highlights when either box is checked. The setting applies to every page in this tab, including Activity. Reloading keeps it; new and duplicated tabs start at normal. It never changes a stored scope level.
 
-Higher-level scopes and records are labeled when shown. An omission notice counts skipped scopes by level; click it to raise the tab to the highest level listed. Deliberately picking one allowed scope includes just that scope above the tab's level; All, groups and restored pins do not opt in. A deliberate open by known ID can show that record, not its excluded neighbours. Changing the tab level or a stored scope level refreshes results and live subscriptions; it cannot take back data already seen. See [Scope privacy](records.md#scope-privacy).
+Higher-level scopes and records are labeled when shown. A dot on **Privacy** means that the page left out scopes. Open it to see how many of each level, and click **Show them** to raise the tab to the highest level listed. Home says the same in a row below its search. Deliberately picking one allowed scope includes just that scope above the tab's level; All, groups and restored pins do not opt in. A deliberate open by known ID can show that record, not its excluded neighbours. Changing the tab level or a stored scope level refreshes results and live subscriptions; it cannot take back data already seen. See [Scope privacy](records.md#scope-privacy).
 
 ## Home
 

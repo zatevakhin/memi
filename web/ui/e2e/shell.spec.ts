@@ -1,9 +1,9 @@
-import { chromium } from '@playwright/test';
+import { chromium, type Locator } from '@playwright/test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import config from '../playwright.config';
-import { expect, everyPage, markOf, noSideways, open, panel, search, test } from './fixture';
+import { everyPage, expect, leftOut, markOf, noSideways, open, panel, privacyButton, search, showLeftOut, test } from './fixture';
 
 for (const width of [1280, 390]) test(`Tab privacy checkboxes and notices at ${width}px`, async ({ page, memi }) => {
   await page.setViewportSize({ width, height: 844 });
@@ -13,12 +13,11 @@ for (const width of [1280, 390]) test(`Tab privacy checkboxes and notices at ${w
   }
   for (const scope of ['shelf', 'drawer']) await memi.run('maintenance', 'describe-scope', scope, '--privacy', 'private');
   await open(page, memi, 'search');
-  const notice = page.getByRole('button', { name: /2 private scopes not searched/ });
-  const button = page.getByRole('button', { name: 'Privacy', exact: true });
-  await expect(notice).toBeVisible();
-  await notice.click();
+  const button = privacyButton(page);
+  await leftOut(page, '2 private scopes');
+  await showLeftOut(page);
   await expect(page.getByRole('link', { name: /Painted glass tern private/ })).toBeVisible();
-  await expect(notice).toHaveCount(0);
+  await leftOut(page, '');
   await button.click();
   const first = page.getByRole('checkbox', { name: 'Show private' });
   const second = page.getByRole('checkbox', { name: 'Show confidential' });
@@ -34,7 +33,7 @@ for (const width of [1280, 390]) test(`Tab privacy checkboxes and notices at ${w
   await first.uncheck();
   await expect(second).not.toBeChecked();
   await page.keyboard.press('Escape');
-  await expect(notice).toBeVisible();
+  await leftOut(page, '2 private scopes');
   await noSideways(page);
 });
 
@@ -76,7 +75,7 @@ test('Native Chromium duplication resets tab privacy without changing the origin
       }, page.url());
       const copy = await duplicated;
       await expect(copy.getByRole('button', { name: 'Privacy', exact: true })).not.toHaveClass(/active/);
-      await expect(copy.getByRole('button', { name: /1 private scope not searched/ })).toBeVisible();
+      await leftOut(copy, '1 private scope');
       await expect(copy.getByText('Painted glass heron', { exact: true })).toHaveCount(0);
       await expect(button).toHaveClass(/active/);
     } finally { await context.close(); }
@@ -105,7 +104,7 @@ for (const storage of ['invalid saved level', 'storage denied'] as const) {
     }
     await page.reload();
     await expect(page.getByRole('link', { name: /Painted glass plover/ })).toBeVisible();
-    await expect(page.getByRole('button', { name: /1 private scope not searched/ })).toBeVisible();
+    await leftOut(page, '1 private scope');
     await expect(hidden).toHaveCount(0);
     await expect(button).not.toHaveClass(/active/);
     await button.click();
@@ -262,7 +261,7 @@ for (const width of [1280, 390]) test(`Mixed privacy drill-downs at ${width}px`,
   await memi.run('wait', '--pending', '--privacy', 'confidential');
   await open(page, memi, 'search', new Date(Date.now() - 86_400_000).toISOString());
   // Home has a row of its own below its search.
-  const notice = page.getByRole('button', { name: /not (searched\. Show them|shown Show)$/ });
+  const row = page.getByRole('button', { name: /not shown Show$/ });
   const button = page.getByRole('button', { name: 'Privacy', exact: true });
   for (const i of [0, 1, 2, 0]) {
     await button.click();
@@ -276,8 +275,10 @@ for (const width of [1280, 390]) test(`Mixed privacy drill-downs at ${width}px`,
         await page.getByLabel('Task', { exact: true }).press('Enter');
         await expect(page.getByText(`${i + 1} ${i === 0 ? 'scope' : 'scopes'} searched`, { exact: true })).toBeVisible();
       }
-      if (i === 2) await expect(notice, path).toHaveCount(0);
-      else await expect(notice, path).toHaveAccessibleName(`${i === 0 ? '1 private scope and ' : ''}1 confidential scope not ${path === '' ? 'shown Show' : 'searched. Show them'}`);
+      const omitted = i === 2 ? '' : `${i === 0 ? '1 private scope and ' : ''}1 confidential scope`;
+      await leftOut(page, path === '' ? '' : omitted, path);
+      if (path === '' && omitted) await expect(row).toHaveAccessibleName(`${omitted} not shown Show`);
+      else await expect(row, path).toHaveCount(0);
       if (path === 'map') {
         const plot = page.getByRole('application', { name: `Map of ${i + 1} records` });
         await expect(plot).toBeVisible();
@@ -368,7 +369,7 @@ for (const width of [1280, 390]) test(`Mixed privacy drill-downs at ${width}px`,
     await page.keyboard.press('Escape');
   }
 
-  // Deliberate inclusion affects Context alone and removes just that scope from the notice.
+  // Deliberate inclusion affects Context alone and removes just that scope from the count.
   await open(page, memi, 'context');
   await page.getByLabel('Task', { exact: true }).fill('Mosaic');
   await page.getByLabel('Task', { exact: true }).press('Enter');
@@ -376,11 +377,53 @@ for (const width of [1280, 390]) test(`Mixed privacy drill-downs at ${width}px`,
   const picker = page.getByRole('dialog', { name: 'Scopes' });
   await picker.getByRole('checkbox', { name: /tile2 confidential/ }).check();
   await page.keyboard.press('Escape');
-  await expect(notice).toHaveText(/1 private scope not searched/);
+  await leftOut(page, '1 private scope');
   await expect(page.locator('main a').filter({ hasText: 'Mosaic piece 2' }).locator('.privacy-label')).toHaveText('confidential');
   await expect(button).not.toHaveClass(/active/);
   await open(page, memi, 'search');
-  await expect(notice).toHaveText(/1 private scope and 1 confidential scope not searched/);
+  await leftOut(page, '1 private scope and 1 confidential scope');
+});
+
+for (const width of [1440, 390]) test(`What a page left out takes no room on it at ${width}px`, async ({ page, memi }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await memi.install('*');
+  for (const [scope, level] of [['home', 'normal'], ['shelf', 'private'], ['drawer', 'confidential']]) {
+    await memi.write({ scope, type: 'wug', fields: { whiffle: `Mosaic in the ${scope}` }, entities: ['person:artist'] });
+    await memi.run('maintenance', 'describe-scope', scope, '--privacy', level);
+  }
+  await memi.run('wait', '--pending', '--privacy', 'confidential');
+  const button = privacyButton(page);
+  const menu = page.getByRole('dialog', { name: 'Privacy' });
+  const show = menu.getByRole('button', { name: '1 private scope and 1 confidential scope not searched. Show them', exact: true });
+  const box = async (at: Locator) => { const { x, y, width, height } = (await at.boundingBox())!; return { x, y, width, height }; };
+  // Where the strip was, and what stood below it.
+  for (const [path, below] of [['graph', '.graph'], ['map', 'h1 ~ *'], ['activity', '.list'], ['context', 'form'], ['views', 'h1'], ['views/type/wug', 'nav'], ['views/jabber.slithy-toves', 'nav'], ['search', '.heading'], ['entity/person:artist', 'h1'], ['reference', 'h1']]) {
+    await page.goto('about:blank');
+    await open(page, memi, path);
+    await leftOut(page, '1 private scope and 1 confidential scope', path);
+    const first = page.locator(`main ${below}`).first();
+    await expect(first, path).toBeVisible();
+    const [top, header] = [(await box(first)).y, await box(button)];
+    await noSideways(page);
+    // By keyboard: open, go to the action, take it. The menu closes and the focus is back.
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(menu).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('checkbox', { name: 'Show private' }), path).not.toBeChecked();
+    for (let n = 0; n < 5 && !(await show.evaluate((one) => one === document.activeElement)); n++) await page.keyboard.press('Tab');
+    await expect(show, path).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(menu).toHaveCount(0);
+    await expect(button, path).toBeFocused();
+    await expect(button).toHaveClass(/active/);
+    await leftOut(page, '', path);
+    await expect(first, path).toBeVisible();
+    expect((await box(first)).y, path).toBe(top);
+    expect(await box(button), path).toEqual(header);
+    await button.click();
+    await expect(show).toHaveCount(0);
+    for (const name of ['Show private', 'Show confidential']) await expect(page.getByRole('checkbox', { name }), path).toBeChecked();
+  }
 });
 
 test('Every page fits a phone', async ({ page, memi }) => {

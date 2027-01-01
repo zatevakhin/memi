@@ -7,6 +7,7 @@
 - Types can expire unpinned records using `expire.after` and optional field matches. `expires_at_source` distinguishes `type` from `manual`. Preview changes to existing records with `--dry-run`; confirm changed dates with `--yes`.
 - Types can forget expired records after an additional wait, with an optional lasting-link requirement. `forget_wait` and `forgotten_by` explain the lifecycle, and automatic `memory.forgotten` events carry `reason: type_cleanup`. Optionally drop embeddings while forgotten. The temporary-notes example is opt-in.
 - The web UI shows type settings in Packages, and explains expired and forgotten records in Search and the record panel, with the command to restore them. Activity and Home count each clean-up step once. Server details and the Map count records whose type is not embedded separately.
+- In the web UI, a dot on Privacy replaces the notice above each page that said which scopes were left out. Open Privacy for the counts and to show them. Home keeps its row below the search.
 - Before returning to 0.6.0 or older, reapply definitions without the new type setting keys using the newer server, or restore the pre-update backup. Unknown type keys can cause `store_unavailable` at startup. Without the new keys, 0.6.0 can open otherwise compatible stores. Removing settings does not recover forgotten records.
 
 ## 0.6.0

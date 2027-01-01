@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { expect, noSideways, open, panel, test, visiblePrivacyLabel } from './fixture';
+import { expect, noSideways, open, panel, showLeftOut, test, visiblePrivacyLabel } from './fixture';
 
 const text = (page: Page) => page.locator('.lines code');
 const task = (page: Page) => page.getByRole('textbox', { name: 'Task' });
@@ -83,7 +83,7 @@ for (const fits of [true, false]) test(`Long Context titles leave privacy labels
   await memi.write({ text: `Bramble ${'meringue '.repeat(24)}`, scope: 'drawer', pinned: true });
   await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
   await open(page, memi, 'context');
-  await page.getByRole('button', { name: /not searched\. Show them/ }).click();
+  await showLeftOut(page);
   if (!fits) { await size(page).fill('12'); await size(page).press('Enter'); }
   const section = page.locator(`section[aria-labelledby=${fits ? 'reads' : 'pinned-missing'}]`);
   for (const width of [390, 1440]) {

@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { expect, noSideways, open, panel, pick, test, type Memi } from './fixture';
+import { type Memi, expect, leftOut, noSideways, open, panel, pick, showLeftOut, test } from './fixture';
 
 test('Run a view without knowing a key', async ({ page, memi }) => {
   await memi.install('home');
@@ -50,7 +50,7 @@ test('View parameter choices narrow with the view selection', async ({ page, mem
   await pick(page, 'thing', 'Violet', /violet/i);
   await expect(page.getByRole('heading', { name: '1 record', exact: true })).toBeVisible();
   await expect(page.locator('main a[href*="record="]:visible .privacy-label')).toHaveText('confidential');
-  await expect(page.getByRole('button', { name: /not searched/ })).toHaveCount(0);
+  await leftOut(page, '');
   await expect(page.getByRole('button', { name: 'Privacy', exact: true })).not.toHaveClass(/active/);
 });
 
@@ -80,13 +80,12 @@ test('A view unavailable in the selection shows an empty state and one omission 
   const { error } = await response.json();
   expect(error).toMatchObject({ code: 'not_found', details: { view: 'jabber.slithy-toves' } });
   await expect(page.getByRole('heading', { name: 'No records', exact: true })).toBeVisible();
-  const notice = page.getByRole('button', { name: /not searched\. Show them/ });
-  await expect(notice).toHaveText(/1 confidential scope not searched/);
+  await leftOut(page, '1 confidential scope');
   await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
   await expect(page.getByText(error.message, { exact: true })).toHaveCount(0);
-  await notice.click();
+  await showLeftOut(page);
   await expect(page.getByRole('heading', { name: '1 record', exact: true })).toBeVisible();
-  await expect(notice).toHaveCount(0);
+  await leftOut(page, '');
 });
 
 test('A type without a view', async ({ page, memi }) => {
