@@ -608,8 +608,11 @@ fn write_export(
     } else {
         None
     };
-    let mut memories = tx.prepare(&format!("SELECT mem.*, raw.summary_defaulted,raw.status_before_forget,raw.managed_fingerprint,raw.idempotency_key,raw.explicit_entities_json
+    let catalog = crate::vocab::Catalog::load(&tx)?;
+    let mut memories = tx.prepare(&format!("SELECT mem.*, raw.summary_defaulted,raw.status_before_forget,raw.managed_fingerprint,raw.idempotency_key,raw.explicit_entities_json,
+        c.started_at AS cleanup_started_at, c.embedding_dropped AS cleanup_embedding_dropped
         FROM ({SELECT_MEMORY}) mem JOIN memories raw ON raw.id=mem.id
+        LEFT JOIN memory_cleanup c ON c.memory_id=raw.id
         WHERE (?1 OR raw.status<>'forgotten') ORDER BY raw.public_id"))?;
     let mut versions = tx.prepare("SELECT version,snapshot_json,replaced_at FROM memory_versions WHERE memory_id=?1 ORDER BY version")?;
     let mut rows = memories.query([request.include_forgotten])?;
@@ -631,6 +634,24 @@ fn write_export(
             json!(row.get::<_, Option<String>>("status_before_forget")?);
         record["managed_fingerprint"] = json!(row.get::<_, Option<String>>("managed_fingerprint")?);
         record["idempotency_key"] = json!(row.get::<_, Option<String>>("idempotency_key")?);
+        if let Some(started) = row.get::<_, Option<String>>("cleanup_started_at")? {
+            record["cleanup_started_at"] = json!(started);
+            if let Some(timing) = memory
+                .type_name
+                .as_deref()
+                .and_then(|name| catalog.memory_type(&memory.scope, name))
+                .and_then(|(_, ty)| ty.forget.as_ref())
+                .and_then(crate::vocab::TypeForget::timing)
+            {
+                record["cleanup_rule"] = json!(timing);
+            }
+        }
+        if row.get::<_, Option<bool>>("cleanup_embedding_dropped")? == Some(true) {
+            record["cleanup_embedding_dropped"] = json!(true);
+        }
+        if row.get::<_, bool>("identity_released")? {
+            record["identity_released"] = json!(true);
+        }
         if memory.type_name.is_some() {
             let explicit: Option<String> = row.get("explicit_entities_json")?;
             record["explicit_entities"] = explicit

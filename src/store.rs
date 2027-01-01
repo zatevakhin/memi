@@ -56,7 +56,15 @@ impl Store {
         writer.execute_batch(
             "CREATE TABLE IF NOT EXISTS memory_retention (
                 memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
-                expires_at_source TEXT NOT NULL CHECK(expires_at_source IN ('manual','type')))",
+                 expires_at_source TEXT NOT NULL CHECK(expires_at_source IN ('manual','type')));
+             CREATE TABLE IF NOT EXISTS memory_cleanup (
+                memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+                started_at TEXT, due_at TEXT, requires_link INTEGER NOT NULL DEFAULT 0,
+                forgotten_by_type INTEGER NOT NULL DEFAULT 0,
+                 embedding_dropped INTEGER NOT NULL DEFAULT 0,
+                 identity_released INTEGER NOT NULL DEFAULT 0);
+             CREATE INDEX IF NOT EXISTS memory_cleanup_due ON memory_cleanup(due_at, memory_id)
+                WHERE due_at IS NOT NULL",
         )?;
         // Do not change the on-disk journal mode before the schema is known.
         writer.pragma_update(None, "journal_mode", "WAL")?;
@@ -245,7 +253,30 @@ fn closed() -> Error {
 }
 
 fn setup(conn: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+
     conn.busy_timeout(Duration::from_secs(5))?;
+    // Link bounds retain the author's date or offset, so compare instants in SQL.
+    conn.create_scalar_function(
+        "memi_link_active",
+        3,
+        FunctionFlags::SQLITE_DETERMINISTIC | FunctionFlags::SQLITE_INNOCUOUS,
+        |args| {
+            let since = args.get::<Option<String>>(0)?;
+            let until = args.get::<Option<String>>(1)?;
+            let now = args.get::<String>(2)?;
+            let parse = |value: &str| crate::ops::relation::validity(value, "link bound");
+            let Ok(now) = parse(&now) else {
+                return Ok(false);
+            };
+            Ok(since
+                .as_deref()
+                .is_none_or(|value| parse(value).is_ok_and(|time| time <= now))
+                && until
+                    .as_deref()
+                    .is_none_or(|value| parse(value).is_ok_and(|time| now < time)))
+        },
+    )?;
     conn.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON;")?;
     Ok(())
 }

@@ -18,6 +18,8 @@ Set `embed = false` in a package type to keep its records out of document embedd
 
 The status and MCP health responses count visible live records separately as `eligible` and `excluded`. Statistics report these counts as `embedding_eligible` and `embedding_excluded`. Excluded records are not failed or pending.
 
+`forget.drop_embedding = true` removes the record's chunks, work and duplicate pairs when it is forgotten. The record stays readable by ID with `--include-forgotten`; its embedding reports `reason: forgotten`, unless `reason: type` takes precedence. Expiry alone keeps embeddings. Removing chunks frees slots for SQLite to reuse, not necessarily file space. A 768-component chunk uses about 3 KB of vector data; vec0 reserves blocks of 1,024 slots per scope. Restoring a record queues missing embeddings if permitted; a compatible retained embedding is reused.
+
 ## llama.cpp and EmbeddingGemma 2
 
 Start [llama-server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md):

@@ -2329,6 +2329,58 @@ fn two_claims_share_one_conversation() {
 }
 
 #[test]
+fn legacy_evidence_snapshots_distinguish_automatic_shortening_from_edits() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let file = home.path().join("limits.toml");
+    let plain = "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n";
+    std::fs::write(&file, plain).unwrap();
+    let apply = ["package", "apply", "--in", file.to_str().unwrap()];
+    server.ok(&apply);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let cases = ["topic", "body", "summary"].map(|case| {
+        let source = server.ok(&[
+            "write",
+            "--type",
+            "sample_note",
+            &format!("Original synthetic {case}"),
+        ]);
+        let source = source["memory"]["id"].as_str().unwrap();
+        let derived = server.ok(&[
+            "write",
+            "--type",
+            "sample_note",
+            "--evidence",
+            source,
+            &format!("Claim {case}"),
+        ]);
+        match case {
+            "topic" => server.ok(&["write", "--id", source, "--topic", "synthetic"]),
+            "body" => server.ok(&["write", "--id", source, "Changed actual evidence"]),
+            _ => server.ok(&["write", "--id", source, "--summary", "Manual correction"]),
+        };
+        derived["memory"]["id"].as_str().unwrap().to_owned()
+    });
+    assert!(server.stop().success());
+    let db = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    assert_eq!(db.execute("UPDATE memory_versions SET snapshot_json=json_remove(snapshot_json,'$.snapshot_summary_defaulted')", []).unwrap(), 3);
+    drop(db);
+    let server = TestServer::start(home, &[], &[]);
+    std::fs::write(
+        &file,
+        format!("{plain}[types.sample_note.limits]\nsummary = {{ warn_above = 3 }}\n"),
+    )
+    .unwrap();
+    server.ok(&apply);
+    for (id, support) in cases
+        .iter()
+        .zip(["supported", "needs_review", "needs_review"])
+    {
+        assert_eq!(server.ok(&["get", id])["memories"][0]["support"], support);
+    }
+}
+
+#[test]
 fn shortened_automatic_summary_preserves_keyword_matches_and_evidence() {
     let server = TestServer::new();
     let file = server.home.path().join("limits.toml");
@@ -2398,14 +2450,64 @@ fn type_expired_evidence_counts_but_a_manual_end_does_not() {
     };
     let kept = insight(&type_end);
     let gone = insight(&manual_end);
+    let claim = remember(
+        &before,
+        "Synthetic lasting claim",
+        &[
+            "--type",
+            "sample_note",
+            "--evidence",
+            &type_end,
+            "--expires-at",
+            "none",
+        ],
+    );
     assert!(before.stop().success());
     let after = at(&db, "2026-05-03T00:00:00Z");
     let read = |id| after.ok(&["get", id])["memories"][0].clone();
     assert_eq!(read(&kept)["support"], "supported");
     assert_eq!(read(&kept)["derived_from"][0]["state"], "expired");
     assert_eq!(read(&gone)["support"], "unsupported");
+    assert_eq!(read(&claim)["support"], "supported");
+    assert_eq!(read(&claim)["derived_from"][0]["state"], "expired");
     let recall = recall(&after, "Synthetic conclusion", &[]);
     assert!(!ids(&recall).contains(&type_end.as_str()));
+    let mut after = after;
+    std::fs::write(
+        &file,
+        format!(
+            "{}[types.sample_note.forget]\nafter = '1d'\n",
+            std::fs::read_to_string(&file).unwrap()
+        ),
+    )
+    .unwrap();
+    after.ok(&["package", "apply", "--in", file.to_str().unwrap(), "--yes"]);
+    assert!(after.stop().success());
+    let cleaned = at(&db, "2026-05-04T00:00:00Z");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let got = cleaned.ok(&["get", "--include-forgotten", &type_end, &manual_end]);
+        if got["memories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["forgotten_by"] == "type")
+        {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cleanup did not run: {got}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let read = |id| cleaned.ok(&["get", id])["memories"][0].clone();
+    for id in [&kept, &claim] {
+        let record = read(id);
+        assert_eq!(record["support"], "supported");
+        assert_eq!(record["derived_from"][0]["state"], "forgotten");
+    }
+    assert_eq!(read(&gone)["support"], "unsupported");
 }
 
 #[test]

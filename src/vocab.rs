@@ -299,6 +299,40 @@ impl TypeExpiry {
     }
 }
 
+/// Reversible clean-up, with optional embedding removal independent of the timer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TypeForget {
+    /// A positive waiting period after expiry, such as 30d.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
+    /// Require a lasting record pointing to this one before automatically forgetting.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub only_if_linked: bool,
+    /// Remove stored embeddings when a record is forgotten.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drop_embedding: bool,
+}
+
+impl TypeForget {
+    pub(crate) fn timing(&self) -> Option<(&str, bool)> {
+        self.after
+            .as_deref()
+            .map(|delay| (delay, self.only_if_linked))
+    }
+
+    fn validate(&self, path: &str) -> Result<()> {
+        if let Some(after) = &self.after {
+            TypeExpiry::duration(after, &format!("{path}.after"))?;
+        } else if self.only_if_linked || !self.drop_embedding {
+            return Err(Error::usage(format!(
+                "{path}.after: supply a positive delay for automatic forgetting, set drop_embedding=true alone, or omit forget"
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// A memory type: a kind, a behavior and named fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -330,6 +364,9 @@ pub struct MemoryType {
     /// End unpinned records of this type after the configured lifetime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expire: Option<TypeExpiry>,
+    /// Optional reversible clean-up for expired records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forget: Option<TypeForget>,
 }
 
 /// Name the setting's full path before the generic request decoder handles field types.
@@ -399,6 +436,30 @@ pub(crate) fn check_settings_shape(definition: &Value) -> Result<()> {
                 return Err(Error::usage(format!(
                     "{path}.when: supply at least one field, or omit when"
                 )));
+            }
+        }
+        if let Some(value) = ty.get("forget") {
+            let path = format!("types.{name}.forget");
+            for (key, value) in
+                settings_object(value, &path, "set after or drop_embedding, or omit forget")?
+            {
+                match key.as_str() {
+                    "after" => {
+                        TypeExpiry::duration(
+                            value.as_str().unwrap_or_default(),
+                            &format!("{path}.after"),
+                        )?;
+                    }
+                    "only_if_linked" | "drop_embedding" if value.is_boolean() => {}
+                    "only_if_linked" | "drop_embedding" => {
+                        return Err(Error::usage(format!("{path}.{key}: use true or false")));
+                    }
+                    _ => {
+                        return Err(Error::usage(format!(
+                            "{path}.{key}: use after, only_if_linked or drop_embedding"
+                        )));
+                    }
+                }
             }
         }
         if ty.get("embed").is_some_and(|value| !value.is_boolean()) {
@@ -977,6 +1038,9 @@ impl Catalog {
             }
             if let Some(expire) = &ty.expire {
                 expire.validate(&format!("{path}.expire"), &ty.fields)?;
+            }
+            if let Some(forget) = &ty.forget {
+                forget.validate(&format!("{path}.forget"))?;
             }
             if ty.behavior == "current" {
                 if ty.identity.is_empty() {

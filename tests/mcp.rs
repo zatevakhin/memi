@@ -3137,6 +3137,45 @@ async fn disallowed_scope() {
 }
 
 #[tokio::test]
+async fn mcp_retention_preview_and_confirmation_share_the_write_checks() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    let mut definition = json!({"name":"samples","description":"Synthetic","types":{"sample_note":{
+        "kind":"note","description":"Sample","behavior":"record"}}});
+    let apply = |definition: Value, dry_run: bool, confirm: bool| {
+        call(
+            &client,
+            "memory_package",
+            json!({"action":"apply","definition":definition,"dry_run":dry_run,"confirm":confirm}),
+        )
+    };
+    assert_ne!(
+        apply(definition.clone(), false, false).await.is_error,
+        Some(true)
+    );
+    server.ok(&["package", "bind", "samples", "*"]);
+    let row = server.ok(&["write", "--type", "sample_note", "Synthetic note"]);
+    let id = row["memory"]["id"].as_str().unwrap();
+    definition["types"]["sample_note"]["expire"] = json!({"after":"1d"});
+    let preview = apply(definition.clone(), true, false)
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(preview["preview"]["groups"][0]["expiring_later"], 1);
+    assert!(server.ok(&["get", id])["memories"][0]["expires_at"].is_null());
+    assert!(
+        error_text(&apply(definition.clone(), false, false).await)
+            .contains("confirmation_required")
+    );
+    assert_ne!(apply(definition, false, true).await.is_error, Some(true));
+    assert_eq!(
+        server.ok(&["get", id])["memories"][0]["expires_at_source"],
+        "type"
+    );
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn mcp_embedding_coverage_excludes_visible_types_only() {
     let home = TestHome::new();
     let fake = fake_embedder::FakeEmbedder::start();

@@ -170,11 +170,14 @@ fn near_duplicates(
     now: &str,
     policy: &ScopePolicy,
 ) -> Result<Vec<NearDuplicate>> {
-    let mut stmt = conn.prepare("SELECT m.public_id,d.similarity,s.name FROM near_duplicates d
+    let mut stmt = conn.prepare(concat!(
+        "SELECT m.public_id,d.similarity,s.name FROM near_duplicates d
         JOIN memories m ON m.public_id=CASE WHEN d.a_id=?1 THEN d.b_id ELSE d.a_id END
         JOIN scopes s ON s.id=m.scope_id
-        WHERE (d.a_id=?1 OR d.b_id=?1) AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?2)
-        ORDER BY d.similarity DESC,m.public_id DESC")?;
+        WHERE (d.a_id=?1 OR d.b_id=?1) AND ",
+        crate::store::records::live_at_sql!("m", "?2"),
+        " ORDER BY d.similarity DESC,m.public_id DESC"
+    ))?;
     let mut result = Vec::new();
     for row in stmt.query_map([id, now], |r| {
         Ok((
@@ -196,12 +199,18 @@ fn near_duplicates(
 pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) -> Result<GetResult> {
     let policy = server.policy.clone();
     let selection = ScopeSelection::broad(server);
+    let privacy = server.default_privacy;
     let result = server
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
             let (visible, filtered) = selection.neighbours(&tx)?;
-            get_filtered(&tx, &policy, &visible, filtered, request)
+            let mut result = get_filtered(&tx, &policy, &visible, filtered, request)?;
+            let now = model::timestamp(model::now());
+            for row in &mut result.memories {
+                super::retention::explain_link_wait(&tx, &mut row.memory, &now, &policy, privacy)?;
+            }
+            Ok(result)
         })
         .await?;
     if !no_touch {
@@ -247,6 +256,7 @@ pub(crate) fn get_filtered(
             && (request.include_forgotten || record.memory.state != "forgotten")
         {
             super::typed_write::revalidate(conn, &mut record.memory)?;
+            record.memory.forget_wait = super::retention::wait_reason(conn, &record.memory, &now)?;
             result.memories.push(MemoryWithLinks {
                 links: links(conn, &id, policy)?,
                 relations: super::relation::thing_relations(
@@ -410,8 +420,9 @@ pub(crate) fn scope_warnings(
         conn.query_row(
             &format!(
                 "SELECT EXISTS(SELECT 1 FROM memories m JOIN scopes s ON s.id=m.scope_id
-                WHERE s.name IN ({}) AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?))",
-                placeholders(searched.len())
+                WHERE s.name IN ({}) AND {})",
+                placeholders(searched.len()),
+                crate::store::records::LIVE
             ),
             params_from_iter(
                 searched
@@ -694,8 +705,8 @@ pub(crate) fn stats_on(
         })?
         .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
     let mut counts = Counts::default();
-    let mut stmt = conn.prepare(concat!("SELECT s.name, CASE WHEN m.status='live' AND m.expires_at <= ?1 THEN 'expired' ELSE m.status END AS effective_state,
-            m.kind,e.state,count(*),sum(CASE WHEN m.kind <> 'insight' AND m.consolidated_at IS NULL AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1) THEN 1 ELSE 0 END),
+    let mut stmt = conn.prepare(concat!("SELECT s.name, CASE WHEN m.status='live' AND (m.expires_at <= ?1 OR ", crate::store::records::identity_released_sql!(), ") THEN 'expired' ELSE m.status END AS effective_state,
+            m.kind,e.state,count(*),sum(CASE WHEN m.kind <> 'insight' AND m.consolidated_at IS NULL AND ", crate::store::records::live_at_sql!("m", "?1"), " THEN 1 ELSE 0 END),
             sum(m.pinned),sum(CASE WHEN m.access_count=0 AND m.use_count=0 THEN 1 ELSE 0 END),max(m.created_at), ", crate::embed::queue::type_excluded_sql!(), " AS embedding_excluded
             FROM memories m JOIN scopes s ON s.id=m.scope_id LEFT JOIN memory_embeddings e ON e.memory_id=m.id
               AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'
@@ -785,13 +796,16 @@ pub(crate) fn scopes_on(
         policy.check(scope)?;
     }
     let now = model::timestamp(model::now());
-    let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at, s.description, p.privacy
+    let mut stmt = conn.prepare(concat!(
+        "SELECT s.name, count(m.id), s.updated_at, s.description, p.privacy
             FROM scopes s
             LEFT JOIN scope_privacy p ON p.scope_id=s.id
-            LEFT JOIN memories m ON m.scope_id=s.id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1)
-            WHERE (?2 IS NULL OR instr(s.name,?2)=1) AND (?3 IS NULL OR s.name=?3)
+            LEFT JOIN memories m ON m.scope_id=s.id AND ",
+        crate::store::records::live_at_sql!("m", "?1"),
+        " WHERE (?2 IS NULL OR instr(s.name,?2)=1) AND (?3 IS NULL OR s.name=?3)
               AND EXISTS(SELECT 1 FROM memories f WHERE f.scope_id=s.id AND f.status<>'forgotten')
-            GROUP BY s.id HAVING (?4 OR count(m.id)>0) ORDER BY s.name")?;
+            GROUP BY s.id HAVING (?4 OR count(m.id)>0) ORDER BY s.name"
+    ))?;
     let mut rows = stmt.query(rusqlite::params![
         now,
         request.prefix,

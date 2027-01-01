@@ -1323,6 +1323,129 @@ fn apply_text(server: &TestServer, name: &str, text: &str) -> std::process::Outp
 }
 
 #[test]
+fn schema_narrowing_blocks_hidden_records_without_disclosing_them() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let file = home.path().join("narrowing.json");
+    let mut definition = json!({"name":"samples","description":"Synthetic","types":{"sample_note":{
+        "kind":"note","description":"Sample","behavior":"record",
+        "fields":{"label":{"type":"string"},"secret_field":{"type":"string"}}}}});
+    apply(&server, &definition);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let write = |scope, fields| {
+        server.ok(&[
+            "write",
+            "--scope",
+            scope,
+            "--type",
+            "sample_note",
+            "--fields",
+            fields,
+        ])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let open = write("fixture:open", r#"{"label":"ok"}"#);
+    let hidden = write(
+        "fixture:hidden",
+        r#"{"secret_field":"synthetic confidential value"}"#,
+    );
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "fixture:hidden",
+        "--privacy",
+        "confidential",
+    ]);
+    let events = server.ok(&["events"]);
+    for mixed in [false, true] {
+        let fields = definition["types"]["sample_note"]["fields"]
+            .as_object_mut()
+            .unwrap();
+        fields.remove("secret_field");
+        if mixed {
+            fields.remove("label");
+        }
+        fs::write(&file, definition.to_string()).unwrap();
+        let args = ["package", "apply", "--in", file.to_str().unwrap()];
+        for extra in [&[][..], &["--dry-run"][..]] {
+            let error = fault(
+                &server.run(&[args.as_slice(), extra].concat()),
+                3,
+                "invalid_state",
+            );
+            let serialized = error.to_string();
+            for private in [
+                &hidden,
+                "secret_field",
+                "fixture:hidden",
+                "synthetic confidential value",
+            ] {
+                assert!(!serialized.contains(private), "{error}");
+            }
+            assert_eq!(error["details"]["total"], usize::from(mixed));
+            assert_eq!(error["details"]["warnings"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                error["details"]["warnings"][0]["counts"],
+                json!({"confidential": 1})
+            );
+            assert_eq!(serialized.contains(&open), mixed);
+        }
+        assert_eq!(server.ok(&["events"]), events);
+        assert!(
+            server.ok(&["catalog", "--type", "sample_note"])["types"][0]["fields"]
+                .get("secret_field")
+                .is_some()
+        );
+    }
+    assert!(server.stop().success());
+    let admin = TestServer::start(home, &[], &[]);
+    let error = fault(
+        &admin.run(&[
+            "package",
+            "apply",
+            "--in",
+            file.to_str().unwrap(),
+            "--dry-run",
+            "--privacy",
+            "confidential",
+        ]),
+        3,
+        "invalid_state",
+    );
+    assert_eq!(error["details"]["total"], 2);
+    assert!(error.to_string().contains(&hidden));
+    assert!(error["details"].get("warnings").is_none());
+    let mut admin = admin;
+    let home = admin.home.clone();
+    assert!(admin.stop().success());
+    let restricted = TestServer::start(home, &["--allow-scope", "fixture:open"], &[]);
+    for flags in [&[][..], &["--dry-run"][..]] {
+        let error = fault(
+            &restricted.run(
+                &[
+                    &[
+                        "package",
+                        "apply",
+                        "--in",
+                        file.to_str().unwrap(),
+                        "--privacy",
+                        "confidential",
+                    ][..],
+                    flags,
+                ]
+                .concat(),
+            ),
+            3,
+            "permission_denied",
+        );
+        assert!(!error.to_string().contains(&hidden));
+        assert!(error.get("details").is_none());
+    }
+}
+
+#[test]
 fn type_expiry_preview_limits_visible_groups_not_changes() {
     let server = TestServer::new();
     let definition = json!({"name":"samples","description":"Synthetic","types":{"sample_note":{
@@ -1381,7 +1504,12 @@ fn type_expiry_preview_limits_visible_groups_not_changes() {
     assert_eq!(result["preview"]["total"], 2);
     assert_eq!(result["preview"]["groups"].as_array().unwrap().len(), 1);
     assert_eq!(result["preview"]["groups"][0]["scope"], "a");
-    assert_eq!(result["preview"]["omitted"], true);
+    assert_eq!(result["preview"]["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(result["preview"]["warnings"][0]["code"], "privacy");
+    assert_eq!(
+        result["preview"]["warnings"][0]["counts"],
+        json!({"confidential":1})
+    );
     assert_eq!(result["preview"]["truncated"], true);
     assert_eq!(server.ok(&["events"]), before);
     fault(&server.run(&args), 1, "confirmation_required");
@@ -1393,6 +1521,74 @@ fn type_expiry_preview_limits_visible_groups_not_changes() {
         );
     }
     assert_eq!(server.ok(&args)["changed"], false);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn retention_preview_caps_groups_without_capping_the_package_change() {
+    let home = TestHome::new();
+    let db = home.path().join("preview.db");
+    let start = || {
+        TestServer::start(
+            TestHome::new(),
+            &["--db", db.to_str().unwrap()],
+            &[("MEMI_TEST_NOW", "2026-05-04T00:00:00Z")],
+        )
+    };
+    let mut definition = json!({"name":"samples","description":"Synthetic","types":{"sample_note":{
+        "kind":"note","description":"Sample","behavior":"record"}}});
+    let mut setup = start();
+    apply(&setup, &definition);
+    setup.ok(&["package", "bind", "samples", "*"]);
+    assert!(setup.stop().success());
+    let seed = rusqlite::Connection::open(&db).unwrap();
+    seed.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1001)
+        INSERT INTO scopes(name,created_at,updated_at)
+        SELECT printf('preview:%04d',i),'2026-05-01T00:00:00.000000Z','2026-05-01T00:00:00.000000Z' FROM n;
+        INSERT INTO memories(public_id,scope_id,kind,summary,text,text_hash,source,created_at,updated_at,type)
+        SELECT printf('01940000-0000-7000-8000-%012d',id),id,'note','Synthetic','Synthetic','fixture','test',created_at,updated_at,'sample_note'
+        FROM scopes WHERE name LIKE 'preview:%';").unwrap();
+    drop(seed);
+    let mut server = start();
+    definition["types"]["sample_note"]["expire"] = json!({"after":"1d"});
+    definition["types"]["sample_note"]["forget"] = json!({"after":"7d", "only_if_linked":true});
+    let file = server.home.path().join("preview.json");
+    fs::write(&file, definition.to_string()).unwrap();
+    let args = ["package", "apply", "--in", file.to_str().unwrap()];
+    let before = server.ok(&["events"]);
+    let preview = server.ok(&[args.as_slice(), &["--dry-run", "--limit", "1000"]].concat());
+    assert_eq!(preview["preview"]["total"], 1001);
+    assert_eq!(preview["preview"]["truncated"], true);
+    assert_eq!(preview["preview"]["groups"].as_array().unwrap().len(), 1000);
+    assert_eq!(preview["preview"]["groups"][999]["scope"], "preview:1000");
+    assert_eq!(preview["preview"]["groups"][999]["scheduled_forgetting"], 1);
+    assert_eq!(preview["preview"]["groups"][999]["waiting_for_link"], 1);
+    assert_eq!(server.ok(&["events"]), before);
+    assert_eq!(server.ok(&["stats"])["states"]["live"], 1001);
+    server.ok(&[args.as_slice(), &["--yes"]].concat());
+    assert_eq!(server.ok(&["stats"])["states"]["expired"], 1001);
+    assert_eq!(
+        server.ok(&["query", "--scope", "preview:1001", "--state", "expired"])["items"][0]["forget_wait"],
+        "delay"
+    );
+    assert_eq!(server.ok(&args)["changed"], false);
+    assert!(server.stop().success());
+    let db = rusqlite::Connection::open(&db).unwrap();
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM memory_versions", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row(
+            "SELECT count(*) FROM memory_cleanup WHERE due_at='2026-05-11T00:00:00.000000Z'",
+            [],
+            |row| row.get::<_, i64>(0)
+        )
+        .unwrap(),
+        1001
+    );
 }
 
 #[test]

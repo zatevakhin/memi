@@ -1,0 +1,17 @@
+name = "temporary"
+description = "Short-lived notes"
+
+[types.temporary]
+kind = "note"
+behavior = "record"
+description = "A temporary note"
+embed = false
+
+[types.temporary.expire]
+after = "7d"
+
+[types.temporary.forget]
+after = "30d"
+
+[types.temporary.limits]
+summary = { warn_above = 100 }

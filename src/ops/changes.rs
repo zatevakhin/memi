@@ -281,9 +281,7 @@ pub(crate) fn update_in(
         return Err(Error::usage("a memory cannot be its own evidence"));
     }
     let mut snapshot = json!(memory);
-    if summary_defaulted {
-        snapshot["snapshot_summary_defaulted"] = json!(true);
-    }
+    snapshot["snapshot_summary_defaulted"] = json!(summary_defaulted);
     tx.execute("INSERT INTO memory_versions (memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)",
         params![rowid, memory.version, snapshot.to_string(), now])?;
     let promote = target.is_some() && memory.type_name.is_none();
@@ -408,20 +406,30 @@ pub(crate) fn update_in(
         memory.attribution.recorded_by, memory.attribution.origin.map(model::Origin::as_str),
         memory.attribution.observed_at])?;
     records::save_expiry_source(tx, rowid, memory.expires_at_source)?;
+    if let Some(typed) = &target {
+        records::update_typed(tx, rowid, &memory)?;
+        super::retention::reschedule(tx, rowid, typed.ty.forget.as_ref(), &now, false)?;
+        if memory.state == "live" {
+            tx.execute(
+                "UPDATE memory_cleanup SET identity_released=0 WHERE memory_id=?1",
+                [rowid],
+            )?;
+        }
+        let owner = identity_key
+            .as_deref()
+            .filter(|_| memory.state != "expired");
+        typed_write::save_state(tx, rowid, owner, &explicit)?;
+        typed_write::project(tx, rowid, Some(&typed.ty), &memory.fields, &now)?;
+    }
+    typed_write::link_evidence(tx, &memory.id, scope_id, &evidence, &now)?;
     if crate::embed::queue::type_excluded(tx, rowid)? {
+        crate::embed::queue::drop_work(tx, rowid, &memory.id)?;
         memory.embedding = model::Embedding {
             state: "disabled".into(),
             reason: Some("type".into()),
             ..Default::default()
         };
-    }
-    if let Some(typed) = &target {
-        records::update_typed(tx, rowid, &memory)?;
-        typed_write::save_state(tx, rowid, identity_key.as_deref(), &explicit)?;
-        typed_write::project(tx, rowid, Some(&typed.ty), &memory.fields, &now)?;
-    }
-    typed_write::link_evidence(tx, &memory.id, scope_id, &evidence, &now)?;
-    if let Some(embed) = embed {
+    } else if let Some(embed) = embed {
         if check_inputs {
             crate::embed::queue::enqueue(
                 tx,
@@ -809,7 +817,7 @@ pub struct InvalidateRequest {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct RestoreRequest {
-    /// IDs of forgotten or invalidated memories to reactivate.
+    /// IDs of forgotten or invalidated memories to restore.
     pub ids: Vec<String>,
 }
 
@@ -885,7 +893,12 @@ pub(crate) async fn transition(
                     if before.as_deref().is_none_or(|s| s == "live") {
                         let ty = memory.type_name.as_deref()
                             .map(|name| typed_write::lookup(tx, &memory.scope, name)).transpose()?;
-                        super::retention::apply_type_expiry(tx, &mut memory, ty.as_ref().map(|typed| &typed.ty), instant, &now)?;
+                        if memory.forgotten_by == Some(model::ForgottenBy::Type) {
+                            memory.expires_at_source = Some(model::ExpirySource::Manual);
+                            memory.expires_at = None;
+                        } else {
+                            super::retention::apply_type_expiry(tx, &mut memory, ty.as_ref().map(|typed| &typed.ty), instant, &now)?;
+                        }
                         if memory.expires_at.as_deref().is_none_or(|date| date > now.as_str()) {
                             typed_write::ensure_unowned(tx, &id, &now)?;
                         }
@@ -898,6 +911,9 @@ pub(crate) async fn transition(
                         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
                     )?;
                     records::save_expiry_source(tx, rowid, memory.expires_at_source)?;
+                    tx.execute("UPDATE memory_cleanup SET forgotten_by_type=0,embedding_dropped=0,due_at=NULL WHERE memory_id=?1", [rowid])?;
+                    let ty = memory.type_name.as_deref().map(|name| typed_write::lookup(tx, &memory.scope, name)).transpose()?;
+                    super::retention::reschedule(tx, rowid, ty.as_ref().and_then(|typed| typed.ty.forget.as_ref()), &now, false)?;
                     tx.execute(
                         "UPDATE scopes SET updated_at=?2 WHERE id=?1",
                         params![scope, now],

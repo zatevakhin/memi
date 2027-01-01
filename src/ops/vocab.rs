@@ -412,7 +412,12 @@ fn collect(
 }
 
 /// Design D10: a narrowing applies only if no stored item breaks that did not break before.
-fn narrowing(tx: &Transaction<'_>, before: &Catalog, after: &Catalog) -> Result<()> {
+fn narrowing(
+    tx: &Transaction<'_>,
+    before: &Catalog,
+    after: &Catalog,
+    read: &crate::retrieval::EligibleScopes,
+) -> Result<()> {
     let everything = |_: &str| true;
     let unrestricted = ScopePolicy::unrestricted();
     let old = collect(tx, before, None, &everything, &unrestricted)?
@@ -427,15 +432,57 @@ fn narrowing(tx: &Transaction<'_>, before: &Catalog, after: &Catalog) -> Result<
         return Ok(());
     }
     let total = breaking.len();
-    Err(Error::new(
-        "invalid_state",
+    let visible = unrestricted.intersect_literals(&read.names);
+    let breaking = collect(tx, after, None, &|scope| visible.allows(scope), &visible)?
+        .into_iter()
+        .filter(|item| !old.contains(&item.subject()))
+        .collect::<Vec<_>>();
+    let error = narrowing_error(total, breaking, read)?;
+    Err(error)
+}
+
+fn narrowing_error<T: Serialize>(
+    total: usize,
+    visible: Vec<T>,
+    read: &crate::retrieval::EligibleScopes,
+) -> Result<Error> {
+    let count = visible.len();
+    let message = if count == total && read.omitted.is_empty() {
         format!(
-            "the change would break {total} stored item(s); fix them first (see `memi package check`)"
-        ),
-    )
-    .with_details(
-        json!({"total": total, "violations": breaking.into_iter().take(100).collect::<Vec<_>>()}),
-    ))
+            "the change would break {count} stored item(s); fix them first (see `memi package check`)"
+        )
+    } else {
+        "the change would break stored items; fix them first (see `memi package check`)".into()
+    };
+    let mut details =
+        json!({"total": count, "violations": visible.into_iter().take(100).collect::<Vec<_>>()});
+    if let Some(warning) = read.warning() {
+        details["warnings"] = json!([warning]);
+    }
+    Ok(Error::new("invalid_state", message).with_details(details))
+}
+
+fn diagnostic_scopes(
+    conn: &Connection,
+    privacy: crate::retrieval::Privacy,
+    scopes: &[String],
+    exact: Option<&str>,
+) -> Result<crate::retrieval::EligibleScopes> {
+    let mut selected = crate::retrieval::EligibleScopes {
+        names: Vec::new(),
+        omitted: BTreeMap::new(),
+    };
+    let mut stmt = conn.prepare("SELECT name FROM scopes ORDER BY name")?;
+    for scope in stmt.query_map([], |row| row.get::<_, String>(0))? {
+        let scope = scope?;
+        let level = crate::retrieval::stored_privacy(conn, &scope)?;
+        if level <= privacy || scopes.contains(&scope) || exact == Some(&scope) {
+            selected.names.push(scope);
+        } else {
+            *selected.omitted.entry(level).or_default() += 1;
+        }
+    }
+    Ok(selected)
 }
 
 // ─── Changes ─────────────────────────────────────────────────────────────────
@@ -510,7 +557,8 @@ pub struct RetentionPreview {
     pub groups: Vec<RetentionGroup>,
     pub truncated: bool,
     pub confirmation_required: bool,
-    pub omitted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<super::read::Warning>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -522,6 +570,9 @@ pub struct RetentionGroup {
     pub expiring_now: usize,
     pub expiring_later: usize,
     pub returning_to_live: usize,
+    pub scheduled_forgetting: usize,
+    pub waiting_for_link: usize,
+    pub forgotten_losing_embeddings: usize,
 }
 
 impl PreviewOptions {
@@ -540,7 +591,7 @@ impl PreviewOptions {
 
     fn require_confirmation(&self, preview: &RetentionPreview) -> Result<()> {
         if preview.confirmation_required && !self.dry_run && !self.confirm {
-            return Err(Error::new("confirmation_required", "expiry changes need confirmation; preview with --dry-run or apply with --yes (MCP: dry_run or confirm)")
+            return Err(Error::new("confirmation_required", "retention changes need confirmation; preview with --dry-run or apply with --yes (MCP: dry_run or confirm)")
                 .with_details(json!({"preview": preview})));
         }
         Ok(())
@@ -697,15 +748,24 @@ pub(crate) fn replace_parts(
 
 /// A change may not orphan a kind or memory type in use, or change the behavior, identity,
 /// kind or a field's type of a type that has records. Adding required fields is allowed.
-fn narrowing_parts(tx: &Transaction<'_>, before: &Definition, after: &Definition) -> Result<()> {
-    let mut broken: Vec<Value> = Vec::new();
-    let mut note = |id: String, what: &str, reason: String| {
-        broken.push(json!({"id": id, "kind": what, "reason": reason}));
+fn narrowing_parts(
+    tx: &Transaction<'_>,
+    before: &Definition,
+    after: &Definition,
+    read: &crate::retrieval::EligibleScopes,
+) -> Result<()> {
+    let mut broken = Vec::new();
+    let mut total = 0;
+    let mut note = |(id, scope): (String, String), what: &str, reason: String| {
+        total += 1;
+        if read.names.binary_search(&scope).is_ok() {
+            broken.push(json!({"id": id, "kind": what, "reason": reason}));
+        }
     };
-    let ids = |sql: &str, arg: &str| -> Result<Vec<String>> {
+    let ids = |sql: &str, arg: &str| -> Result<Vec<(String, String)>> {
         let mut statement = tx.prepare(sql)?;
         Ok(statement
-            .query_map([arg], |r| r.get(0))?
+            .query_map([arg], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?)
     };
     for kind in before
@@ -714,14 +774,14 @@ fn narrowing_parts(tx: &Transaction<'_>, before: &Definition, after: &Definition
         .filter(|k| !after.kinds.contains_key(*k))
     {
         for id in ids(
-            "SELECT public_id FROM memories WHERE kind=?1 ORDER BY id",
+            "SELECT m.public_id,s.name FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.kind=?1 ORDER BY m.id",
             kind,
         )? {
             note(id, "kind", format!("kind `{kind}` is still used"));
         }
     }
     for (name, old) in &before.types {
-        let list = "SELECT public_id FROM memories WHERE type=?1 ORDER BY id";
+        let list = "SELECT m.public_id,s.name FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.type=?1 ORDER BY m.id";
         let Some(new) = after.types.get(name) else {
             for id in ids(list, name)? {
                 note(id, "type", format!("type `{name}` is still used"));
@@ -749,7 +809,6 @@ fn narrowing_parts(tx: &Transaction<'_>, before: &Definition, after: &Definition
                 Some(next) if next.field_type != def.field_type => {
                     Some("the field type changed".to_owned())
                 }
-                Some(next) if next.values.iter().any(|_| false) => None,
                 Some(next) => def
                     .values
                     .iter()
@@ -759,7 +818,7 @@ fn narrowing_parts(tx: &Transaction<'_>, before: &Definition, after: &Definition
             if let Some(reason) = gone {
                 for id in ids(
                     &format!(
-                        "SELECT public_id FROM memories WHERE type=?1 AND json_extract(fields_json,'$.{field}') IS NOT NULL ORDER BY id"
+                        "SELECT m.public_id,s.name FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.type=?1 AND json_extract(m.fields_json,'$.{field}') IS NOT NULL ORDER BY m.id"
                     ),
                     name,
                 )? {
@@ -772,19 +831,10 @@ fn narrowing_parts(tx: &Transaction<'_>, before: &Definition, after: &Definition
             }
         }
     }
-    if broken.is_empty() {
+    if total == 0 {
         return Ok(());
     }
-    Err(Error::new(
-        "invalid_state",
-        format!(
-            "the change would break {} stored item(s); fix them first (see `memi package check`)",
-            broken.len()
-        ),
-    )
-    .with_details(
-        json!({"total": broken.len(), "violations": broken.iter().take(100).collect::<Vec<_>>()}),
-    ))
+    Err(narrowing_error(total, broken, read)?)
 }
 
 fn regenerate_summaries(
@@ -847,37 +897,53 @@ fn reconcile_expiry(
     options: &PreviewOptions,
     visibility: (crate::retrieval::Privacy, Option<&str>),
 ) -> Result<RetentionPreview> {
+    use crate::{
+        ops::{retention, typed_write},
+        store::records,
+    };
     let (privacy, exact_binding) = visibility;
-    use crate::{ops::typed_write, store::records};
     let configured: BTreeSet<_> = [before, after]
         .into_iter()
         .flat_map(|catalog| catalog.get(package))
         .flat_map(|entry| &entry.definition.types)
-        .filter_map(|(name, ty)| ty.expire.is_some().then_some(name))
+        .filter_map(|(name, ty)| (ty.expire.is_some() || ty.forget.is_some()).then_some(name))
         .collect();
     if configured.is_empty() {
         return Ok(RetentionPreview::default());
     }
     let mut groups = BTreeMap::new();
     let mut preview = RetentionPreview::default();
+    let mut omissions = crate::retrieval::EligibleScopes {
+        names: Vec::new(),
+        omitted: BTreeMap::new(),
+    };
     let mut stmt = tx.prepare("SELECT id,name FROM scopes ORDER BY name")?;
     for scope in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
         let (scope_id, scope) = scope?;
         let level = crate::retrieval::stored_privacy(tx, &scope)?;
         let visible =
             level <= privacy || options.scopes.contains(&scope) || exact_binding == Some(&scope);
+        let mut omitted = false;
         for name in &configured {
-            let old = before
-                .memory_type(&scope, name)
-                .and_then(|(_, ty)| ty.expire.as_ref());
+            let old = before.memory_type(&scope, name).map(|(_, ty)| ty);
             let ty = after.memory_type(&scope, name).map(|(_, ty)| ty);
-            let new = ty.and_then(|ty| ty.expire.as_ref());
-            if old == new {
+            let expiry_changed =
+                old.and_then(|t| t.expire.as_ref()) != ty.and_then(|t| t.expire.as_ref());
+            let prior_rule = old.and_then(|t| t.forget.as_ref());
+            let next_rule = ty.and_then(|t| t.forget.as_ref());
+            let timing = |rule: Option<&vocab::TypeForget>| {
+                rule.and_then(vocab::TypeForget::timing)
+                    .map(|(d, l)| (d.to_owned(), l))
+            };
+            let timing_changed = timing(prior_rule) != timing(next_rule);
+            let dropping = next_rule.is_some_and(|r| r.drop_embedding)
+                && !prior_rule.is_some_and(|r| r.drop_embedding);
+            if !expiry_changed && !timing_changed && !dropping {
                 continue;
             }
             if !visible {
-                preview.confirmation_required = true;
-                preview.omitted = true;
+                preview.confirmation_required |= expiry_changed || timing_changed;
+                omitted = true;
             }
             let mut rows = tx.prepare_cached(
                 "SELECT id FROM memories WHERE scope_id=?1 AND type=?2 ORDER BY id",
@@ -892,16 +958,66 @@ fn reconcile_expiry(
                 let mut memory = row.memory;
                 let old_end = memory.expires_at.clone();
                 let old_state = memory.state.clone();
-                let start = memory
-                    .updated_at
-                    .parse::<chrono::DateTime<chrono::Utc>>()
-                    .map_err(|_| Error::new("store_unavailable", "invalid record timestamp"))?;
-                super::retention::apply_type_expiry(tx, &mut memory, ty, start, now)?;
-                if old_end == memory.expires_at {
-                    continue;
+                if expiry_changed && matches!(old_state.as_str(), "live" | "expired") {
+                    let start = memory
+                        .updated_at
+                        .parse::<chrono::DateTime<chrono::Utc>>()
+                        .map_err(|_| Error::new("store_unavailable", "invalid record timestamp"))?;
+                    retention::apply_type_expiry(tx, &mut memory, ty, start, now)?;
                 }
-                preview.confirmation_required = true;
-                if visible {
+                let date_changed = old_end != memory.expires_at;
+                if date_changed {
+                    if old_state == "expired"
+                        && memory.state == "live"
+                        && let Some(key) =
+                            ty.and_then(|t| crate::typed::identity_key(t, &memory.fields))
+                    {
+                        if let Some(owner) =
+                            typed_write::find_owner(tx, &scope, name, &key, Some(&memory.id), now)?
+                        {
+                            if visible {
+                                return Err(typed_write::conflict(&owner));
+                            }
+                            return Err(Error::new(
+                                "conflict",
+                                "retention change conflicts with a current record",
+                            ));
+                        }
+                        tx.execute(
+                            "UPDATE memories SET identity_key=?2 WHERE id=?1",
+                            params![id, key],
+                        )?;
+                        tx.execute(
+                            "UPDATE memory_cleanup SET identity_released=0 WHERE memory_id=?1",
+                            [id],
+                        )?;
+                    }
+                    tx.execute(
+                        "UPDATE memories SET expires_at=?2 WHERE id=?1",
+                        params![id, memory.expires_at],
+                    )?;
+                    records::save_expiry_source(tx, id, memory.expires_at_source)?;
+                }
+                let eligible = matches!(memory.state.as_str(), "live" | "expired")
+                    && !memory.pinned
+                    && memory.managed.is_none()
+                    && memory.authority == "local";
+                let timing_affected = eligible
+                    && (timing_changed || date_changed)
+                    && (prior_rule.and_then(vocab::TypeForget::timing).is_some()
+                        && old_end.is_some()
+                        || next_rule.and_then(vocab::TypeForget::timing).is_some()
+                            && memory.expires_at.is_some());
+                if timing_changed || date_changed {
+                    retention::reschedule(tx, id, next_rule, now, timing_changed || date_changed)?;
+                }
+                let loses = dropping && memory.state == "forgotten" && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memory_embeddings WHERE memory_id=?1 AND state='embedded')", [id], |r| r.get::<_, bool>(0))?;
+                if dropping && memory.state == "forgotten" {
+                    retention::drop_embedding(tx, id, &memory.id)?;
+                }
+                preview.confirmation_required |= date_changed || timing_affected;
+                if visible && (date_changed || timing_affected || loses) {
                     let group = groups
                         .entry((scope.clone(), (*name).clone()))
                         .or_insert_with(|| RetentionGroup {
@@ -910,46 +1026,38 @@ fn reconcile_expiry(
                             type_name: (*name).clone(),
                             ..Default::default()
                         });
-                    match (
-                        old_state.as_str(),
-                        memory.state.as_str(),
-                        memory.expires_at.is_some(),
-                    ) {
-                        ("expired", "live", _) => group.returning_to_live += 1,
-                        (_, "expired", _) => group.expiring_now += 1,
-                        (_, "live", true) => group.expiring_later += 1,
-                        _ => {}
-                    }
-                }
-                if old_state == "expired"
-                    && memory.state == "live"
-                    && let Some(key) =
-                        ty.and_then(|ty| crate::typed::identity_key(ty, &memory.fields))
-                {
-                    if let Some(owner) =
-                        typed_write::find_owner(tx, &scope, name, &key, Some(&memory.id), now)?
-                    {
-                        if visible {
-                            return Err(typed_write::conflict(&owner));
+                    if date_changed {
+                        match (
+                            old_state.as_str(),
+                            memory.state.as_str(),
+                            memory.expires_at.is_some(),
+                        ) {
+                            ("expired", "live", _) => group.returning_to_live += 1,
+                            (_, "expired", _) => group.expiring_now += 1,
+                            (_, "live", true) => group.expiring_later += 1,
+                            _ => {}
                         }
-                        return Err(Error::new(
-                            "conflict",
-                            "retention change conflicts with a current record",
-                        ));
                     }
-                    tx.execute(
-                        "UPDATE memories SET identity_key=?2 WHERE id=?1",
-                        params![id, key],
-                    )?;
+                    if timing_affected
+                        && let Some((_, linked)) = next_rule.and_then(vocab::TypeForget::timing)
+                        && memory.expires_at.is_some()
+                    {
+                        group.scheduled_forgetting += 1;
+                        if linked && !retention::has_lasting_link(tx, &memory.id, now)? {
+                            group.waiting_for_link += 1;
+                        }
+                    }
+                    if loses {
+                        group.forgotten_losing_embeddings += 1;
+                    }
                 }
-                tx.execute(
-                    "UPDATE memories SET expires_at=?2 WHERE id=?1",
-                    params![id, memory.expires_at],
-                )?;
-                records::save_expiry_source(tx, id, memory.expires_at_source)?;
             }
         }
+        if omitted {
+            *omissions.omitted.entry(level).or_default() += 1;
+        }
     }
+    preview.warnings.extend(omissions.warning());
     preview.total = groups.len();
     let limit = options.limit.unwrap_or(100) as usize;
     preview.truncated = preview.total > limit;
@@ -1081,8 +1189,9 @@ pub(crate) async fn apply(
                         "type `{ty}` cannot be removed: relation `{relation}` of package `{owner}` names it as an end"
                     )));
                 }
-                narrowing(tx, &catalog, &catalog.with(definition.clone()))?;
-                narrowing_parts(tx, &stored.definition, &definition)?;
+                let read = diagnostic_scopes(tx, privacy, &preview_options.scopes, None)?;
+                narrowing(tx, &catalog, &catalog.with(definition.clone()), &read)?;
+                narrowing_parts(tx, &stored.definition, &definition, &read)?;
                 let added = |table: &str| -> Result<HashMap<String, i64>> {
                     let mut statement = tx.prepare(&format!("SELECT name,added_in FROM {table} WHERE package=?1"))?;
                     Ok(statement
@@ -1204,7 +1313,29 @@ pub(crate) async fn bind(
                 {
                     entry.bindings.retain(|p| *p != pattern);
                 }
-                narrowing(tx, &catalog, &after)?;
+                let exact = (!pattern.ends_with('*')).then_some(pattern.as_str());
+                let read = diagnostic_scopes(tx, privacy, &options.scopes, exact)?;
+                narrowing(tx, &catalog, &after, &read)?;
+                let mut typed_scopes = tx.prepare_cached(
+                    "SELECT DISTINCT s.name FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.type=?1",
+                )?;
+                for (name, ty) in &stored.definition.types {
+                    // Do not strand retention state or change unbind behavior for ordinary types.
+                    if ty.expire.is_none() && ty.forget.is_none() {
+                        continue;
+                    }
+                    for scope in typed_scopes.query_map([name], |row| row.get::<_, String>(0))? {
+                        let scope = scope?;
+                        if catalog.memory_type(&scope, name).is_some()
+                            && after.memory_type(&scope, name).is_none()
+                        {
+                            return Err(Error::new(
+                                "invalid_state",
+                                "the change would leave stored records without their type; keep a matching binding",
+                            ));
+                        }
+                    }
+                }
                 tx.execute(
                     "DELETE FROM package_bindings WHERE package=?1 AND pattern=?2",
                     params![package, pattern],

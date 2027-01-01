@@ -1,3 +1,6 @@
+#[cfg(feature = "test-hooks")]
+#[path = "support/mcp_client.rs"]
+mod mcp_client;
 mod support;
 
 use serde_json::json;
@@ -531,6 +534,30 @@ fn type_expiry_preview_and_manual_override_use_the_record_edit_time() {
     assert_eq!(row["expires_at_source"], "type");
     assert_eq!(row["version"], 1);
     assert_eq!(row["updated_at"], write["memory"]["updated_at"]);
+    let history = server.ok(&["history", id]);
+    server.ok(&["package", "bind", "samples", "global"]);
+    server.ok(&["package", "unbind", "samples", "global"]);
+    fault(
+        &server.run(&["package", "unbind", "samples", "*"]),
+        3,
+        "invalid_state",
+    );
+    let date = |duration| format!("{plain}[types.sample_note.expire]\nafter = '{duration}'\n");
+    for (definition, state, expiry) in [
+        (date("60d"), "live", json!("2026-06-30T00:00:00.000000Z")),
+        (plain.to_owned(), "live", json!(null)),
+        (date("7d"), "expired", json!("2026-05-08T00:00:00.000000Z")),
+    ] {
+        std::fs::write(&file, definition).unwrap();
+        server.ok(&yes);
+        let row = &server.ok(&["get", id])["memories"][0];
+        assert_eq!(row["state"], state);
+        assert_eq!(row["expires_at"], expiry);
+        assert_eq!(row["version"], 1);
+        assert_eq!(row["updated_at"], write["memory"]["updated_at"]);
+    }
+    let after_apply = server.ok(&["history", id]);
+    assert_eq!(after_apply["versions"], history["versions"]);
     server.ok(&["maintenance", "forget", id]);
     let renewed = server.ok(&["maintenance", "restore", id]);
     assert_eq!(renewed["memories"][0]["state"], "live");
@@ -548,6 +575,544 @@ fn type_expiry_preview_and_manual_override_use_the_record_edit_time() {
     let restored = server.ok(&["maintenance", "restore", id]);
     assert_eq!(restored["memories"][0]["expires_at_source"], "manual");
     assert!(restored["memories"][0]["expires_at"].is_null());
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn planned_cleanup_waits_and_restore_explicitly_opts_out() {
+    use std::time::{Duration, Instant};
+
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let file = home.path().join("samples.toml");
+    std::fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\nembed = false\n[types.sample_note.expire]\nafter = '1d'\n[types.sample_note.forget]\nafter = '7d'\n").unwrap();
+    let mut before = at(&db, "2026-05-01T00:00:00Z");
+    before.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    before.ok(&["package", "bind", "samples", "*"]);
+    let a = remember(&before, "Synthetic note A", &["--type", "sample_note"]);
+    let b = remember(&before, "Synthetic note B", &["--type", "sample_note"]);
+    assert!(before.stop().success());
+    let mut waiting = at(&db, "2026-05-08T23:59:59Z");
+    let get = waiting.ok(&["get", &a]);
+    assert_eq!(get["memories"][0]["state"], "expired");
+    assert_eq!(get["memories"][0]["forget_wait"], "delay");
+    assert!(waiting.stop().success());
+    let mut due = at(&db, "2026-05-09T00:00:00Z");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let event = loop {
+        let events = due.ok(&["events"]);
+        if let Some(event) = events["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["kind"] == "memory.forgotten")
+        {
+            break event.clone();
+        }
+        assert!(Instant::now() < deadline, "cleanup did not run: {events}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(event["data"]["reason"], "type_cleanup");
+    assert_eq!(event["data"]["count"], 2);
+    let ids = event["ids"].as_array().unwrap();
+    assert!(ids.contains(&json!(a)) && ids.contains(&json!(b)));
+    let row = due.ok(&["get", "--include-forgotten", &a]);
+    assert_eq!(row["memories"][0]["forgotten_by"], "type");
+    let backup = home.path().join("snapshot.jsonl");
+    due.ok(&[
+        "export",
+        "--include-forgotten",
+        "--include-vectors",
+        "--out",
+        backup.to_str().unwrap(),
+    ]);
+    let copy_home = TestHome::new();
+    let copy = at(&copy_home.path().join("memi.db"), "2026-05-09T00:00:00Z");
+    copy.ok(&["import", "--in", backup.to_str().unwrap()]);
+    let copy_row = copy.ok(&["get", "--include-forgotten", &a]);
+    for key in [
+        "id",
+        "state",
+        "forgotten_by",
+        "forgotten_at",
+        "expires_at_source",
+        "expires_at",
+        "embedding",
+    ] {
+        assert_eq!(copy_row["memories"][0][key], row["memories"][0][key]);
+    }
+    let restored = due.ok(&["maintenance", "restore", &a]);
+    assert_eq!(restored["memories"][0]["expires_at_source"], "manual");
+    assert!(restored["memories"][0].get("forgotten_by").is_none());
+    assert!(due.stop().success());
+    let later = at(&db, "2027-01-01T00:00:00Z");
+    assert_eq!(later.ok(&["get", &a])["memories"][0]["state"], "live");
+    assert_eq!(
+        later.ok(&["get", "--include-forgotten", &b])["memories"][0]["state"],
+        "forgotten"
+    );
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn external_authority_reports_managed_wait_and_prevents_cleanup() {
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let mut before = at(&db, "2026-05-01T00:00:00Z");
+    let file = home.path().join("samples.toml");
+    std::fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.expire]\nafter = '1d'\n[types.sample_note.forget]\nafter = '1d'\n").unwrap();
+    before.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    before.ok(&["package", "bind", "samples", "*"]);
+    let id = remember(
+        &before,
+        "Synthetic tracker note",
+        &[
+            "--type",
+            "sample_note",
+            "--authority",
+            "external",
+            "--authority-locator",
+            "issue://fixture/1",
+            "--references",
+            r#"[{"locator":"issue://fixture/1"}]"#,
+        ],
+    );
+    assert!(before.stop().success());
+    let after = at(&db, "2026-05-08T00:00:00Z");
+    let got = after.ok(&["get", &id]);
+    let row = &got["memories"][0];
+    assert_eq!(row["state"], "expired");
+    assert_eq!(row["forget_wait"], "managed");
+    assert_eq!(row["authority"], "external");
+    assert_eq!(
+        after.ok(&["query", "--state", "expired"])["items"][0]["forget_wait"],
+        "managed"
+    );
+    assert!(
+        !after
+            .ok(&["events", "--kind", "memory.forgotten"])
+            .to_string()
+            .contains(&id)
+    );
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn cleanup_checks_lasting_links_and_scope_privacy_at_commit() {
+    use std::time::{Duration, Instant};
+
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let file = home.path().join("samples.toml");
+    std::fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.expire]\nafter = '1d'\n[types.sample_note.forget]\nafter = '1d'\nonly_if_linked = true\n").unwrap();
+    let mut before = at(&db, "2026-05-01T00:00:00Z");
+    before.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    before.ok(&["package", "bind", "samples", "*"]);
+    let target = remember(
+        &before,
+        "Synthetic target",
+        &["--scope", "target", "--type", "sample_note"],
+    );
+    let private_target = remember(
+        &before,
+        "Private target",
+        &["--scope", "private-target", "--type", "sample_note"],
+    );
+    let source = remember(&before, "Synthetic source", &["--scope", "source"]);
+    let temporary = remember(
+        &before,
+        "Temporary origin",
+        &["--scope", "source", "--ttl", "30d"],
+    );
+    before.ok(&[
+        "link",
+        "add",
+        &temporary,
+        &target,
+        "--relation",
+        "elaborates",
+    ]);
+    let future = remember(&before, "Origin of inactive link", &["--scope", "source"]);
+    before.ok(&[
+        "link",
+        "add",
+        &future,
+        &target,
+        "--relation",
+        "elaborates",
+        "--since",
+        "2026-05-05T00:00:00Z",
+    ]);
+    let normal = remember(&before, "Public lasting record", &["--scope", "public"]);
+    before.ok(&["link", "add", &source, &target, "--relation", "elaborates"]);
+    let cyclic = remember(
+        &before,
+        "Synthetic cycle",
+        &["--scope", "target", "--type", "sample_note"],
+    );
+    for (from, to) in [(&cyclic, &target), (&target, &cyclic)] {
+        before.ok(&["link", "add", from, to, "--relation", "elaborates"]);
+    }
+    before.ok(&[
+        "link",
+        "add",
+        &normal,
+        &target,
+        "--relation",
+        "elaborates",
+        "--since",
+        "2026-05-03T23:30:00-01:00",
+    ]);
+    before.ok(&[
+        "link",
+        "add",
+        &normal,
+        &private_target,
+        "--relation",
+        "elaborates",
+    ]);
+    before.ok(&[
+        "maintenance",
+        "describe-scope",
+        "source",
+        "--privacy",
+        "confidential",
+    ]);
+    before.ok(&[
+        "maintenance",
+        "describe-scope",
+        "private-target",
+        "--privacy",
+        "private",
+    ]);
+    assert!(before.stop().success());
+    let mut blocked = at(&db, "2026-05-04T00:00:00Z");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let resolved = blocked.ok(&["get", "--include-forgotten", &private_target]);
+        if resolved["memories"][0]["state"] == "forgotten" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "normal origin did not count for a private target"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let got = blocked.ok(&["--no-touch", "get", &target]);
+    assert_eq!(got["memories"][0]["forget_wait"], "link");
+    assert!(got["memories"][0].get("forget_wait_detail").is_none());
+    assert!(!got.to_string().contains(&source));
+    let elevated = blocked.ok(&["--no-touch", "--privacy", "confidential", "get", &target]);
+    assert_eq!(elevated["memories"][0]["forget_wait"], "link");
+    assert_eq!(elevated["memories"][0]["forget_wait_detail"], "privacy");
+    let below = blocked.ok(&["--no-touch", "--privacy", "private", "get", &target]);
+    assert_eq!(below, got);
+    let named = blocked.ok(&["--scope", "target", "query", "--state", "expired"]);
+    assert!(
+        named["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("forget_wait_detail").is_none())
+    );
+    let permitted = blocked.ok(&[
+        "--privacy",
+        "confidential",
+        "query",
+        "--scope",
+        "target",
+        "--state",
+        "expired",
+    ]);
+    for row in permitted["items"].as_array().unwrap() {
+        if row["id"] == target {
+            assert_eq!(row["forget_wait_detail"], "privacy");
+        } else {
+            assert!(row.get("forget_wait_detail").is_none());
+        }
+    }
+    let text = "Waiting for a lasting link: an existing link is more private than this record.";
+    for args in [
+        vec!["get", &target],
+        vec!["query", "--scope", "target", "--state", "expired"],
+    ] {
+        let output = blocked.run(&[&["--text", "--privacy", "confidential"][..], &args].concat());
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains(text));
+    }
+    let expired = blocked.ok(&["query", "--scope", "target", "--state", "expired"]);
+    assert_eq!(expired["items"].as_array().unwrap().len(), 2);
+    assert!(
+        expired["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["forget_wait"] == "link")
+    );
+    let visible = blocked.ok(&["events"]);
+    assert!(!visible.to_string().contains(&private_target));
+    let cleanup = blocked.ok(&["events", "--kind", "memory.forgotten"]);
+    let stats = blocked.ok(&["stats"]);
+    let updated = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("forget]\nafter = '1d'", "forget]\nafter = '2d'");
+    std::fs::write(&file, updated).unwrap();
+    let preview = || {
+        blocked.ok(&[
+            "package",
+            "apply",
+            "--in",
+            file.to_str().unwrap(),
+            "--dry-run",
+        ])
+    };
+    let with_link = preview();
+    blocked.ok(&[
+        "link",
+        "remove",
+        &source,
+        &target,
+        "--relation",
+        "elaborates",
+    ]);
+    assert_eq!(
+        blocked.ok(&["query", "--scope", "target", "--state", "expired"]),
+        expired
+    );
+    assert_eq!(blocked.ok(&["stats"]), stats);
+    assert_eq!(preview(), with_link);
+    assert_eq!(blocked.ok(&["--no-touch", "get", &target]), got);
+    let without = blocked.ok(&["--no-touch", "--privacy", "confidential", "get", &target]);
+    assert!(without["memories"][0].get("forget_wait_detail").is_none());
+    let without = blocked.ok(&["events", "--kind", "memory.forgotten"]);
+    for key in ["events", "warnings"] {
+        assert_eq!(without[key], cleanup[key]);
+    }
+    blocked.ok(&["link", "add", &source, &target, "--relation", "elaborates"]);
+    blocked.ok(&[
+        "maintenance",
+        "describe-scope",
+        "source",
+        "--privacy",
+        "normal",
+    ]);
+    assert!(blocked.stop().success());
+    let eligible = at(&db, "2026-05-04T00:00:00Z");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let resolved = eligible.ok(&["get", "--include-forgotten", &target]);
+        if resolved["memories"][0]["state"] == "forgotten" {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "lowering privacy should let the existing link count"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+async fn privacy_wait_checks_both_scopes_on_cli_and_mcp() {
+    use crate::mcp_client as mcp;
+
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let file = home.path().join("samples.toml");
+    let definition = "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.forget]\nafter = '1d'\nonly_if_linked = true\n";
+    std::fs::write(&file, definition).unwrap();
+    let mut before = at(&db, "2026-05-01T00:00:00Z");
+    before.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    before.ok(&["package", "bind", "samples", "*"]);
+    let target = remember(
+        &before,
+        "Target",
+        &["--scope", "target", "--type", "sample_note", "--ttl", "1d"],
+    );
+    let source = remember(&before, "Lasting origin", &["--scope", "origin"]);
+    remember(&before, "Link scope fixture", &["--scope", "links"]);
+    before.ok(&["link", "add", &source, &target, "--relation", "elaborates"]);
+    for (scope, privacy) in [("origin", "private"), ("links", "confidential")] {
+        before.ok(&["maintenance", "describe-scope", scope, "--privacy", privacy]);
+    }
+    let pinned = remember(
+        &before,
+        "Pinned",
+        &["--type", "sample_note", "--ttl", "1d", "--pin"],
+    );
+    let delay = remember(&before, "Delay", &["--type", "sample_note", "--ttl", "60h"]);
+    let managed = remember(
+        &before,
+        "Externally managed",
+        &[
+            "--type",
+            "sample_note",
+            "--ttl",
+            "1d",
+            "--authority",
+            "external",
+            "--authority-locator",
+            "issue://fixture/2",
+            "--references",
+            r#"[{"locator":"issue://fixture/2"}]"#,
+        ],
+    );
+    for id in [&pinned, &delay, &managed] {
+        before.ok(&["link", "add", &source, id, "--relation", "elaborates"]);
+    }
+    assert!(before.stop().success());
+    let seed = rusqlite::Connection::open(&db).unwrap();
+    // Exercise different origin and link scopes as in a portable-store fixture.
+    assert_eq!(seed.execute("UPDATE relations SET scope_id=(SELECT id FROM scopes WHERE name='links') WHERE from_id=?1 AND to_id=?2", [&source,&target]).unwrap(), 1);
+    drop(seed);
+    let start = |scopes: &[&str]| {
+        let mut args = vec!["--db", db.to_str().unwrap(), "--mcp"];
+        for scope in scopes {
+            args.extend(["--allow-scope", scope]);
+        }
+        TestServer::start(
+            TestHome::new(),
+            &args,
+            &[("MEMI_TEST_NOW", "2026-05-04T00:00:00Z")],
+        )
+    };
+    let mut admin = start(&[]);
+    let show =
+        |server: &TestServer, level| server.ok(&["--no-touch", "--privacy", level, "get", &target]);
+    assert_eq!(
+        show(&admin, "confidential")["memories"][0]["forget_wait_detail"],
+        "privacy"
+    );
+    assert!(
+        show(&admin, "private")["memories"][0]
+            .get("forget_wait_detail")
+            .is_none()
+    );
+    for (id, wait) in [
+        (&pinned, "pinned"),
+        (&delay, "delay"),
+        (&managed, "managed"),
+    ] {
+        let row = admin.ok(&["--privacy", "confidential", "get", id]);
+        assert_eq!(row["memories"][0]["forget_wait"], wait, "{row}");
+        assert!(row["memories"][0].get("forget_wait_detail").is_none());
+    }
+    let client = mcp::connect(&admin.home, "/mcp").await;
+    for (tool, args, array) in [
+        ("memory_get", json!({"ids":[target]}), "memories"),
+        (
+            "memory_query",
+            json!({"scopes":["target"],"state":"expired"}),
+            "items",
+        ),
+    ] {
+        for level in ["normal", "confidential"] {
+            let mut args = args.clone();
+            args["privacy"] = json!(level);
+            let result = mcp::call(&client, tool, args).await;
+            let content = result.structured_content.unwrap();
+            assert_eq!(content[array][0]["forget_wait"], "link", "{content}");
+            assert_eq!(
+                content[array][0].get("forget_wait_detail").is_some(),
+                level == "confidential"
+            );
+            assert_eq!(
+                serde_json::to_string(&result.content)
+                    .unwrap()
+                    .contains("an existing link is more private than this record."),
+                level == "confidential"
+            );
+        }
+    }
+    mcp::cancel(client).await;
+    assert!(admin.stop().success());
+    for allowed in [["target", "origin"], ["target", "links"]] {
+        let server = start(&allowed);
+        assert!(
+            show(&server, "confidential")["memories"][0]
+                .get("forget_wait_detail")
+                .is_none()
+        );
+        let query = server.ok(&[
+            "--privacy",
+            "confidential",
+            "query",
+            "--scope",
+            "target",
+            "--state",
+            "expired",
+        ]);
+        assert!(query["items"][0].get("forget_wait_detail").is_none());
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn catchup_batches_do_not_starve_a_later_scope() {
+    use std::time::{Duration, Instant};
+
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let mut setup = at(&db, "2026-05-01T00:00:00Z");
+    let pkg = home.path().join("sample.toml");
+    std::fs::write(&pkg, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n").unwrap();
+    setup.ok(&["package", "apply", "--in", pkg.to_str().unwrap()]);
+    setup.ok(&["package", "bind", "samples", "*"]);
+    for scope in ["first", "later"] {
+        remember(&setup, "Scope initializer", &["--scope", scope]);
+    }
+    assert!(setup.stop().success());
+    let db_seed = rusqlite::Connection::open(&db).unwrap();
+    db_seed.execute_batch("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+        INSERT INTO memories(public_id,scope_id,kind,summary,text,text_hash,source,created_at,updated_at,expires_at,type)
+        SELECT printf('01940000-0000-7000-8000-%012d',i),
+               (SELECT id FROM scopes WHERE name=CASE WHEN i<=9900 THEN 'first' ELSE 'later' END),
+               'note','Synthetic','Synthetic','fixture','test','2026-05-01T00:00:00.000000Z','2026-05-01T00:00:00.000000Z','2026-05-02T00:00:00.000000Z','sample_note' FROM n;
+        INSERT INTO memory_cleanup(memory_id,started_at,due_at,requires_link)
+        SELECT m.id,'2026-05-01T00:00:00.000000Z','2026-05-03T00:00:00.000000Z',s.name='first' AND m.id<9652
+        FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.type='sample_note';").unwrap();
+    drop(db_seed);
+    let readonly = TestServer::start(
+        TestHome::new(),
+        &["--read-only", "--db", db.to_str().unwrap()],
+        &[("MEMI_TEST_NOW", "2026-05-04T00:00:00Z")],
+    );
+    assert_eq!(readonly.ok(&["stats"])["states"]["forgotten"], 0);
+    drop(readonly);
+    let server = at(&db, "2026-05-04T00:00:00Z");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let concurrent = server.ok(&["write", "Unrelated synthetic write"]);
+    assert_eq!(concurrent["created"], true);
+    loop {
+        let stats = server.ok(&["stats"]);
+        if stats["states"]["forgotten"] == 351 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cleanup did not catch up: {stats}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let events = server.ok(&["events", "--kind", "memory.forgotten"]);
+    let events = events["events"].as_array().unwrap();
+    assert!(events.iter().any(|e| e["scope"] == "later"));
+    assert_eq!(
+        events
+            .iter()
+            .flat_map(|e| e["ids"].as_array().unwrap())
+            .filter_map(|id| id.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        351
+    );
+    assert!(
+        events
+            .iter()
+            .all(|e| e["ids"].as_array().unwrap().len() <= 100)
+    );
 }
 
 #[test]
@@ -633,6 +1198,85 @@ fn asset(server: &TestServer, tag: &str) -> String {
         .as_str()
         .unwrap()
         .to_owned()
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_clock_correction_does_not_revive_a_displaced_owner() {
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let mut before = at(&db, "2026-05-01T00:00:00Z");
+    inventory(&before);
+    let first = asset(&before, "demo");
+    before.ok(&["write", "--id", &first, "--ttl", "1d"]);
+    let ordinary = remember(
+        &before,
+        "Clock control",
+        &["--scope", "control", "--ttl", "1d"],
+    );
+    before.ok(&[
+        "maintenance",
+        "describe-scope",
+        "control",
+        "--privacy",
+        "private",
+    ]);
+    assert!(before.stop().success());
+    let mut fast = at(&db, "2026-05-03T00:00:00Z");
+    let owner = asset(&fast, "demo");
+    assert_eq!(
+        fast.ok(&["graph", &ordinary])["nodes"][0]["state"],
+        "expired"
+    );
+    assert!(fast.stop().success());
+    let corrected = at(&db, "2026-05-01T02:00:00Z");
+    let active = corrected.ok(&["query", "--type", "asset"]);
+    assert_eq!(active["items"].as_array().unwrap().len(), 1);
+    assert_eq!(active["items"][0]["id"], owner);
+    let recall = corrected.ok(&["recall", "demo", "--mode", "keyword"]);
+    assert!(!recall["results"].to_string().contains(&first));
+    assert!(recall["results"].to_string().contains(&owner));
+    let scopes = corrected.ok(&["catalog", "--scopes"]);
+    let global = scopes["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|scope| scope["scope"] == "global")
+        .unwrap();
+    assert_eq!(global["live"], 1, "{scopes}");
+    let stats = corrected.ok(&["stats"]);
+    assert_eq!(stats["states"]["live"], 1);
+    assert_eq!(stats["states"]["expired"], 1);
+    assert_eq!(stats["unconsolidated"], 1);
+    assert_eq!(
+        corrected.ok(&["get", &first])["memories"][0]["state"],
+        "expired"
+    );
+    let conflict = fault(
+        &corrected.run(&["write", "--id", &first, "--expires-at", "none"]),
+        3,
+        "conflict",
+    );
+    assert_eq!(conflict["details"]["id"], owner);
+    let graph = corrected.ok(&["graph", &first]);
+    assert_eq!(graph["nodes"][0]["state"], "expired", "{graph}");
+    corrected.ok(&["link", "add", &owner, &first, "--relation", "elaborates"]);
+    let graph = corrected.ok(&["graph", &owner]);
+    let predecessor = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == first)
+        .unwrap();
+    assert_eq!(predecessor["state"], "expired", "{graph}");
+    let query = corrected.ok(&["query", "--type", "asset"]);
+    let neighbour = &query["items"][0]["neighbours"]["first"][0]["node"];
+    assert_eq!(neighbour["id"], first, "{query}");
+    assert_eq!(neighbour["state"], "expired", "{query}");
+    assert_eq!(
+        corrected.ok(&["graph", &ordinary])["nodes"][0]["state"],
+        "live"
+    );
 }
 
 #[test]

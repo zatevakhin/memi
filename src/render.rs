@@ -300,7 +300,20 @@ fn query_details(record: &Value) -> String {
             one_line(issue["reason"].as_str().unwrap_or_default())
         ));
     }
+    for name in ["expires_at_source", "forget_wait", "forgotten_by"] {
+        if let Some(value) = record[name].as_str() {
+            details.push_str(&format!("\n  {name}: {}", one_line(value)));
+        }
+    }
+    if let Some(message) = privacy_wait(record) {
+        details.push_str(&format!("\n  {message}"));
+    }
     details
+}
+
+fn privacy_wait(record: &Value) -> Option<&'static str> {
+    (record["forget_wait"] == "link" && record["forget_wait_detail"] == "privacy")
+        .then_some("Waiting for a lasting link: an existing link is more private than this record.")
 }
 
 /// A value for a one-line field: tabs, line breaks and other control characters become spaces,
@@ -396,6 +409,14 @@ fn record(memory: &Value) -> String {
     };
     for name in ["id", "scope", "kind", "state", "importance", "pinned"] {
         line(name, field(name));
+    }
+    for name in ["expires_at_source", "forget_wait", "forgotten_by"] {
+        if let Some(value) = memory[name].as_str() {
+            line(name, value.to_owned());
+        }
+    }
+    if let Some(message) = privacy_wait(memory) {
+        line("retention", message.into());
     }
     for name in ["topics", "entities"] {
         let values = list(name);

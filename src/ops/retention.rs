@@ -97,6 +97,284 @@ pub(crate) fn apply_type_expiry(
     Ok(())
 }
 
+// Share the worker's qualification predicate with the read-only explanation.
+macro_rules! lasting_link_candidate {
+    () => {
+        "r.to_kind='memory' AND r.to_id=m.public_id AND r.from_kind='memory'
+            AND origin.status='live' AND origin.expires_at IS NULL AND origin.id<>m.id
+            AND r.relation<>'supersedes'
+            AND (r.relation<>'derived_from' OR (origin.scope_id=m.scope_id AND r.scope_id=m.scope_id))
+            AND ((r.since IS NULL AND r.until IS NULL) OR memi_link_active(r.since,r.until,?1))"
+    };
+}
+
+macro_rules! link_privacy_allows {
+    () => {
+        "(CASE lp.privacy WHEN 'confidential' THEN 2 WHEN 'private' THEN 1 ELSE 0 END)
+                <= (CASE tp.privacy WHEN 'confidential' THEN 2 WHEN 'private' THEN 1 ELSE 0 END)
+         AND (CASE op.privacy WHEN 'confidential' THEN 2 WHEN 'private' THEN 1 ELSE 0 END)
+                <= (CASE tp.privacy WHEN 'confidential' THEN 2 WHEN 'private' THEN 1 ELSE 0 END)"
+    };
+}
+
+macro_rules! link_sources {
+    () => {
+        "relations r JOIN memories origin ON origin.public_id=r.from_id
+          LEFT JOIN scope_privacy lp ON lp.scope_id=r.scope_id
+          LEFT JOIN scope_privacy op ON op.scope_id=origin.scope_id
+          LEFT JOIN scope_privacy tp ON tp.scope_id=m.scope_id"
+    };
+}
+
+macro_rules! lasting_link_sql {
+    () => {
+        concat!(
+            "EXISTS(SELECT 1 FROM ",
+            link_sources!(),
+            " WHERE ",
+            lasting_link_candidate!(),
+            " AND (",
+            link_privacy_allows!(),
+            "))"
+        )
+    };
+}
+
+pub(crate) fn reschedule(
+    tx: &rusqlite::Transaction<'_>,
+    rowid: i64,
+    rule: Option<&crate::vocab::TypeForget>,
+    now: &str,
+    reset_start: bool,
+) -> Result<()> {
+    let Some((after, linked)) = rule.and_then(crate::vocab::TypeForget::timing) else {
+        tx.execute("UPDATE memory_cleanup SET started_at=NULL,due_at=NULL,requires_link=0 WHERE memory_id=?1", [rowid])?;
+        return Ok(());
+    };
+    let (end, old_start): (Option<String>, Option<String>) = tx.query_row(
+        "SELECT m.expires_at,c.started_at FROM memories m
+        LEFT JOIN memory_cleanup c ON c.memory_id=m.id WHERE m.id=?1",
+        [rowid],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let start = old_start.as_deref().filter(|_| !reset_start).unwrap_or(now);
+    let due = end
+        .as_deref()
+        .map(|end| {
+            let parse = |value: &str| {
+                value
+                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .map_err(|_| Error::new("store_unavailable", "invalid retention timestamp"))
+            };
+            let base = parse(end)?.max(parse(start)?);
+            let delay = crate::vocab::TypeExpiry::duration(after, "forget.after")?;
+            base.checked_add_signed(delay)
+                .map(model::timestamp)
+                .ok_or_else(|| {
+                    Error::usage(
+                        "forget.after overflows the record timestamp; use a shorter duration",
+                    )
+                })
+        })
+        .transpose()?;
+    tx.execute("INSERT INTO memory_cleanup(memory_id,started_at,due_at,requires_link) VALUES (?1,?2,?3,?4)
+      ON CONFLICT(memory_id) DO UPDATE SET started_at=excluded.started_at,due_at=excluded.due_at,requires_link=excluded.requires_link",
+        params![rowid,start,due,linked])?;
+    Ok(())
+}
+
+pub(crate) fn has_lasting_link(conn: &rusqlite::Connection, id: &str, now: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        concat!(
+            "SELECT ",
+            lasting_link_sql!(),
+            " FROM memories m WHERE m.public_id=?2"
+        ),
+        params![now, id],
+        |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn wait_reason(
+    conn: &rusqlite::Connection,
+    memory: &model::Memory,
+    now: &str,
+) -> Result<Option<String>> {
+    use rusqlite::OptionalExtension;
+    if memory.state != "expired" {
+        return Ok(None);
+    }
+    let timing = conn.query_row(concat!("SELECT c.due_at,c.requires_link,", lasting_link_sql!(),
+        " FROM memories m JOIN memory_cleanup c ON c.memory_id=m.id WHERE m.public_id=?2 AND c.due_at IS NOT NULL"),
+        params![now,memory.id], |r| Ok((r.get::<_, String>(0)?,r.get::<_, bool>(1)?,r.get::<_, bool>(2)?))).optional()?;
+    Ok(timing
+        .and_then(|(due, linked, qualifies)| {
+            if memory.managed.is_some() || memory.authority == "external" {
+                Some("managed")
+            } else if memory.pinned {
+                Some("pinned")
+            } else if due.as_str() > now {
+                Some("delay")
+            } else if linked && !qualifies {
+                Some("link")
+            } else {
+                None
+            }
+        })
+        .map(str::to_owned))
+}
+
+pub(crate) fn explain_link_wait(
+    conn: &rusqlite::Connection,
+    memory: &mut model::Memory,
+    now: &str,
+    policy: &crate::server::ScopePolicy,
+    ceiling: crate::retrieval::Privacy,
+) -> Result<()> {
+    if memory.forget_wait.as_deref() != Some("link") || ceiling == crate::retrieval::Privacy::Normal
+    {
+        return Ok(());
+    }
+    let mut statement = conn.prepare_cached(concat!(
+        "SELECT ls.name, os.name, COALESCE(lp.privacy,'normal'), COALESCE(op.privacy,'normal')
+         FROM memories m JOIN ",
+        link_sources!(),
+        " JOIN scopes ls ON ls.id=r.scope_id
+         JOIN scopes os ON os.id=origin.scope_id WHERE m.public_id=?2 AND ",
+        lasting_link_candidate!(),
+        " AND NOT (",
+        link_privacy_allows!(),
+        ")"
+    ))?;
+    let mut rows = statement.query(params![now, memory.id])?;
+    while let Some(row) = rows.next()? {
+        let allowed = |scope, level| -> rusqlite::Result<bool> {
+            Ok(policy.allows(row.get_ref(scope)?.as_str()?)
+                && crate::retrieval::Privacy::parse(row.get_ref(level)?.as_str()?)
+                    .is_some_and(|level| level <= ceiling))
+        };
+        if allowed(0, 2)? && allowed(1, 3)? {
+            memory.forget_wait_detail = Some("privacy");
+            break;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn drop_embedding(tx: &rusqlite::Transaction<'_>, rowid: i64, id: &str) -> Result<()> {
+    crate::embed::queue::drop_work(tx, rowid, id)?;
+    tx.execute(
+        "INSERT INTO memory_cleanup(memory_id,embedding_dropped) VALUES (?1,1)
+        ON CONFLICT(memory_id) DO UPDATE SET embedding_dropped=1",
+        [rowid],
+    )?;
+    Ok(())
+}
+
+fn cancel_unfinished(tx: &rusqlite::Transaction<'_>, rowid: i64, id: &str) -> Result<()> {
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM memory_embeddings WHERE memory_id=?1 AND state<>'embedded')",
+        [rowid],
+        |r| r.get::<_, bool>(0),
+    )? {
+        crate::embed::queue::drop_work(tx, rowid, id)?;
+    }
+    Ok(())
+}
+
+// Pick a single scope and at most one batch, skipping blocked candidates before
+// choosing the first scope. An immediate write transaction fences all link edits.
+const DUE_BATCH: &str = concat!("WITH eligible AS NOT MATERIALIZED (
+    SELECT m.id,m.public_id,m.scope_id,m.type,c.due_at FROM memory_cleanup c INDEXED BY memory_cleanup_due
+    JOIN memories m ON m.id=c.memory_id WHERE c.due_at IS NOT NULL AND c.due_at<=?1
+    AND m.status='live' AND m.expires_at<=?1 AND NOT m.pinned AND m.managed_source IS NULL
+    AND m.authority='local' AND (?2 IS NULL OR m.scope_id IN (SELECT value FROM json_each(?2)))
+    AND (NOT c.requires_link OR ", lasting_link_sql!(), "))
+    SELECT id,public_id,scope_id,type FROM eligible
+    WHERE scope_id=(SELECT scope_id FROM eligible ORDER BY due_at,id LIMIT 1)
+    ORDER BY due_at,id LIMIT 100");
+
+#[cfg(test)]
+#[tokio::test]
+async fn due_selection_uses_a_bounded_index_search() {
+    let home = tempfile::tempdir().unwrap();
+    let store = crate::store::Store::open(&home.path().join("plan.db")).unwrap();
+    let plan = store
+        .read(|conn| {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {DUE_BATCH}"))?;
+            Ok(stmt
+                .query_map(
+                    params!["2026-05-04T00:00:00.000000Z", None::<String>],
+                    |row| row.get::<_, String>(3),
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await
+        .unwrap();
+    assert!(
+        plan.iter()
+            .filter(
+                |step| step.contains("SEARCH c USING INDEX memory_cleanup_due")
+                    && step.contains("due_at")
+            )
+            .count()
+            >= 2,
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter()
+            .any(|step| step.contains("SEARCH r USING INDEX relations_to")),
+        "{plan:?}"
+    );
+}
+
+pub(crate) async fn cleanup(server: &Server) -> Result<()> {
+    loop {
+        if server.read_only || *server.stopping.borrow() {
+            return Ok(());
+        }
+        let now = model::timestamp(model::now());
+        let policy = server.policy.clone();
+        let count = server.store.write(move |tx, outbox| {
+            let scopes = if policy.restricted() {
+                let mut stmt = tx.prepare("SELECT id,name FROM scopes")?;
+                let mut allowed = Vec::new();
+                for row in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, String>(1)?)))? {
+                    let (id, name) = row?;
+                    if policy.allows(&name) { allowed.push(id); }
+                }
+                Some(json!(allowed).to_string())
+            } else { None };
+            let mut query = tx.prepare(DUE_BATCH)?;
+            let rows = query.query_map(params![now,scopes], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, String>(1)?,r.get::<_, i64>(2)?,r.get::<_, Option<String>>(3)?)))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let Some((_, _, scope_id, _)) = rows.first() else { return Ok(0); };
+            let scope: String = tx.query_row("SELECT name FROM scopes WHERE id=?1", [scope_id], |r| r.get(0))?;
+            let catalog = crate::vocab::Catalog::load(tx)?;
+            let mut ids = Vec::with_capacity(rows.len());
+            for (rowid,id,_,name) in &rows {
+                tx.execute("UPDATE memories SET status_before_forget=status,status='forgotten',forgotten_at=?2,
+                    status_reason='type_cleanup',identity_key=NULL WHERE id=?1", params![rowid,now])?;
+                tx.execute("UPDATE memory_cleanup SET forgotten_by_type=1,due_at=NULL WHERE memory_id=?1", [rowid])?;
+                if name.as_deref().and_then(|name| catalog.memory_type(&scope,name)).and_then(|(_,ty)| ty.forget.as_ref()).is_some_and(|rule| rule.drop_embedding) {
+                    drop_embedding(tx, *rowid, id)?;
+                } else {
+                    cancel_unfinished(tx, *rowid, id)?;
+                }
+                ids.push(id.clone());
+            }
+            let count = ids.len();
+            outbox.append(tx, &now, "memory.forgotten", Some(*scope_id), ids,
+                json!({"state":"forgotten","reason":"type_cleanup","count":count}))?;
+            Ok(count)
+        }).await?;
+        if count == 0 {
+            return Ok(());
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ForgetRequest {
     /// IDs of memories to hide from retrieval.
@@ -126,6 +404,7 @@ pub(crate) async fn forget(server: &Server, request: ForgetRequest) -> Result<Me
     let policy = server.policy.clone();
     let now = model::timestamp(model::now());
     server.store.write(move |tx, outbox| {
+        let catalog = crate::vocab::Catalog::load(tx)?;
         let mut seen = HashSet::new();
         let mut memories = Vec::new();
         for id in request.ids.into_iter().filter(|id| seen.insert(id.clone())) {
@@ -135,9 +414,14 @@ pub(crate) async fn forget(server: &Server, request: ForgetRequest) -> Result<Me
                 memories.push(memory);
                 continue;
             }
-            let scope = tx.query_row("UPDATE memories SET status_before_forget=status,status='forgotten',
-                forgotten_at=?2,status_reason=?3,updated_at=?2 WHERE public_id=?1 RETURNING scope_id",
-                params![id, now, request.reason], |r| r.get::<_, i64>(0))?;
+            let (scope,rowid) = tx.query_row("UPDATE memories SET status_before_forget=status,status='forgotten',
+                forgotten_at=?2,status_reason=?3,updated_at=?2 WHERE public_id=?1 RETURNING scope_id,id",
+                params![id, now, request.reason], |r| Ok((r.get::<_, i64>(0)?,r.get::<_, i64>(1)?)))?;
+            if memory.type_name.as_deref().and_then(|name| catalog.memory_type(&memory.scope,name)).and_then(|(_,ty)| ty.forget.as_ref()).is_some_and(|rule| rule.drop_embedding) {
+                drop_embedding(tx, rowid, &id)?;
+            } else {
+                cancel_unfinished(tx, rowid, &id)?;
+            }
             tx.execute("UPDATE scopes SET updated_at=?2 WHERE id=?1", params![scope, now])?;
             outbox.append(tx, &now, "memory.forgotten", Some(scope), vec![id.clone()], json!({"state":"forgotten"}))?;
             memories.push(get_required(tx, &id, &now, &policy)?);

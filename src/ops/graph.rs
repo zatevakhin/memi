@@ -119,7 +119,7 @@ pub(crate) fn derived_relations(
     if support_reader.affected(id)? {
         return Ok(Vec::new());
     }
-    let mut statement = conn.prepare_cached(
+    let mut statement = conn.prepare_cached(concat!(
         "SELECT p.relation,e1.type||':'||e1.key,e2.type||':'||e2.key,s.name,m2.public_id
         FROM memories m JOIN memory_projections p ON p.memory_id=m.id
         JOIN entities e1 ON e1.id=p.from_entity JOIN entities e2 ON e2.id=p.to_entity
@@ -127,9 +127,12 @@ pub(crate) fn derived_relations(
             AND q.to_entity=p.to_entity
         JOIN memories m2 ON m2.id=q.memory_id AND m2.scope_id=m.scope_id
         JOIN scopes s ON s.id=m.scope_id
-        WHERE m.public_id=?1 AND m.status='live' AND m2.status='live' AND (m2.expires_at IS NULL OR m2.expires_at>?2)
-        ORDER BY p.relation,e1.key,e2.key,m2.public_id",
-    )?;
+        WHERE m.public_id=?1 AND ",
+        crate::store::records::live_at_sql!("m", "?2"),
+        " AND ",
+        crate::store::records::live_at_sql!("m2", "?2"),
+        " ORDER BY p.relation,e1.key,e2.key,m2.public_id"
+    ))?;
     let rows = statement
         .query_map([id, now], |r| {
             Ok((
@@ -207,10 +210,12 @@ impl Walk<'_> {
         }
         let row = self
             .conn
-            .prepare_cached(
-                "SELECT m.public_id,s.name,m.kind,m.status,m.summary,m.expires_at FROM memories m
-                JOIN scopes s ON s.id=m.scope_id WHERE m.public_id=?1",
-            )?
+            .prepare_cached(concat!(
+                "SELECT m.public_id,s.name,m.kind,m.status,m.summary,m.expires_at,",
+                crate::store::records::identity_released_sql!(),
+                " FROM memories m
+                JOIN scopes s ON s.id=m.scope_id WHERE m.public_id=?1"
+            ))?
             .query_row([id], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -219,11 +224,17 @@ impl Walk<'_> {
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, Option<String>>(5)?,
+                    r.get::<_, bool>(6)?,
                 ))
             })
             .optional()?;
-        let node = row.and_then(|(id, scope, kind, status, summary, expires_at)| {
-            let state = model::effective_state(&status, expires_at.as_deref(), &self.now);
+        let node = row.and_then(|(id, scope, kind, status, summary, expires_at, released)| {
+            let state = crate::store::records::record_state(
+                &status,
+                expires_at.as_deref(),
+                &self.now,
+                released,
+            );
             (self.selected_scope(&scope) && (self.include_forgotten || state != "forgotten")).then(
                 || GraphNode {
                     kind: "memory".into(),
@@ -413,15 +424,15 @@ impl Walk<'_> {
     /// that support it. Only supports in selected, visible scopes count.
     fn derived_edges(&mut self, id: &str, found: &mut Vec<Candidate>) -> Result<()> {
         let rows = {
-            let mut statement = self.conn.prepare_cached(
+            let mut statement = self.conn.prepare_cached(concat!(
                 "SELECT p.relation,e1.public_id,e2.public_id,s.name,m.public_id,m.created_at
                 FROM memory_projections p JOIN memories m ON m.id=p.memory_id
                 JOIN scopes s ON s.id=m.scope_id
                 JOIN entities e1 ON e1.id=p.from_entity JOIN entities e2 ON e2.id=p.to_entity
-                WHERE (e1.public_id=?1 OR e2.public_id=?1) AND m.status='live'
-                AND (m.expires_at IS NULL OR m.expires_at>?2)
-                ORDER BY p.relation,e1.public_id,e2.public_id,s.name,m.public_id",
-            )?;
+                WHERE (e1.public_id=?1 OR e2.public_id=?1) AND ",
+                crate::store::records::live_at_sql!("m", "?2"),
+                " ORDER BY p.relation,e1.public_id,e2.public_id,s.name,m.public_id"
+            ))?;
             statement
                 .query_map(rusqlite::params![id, self.now], |r| {
                     Ok((
@@ -899,8 +910,9 @@ fn neighbour_nodes(
     let mut nodes = HashMap::new();
     for chunk in memories.chunks(500) {
         let sql = format!(
-            "SELECT m.public_id,s.name,m.kind,m.status,m.summary,m.expires_at FROM memories m
+            "SELECT m.public_id,s.name,m.kind,m.status,m.summary,m.expires_at,{} FROM memories m
             JOIN scopes s ON s.id=m.scope_id WHERE m.public_id IN ({})",
+            crate::store::records::identity_released_sql!(),
             super::read::placeholders(chunk.len())
         );
         let mut statement = conn.prepare(&sql)?;
@@ -913,11 +925,13 @@ fn neighbour_nodes(
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
                     r.get::<_, Option<String>>(5)?,
+                    r.get::<_, bool>(6)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (id, scope, kind, status, summary, expires_at) in found {
-            let state = model::effective_state(&status, expires_at.as_deref(), now);
+        for (id, scope, kind, status, summary, expires_at, released) in found {
+            let state =
+                crate::store::records::record_state(&status, expires_at.as_deref(), now, released);
             if !policy.allows(&scope) || state == "forgotten" {
                 continue;
             }
@@ -972,11 +986,10 @@ mod tests {
     #[test]
     fn graph_of_a_10k_hub_is_bounded_and_deterministic() {
         const N: i64 = 10_000;
-        crate::store::register_vec().unwrap();
         let home = tempfile::tempdir().unwrap();
-        let mut conn = Connection::open(home.path().join("memi.db")).unwrap();
-        conn.pragma_update(None, "journal_mode", "WAL").unwrap();
-        crate::store::create(&mut conn).unwrap();
+        let path = home.path().join("memi.db");
+        drop(crate::store::Store::open(&path).unwrap());
+        let mut conn = Connection::open(path).unwrap();
         conn.execute(
             "INSERT INTO scopes (id,name,created_at,updated_at) VALUES (1,'s','t','t')",
             [],

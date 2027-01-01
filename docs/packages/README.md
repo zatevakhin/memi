@@ -9,6 +9,7 @@ A package is a small file that tells memi which types, fields and views there ar
 | [`knowhow`](knowhow.toml) | What your agents have learned: known pitfalls, decisions, and procedures with their steps. |
 | [`personal`](personal.toml) | Birthdays, and things you mean to do. |
 | [`software`](software.toml) | Names for repositories, pull requests, services and agents, and how they belong together. |
+| [`temporary`](temporary.toml) | Opt-in temporary notes: seven days live, thirty more days before reversible forgetting, no document embeddings. |
 | [`work`](work.toml) | Open tasks, and questions only you can answer. It needs `knowhow` and `software`. |
 
 You do not need any of them, and you can take more than one.

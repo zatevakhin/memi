@@ -155,6 +155,11 @@ pub(crate) fn find_owner(
     if expires_at.as_deref().is_some_and(|at| at <= now) {
         // An expired record no longer owns its key.
         tx.execute("UPDATE memories SET identity_key=NULL WHERE id=?1", [rowid])?;
+        tx.execute(
+            "INSERT INTO memory_cleanup(memory_id,identity_released) VALUES (?1,1)
+            ON CONFLICT(memory_id) DO UPDATE SET identity_released=1",
+            [rowid],
+        )?;
         return Ok(None);
     }
     Ok(Some(Owner {
@@ -179,6 +184,7 @@ pub(crate) fn ensure_unowned(tx: &Transaction<'_>, id: &str, now: &str) -> Resul
             "UPDATE memories SET identity_key=?2 WHERE public_id=?1",
             params![id, key],
         )?;
+        tx.execute("UPDATE memory_cleanup SET identity_released=0 WHERE memory_id=(SELECT id FROM memories WHERE public_id=?1)", [id])?;
     }
     Ok(())
 }

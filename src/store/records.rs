@@ -9,6 +9,44 @@ use crate::{
     text::{extract_keywords, normalize_entity, normalize_term, stem_keywords},
 };
 
+macro_rules! identity_released_sql {
+    () => {
+        $crate::store::records::identity_released_sql!("m")
+    };
+    ($memory:literal) => {
+        concat!(
+            "EXISTS(SELECT 1 FROM memory_cleanup ic WHERE ic.memory_id=",
+            $memory,
+            ".id AND ic.identity_released)"
+        )
+    };
+}
+pub(crate) use identity_released_sql;
+
+macro_rules! live_at_sql {
+    ($memory:literal, $now:literal) => {
+        concat!(
+            $memory,
+            ".status='live' AND (",
+            $memory,
+            ".expires_at IS NULL OR ",
+            $memory,
+            ".expires_at>",
+            $now,
+            ") AND NOT ",
+            $crate::store::records::identity_released_sql!($memory)
+        )
+    };
+}
+pub(crate) use live_at_sql;
+
+pub(crate) const LIVE: &str = live_at_sql!("m", "?");
+pub(crate) const EXPIRED: &str = concat!(
+    "m.status='live' AND (m.expires_at<=? OR ",
+    identity_released_sql!(),
+    ")"
+);
+
 pub(crate) const SELECT_MEMORY: &str = concat!(
     "SELECT m.id, m.public_id, s.name, m.kind, m.summary, m.text, m.source,
     m.entities_json, m.topics_json, m.connections_json, m.importance, m.pinned, m.status,
@@ -25,10 +63,27 @@ pub(crate) const SELECT_MEMORY: &str = concat!(
         FROM memory_attachments a JOIN scope_references r ON r.id=a.reference_id AND r.scope_id=m.scope_id
         WHERE a.memory_id=m.id) AS references_json, ", crate::embed::queue::type_excluded_sql!(), " AS type_excluded,
       COALESCE((SELECT expires_at_source FROM memory_retention WHERE memory_id=m.id),
-               CASE WHEN m.expires_at IS NOT NULL THEN 'manual' END) AS expires_at_source
+               CASE WHEN m.expires_at IS NOT NULL THEN 'manual' END) AS expires_at_source,
+      CASE WHEN m.status='forgotten' THEN CASE WHEN cleanup.forgotten_by_type THEN 'type' ELSE 'manual' END END AS forgotten_by,
+      COALESCE(cleanup.embedding_dropped,0) AS embedding_dropped,
+      COALESCE(cleanup.identity_released,0) AS identity_released
     FROM memories m JOIN scopes s ON s.id=m.scope_id
+    LEFT JOIN memory_cleanup cleanup ON cleanup.memory_id=m.id
     LEFT JOIN memory_embeddings e ON e.memory_id=m.id
         AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'");
+
+pub(crate) fn record_state(
+    status: &str,
+    expires_at: Option<&str>,
+    now: &str,
+    identity_released: bool,
+) -> String {
+    if status == "live" && identity_released {
+        "expired".into()
+    } else {
+        model::effective_state(status, expires_at, now)
+    }
+}
 
 pub(crate) struct Stored {
     pub memory: Memory,
@@ -38,7 +93,12 @@ impl Stored {
     pub fn from_row(row: &Row<'_>, now: &str) -> rusqlite::Result<Self> {
         let kind = Kind::new(row.get_ref(3)?.as_str()?);
         let expires_at: Option<String> = row.get(23)?;
-        let state = model::effective_state(row.get_ref(12)?.as_str()?, expires_at.as_deref(), now);
+        let state = record_state(
+            row.get_ref(12)?.as_str()?,
+            expires_at.as_deref(),
+            now,
+            row.get("identity_released")?,
+        );
         let managed = match row.get::<_, Option<String>>(16)? {
             Some(source) => Some(Managed {
                 source,
@@ -78,6 +138,12 @@ impl Stored {
                         reason: Some("type".into()),
                         ..Default::default()
                     }
+                } else if row.get::<_, bool>("embedding_dropped")? {
+                    Embedding {
+                        state: "disabled".into(),
+                        reason: Some("forgotten".into()),
+                        ..Default::default()
+                    }
                 } else {
                     Embedding {
                         state: row.get(19)?,
@@ -102,6 +168,9 @@ impl Stored {
                 snapshot_summary_defaulted: None,
                 invalidated_at: row.get(24)?,
                 forgotten_at: row.get(25)?,
+                forgotten_by: enum_column(row, "forgotten_by")?,
+                forget_wait: None,
+                forget_wait_detail: None,
                 type_name: row.get("type_name")?,
                 fields: json_column::<
                     std::collections::BTreeMap<String, crate::package_file::JsonValue>,

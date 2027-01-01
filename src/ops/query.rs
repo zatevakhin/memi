@@ -284,7 +284,7 @@ impl Narrow {
             None | Some("live") => {}
             // Recall has compared the time already: it leaves live and expired ones.
             Some("expired") => conditions.add(
-                "m.status='live' AND m.expires_at<=?",
+                crate::store::records::EXPIRED,
                 [model::timestamp(model::now()).into()],
             ),
             Some(state) => conditions.add("m.status=?", [state.to_owned().into()]),
@@ -502,7 +502,14 @@ pub(crate) async fn query(server: &Server, request: QueryRequest) -> Result<Quer
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
-            match select_on(&scoped, &tx, request, Target::Page)? {
+            match select_on(
+                &scoped,
+                &tx,
+                request,
+                Target::Page {
+                    explain_wait: false,
+                },
+            )? {
                 Selection::Page(page) => Ok(page),
                 Selection::Computed(_) => {
                     Err(Error::usage("select a declarative view for record results"))
@@ -527,7 +534,7 @@ pub(crate) async fn answer(
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
-            match select_on(&scoped, &tx, request, Target::Page)? {
+            match select_on(&scoped, &tx, request, Target::Page { explain_wait: true })? {
                 Selection::Page(result) => Ok(QueryAnswer::Page(result)),
                 Selection::Computed(mut plan) => {
                     #[cfg(feature = "lua")]
@@ -546,7 +553,9 @@ pub(crate) async fn answer(
 }
 
 enum Target<'a> {
-    Page,
+    Page {
+        explain_wait: bool,
+    },
     #[cfg_attr(not(feature = "lua"), allow(dead_code))]
     Ids(&'a mut dyn FnMut() -> Result<()>),
 }
@@ -851,11 +860,8 @@ fn select_on(
     let mut conditions = Conditions::default();
     conditions.filters(std::mem::take(&mut request.filters), &entity_matches)?;
     match request.state.as_deref().unwrap_or("live") {
-        "live" => conditions.add(
-            "m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)",
-            [now.clone().into()],
-        ),
-        "expired" => conditions.add("m.status='live' AND m.expires_at<=?", [now.clone().into()]),
+        "live" => conditions.add(crate::store::records::LIVE, [now.clone().into()]),
+        "expired" => conditions.add(crate::store::records::EXPIRED, [now.clone().into()]),
         state @ ("superseded" | "invalidated" | "inactive" | "forgotten") => {
             conditions.add("m.status=?", [state.to_owned().into()])
         }
@@ -904,12 +910,14 @@ fn select_on(
         allowed.retain(|name| visible.allows(name));
         let scope_json = serde_json::json!(allowed).to_string();
         conditions.add(
-            "EXISTS(SELECT 1 FROM near_duplicates d JOIN memories other
+            concat!(
+                "EXISTS(SELECT 1 FROM near_duplicates d JOIN memories other
                   ON other.public_id=CASE WHEN d.a_id=m.public_id THEN d.b_id ELSE d.a_id END
                   JOIN scopes os ON os.id=other.scope_id
-                  WHERE (d.a_id=m.public_id OR d.b_id=m.public_id) AND other.status='live'
-                  AND (other.expires_at IS NULL OR other.expires_at>?)
-                  AND os.name IN (SELECT value FROM json_each(?)))",
+                  WHERE (d.a_id=m.public_id OR d.b_id=m.public_id) AND ",
+                crate::store::records::live_at_sql!("other", "?"),
+                " AND os.name IN (SELECT value FROM json_each(?)))"
+            ),
             [now.clone().into(), scope_json.into()],
         );
     }
@@ -1065,6 +1073,16 @@ fn select_on(
                 break;
             }
             continue;
+        }
+        memory.forget_wait = super::retention::wait_reason(conn, &memory, &now)?;
+        if matches!(target, Target::Page { explain_wait: true }) {
+            super::retention::explain_link_wait(
+                conn,
+                &mut memory,
+                &now,
+                &server.policy,
+                server.default_privacy,
+            )?;
         }
         memories.push((memory, insight));
         if memories.len() > limit as usize {

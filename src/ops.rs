@@ -432,6 +432,11 @@ pub async fn dispatch(
                 }
             }
             crate::vocab::check_settings_shape(&params["definition"])?;
+            let mut params = params;
+            if let Some(fields) = params.as_object_mut() {
+                // The outer selector was validated and applied before decoding the request.
+                fields.remove("privacy");
+            }
             encode(vocab::apply(server, decode_preserving_numbers(&params)?, context).await?)
         }
         method if method == vocab::PackageBindRequest::META.method => {
