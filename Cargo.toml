@@ -59,7 +59,7 @@ percent-encoding = "2.3"
 regex = "1"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 rmcp = { version = "3.12", features = ["server", "macros", "transport-async-rw", "transport-io", "transport-streamable-http-server", "transport-streamable-http-server-session", "skills-fs"] }
-rusqlite = { version = "0.43", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled", "functions"] }
 rust-embed = { version = "8", features = ["debug-embed", "deterministic-timestamps", "interpolate-folder-path"], optional = true }
 rust-stemmers = "1"
 schemars = "1"

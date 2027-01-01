@@ -107,6 +107,8 @@ Lists and searches show live records, unless you ask for others with `query --st
 | `inactive` | A synced document no longer has it; only for managed sources |
 | `forgotten` | Hidden unless you ask for this state or, with `get --include-forgotten`, for the ID. `maintenance purge` deletes it for good. Its text can stay in memi's own database (`memi.db` and `memi.db-wal`) for a while; `--vacuum` cleans it out of there at once, and changes no other file. |
 
+`expires_at_source` says `type` for a type date, and `manual` for an explicit date or `--expires-at none`. An expired record with a clean-up rule can report `forget_wait: managed`, `pinned`, `delay`, or `link`. Source-managed records and records with external write authority both report `managed` and are never forgotten automatically. Read a forgotten record with `memi get --include-forgotten ID`; `forgotten_by` distinguishes `type` from `manual`. Restoring automatic clean-up sets manual `none`, so it will not happen again for that record. Only a deliberate confirmed purge deletes it.
+
 ### How they are counted
 
 - `stats` counts forgotten records only in `states.forgotten`. The other numbers leave them out, so `total` is the sum of the other states. The same is true for `embeddings status`, `server status` and `doctor`.

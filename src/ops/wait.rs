@@ -245,13 +245,14 @@ async fn observe(
                             request.scopes
                         };
                         if enabled {
-                            let mut stmt = tx.prepare_cached(
+                            let mut stmt = tx.prepare_cached(concat!(
                                 "SELECT s.name,e.state,count(*) FROM memory_embeddings e
                             JOIN memories m ON m.id=e.memory_id JOIN scopes s ON s.id=m.scope_id
-                            WHERE m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1)
-                              AND s.name IN (SELECT value FROM json_each(?2))
-                             GROUP BY s.name,e.state",
-                            )?;
+                            WHERE ",
+                                crate::store::records::live_at_sql!("m", "?1"),
+                                " AND s.name IN (SELECT value FROM json_each(?2))
+                             GROUP BY s.name,e.state"
+                            ))?;
                             for row in stmt.query_map(
                                 params![now, serde_json::json!(names).to_string()],
                                 |r| {

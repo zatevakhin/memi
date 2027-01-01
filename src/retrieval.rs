@@ -686,13 +686,12 @@ fn conditions(
         filters.entities.clear();
     }
     conditions.filters(filters, entities.unwrap_or_default())?;
-    let mut states =
-        vec!["m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)".to_owned()];
+    let mut states = vec![crate::store::records::LIVE.to_owned()];
     let mut state_values = vec![Sql::Text(now.into())];
     for state in &request.include {
         match state.as_str() {
             "expired" => {
-                states.push("m.status='live' AND m.expires_at<=?".into());
+                states.push(crate::store::records::EXPIRED.into());
                 state_values.push(Sql::Text(now.into()));
             }
             "superseded" | "invalidated" | "inactive" => {
@@ -1566,14 +1565,15 @@ fn visit_relationships(
             {outdated} AS outdated
         FROM paths p JOIN memories m ON m.id=p.target JOIN scopes s ON s.id=m.scope_id
         LEFT JOIN memories evidence ON evidence.public_id=p.evidence
-        WHERE p.hit<>m.public_id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?3)
-          AND (p.evidence IS NULL OR (evidence.scope_id IN (SELECT id FROM selected)
-            AND evidence.status='live' AND (evidence.expires_at IS NULL OR evidence.expires_at>?3)))
-          AND {}
-        ORDER BY p.hit, p.relation IS NULL, m.created_at DESC, m.public_id DESC,
-            p.relation, p.direction DESC, p.entity, p.evidence",
+         WHERE p.hit<>m.public_id AND {}
+           AND (p.evidence IS NULL OR (evidence.scope_id IN (SELECT id FROM selected) AND {}))
+           AND {}
+         ORDER BY p.hit, p.relation IS NULL, m.created_at DESC, m.public_id DESC,
+             p.relation, p.direction DESC, p.entity, p.evidence",
         edge("from", "to", "out"),
         edge("to", "from", "in"),
+        crate::store::records::live_at_sql!("m", "?3"),
+        crate::store::records::live_at_sql!("evidence", "?3"),
         conditions.where_sql()
     );
     let mut stmt = support.conn.prepare(&sql)?;
@@ -1907,7 +1907,9 @@ impl<'a> SupportReader<'a> {
             };
             let available = source.as_ref().is_some_and(|memory| {
                 memory.state == "live"
-                    || (memory.state == "expired"
+                    || ((memory.state == "expired"
+                        || (memory.state == "forgotten"
+                            && memory.forgotten_by == Some(model::ForgottenBy::Type)))
                         && memory.expires_at_source == Some(model::ExpirySource::Type))
             });
             let reason = match (source.as_ref(), captured_version) {
@@ -1954,7 +1956,13 @@ impl<'a> SupportReader<'a> {
         else {
             return Ok(Some(SupportReason::UnknownBaseline));
         };
-        if old.snapshot_summary_defaulted == Some(true)
+        // Older snapshots lack the flag. Recognize only the canonical pre-limit summary,
+        // and only disregard it when the current title is also known to be generated.
+        let old_generated = old.snapshot_summary_defaulted.unwrap_or_else(|| {
+            old.summary
+                == crate::model::default_summary(old.rendered_text.as_deref().unwrap_or(&old.text))
+        });
+        if old_generated
             && self.conn.query_row(
                 "SELECT summary_defaulted FROM memories WHERE public_id=?1",
                 [&memory.id],

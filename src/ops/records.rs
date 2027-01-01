@@ -343,6 +343,9 @@ pub(crate) fn prepare_memory_with(
         snapshot_summary_defaulted: None,
         invalidated_at: None,
         forgotten_at: None,
+        forgotten_by: None,
+        forget_wait: None,
+        forget_wait_detail: None,
         type_name: None,
         fields: Default::default(),
         validation: model::Validation::untyped(),
@@ -785,7 +788,9 @@ fn write_one(
         prepared.validation = model::Validation::of(merged.issues);
         prepared.rendered_text = Some(rendered);
         super::retention::apply_type_expiry(tx, &mut prepared, Some(&typed.ty), ctx.instant, &now)?;
-        key = crate::typed::identity_key(&typed.ty, &prepared.fields);
+        if prepared.state == "live" {
+            key = crate::typed::identity_key(&typed.ty, &prepared.fields);
+        }
     }
     prepared.entities = match &typed {
         Some(typed) => typed_write::mentions(&explicit, &typed.ty, &prepared.fields),
@@ -870,6 +875,7 @@ fn write_one(
         |r| r.get(0),
     )?;
     if let Some(typed) = &typed {
+        super::retention::reschedule(tx, rowid, typed.ty.forget.as_ref(), &now, false)?;
         typed_write::save_state(tx, rowid, key.as_deref(), &explicit)?;
         typed_write::project(tx, rowid, Some(&typed.ty), &prepared.fields, &now)?;
     }

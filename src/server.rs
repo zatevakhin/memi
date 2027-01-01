@@ -450,6 +450,26 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
             }
         })
     });
+    let cleanup_server = server.clone();
+    let mut cleanup_stop = server.stopping.subscribe();
+    let cleanup_task = tokio::spawn(async move {
+        if cleanup_server.read_only {
+            return;
+        }
+        let mut clock = tokio::time::interval(usage::scaled(Duration::from_secs(60)));
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                biased;
+                _ = cleanup_stop.changed() => break,
+                _ = clock.tick() => {
+                    if let Err(error) = crate::ops::retention::cleanup(&cleanup_server).await {
+                        tracing::warn!(code = error.code, "type cleanup failed");
+                    }
+                }
+            }
+        }
+    });
     let usage_server = server.clone();
     let mut usage_stop = server.stopping.subscribe();
     let usage_task = tokio::spawn(async move {
@@ -522,6 +542,9 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
     {
         listener_tasks.shutdown().await;
     }
+    cleanup_task
+        .await
+        .map_err(|_| Error::new("store_unavailable", "cleanup task failed"))?;
     usage_task
         .await
         .map_err(|_| Error::new("store_unavailable", "usage task failed"))?;

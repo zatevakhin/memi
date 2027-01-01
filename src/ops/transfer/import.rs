@@ -344,6 +344,12 @@ struct PortableMemory {
     #[serde(default)]
     summary_defaulted: bool,
     status_before_forget: Option<String>,
+    cleanup_started_at: Option<String>,
+    cleanup_rule: Option<(String, bool)>,
+    #[serde(default)]
+    cleanup_embedding_dropped: bool,
+    #[serde(default)]
+    identity_released: bool,
     managed_fingerprint: Option<String>,
     idempotency_key: Option<String>,
     /// Typed records: the mentions that are not derived from entity fields.
@@ -900,7 +906,8 @@ impl Batch<'_, '_> {
                     return Ok(());
                 }
                 let (rowid, scope_id) = self.require_id(&id)?;
-                if queue::type_excluded(tx, rowid)? {
+                if queue::type_excluded(tx, rowid)? || tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM memory_cleanup WHERE memory_id=?1 AND embedding_dropped)", [rowid], |r| r.get::<_, bool>(0))? {
                     return Ok(());
                 }
                 if let Some(embed) = self.embed
@@ -1148,8 +1155,12 @@ impl Batch<'_, '_> {
         if let Some(journal) = self.journal {
             journal.execute("DELETE FROM owners WHERE id=?1", [&memory.id])?;
         }
-        let incoming_historical =
-            is_historical(&memory.state, memory.expires_at.as_deref(), self.now);
+        let identity_released = portable.identity_released
+            && memory.state == "expired"
+            && memory.expires_at.is_some()
+            && memory.type_name.is_some();
+        let incoming_historical = identity_released
+            || is_historical(&memory.state, memory.expires_at.as_deref(), self.now);
         if incoming_historical {
             for key in memory
                 .entities
@@ -1191,6 +1202,19 @@ impl Batch<'_, '_> {
             // and vector records, which may follow in a later batch; both are idempotent.
             let stored = records::by_id(tx, &memory.id, self.now)?;
             let unchanged = if let Some(incoming_fields) = &incoming_fields {
+                if portable.summary_defaulted
+                    && let Some(name) = memory.type_name.as_deref()
+                {
+                    let summary = entities::with_resolver(tx, |resolver| {
+                        Ok(resolver
+                            .catalog
+                            .memory_type(&memory.scope, name)
+                            .and_then(|(_, ty)| normalized_generated_summary(memory, ty)))
+                    })?;
+                    if let Some(summary) = summary {
+                        memory.summary = summary;
+                    }
+                }
                 if let Some(stored) = stored {
                     owner_fingerprint(&stored.memory, &owner_fields(tx, rowid)?)?
                         == owner_fingerprint(memory, incoming_fields)?
@@ -1212,7 +1236,9 @@ impl Batch<'_, '_> {
             }
             return Ok(());
         }
+        let incoming_expiry = memory.expires_at.clone();
         if memory.expires_at_source != Some(model::ExpirySource::Manual)
+            && matches!(memory.state.as_str(), "live" | "expired")
             && let Some(name) = memory.type_name.as_deref()
         {
             let ty = entities::with_resolver(tx, |resolver| {
@@ -1237,8 +1263,9 @@ impl Batch<'_, '_> {
                 )?;
             }
         }
-        let effective_historical =
-            is_historical(&memory.state, memory.expires_at.as_deref(), self.now);
+        let identity_released = identity_released && memory.expires_at.is_some();
+        let effective_historical = identity_released
+            || is_historical(&memory.state, memory.expires_at.as_deref(), self.now);
         // A newly imposed date cannot bypass validation of an incoming active record.
         let historical = incoming_historical && effective_historical;
         if memory.type_name.is_some() {
@@ -1263,6 +1290,15 @@ impl Batch<'_, '_> {
             status @ ("live" | "superseded" | "invalidated" | "inactive" | "forgotten") => status,
             _ => return Err(Error::usage("invalid memory state in import")),
         };
+        if memory.forgotten_by == Some(model::ForgottenBy::Type)
+            && (status != "forgotten"
+                || portable.status_before_forget.as_deref() != Some("live")
+                || !matches!((&memory.expires_at, &memory.forgotten_at), (Some(end), Some(forgotten)) if end <= forgotten))
+        {
+            return Err(Error::usage(
+                "automatic forgetting needs a retained record with an end and a valid forgotten timestamp",
+            ));
+        }
         if portable
             .status_before_forget
             .as_deref()
@@ -1277,6 +1313,7 @@ impl Batch<'_, '_> {
             memory.expires_at.as_deref(),
             memory.invalidated_at.as_deref(),
             memory.forgotten_at.as_deref(),
+            portable.cleanup_started_at.as_deref(),
             memory.usage.last_accessed_at.as_deref(),
             memory.usage.last_used_at.as_deref(),
             memory.usage.last_recalled_at.as_deref(),
@@ -1431,10 +1468,31 @@ impl Batch<'_, '_> {
         } else {
             memory.rendered_text = None;
         }
+        if portable.summary_defaulted
+            && let Some((Some(ty), _, _)) = &typed
+            && let Some(summary) = normalized_generated_summary(memory, ty)
+        {
+            memory.summary = summary;
+        }
+        let mut existing_start = None;
         if let Some((old, old_scope)) = existing {
             let stored = records::by_id(tx, &memory.id, self.now)?
                 .ok_or_else(|| Error::new("store_unavailable", "missing import owner"))?
                 .memory;
+            if stored.version == memory.version
+                && stored.updated_at == memory.updated_at
+                && stored.expires_at == memory.expires_at
+                && stored.expires_at_source == memory.expires_at_source
+            {
+                existing_start = tx
+                    .query_row(
+                        "SELECT started_at FROM memory_cleanup WHERE memory_id=?1",
+                        [old],
+                        |row| row.get::<_, Option<String>>(0),
+                    )
+                    .optional()?
+                    .flatten();
+            }
             if let Some(incoming_fields) = &incoming_fields {
                 let (children, history_overlap): (bool, bool) = tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM memory_versions WHERE memory_id=?1)
@@ -1537,6 +1595,39 @@ impl Batch<'_, '_> {
             typed_write::project(tx, rowid, definition.as_ref(), &memory.fields, self.now)?;
         }
         records::save_expiry_source(tx, rowid, memory.expires_at_source)?;
+        let ty = typed.as_ref().and_then(|(ty, _, _)| ty.as_ref());
+        let rule = ty.and_then(|ty| ty.forget.as_ref());
+        let forgotten = memory.state == "forgotten";
+        let incoming_rule = portable
+            .cleanup_rule
+            .as_ref()
+            .map(|(delay, linked)| (delay.as_str(), *linked));
+        let destination_rule = rule.and_then(crate::vocab::TypeForget::timing);
+        let start = if forgotten
+            || (incoming_rule == destination_rule && incoming_expiry == memory.expires_at)
+        {
+            portable.cleanup_started_at.as_deref()
+        } else {
+            // A reimport must not restart a wait already created under destination rules.
+            existing_start.as_deref()
+        };
+        let dropped = forgotten
+            && (portable.cleanup_embedding_dropped || rule.is_some_and(|rule| rule.drop_embedding));
+        tx.execute("DELETE FROM memory_cleanup WHERE memory_id=?1", [rowid])?;
+        if start.is_some()
+            || dropped
+            || identity_released
+            || forgotten && memory.forgotten_by == Some(model::ForgottenBy::Type)
+        {
+            tx.execute("INSERT INTO memory_cleanup(memory_id,started_at,forgotten_by_type,embedding_dropped,identity_released) VALUES (?1,?2,?3,?4,?5)",
+                params![rowid,start, forgotten && memory.forgotten_by == Some(model::ForgottenBy::Type),dropped,identity_released])?;
+        }
+        if !forgotten {
+            super::super::retention::reschedule(tx, rowid, rule, self.now, false)?;
+        }
+        if dropped {
+            super::super::retention::drop_embedding(tx, rowid, &memory.id)?;
+        }
         if effective_historical {
             records::write_text_index(tx, rowid, memory)?;
             entities::index_imported_history(tx, rowid, &memory.entities)?;
@@ -1570,6 +1661,12 @@ impl Batch<'_, '_> {
 }
 
 // ─── Vocabulary, binding, entity and relation records (design D8, D18) ─────────
+
+fn normalized_generated_summary(memory: &Memory, ty: &crate::vocab::MemoryType) -> Option<String> {
+    ty.limits.as_ref()?.summary.as_ref()?;
+    let rendered = crate::typed::render(&memory.fields, &memory.text);
+    Some(crate::typed::generated_summary(ty, &rendered))
+}
 
 fn is_historical(state: &str, expires_at: Option<&str>, now: &str) -> bool {
     matches!(

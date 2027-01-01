@@ -1698,6 +1698,31 @@ fn typed_length_refusal_rolls_back_a_lua_write() {
 }
 
 #[cfg(feature = "lua")]
+#[test]
+fn lua_type_expiry_uses_the_effective_fields() {
+    let server = server(true);
+    let file = server.home.path().join("samples.toml");
+    std::fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.fields.label]\ntype = 'string'\n[types.sample_note.expire]\nafter = '2d'\nwhen.label = 'blue'\n").unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "test"]);
+    let mut socket = connect(&server);
+    let response = request(
+        &mut socket,
+        "lua.write",
+        json!({"scopes":["test"],"lua":
+        "return memi.write({type='sample_note',fields={label='blue'}}).memory"}),
+    );
+    assert_eq!(
+        response["result"]["value"]["expires_at_source"], "type",
+        "{response}"
+    );
+    assert_eq!(
+        server.ok(&["--scope", "test", "query"])["items"][0]["expires_at_source"],
+        "type"
+    );
+}
+
+#[cfg(feature = "lua")]
 fn check_write_rolled_back(script: &str, code: &str, phase: Option<&str>) {
     let server = server(true);
     let mut socket = connect(&server);

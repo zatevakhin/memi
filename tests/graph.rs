@@ -1790,3 +1790,57 @@ fn one_changed_job_cannot_erase_another_claim() {
     assert_eq!(derived.len(), 1, "{derived:?}");
     assert_eq!(derived[0]["supported_by"], json!([first]));
 }
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn automatic_cleanup_and_restore_change_only_the_forgotten_projection() {
+    use std::time::{Duration, Instant};
+
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let start = |now| {
+        TestServer::start(
+            TestHome::new(),
+            &["--db", db.to_str().unwrap()],
+            &[("MEMI_TEST_NOW", now)],
+        )
+    };
+    let mut before = start("2026-05-01T00:00:00Z");
+    let mut pkg = employment();
+    pkg["types"]["employment"]["expire"] = json!({"after":"1d"});
+    pkg["types"]["employment"]["forget"] = json!({"after":"1d"});
+    apply_and_bind(&before, &pkg, "*");
+    let first = employed(&before, "work:a", "org:acme", &[]);
+    let other = employed(&before, "work:a", "org:acme", &["--expires-at", "none"]);
+    before.ok(&[
+        "link",
+        "add",
+        "person:alex",
+        "org:acme",
+        "--relation",
+        "works_at",
+        "--scope",
+        "work:a",
+    ]);
+    let original = works_at(&before, &["--scope", "work:a"]);
+    assert_eq!(original.0[0]["supported_by"].as_array().unwrap().len(), 2);
+    assert_eq!(original.1.len(), 1);
+    assert!(before.stop().success());
+
+    let server = start("2026-05-03T00:00:00Z");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let row = server.ok(&["get", "--include-forgotten", &first]);
+        if row["memories"][0]["forgotten_by"] == "type" {
+            break;
+        }
+        assert!(Instant::now() < deadline, "cleanup did not run: {row}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (derived, manual) = works_at(&server, &["--scope", "work:a"]);
+    assert_eq!(derived[0]["supported_by"], json!([other]));
+    assert_eq!(manual, original.1);
+    let restored = server.ok(&["maintenance", "restore", &first]);
+    assert_eq!(restored["memories"][0]["expires_at_source"], "manual");
+    assert_eq!(works_at(&server, &["--scope", "work:a"]), original);
+}

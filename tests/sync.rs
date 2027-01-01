@@ -935,6 +935,133 @@ fn export_file(from: &TestServer, to: &TestServer, flags: &[&str]) -> PathBuf {
     file
 }
 
+fn install_summary_limit(server: &TestServer, limit: u32) {
+    let file = server.home.path().join("summary-limit.toml");
+    fs::write(&file, format!("name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.fields.label]\ntype = 'string'\n[types.sample_note.limits]\nsummary = {{ refuse_above = {limit} }}\n")).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "myapp"]);
+}
+
+#[test]
+fn scoped_skip_replays_versioned_generated_summaries_without_rewriting_history() {
+    let from = TestServer::new();
+    install_summary_limit(&from, 300);
+    let body = format!("{} replaymarker", "synthetic ".repeat(22));
+    let source = from.ok(&["write", "--scope", "myapp", "--type", "sample_note", &body]);
+    let id = source["memory"]["id"].as_str().unwrap();
+    from.ok(&["write", "--id", id, "--topic", "synthetic"]);
+    let rows = export_all(&from, &["--scope", "myapp"]);
+    let to = TestServer::new();
+    install_summary_limit(&to, 100);
+    support::server::ok(&restore_rows(&to, "skip", &rows));
+    let before = export_all(&to, &["--scope", "myapp"]);
+    let version = |row: &&Value| row["type"] == "version";
+    assert_eq!(before.iter().find(version), rows.iter().find(version));
+    let events = to.ok(&["events"]);
+    let replay = support::server::ok(&restore_rows(&to, "skip", &rows));
+    assert_eq!(replay["imported"], 0);
+    assert_eq!(replay["replaced"], 0);
+    assert_eq!(export_all(&to, &["--scope", "myapp"])[1..], before[1..]);
+    assert_eq!(to.ok(&["events"]), events);
+    let mut conflicting = rows;
+    conflicting
+        .iter_mut()
+        .find(|row| row["type"] == "version")
+        .unwrap()["snapshot"]["summary"] = json!("A different historical summary");
+    let error = support::server::fault(&restore_rows(&to, "skip", &conflicting), 3, "conflict");
+    assert!(
+        error["message"].as_str().unwrap().contains("history"),
+        "{error}"
+    );
+    assert_eq!(export_all(&to, &["--scope", "myapp"])[1..], before[1..]);
+}
+
+#[test]
+fn historical_import_limits_only_its_current_generated_summary() {
+    let from = TestServer::new();
+    install_summary_limit(&from, 300);
+    let to = TestServer::new();
+    install_summary_limit(&to, 100);
+    let long = "x".repeat(201);
+    let mut ids = Vec::new();
+    for (state, authored, marker) in [
+        ("expired", false, "expiredmarker"),
+        ("forgotten", false, "forgottenmarker"),
+        ("forgotten", true, "authoredmarker"),
+    ] {
+        let fields = json!({"label":long}).to_string();
+        let body = format!("{marker} {long}");
+        let mut args = vec![
+            "write",
+            "--scope",
+            "myapp",
+            "--type",
+            "sample_note",
+            "--fields",
+            &fields,
+            &body,
+        ];
+        if authored {
+            args.extend(["--summary", &long]);
+        }
+        let saved = from.ok(&args);
+        let id = saved["memory"]["id"].as_str().unwrap().to_owned();
+        from.ok(&["write", "--id", &id, "--topic", "fixture"]);
+        let claim = from.ok(&[
+            "write",
+            "--scope",
+            "myapp",
+            "--type",
+            "sample_note",
+            "--evidence",
+            &id,
+            &format!("Claim concerning {state} {authored}"),
+        ]);
+        let claim_id = claim["memory"]["id"].as_str().unwrap().to_owned();
+        if state == "expired" {
+            from.ok(&["write", "--id", &id, "--expires-at", "2020-01-01T00:00:00Z"]);
+        } else {
+            from.ok(&["maintenance", "forget", &id]);
+        }
+        ids.push((id, claim_id, state, authored, marker));
+    }
+    let rows = export_all(&from, &["--scope", "myapp", "--include-forgotten"]);
+    support::server::ok(&restore_rows(&to, "skip", &rows));
+    for (id, claim, state, authored, marker) in ids {
+        let get =
+            || to.ok(&["--no-touch", "get", "--include-forgotten", &id])["memories"][0].clone();
+        let row = get();
+        assert_eq!(row["state"], state);
+        assert_eq!(row["fields"]["label"], long);
+        let limit = if authored { 201 } else { 100 };
+        assert!(
+            row["summary"].as_str().unwrap().chars().count() <= limit,
+            "{row}"
+        );
+        if authored {
+            assert_eq!(row["summary"], long);
+        }
+        let source_history = from.ok(&["history", &id]);
+        assert_eq!(
+            to.ok(&["history", &id])["versions"],
+            source_history["versions"]
+        );
+        if state == "forgotten" {
+            to.ok(&["maintenance", "restore", &id]);
+            assert_eq!(get()["summary"], row["summary"]);
+            assert_eq!(
+                to.ok(&["get", &claim])["memories"][0]["support"],
+                "supported"
+            );
+            assert!(
+                to.ok(&["recall", marker, "--scope", "myapp", "--mode", "keyword"])["results"]
+                    .to_string()
+                    .contains(&id)
+            );
+        }
+    }
+}
+
 #[test]
 fn a_stricter_length_limit_does_not_refuse_or_trim_a_backup_record() {
     let install = |server: &TestServer, threshold: Option<u32>, description: &str| {
@@ -965,6 +1092,15 @@ fn a_stricter_length_limit_does_not_refuse_or_trim_a_backup_record() {
             "old body",
         ]);
         let id = original["memory"]["id"].as_str().unwrap();
+        let automatic = from.ok(&[
+            "write",
+            "--scope",
+            "myapp",
+            "--type",
+            "sample_note",
+            "synthetic searchablemarker",
+        ]);
+        let automatic_id = automatic["memory"]["id"].as_str().unwrap();
         let rows = export_all(&from, &["--scope", "myapp"]);
         for mode in ["skip", "replace"] {
             for local in [None, Some(2), Some(40)] {
@@ -986,6 +1122,30 @@ fn a_stricter_length_limit_does_not_refuse_or_trim_a_backup_record() {
                 let read = to.ok(&["get", id]);
                 assert_eq!(read["memories"][0]["summary"], "Long title");
                 assert_eq!(read["memories"][0]["fields"]["label"], "old label");
+                let generated = to.ok(&["get", automatic_id]);
+                if local == Some(2) {
+                    assert!(
+                        generated["memories"][0]["summary"]
+                            .as_str()
+                            .unwrap()
+                            .chars()
+                            .count()
+                            <= 2,
+                        "{generated}"
+                    );
+                }
+                assert!(
+                    to.ok(&[
+                        "recall",
+                        "searchablemarker",
+                        "--scope",
+                        "myapp",
+                        "--mode",
+                        "keyword"
+                    ])["results"]
+                        .to_string()
+                        .contains(automatic_id)
+                );
                 to.ok(&["write", "--id", id, "--pin"]);
                 let check = to.ok(&["package", "check"]);
                 assert_eq!(
@@ -4064,6 +4224,121 @@ fn restore_does_not_reassign_an_identity() {
         "replace",
     ]);
     assert_eq!(result["rejected"], json!([]), "{result}");
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn full_merge_uses_destination_retention_and_starts_a_new_wait() {
+    let rule = |server: &TestServer, expire: &str, forget: &str| {
+        let file = server.home.path().join("retention.toml");
+        fs::write(&file, format!("name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.expire]\nafter = '{expire}'\n[types.sample_note.forget]\nafter = '{forget}'\n")).unwrap();
+        server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+        server.ok(&["package", "bind", "samples", "*"]);
+    };
+    let from = TestServer::start(
+        TestHome::new(),
+        &[],
+        &[("MEMI_TEST_NOW", "2026-05-01T00:00:00Z")],
+    );
+    rule(&from, "90d", "7d");
+    let written = from.ok(&["write", "--type", "sample_note", "Synthetic note"]);
+    let id = written["memory"]["id"].as_str().unwrap();
+    let manual = from.ok(&[
+        "write",
+        "--type",
+        "sample_note",
+        "--expires-at",
+        "none",
+        "Manual choice",
+    ]);
+    let manual_id = manual["memory"]["id"].as_str().unwrap();
+    let original = export_all(&from, &[]);
+
+    let home = TestHome::new();
+    let start = |now| TestServer::start(home.clone(), &[], &[("MEMI_TEST_NOW", now)]);
+    let mut to = start("2026-06-04T00:00:00Z");
+    rule(&to, "1d", "7d");
+    let local = to.ok(&[
+        "write",
+        "--type",
+        "sample_note",
+        "Unrelated destination note",
+    ]);
+    let local_id = local["memory"]["id"].as_str().unwrap();
+    let history = || to.ok(&["history", local_id]);
+    let before = history();
+    let file = write_jsonl(&to, "full-retention.jsonl", &original);
+    let result = to.ok(&[
+        "import",
+        "--in",
+        file.to_str().unwrap(),
+        "--on-conflict",
+        "replace",
+    ]);
+    assert_eq!(result["packages_differ"], json!(["samples"]));
+    let record = |id| to.ok(&["--no-touch", "get", id])["memories"][0].clone();
+    let imported = record(id);
+    assert_eq!(imported["state"], "expired");
+    assert_eq!(imported["expires_at_source"], "type");
+    assert_eq!(imported["expires_at"], "2026-05-02T00:00:00.000000Z");
+    assert_eq!(imported["updated_at"], written["memory"]["updated_at"]);
+    assert_eq!(imported["forget_wait"], "delay");
+    assert_eq!(record(manual_id)["expires_at_source"], "manual");
+    assert!(record(manual_id)["expires_at"].is_null());
+    assert_eq!(
+        record(local_id)["expires_at"],
+        local["memory"]["expires_at"]
+    );
+    assert_eq!(history(), before);
+    assert!(to.stop().success());
+    let mut still_waiting = start("2026-06-10T23:59:59Z");
+    assert_eq!(
+        still_waiting.ok(&["get", id])["memories"][0]["forget_wait"],
+        "delay"
+    );
+    for mode in ["skip", "replace"] {
+        still_waiting.ok(&[
+            "import",
+            "--in",
+            file.to_str().unwrap(),
+            "--on-conflict",
+            mode,
+        ]);
+        assert_eq!(
+            still_waiting.ok(&["get", id])["memories"][0]["forget_wait"],
+            "delay"
+        );
+    }
+    let destination_snapshot = export_all(&still_waiting, &[]);
+    let copy_home = TestHome::new();
+    let copy_at = |now| TestServer::start(copy_home.clone(), &[], &[("MEMI_TEST_NOW", now)]);
+    let mut copy = copy_at("2026-06-10T23:59:59Z");
+    let backup = write_jsonl(&copy, "destination.jsonl", &destination_snapshot);
+    copy.ok(&["import", "--in", backup.to_str().unwrap()]);
+    assert_eq!(copy.ok(&["get", id])["memories"][0]["forget_wait"], "delay");
+    assert!(copy.stop().success());
+    assert!(still_waiting.stop().success());
+    let due = start("2026-06-11T00:00:00Z");
+    let copy_due = copy_at("2026-06-11T00:00:00Z");
+    for server in [&due, &copy_due] {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            let got = server.ok(&["get", "--include-forgotten", id]);
+            if got["memories"][0]["forgotten_by"] == "type" {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "cleanup did not run: {got}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    assert_eq!(due.ok(&["get", manual_id])["memories"][0]["state"], "live");
+    assert_eq!(
+        due.ok(&["get", local_id])["memories"][0]["state"],
+        "expired"
+    );
 }
 
 #[test]

@@ -130,6 +130,77 @@ fn typed_length_limits_preserve_authored_values_and_rebuild_only_automatic_summa
 }
 
 #[test]
+fn invented_names_use_all_four_type_settings() {
+    let server = TestServer::new();
+    let package = server.home.path().join("lumo.json");
+    let settings = json!({"expire":{"after":"1d","when":{"tavi":"blue"}}, "forget":{"after":"7d"},
+        "limits":{"fields":{"tavi":{"warn_above":3}}},"embed":false});
+    let mut ty = settings.clone();
+    ty.as_object_mut().unwrap().extend(json!({"kind":"note","description":"Sample", "behavior":"record", "fields":{"tavi":{"type":"string"}}}).as_object().unwrap().clone());
+    fs::write(
+        &package,
+        json!({"name":"samples","description":"Synthetic","types":{"lumo":ty}}).to_string(),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", package.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "test"]);
+    let catalog = server.ok(&["catalog", "--scope", "test", "--type", "lumo"]);
+    for (name, value) in settings.as_object().unwrap() {
+        assert_eq!(catalog["types"][0][name], *value);
+    }
+    let saved = write(
+        &server,
+        json!({"scope":"test","type":"lumo","fields":{"tavi":"blue"}}),
+    );
+    assert_eq!(saved["memory"]["fields"]["tavi"], "blue");
+    assert_eq!(saved["warnings"][0]["path"], "fields.tavi");
+    assert_eq!(saved["memory"]["expires_at_source"], "type");
+    assert_eq!(saved["memory"]["embedding"]["reason"], "type");
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn a_kept_commitment_expires_only_when_the_effective_fields_match() {
+    use support::server::TestHome;
+
+    let home = TestHome::new();
+    let start = |now| TestServer::start(home.clone(), &[], &[("MEMI_TEST_NOW", now)]);
+    let mut before = start("2026-05-01T00:00:00Z");
+    let file = home.path().join("commitments.toml");
+    fs::write(&file, format!("{}\n[types.commitment.expire]\nafter = '7d'\nwhen.status = ['done', 'cancelled']\nwhen.responsible = 'person:alex'\n", fs::read_to_string(docs("commitments")).unwrap())).unwrap();
+    before.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    before.ok(&["package", "bind", "commitments", "*"]);
+    before.ok(&["write", "--entity", "person:alex", "Synthetic alias target"]);
+    before.ok(&["entity", "alias", "person:alex", "person:alexander"]);
+    let save = |responsible| {
+        write(
+            &before,
+            json!({"type":"commitment", "fields":{
+        "responsible":responsible,"beneficiary":"person:robin"}}),
+        )
+    };
+    let matching = save("person:alexander");
+    let other = save("person:other");
+    let id = matching["memory"]["id"].as_str().unwrap();
+    assert!(matching["memory"]["expires_at"].is_null());
+    assert_eq!(matching["memory"]["fields"]["responsible"], "person:alex");
+    let finish = |id| patch(&before, id, 1, json!({"status":"done"}));
+    assert!(finish(other["memory"]["id"].as_str().unwrap())["memory"]["expires_at"].is_null());
+    let kept = finish(id);
+    assert_eq!(kept["memory"]["expires_at_source"], "type");
+    assert_eq!(kept["memory"]["expires_at"], "2026-05-08T00:00:00.000000Z");
+    assert!(before.stop().success());
+    let after = start("2026-05-08T00:00:00Z");
+    assert_eq!(
+        after.ok(&["query", "--state", "expired"])["items"][0]["id"],
+        id
+    );
+    let reopened = patch(&after, id, 2, json!({"status":"open"}));
+    assert_eq!(reopened["memory"]["state"], "live");
+    assert!(reopened["memory"].get("expires_at_source").is_none());
+}
+
+#[test]
 fn starter_packages_apply_and_bind_together() {
     let server = TestServer::new();
     apply_starters(&server);

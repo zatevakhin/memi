@@ -349,6 +349,12 @@ pub struct Memory {
     pub(crate) snapshot_summary_defaulted: Option<bool>,
     pub invalidated_at: Option<String>,
     pub forgotten_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forgotten_by: Option<ForgottenBy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forget_wait: Option<String>,
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub forget_wait_detail: Option<&'static str>,
     /// The memory type, or null for an untyped record.
     #[serde(rename = "type", default)]
     pub type_name: Option<String>,
@@ -412,6 +418,14 @@ pub struct Managed {
     pub source: String,
     pub layer: Option<String>,
     pub key: Option<String>,
+}
+
+/// How a record entered the reversible forgotten state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ForgottenBy {
+    Manual,
+    Type,
 }
 
 /// Whether an end (including an explicit no-end choice) came from the writer or the type.

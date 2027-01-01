@@ -695,6 +695,30 @@ fn documented_saved_json_view_round_trips() {
     assert!(out.contains("local.follow-up"), "{out}");
 }
 
+#[test]
+fn a_temporary_note_is_opt_in() {
+    let server = TestServer::new();
+    starter(&server, "temporary", "samples");
+    let title = "Books to return before the library closes on Friday, including the field guide and the illustrated atlas";
+    let temporary = server.ok(&[
+        "write",
+        "--scope",
+        "samples",
+        "--type",
+        "temporary",
+        "--summary",
+        title,
+        "Keep the receipt",
+    ]);
+    let ordinary = server.ok(&["write", "--scope", "samples", "Keep this ordinary note"]);
+    assert_eq!(temporary["memory"]["expires_at_source"], "type");
+    assert_eq!(temporary["memory"]["embedding"]["reason"], "type");
+    assert_eq!(temporary["warnings"][0]["threshold"], 100);
+    assert_eq!(temporary["memory"]["summary"], title);
+    assert!(ordinary["memory"]["expires_at"].is_null());
+    assert!(ordinary["memory"]["embedding"].get("reason").is_none());
+}
+
 /// The way from the page of the ready-made packages to one of them, with the downloaded file alone.
 #[test]
 fn ready_made_packages() {

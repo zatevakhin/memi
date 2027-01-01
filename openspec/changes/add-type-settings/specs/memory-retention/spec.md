@@ -98,6 +98,8 @@ With `forget.only_if_linked = true`, automatic forgetting SHALL require a live r
 - **WHEN** two expired normal notes point to each other and the only lasting link has a more private origin or link scope
 - **THEN** neither is forgotten. At normal, the expired list, preview, counts, Activity and clean-up events match the run without that link. Only readers whose level includes both scopes and whose policy allows both can see that the link was too private. Naming the expired scope alone never reveals that reason.
 
+CLI and MCP get and query SHALL keep `forget_wait: "link"` and MAY add `forget_wait_detail: "privacy"` only when link is the winning wait reason and an otherwise qualifying active lasting link fails solely because its origin or link scope is more private than the target. Both scopes must be within the reader's privacy level and effective scope policy, including any further narrowing. Naming the record or a scope does not grant that access. The detail is read-time only and conveys no identifiers, names, counts or other hidden data. Omit it otherwise. In text, render it as “Waiting for a lasting link: an existing link is more private than this record.” The detail does not change clean-up, counts, events, Activity or previews.
+
 ### Requirement: Bounded clean-up is visible and reversible
 
 At writable startup and once a minute, maintenance SHALL use one indexed query per step to select up to 100 due records in one scope, not open every waiting record. Yield between steps and recheck at commit. Cover all levels. Emit one `memory.forgotten` per nonempty step with IDs and reason `type_cleanup`, no text or link IDs. Apply privacy to counts and events. Empty passes and read-only servers make no changes.

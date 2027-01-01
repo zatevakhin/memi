@@ -88,6 +88,9 @@ pub(crate) fn enqueue(
         };
         return Ok(());
     }
+    if memory.state == "forgotten" {
+        return Ok(());
+    }
     let current: Option<(Option<String>, Option<i64>)> = tx
         .query_row(
             "SELECT input_fingerprint,chunk_chars FROM memory_embeddings WHERE memory_id=?1",

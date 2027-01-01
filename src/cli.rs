@@ -570,7 +570,7 @@ enum MaintenanceAction {
         #[arg(long)]
         force: bool,
     },
-    /// Return invalidated memories to use.
+    /// Restore forgotten or invalidated memories.
     Restore {
         #[arg(required = true)]
         ids: Vec<String>,

@@ -58,10 +58,7 @@ impl Operation for SimilarRequest {
 
 fn conditions(now: &str, exclude: Option<i64>) -> Conditions {
     let mut conditions = Conditions::default();
-    conditions.add(
-        "m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)",
-        [now.to_owned().into()],
-    );
+    conditions.add(crate::store::records::LIVE, [now.to_owned().into()]);
     if let Some(id) = exclude {
         conditions.add("m.id<>?", [id.into()]);
     }
@@ -295,8 +292,11 @@ pub(crate) fn record_duplicates(
 ) -> Result<()> {
     let (rowid, scope, id) = item;
     let live: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM memories WHERE id=?1 AND status='live'
-            AND (expires_at IS NULL OR expires_at>?2))",
+        concat!(
+            "SELECT EXISTS(SELECT 1 FROM memories m WHERE m.id=?1 AND ",
+            crate::store::records::live_at_sql!("m", "?2"),
+            ")"
+        ),
         params![rowid, now],
         |r| r.get(0),
     )?;
@@ -305,9 +305,9 @@ pub(crate) fn record_duplicates(
     }
     for (other, similarity) in candidates {
         let current: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM memories m JOIN memory_embeddings e ON e.memory_id=m.id
-                WHERE m.public_id=?1 AND m.scope_id=?2 AND m.status='live'
-                  AND (m.expires_at IS NULL OR m.expires_at>?3) AND e.state='embedded')",
+            concat!("SELECT EXISTS(SELECT 1 FROM memories m JOIN memory_embeddings e ON e.memory_id=m.id
+                WHERE m.public_id=?1 AND m.scope_id=?2 AND ", crate::store::records::live_at_sql!("m", "?3"),
+                " AND e.state='embedded')"),
             params![other, scope, now],
             |r| r.get(0),
         )?;

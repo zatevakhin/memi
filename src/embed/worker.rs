@@ -517,8 +517,10 @@ fn queue_missing(tx: &Transaction<'_>, now: &str) -> Result<usize> {
     Ok(tx.execute(
         concat!(
             "INSERT OR IGNORE INTO memory_embeddings(memory_id,state,updated_at)
-        SELECT m.id,'pending',?1 FROM memories m JOIN scopes s ON s.id=m.scope_id
-        WHERE m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1) AND NOT ",
+         SELECT m.id,'pending',?1 FROM memories m JOIN scopes s ON s.id=m.scope_id
+         WHERE ",
+            crate::store::records::live_at_sql!("m", "?1"),
+            " AND NOT ",
             queue::type_excluded_sql!()
         ),
         [now],

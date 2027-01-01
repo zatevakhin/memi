@@ -32,6 +32,7 @@ A page reports `next_since`. Give it as `--since` to get the next page. `--kind`
 | `entity.changed` | None | The ID of the entity and the action, never its key or name |
 | `link.added`, `link.removed` | The scope of the relation | `{relation, role}`, with the IDs of both ends |
 | `import.completed` | One event for each scope and batch of an import | Empty, with the IDs of the records |
+| `memory.forgotten` | One scope per event | `state: forgotten`; automatic clean-up also returns `reason: type_cleanup` and the visible batch `count`, without link IDs or text |
 
 Changes of a record's origin or references are ordinary record events, without the values.
 

@@ -1146,6 +1146,334 @@ fn type_embedding_switch_discards_delayed_work_and_preserves_word_search() {
 }
 
 #[test]
+fn forgetting_drops_embedding_only_when_configured() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let file = server.home.path().join("embed.toml");
+    std::fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.forget]\ndrop_embedding = true\n").unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let retained = remember(&server, "Other retained fixture");
+    let typed = server.ok(&["write", "--type", "sample_note", "Synthetic document"]);
+    let dropped = typed["memory"]["id"].as_str().unwrap();
+    for id in [&retained, dropped] {
+        server.wait_embedding(id, "embedded");
+    }
+    let calls = fake.requests().len();
+    let forgotten = server.ok(&["maintenance", "forget", dropped]);
+    assert_eq!(forgotten["memories"][0]["forgotten_by"], "manual");
+    assert_eq!(forgotten["memories"][0]["embedding"]["reason"], "forgotten");
+    let forgotten = server.ok(&["maintenance", "forget", &retained]);
+    assert_eq!(forgotten["memories"][0]["embedding"]["state"], "embedded");
+    let restored = server.ok(&["maintenance", "restore", &retained, dropped]);
+    assert_eq!(restored["memories"][0]["embedding"]["state"], "embedded");
+    assert_eq!(restored["memories"][1]["embedding"]["state"], "pending");
+    server.wait_embedding(dropped, "embedded");
+    assert_eq!(fake.requests().len(), calls + 1);
+}
+
+#[test]
+fn promoting_an_embedded_note_to_an_excluded_type_removes_its_real_index() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let file = server.home.path().join("promotion.toml");
+    std::fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\nembed = false\n[types.enabled_note]\nkind = 'note'\ndescription = 'Enabled'\nbehavior = 'record'\n").unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let id = remember(&server, "promotionsearchmarker synthetic material");
+    let enabled = remember(&server, "Enabled synthetic material");
+    for id in [&id, &enabled] {
+        server.wait_embedding(id, "embedded");
+    }
+    let db = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    let (a, b) = if id < enabled {
+        (&id, &enabled)
+    } else {
+        (&enabled, &id)
+    };
+    db.execute("INSERT OR IGNORE INTO near_duplicates(a_id,b_id,similarity,detected_at) VALUES (?1,?2,0.99,'2026-05-01T00:00:00Z')", [a,b]).unwrap();
+    db.execute_batch("CREATE TRIGGER stop_promotion BEFORE DELETE ON memory_embeddings BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END").unwrap();
+    let promote = ["write", "--id", &id, "--type", "sample_note"];
+    let events = server.ok(&["events"]);
+    assert!(!server.run(&promote).status.success());
+    assert_eq!(server.ok(&["events"]), events);
+    let row = server.ok(&["get", &id]);
+    assert_eq!(row["memories"][0]["embedding"]["state"], "embedded");
+    assert!(row["memories"][0]["type"].is_null());
+    let pairs = || {
+        db.query_row(
+            "SELECT count(*) FROM near_duplicates WHERE a_id=?1 OR b_id=?1",
+            [&id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(pairs(), 1);
+    db.execute_batch("DROP TRIGGER stop_promotion").unwrap();
+    let promoted = server.ok(&promote);
+    assert_eq!(promoted["memory"]["embedding"]["reason"], "type");
+    assert_eq!(pairs(), 0);
+    let active = server.ok(&["write", "--id", &enabled, "--type", "enabled_note"]);
+    assert_eq!(active["memory"]["embedding"]["state"], "embedded");
+    let backup = server.home.path().join("promotion.jsonl");
+    server.ok(&[
+        "export",
+        "--include-vectors",
+        "--out",
+        backup.to_str().unwrap(),
+    ]);
+    let rows = std::fs::read_to_string(backup).unwrap();
+    assert_eq!(
+        rows.lines()
+            .filter(
+                |line| serde_json::from_str::<serde_json::Value>(line).unwrap()["type"]
+                    == "vectors"
+            )
+            .count(),
+        1
+    );
+    assert!(
+        server.ok(&["recall", "promotionsearchmarker", "--mode", "keyword"])["results"]
+            .to_string()
+            .contains(&id)
+    );
+    let gate = tokio_util::sync::CancellationToken::new();
+    fake.configure(|b| b.response_gate = Some(gate.clone()));
+    let text = "Synthetic in-flight promotion";
+    let pending = remember(&server, text);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !fake
+        .requests()
+        .iter()
+        .any(|r| r.input.iter().any(|input| input.contains(text)))
+    {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    server.ok(&["write", "--id", &pending, "--type", "sample_note"]);
+    let work = || {
+        db.query_row("SELECT count(*) FROM memory_embeddings e JOIN memories m ON m.id=e.memory_id WHERE m.public_id=?1", [&pending], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!(work(), 0);
+    fake.configure(|b| b.response_gate = None);
+    gate.cancel();
+    let marker = remember(&server, "Worker processed the old inference batch");
+    server.wait_embedding(&marker, "embedded");
+    assert_eq!(work(), 0);
+    assert_eq!(
+        server.ok(&["get", &pending])["memories"][0]["embedding"]["reason"],
+        "type"
+    );
+}
+
+#[test]
+fn applying_drop_to_forgotten_records_is_atomic_and_backups_keep_only_retained_vectors() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let mut server = server::TestServer::start(home.clone(), &[], &[]);
+    let file = home.path().join("embed.toml");
+    let package = "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n";
+    std::fs::write(&file, package).unwrap();
+    let apply = ["package", "apply", "--in", file.to_str().unwrap()];
+    server.ok(&apply);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let retained = remember(&server, "Other retained fixture");
+    let written = server.ok(&["write", "--type", "sample_note", "Synthetic document"]);
+    let dropped = written["memory"]["id"].as_str().unwrap();
+    let expired = remember(&server, "Synthetic expired fixture");
+    for id in [&retained, dropped, &expired] {
+        server.wait_embedding(id, "embedded");
+    }
+    server.ok(&[
+        "write",
+        "--id",
+        &expired,
+        "--expires-at",
+        "2020-01-01T00:00:00Z",
+    ]);
+    server.ok(&["maintenance", "forget", dropped, &retained]);
+    assert!(server.stop().success());
+
+    let db = home.path().join("memi.db");
+    let fixture = rusqlite::Connection::open(&db).unwrap();
+    fixture
+        .execute_batch(
+            "CREATE TRIGGER reject_drop BEFORE INSERT ON memory_cleanup
+        WHEN NEW.embedding_dropped BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END",
+        )
+        .unwrap();
+    drop(fixture);
+    std::fs::write(
+        &file,
+        format!("{package}[types.sample_note.forget]\ndrop_embedding = true\n"),
+    )
+    .unwrap();
+    let mut server = server::TestServer::start(home.clone(), &[], &[]);
+    let events = server.ok(&["events"]);
+    assert!(!server.run(&apply).status.success());
+    assert_eq!(server.ok(&["events"]), events);
+    assert_eq!(
+        server.ok(&["get", "--include-forgotten", dropped])["memories"][0]["embedding"]["state"],
+        "embedded"
+    );
+    assert!(
+        server.ok(&["catalog", "--type", "sample_note"])["types"][0]
+            .get("forget")
+            .is_none()
+    );
+    assert!(server.stop().success());
+    let fixture = rusqlite::Connection::open(&db).unwrap();
+    fixture.execute_batch("DROP TRIGGER reject_drop").unwrap();
+    drop(fixture);
+
+    let server = server::TestServer::start(home, &[], &[]);
+    let preview = server.ok(&[apply.as_slice(), &["--dry-run"]].concat());
+    assert_eq!(
+        preview["preview"]["groups"][0]["forgotten_losing_embeddings"], 1,
+        "{preview}"
+    );
+    server.ok(&apply);
+    assert_eq!(
+        server.ok(&["get", "--include-forgotten", dropped])["memories"][0]["embedding"]["reason"],
+        "forgotten"
+    );
+    let backup = server.home.path().join("retention.jsonl");
+    server.ok(&[
+        "export",
+        "--include-forgotten",
+        "--include-vectors",
+        "--out",
+        backup.to_str().unwrap(),
+    ]);
+    let snapshot = std::fs::read_to_string(&backup).unwrap();
+    let rows = snapshot
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows.iter().filter(|row| row["type"] == "vectors").count(),
+        2
+    );
+    let copy_home = TestHome::new();
+    copy_home.embedding_config(&fake.url, "");
+    let copy = server::TestServer::start(copy_home, &[], &[]);
+    let calls = fake.requests().len();
+    copy.ok(&["import", "--in", backup.to_str().unwrap()]);
+    for id in [&retained, &expired] {
+        assert_eq!(
+            copy.ok(&["get", "--include-forgotten", id])["memories"][0]["embedding"]["state"],
+            "embedded"
+        );
+    }
+    assert_eq!(
+        copy.ok(&["get", "--include-forgotten", dropped])["memories"][0]["embedding"]["reason"],
+        "forgotten"
+    );
+    assert_eq!(fake.requests().len(), calls);
+}
+
+#[cfg(feature = "test-hooks")]
+#[test]
+fn automatic_cleanup_discards_an_in_flight_embedding() {
+    use std::time::{Duration, Instant};
+
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[("MEMI_TEST_SCALE", "0.01")]);
+    let file = server.home.path().join("cleanup.toml");
+    std::fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.forget]\nafter = '1s'\ndrop_embedding = true\n").unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let warmup = remember(&server, "Warm up the provider");
+    server.wait_embedding(&warmup, "embedded");
+
+    let gate = tokio_util::sync::CancellationToken::new();
+    fake.configure(|b| b.response_gate = Some(gate.clone()));
+    let text = "Synthetic cleanup during inference";
+    let response = server.ok(&["write", "--type", "sample_note", "--ttl", "3s", text]);
+    let id = response["memory"]["id"].as_str().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while !fake
+        .requests()
+        .iter()
+        .any(|r| r.input.iter().any(|input| input.contains(text)))
+    {
+        assert!(Instant::now() < deadline, "provider request never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_ne!(server.ok(&["get", id])["memories"][0]["state"], "forgotten");
+    loop {
+        let row = server.ok(&["get", "--include-forgotten", id]);
+        if row["memories"][0]["state"] == "forgotten" {
+            assert_eq!(row["memories"][0]["forgotten_by"], "type");
+            assert_eq!(row["memories"][0]["embedding"]["reason"], "forgotten");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cleanup did not forget the record: {row}"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    fake.configure(|b| b.response_gate = None);
+    gate.cancel();
+    let marker = remember(&server, "Worker processed the response");
+    server.wait_embedding(&marker, "embedded");
+    let row = server.ok(&["get", "--include-forgotten", id]);
+    assert_eq!(row["memories"][0]["embedding"]["reason"], "forgotten");
+    let events = server.ok(&["events", "--kind", "memory.embedded"]);
+    assert!(!events.to_string().contains(id));
+}
+
+#[test]
+fn a_late_reply_cannot_complete_a_restored_record_with_identical_input() {
+    use std::time::{Duration, Instant};
+
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let file = server.home.path().join("embed.toml");
+    std::fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.forget]\ndrop_embedding = true\n").unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let other = remember(&server, "Warm up the provider");
+    server.wait_embedding(&other, "embedded");
+    let gate = tokio_util::sync::CancellationToken::new();
+    fake.configure(|b| b.response_gate = Some(gate.clone()));
+    let title = "Synthetic document awaiting a reply";
+    let response = server.ok(&["write", "--type", "sample_note", title]);
+    let id = response["memory"]["id"].as_str().unwrap();
+    let calls = || {
+        fake.requests()
+            .iter()
+            .filter(|r| r.input.iter().any(|s| s.contains(title)))
+            .count()
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while calls() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "worker never sent the old request"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    server.ok(&["maintenance", "forget", id]);
+    let restored = server.ok(&["maintenance", "restore", id]);
+    assert_eq!(restored["memories"][0]["embedding"]["state"], "pending");
+    fake.configure(|b| b.response_gate = None);
+    gate.cancel();
+    server.wait_embedding(id, "embedded");
+    assert_eq!(calls(), 2);
+}
+
+#[test]
 fn only_changed_typed_inputs_are_embedded_again() {
     let home = TestHome::new();
     let fake = FakeEmbedder::start();
