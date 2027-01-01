@@ -37,6 +37,18 @@ If you name no scope with `--scope`, memi takes `MEMI_SCOPE`, then `default_scop
 
 In MCP and the protocol, `query` takes a list `scopes`; a field `scope` is refused.
 
+### Scope privacy
+
+Each scope has one level: `normal` (the default), `private`, or `confidential`, in that order. Set the level on an existing scope with `memi maintenance describe-scope SCOPE --privacy LEVEL` or the admin tool `memory_describe_scope`. Setting `normal` clears the override; changing the level does not rewrite the description. Records have no separate level.
+
+Broad reads include scopes up to the request's `--privacy` (JSON: `privacy`), or the MCP profile's default, or `normal`. The request affects only that read. Filtering happens before ranking, counts, limits and paging. An allowed exact scope or the effective default (`MEMI_SCOPE`, `default_scope`, a profile default, or `global` where the read defaults to it) counts as a choice even above the level. An explicit pattern replaces the defaults; an extra `global` searched alongside a different default is not an exact choice. An empty broad result does not fall back to an omitted scope. Views and Lua can narrow the outer selection, not widen it.
+
+Discovery can show allowed scope names and levels even when their descriptions, counts and recent activity are omitted. Missing counts are not zero, and seeing a name is not selecting it. Content reads report one `privacy` warning per result when they skip scopes: counts by level, not names. Policy-denied scopes never contribute. Skipped scopes are absent from `searched_scopes`.
+
+Within policy, `get`, history, a memory resource and a graph root by known ID can open the requested record above the read level. This does not open its scope for other records: excluded neighbours, links, evidence and duplicate previews stay out. A similarity anchor does not widen the results.
+
+Privacy prevents accidental inclusion in broad reads; it is not authentication, access control or redaction. A sensitive note in a normal scope stays visible. Use an authenticating proxy where access needs protection. memi 0.5.0 and older ignore privacy. [JSONL backups](export-format.md#export) do not inherit read defaults.
+
 ## Kinds and types
 
 A **kind** says what sort of thing a record is. A **type** adds fields to it, such as a due date. A record needs a kind, but no type.

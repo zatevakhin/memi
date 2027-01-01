@@ -108,6 +108,78 @@ fn one_entity_across_scopes() {
 }
 
 #[test]
+fn persisted_privacy_keeps_shared_and_independently_described_entities() {
+    let server = TestServer::new();
+    let public = remember(
+        &server,
+        &[
+            "--scope",
+            "visible",
+            "--entity",
+            "person:shared",
+            "visible fixture",
+        ],
+    );
+    let hidden = remember(
+        &server,
+        &[
+            "--scope",
+            "hidden",
+            "--entity",
+            "person:shared",
+            "--entity",
+            "person:omitted",
+            "--entity",
+            "person:curated",
+            "hidden fixture",
+        ],
+    );
+    server.ok(&[
+        "entity",
+        "add",
+        "person:curated",
+        "--name",
+        "Independent fixture",
+    ]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "private",
+    ]);
+    let list = server.ok(&["entity", "list"]);
+    let rows = list["entities"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (key, count) in [("person:shared", 1), ("person:curated", 0)] {
+        assert_eq!(
+            rows.iter().find(|row| row["key"] == key).unwrap()["memories"],
+            count
+        );
+    }
+    let graph = server.ok(&["graph", "person:shared"]);
+    assert!(graph.to_string().contains(public["id"].as_str().unwrap()));
+    assert!(!graph.to_string().contains(hidden["id"].as_str().unwrap()));
+    let exact = server.ok(&["graph", "person:shared", "--scope", "hidden"]);
+    assert!(exact.to_string().contains(hidden["id"].as_str().unwrap()));
+    assert!(!exact.to_string().contains(public["id"].as_str().unwrap()));
+    let changed = server.ok(&["entity", "add", "person:shared", "--name", "Shared fixture"]);
+    assert_eq!(changed["entity"]["memories"], 1, "{changed}");
+    let curated = server.ok(&["entity", "show", "person:curated"]);
+    assert_eq!(curated["name"], "Independent fixture");
+    assert_eq!(curated["memories"], 0);
+    let exact = server.ok(&[
+        "entity",
+        "list",
+        "--scope",
+        "hidden",
+        "--match",
+        "person:omitted",
+    ]);
+    assert_eq!(exact["entities"][0]["memories"], 1);
+}
+
+#[test]
 fn first_write_creates_the_entity() {
     let server = TestServer::new();
     fault(
@@ -804,6 +876,51 @@ fn changed_values_conflict() {
     let stacked = edges(&graph, "stacked_on");
     assert_eq!(stacked.len(), 1, "{graph}");
     assert_eq!(stacked[0]["since"], "2026-12-01");
+}
+
+#[test]
+fn persisted_privacy_keeps_a_known_root_without_opening_its_neighbours() {
+    let server = TestServer::new();
+    let visible = remember(&server, &["--scope", "public", "fixture visible"]);
+    let hidden = remember(&server, &["--scope", "hidden", "fixture hidden"]);
+    let peer = remember(&server, &["--scope", "hidden", "fixture hidden peer"]);
+    let visible = visible["id"].as_str().unwrap();
+    let hidden = hidden["id"].as_str().unwrap();
+    let peer = peer["id"].as_str().unwrap();
+    server.ok(&["link", "add", visible, hidden, "--relation", "related"]);
+    server.ok(&["link", "add", hidden, peer, "--relation", "related"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "private",
+    ]);
+
+    let result = server.ok(&["get", visible]);
+    assert_eq!(result["memories"][0]["links"]["outgoing"], json!([]));
+    let result = server.ok(&["get", hidden]);
+    assert_eq!(result["memories"][0]["id"], hidden);
+    assert!(!result.to_string().contains(peer));
+    let result = server.ok(&["graph", hidden]);
+    assert_eq!(result["nodes"][0]["id"], hidden);
+    assert!(!result.to_string().contains(peer));
+    let result = server.ok(&["graph", hidden, "--scope", "hidden"]);
+    assert!(result.to_string().contains(peer));
+
+    let other = remember(&server, &["--scope", "public", "fixture other"]);
+    let other = other["id"].as_str().unwrap();
+    let link = ["link", "add", visible, other, "--relation", "related"];
+    let mut with_evidence = link.to_vec();
+    with_evidence.extend(["--evidence", peer]);
+    server.ok(&with_evidence);
+    for command in ["get", "graph"] {
+        assert!(!server.ok(&[command, visible]).to_string().contains(peer));
+        let elevated = server.ok(&[command, visible, "--privacy", "private"]);
+        assert!(elevated.to_string().contains(peer));
+    }
+    let conflict = fault(&server.run(&link), 3, "conflict");
+    assert!(!conflict.to_string().contains(peer));
 }
 
 #[test]
@@ -1511,6 +1628,62 @@ fn works_at(server: &TestServer, extra: &[&str]) -> (Vec<Value>, Vec<Value>) {
         .into_iter()
         .partition(|e| e.get("supported_by").is_some());
     (derived, manual)
+}
+
+#[test]
+fn persisted_privacy_does_not_promote_a_typed_claim_with_hidden_evidence() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    apply_and_bind(&server, &employment(), "*");
+    let premise = remember(&server, &["--scope", "hidden", "fixture premise"]);
+    let premise = premise["id"].as_str().unwrap();
+    let baseline = remember(&server, &["quartz baseline"]);
+    let baseline = baseline["id"].as_str().unwrap();
+    let claim = employed(&server, "global", "org:example", &[]);
+    let good = employed(&server, "global", "org:other", &[]);
+    server.ok(&["link", "add", &claim, baseline, "--relation", "elaborates"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "private",
+    ]);
+    assert!(server.stop().success());
+    let conn = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    conn.execute("INSERT INTO relations(from_kind,from_id,to_kind,to_id,relation,scope_id,created_at,source_version)
+        SELECT 'memory',public_id,'memory',?2,'derived_from',scope_id,created_at,1 FROM memories WHERE public_id=?1", [&claim, premise]).unwrap();
+    drop(conn);
+    let server = TestServer::start(home, &[], &[]);
+    let shown = server.ok(&["get", &claim, "--no-touch"]);
+    assert_eq!(shown["memories"][0]["support"], "unsupported");
+    assert!(shown["memories"][0].get("derived_relations").is_none());
+    assert!(!shown.to_string().contains(premise));
+    let (derived, _) = works_at(&server, &[]);
+    assert_eq!(derived.len(), 1);
+    assert_eq!(derived[0]["supported_by"], json!([good]));
+    let (derived, _) = works_at(&server, &["--privacy", "private"]);
+    assert_eq!(derived.len(), 2);
+    assert!(
+        derived
+            .iter()
+            .any(|edge| edge["supported_by"] == json!([claim]))
+    );
+    for (level, visible) in [("normal", false), ("private", true)] {
+        let brief = server.ok(&[
+            "context",
+            "--scope",
+            "*",
+            "--privacy",
+            level,
+            "--query",
+            "quartz",
+        ]);
+        let ids = ids(&brief, "items");
+        assert_eq!(ids.contains(&claim), visible);
+        assert!(ids.iter().any(|id| id == baseline));
+        assert!(!brief.to_string().contains(premise));
+    }
 }
 
 #[test]

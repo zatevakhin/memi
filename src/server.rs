@@ -33,6 +33,7 @@ pub struct Server {
     pub read_only: bool,
     pub default_scope: String,
     pub(crate) default_scope_supplied: bool,
+    pub(crate) default_privacy: crate::retrieval::Privacy,
     pub(crate) policy: ScopePolicy,
     shared: Arc<Shared>,
 }
@@ -90,7 +91,7 @@ impl ScopePolicy {
         }
     }
 
-    fn intersect_literals(&self, scopes: &[String]) -> Self {
+    pub(crate) fn intersect_literals(&self, scopes: &[String]) -> Self {
         let names: Vec<_> = scopes.iter().filter(|s| self.allows(s)).cloned().collect();
         Self {
             names: Some(names.into()),
@@ -206,6 +207,7 @@ impl Server {
             read_only: self.read_only || read_only,
             default_scope: default_scope.unwrap_or(&self.default_scope).to_owned(),
             default_scope_supplied: default_scope.is_some() || self.default_scope_supplied,
+            default_privacy: self.default_privacy,
             policy: self.policy.narrow(scopes),
             shared: self.shared.clone(),
         }
@@ -213,7 +215,8 @@ impl Server {
 
     pub(crate) async fn status(&self) -> Result<Value> {
         use crate::ops::embeddings::{StatusRequest, status};
-        let embedding = status(self, StatusRequest {}).await?;
+        let mut embedding = status(self, StatusRequest {}).await?;
+        let warnings = std::mem::take(&mut embedding.warnings);
         let error = embedding
             .last_error
             .as_ref()
@@ -228,8 +231,8 @@ impl Server {
         );
         mcp["url"] = json!(self.http.mcp_url());
         mcp["token"] = json!(self.http.mcp_token);
-        Ok(json!({
-            "state": if error.is_some() { "degraded" } else { "running" }, "pid": std::process::id(), "version": crate::VERSION,
+        let mut result = json!({
+            "state": if embedding.consecutive_failures > 0 { "degraded" } else { "running" }, "pid": std::process::id(), "version": crate::VERSION,
             "build": crate::BUILD, "protocol": protocol::VERSION, "started_at": self.started_at,
             "store": {"path": self.paths.db, "schema": SCHEMA, "size_bytes": fs::metadata(&self.paths.db).map_or(0, |m| m.len())},
             "socket": self.paths.socket, "http": self.http.to_json(), "mcp": mcp,
@@ -239,7 +242,11 @@ impl Server {
             "lua": {"compiled": cfg!(feature = "lua"), "enabled": self.lua_enabled},
             "subsystems": {"store": "ok", "embedding":subsystem, "mcp":"ok"},
             "options": self.options, "config": self.settings
-        }))
+        });
+        if !warnings.is_empty() {
+            result["warnings"] = json!(warnings);
+        }
+        Ok(result)
     }
 
     pub(crate) async fn dispatch(
@@ -268,7 +275,10 @@ impl Server {
             None
         };
         match method.as_str() {
-            "server.status" => self.status().await,
+            "server.status" => {
+                let scoped = crate::ops::read_scope_override(self, &params)?;
+                scoped.as_ref().unwrap_or(self).status().await
+            }
             "server.stop" => {
                 self.stopping.send_replace(true);
                 Ok(json!({"outcome":"stopping"}))
@@ -382,6 +392,7 @@ pub async fn serve(mut config: Config, options: Vec<String>) -> Result<()> {
         read_only,
         default_scope,
         default_scope_supplied,
+        default_privacy: Default::default(),
         policy,
         shared: Arc::new(Shared {
             store,

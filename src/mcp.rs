@@ -65,6 +65,7 @@ struct Profile {
     passive: bool,
     scopes: Option<Vec<String>>,
     default_scope: Option<String>,
+    privacy: crate::retrieval::Privacy,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -368,6 +369,46 @@ pub(crate) fn protect_keys(input: &[u8]) -> Option<Vec<u8>> {
     Some(result)
 }
 
+fn tool_arguments<'a>(input: &'a [u8], tool: &str) -> Option<&'a serde_json::value::RawValue> {
+    use serde_json::value::RawValue;
+    #[derive(Deserialize)]
+    struct Message<'a> {
+        method: String,
+        #[serde(borrow)]
+        params: &'a RawValue,
+    }
+    #[derive(Deserialize)]
+    struct Call<'a> {
+        name: String,
+        #[serde(borrow)]
+        arguments: &'a RawValue,
+    }
+    let message: Message<'_> = serde_json::from_slice(input).ok()?;
+    if message.method != "tools/call" {
+        return None;
+    }
+    let call: Call<'_> = serde_json::from_str(message.params.get()).ok()?;
+    (call.name == tool).then_some(call.arguments)
+}
+
+fn protect_mcp_input(input: &[u8]) -> Option<Vec<u8>> {
+    if let Some(args) = tool_arguments(input, "memory_export")
+        && ops::transfer::unique_selectors(args).is_err()
+        && let Ok(crate::package_file::JsonValue::<false>(mut request)) =
+            serde_json::from_slice(input)
+    {
+        // rmcp decodes arguments into a map. Make the duplicated selector fail
+        // operation validation instead of allowing the last value to win.
+        request["params"]["arguments"] = json!({"scope": false});
+        let mut bytes = serde_json::to_vec(&request).ok()?;
+        if input.ends_with(b"\n") {
+            bytes.push(b'\n');
+        }
+        return Some(bytes);
+    }
+    protect_keys(input)
+}
+
 pub(crate) fn restore_keys(object: JsonObject) -> JsonObject {
     fn restore(value: Value) -> Value {
         match value {
@@ -419,7 +460,7 @@ impl hyper::body::Body for ProtectedBody {
             }
         }
         let bytes = this.bytes.take().unwrap();
-        let data = protect_keys(&bytes).unwrap_or(bytes);
+        let data = protect_mcp_input(&bytes).unwrap_or(bytes);
         Poll::Ready(Some(Ok(hyper::body::Frame::data(data.into()))))
     }
 }
@@ -495,7 +536,7 @@ async fn protect_stream_keys(
             }
             writer.write_all(b"\n").await?;
         } else {
-            let protected = protect_keys(&line);
+            let protected = protect_mcp_input(&line);
             writer
                 .write_all(protected.as_deref().unwrap_or(&line))
                 .await?;
@@ -589,6 +630,10 @@ impl ServerHandler for Session {
             } else {
                 "Without selected scopes, recall and context discover across allowed scopes. "
             });
+            instructions.push_str(&format!(
+                "Read privacy defaults to {}. Override it for one request using privacy (resource reads: _meta.privacy). Literal and effective default scopes count as exact choices within policy. ",
+                server.default_privacy.as_str()
+            ));
             if server.policy.restricted() {
                 instructions.push_str(&format!("Allowed scopes: {:?}. ", server.policy.patterns()));
             }
@@ -654,9 +699,13 @@ impl ServerHandler for Session {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _: McpContext<RoleServer>,
+        context: McpContext<RoleServer>,
     ) -> std::result::Result<ReadResourceResponse, ErrorData> {
-        workflows::read_resource(&self.scoped()?, request.uri, self.profile.passive).await
+        let mut server = self.scoped()?;
+        if let Some(level) = context.meta.get("privacy") {
+            server.default_privacy = ops::parse_read_privacy(level).map_err(workflows::fault)?;
+        }
+        workflows::read_resource(&server, request.uri, self.profile.passive).await
     }
 
     async fn list_prompts(
@@ -757,6 +806,14 @@ impl ServerHandler for Session {
                 let content = ContentBlock::text(render_tool(method, &value));
                 let mut result = CallToolResult::structured(value);
                 result.content = vec![content];
+                if method == "export"
+                    && let Err(mut error) = protocol::check_export_frame(&serde_json::json!({
+                        "jsonrpc":"2.0", "id":context.id, "result":&result,
+                    }))
+                {
+                    error.message.push_str(" or stream the export with the CLI");
+                    return Ok(CallToolResponse::Complete(tool_error(&error)));
+                }
                 result
             }
             Err(error) => tool_error(&error),
@@ -781,11 +838,13 @@ impl Session {
         self.server
             .upgrade()
             .map(|server| {
-                server.scoped(
+                let mut scoped = server.scoped(
                     self.profile.read_only,
                     self.profile.scopes.as_deref(),
                     self.profile.default_scope.as_deref(),
-                )
+                );
+                scoped.default_privacy = self.profile.privacy;
+                scoped
             })
             .ok_or_else(|| ErrorData::internal_error("server is stopping", None))
     }
@@ -848,7 +907,7 @@ fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
             "Start every session with this. Without a query it returns the pinned rules and preferences that always apply; with the task as query, what is known about it. A Markdown briefing; records no usage."
         }
         "memory_describe_scope" => {
-            "Set the description of an existing scope. Use an empty description to clear it."
+            "Set an existing scope's description, privacy, or both. An empty description clears it; normal clears the privacy override."
         }
         "memory_doctor" => "Check store, embedding endpoint, and worker health.",
         "memory_embeddings" => {
@@ -858,7 +917,9 @@ fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
             "List and show entities (things named type:key) with their aliases and counts, or curate one: add, set name, description and metadata, alias, unalias, remove. Changes need an unrestricted scope policy."
         }
         "memory_events" => "Read memory change events after a sequence cursor, one page at a time.",
-        "memory_export" => "Export memories as inline JSONL, up to 5 MiB.",
+        "memory_export" => {
+            "Inline JSONL (5 MiB): all allowed scopes at all levels, regardless of read defaults. One literal scope or inclusive privacy limit makes a partial file, not a redacted one. Opt in to forgotten records and stored vectors. memi 0.5.0 and older ignore privacy. Restore to an empty store or merge; replace overwrites included records. Interrupted imports keep committed batches."
+        }
         "memory_forget" => {
             "Hide memories from retrieval without deleting them. memory_restore undoes it."
         }
@@ -868,7 +929,7 @@ fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
         }
         "memory_history" => "Read previous versions of a memory.",
         "memory_import" => {
-            "Import inline memi JSONL, up to 5 MiB. Existing records are skipped by default."
+            "Restore the whole JSONL file (5 MiB), even if marked partial. Exports default to all allowed scopes at all levels; forgotten records and stored vectors are opt-in. memi 0.5.0 and older ignore privacy. Use an empty store for restore; otherwise merge. Skip keeps records; replace overwrites included records, never lowering privacy. Interrupted imports keep committed batches."
         }
         "memory_invalidate" => {
             "Mark memories as no longer true. They are kept but excluded from normal recall."
@@ -910,7 +971,7 @@ fn tool_description(name: &str, lua_enabled: bool) -> &'static str {
         "memory_stats" => "Report memory counts and embedding coverage.",
         "memory_used" => "Mark memories that helped with a task, boosting them in future recall.",
         "memory_catalog" => {
-            "Discover what is active: packages, memory types with fields and accepted values, named views and operations with parameters and availability, scopes (section scopes). Use search, package, type, view, operation or scope. Definition detail includes source. With check: true, preview what a binding would break. Read-only; call it before writing typed records in a new scope."
+            "Discover scopes, packages, types, views and operations. Use section: scopes to list scope names and levels; details require sufficient privacy or an exact scope. Use search, package, type, view, operation or scope for definitions. With check: true, preview what a binding would break. Read-only; call it before writing typed records in a new scope."
         }
         "memory_package" => {
             "Change packages (action apply, bind, unbind): apply a definition, bind or unbind a scope pattern. Needs an unrestricted scope policy; narrowing is refused while stored data would break."
@@ -1300,7 +1361,7 @@ fn render_tool(method: &str, value: &Value) -> String {
     if method == "export" {
         return "Exported JSONL is in structuredContent.jsonl".into();
     }
-    crate::render::text(method, value)
+    crate::render::mcp_text(method, value)
 }
 
 pub(crate) async fn attach_client(
@@ -1329,7 +1390,41 @@ pub(crate) async fn attach_client(
     Ok(client)
 }
 
+async fn forward_legacy_mcp(
+    line: &[u8],
+    writer: &mut (impl AsyncWrite + Unpin),
+    export_selection: bool,
+    partial_import: bool,
+) -> Result<()> {
+    if !export_selection
+        && let Some(args) = tool_arguments(line, "memory_export")
+        && let Ok(crate::package_file::JsonValue::<false>(args)) = serde_json::from_str(args.get())
+    {
+        protocol::require_export_selection(
+            args.get("scope").is_none() && args.get("privacy").is_none(),
+        )?;
+    }
+    if !partial_import && let Some(args) = tool_arguments(line, "memory_import") {
+        #[derive(Deserialize)]
+        struct Import {
+            jsonl: String,
+        }
+        if let Ok(args) = serde_json::from_str::<Import>(args.get()) {
+            let header = ops::transfer::import::Header::parse(
+                args.jsonl.lines().next().unwrap_or_default(),
+            )?;
+            protocol::require_partial_import(!header.partial())?;
+        }
+    }
+    writer
+        .write_all(line)
+        .await
+        .map_err(|_| protocol::unavailable())
+}
+
 pub(crate) async fn bridge(client: Client) -> Result<()> {
+    let export_selection = client.export_selection;
+    let partial_import = client.partial_import;
     let (mut reader, mut writer) = client.into_streams();
     let (send, mut input) = mpsc::channel(4);
     // Tokio stdin keeps its runtime alive during a blocked terminal read, even after a socket EOF.
@@ -1356,10 +1451,32 @@ pub(crate) async fn bridge(client: Client) -> Result<()> {
         .map_err(|_| protocol::unavailable())?;
     let mut stdout = tokio::io::stdout();
     let pipe_in = async {
+        let unavailable = |_| protocol::unavailable();
+        let mut line = Vec::new();
         while let Some(bytes) = input.recv().await {
-            writer.write_all(&bytes?).await?;
+            let bytes = bytes.map_err(unavailable)?;
+            if export_selection && partial_import {
+                writer.write_all(&bytes).await.map_err(unavailable)?;
+                continue;
+            }
+            for chunk in bytes.split_inclusive(|byte| *byte == b'\n') {
+                if line.len() + chunk.len() > protocol::MAX_FRAME + 1 {
+                    return Err(Error::usage(
+                        "MCP request exceeds the 8 MiB protocol frame limit",
+                    ));
+                }
+                line.extend_from_slice(chunk);
+                if chunk.ends_with(b"\n") {
+                    forward_legacy_mcp(&line, &mut writer, export_selection, partial_import)
+                        .await?;
+                    line.clear();
+                }
+            }
         }
-        writer.shutdown().await
+        if !line.is_empty() {
+            forward_legacy_mcp(&line, &mut writer, export_selection, partial_import).await?;
+        }
+        writer.shutdown().await.map_err(unavailable)
     };
     let pipe_out = async {
         // Forward complete frames only; a disconnected server may have sent a partial line.
@@ -1374,7 +1491,7 @@ pub(crate) async fn bridge(client: Client) -> Result<()> {
     tokio::select! {
         biased;
         result = pipe_in => {
-            result.map_err(|_| protocol::unavailable())?;
+            result?;
             timeout(Duration::from_secs(30), pipe_out).await.map_err(|_| protocol::unavailable())?.map_err(|_| protocol::unavailable())
         }
         _ = &mut pipe_out => Err(protocol::unavailable()),

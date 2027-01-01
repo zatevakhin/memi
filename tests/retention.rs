@@ -15,11 +15,19 @@ fn remember(server: &TestServer, text: &str, options: &[&str]) -> String {
 }
 
 #[test]
-fn okf_sync_keeps_reviewed_summary_and_respects_forget() {
+fn persisted_privacy_keeps_managed_sync_and_retention_deliberate() {
     let server = TestServer::new();
     let root = server.home.path().join("bundle");
     std::fs::create_dir(&root).unwrap();
     let file = root.join("page.md");
+    remember(&server, "fixture scope seed", &["--scope", "reading"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "reading",
+        "--privacy",
+        "confidential",
+    ]);
     std::fs::write(&file, "---\ntype: Metric\ntitle: Source title\n---\nbody").unwrap();
     let sync = || {
         server.ok(&[
@@ -35,8 +43,26 @@ fn okf_sync_keeps_reviewed_summary_and_respects_forget() {
         ])
     };
     sync();
-    let rows = server.ok(&["query", "--scope", "reading"]);
+    let rows = server.ok(&["query", "--scope", "reading", "--managed-source", "docs"]);
     let id = rows["items"][0]["id"].as_str().unwrap();
+    for level in ["normal", "private", "confidential"] {
+        let count = usize::from(level == "confidential");
+        let sources = server.ok(&["sources", "list", "--privacy", level]);
+        assert_eq!(sources["sources"].as_array().unwrap().len(), count);
+        let visible = server.ok(&[
+            "query",
+            "--scope",
+            "*",
+            "--privacy",
+            level,
+            "--managed-source",
+            "docs",
+        ]);
+        assert_eq!(visible["items"].as_array().unwrap().len(), count);
+        assert_eq!(visible.to_string().contains(id), count != 0);
+    }
+    let source = server.ok(&["sources", "list", "--scope", "reading"]);
+    assert_eq!(source["sources"][0]["counts"]["live"], 1);
     let get =
         || server.ok(&["--no-touch", "get", id, "--include-forgotten"])["memories"][0].clone();
     server.ok(&["write", "--id", id, "Keep my summary"]);
@@ -383,7 +409,7 @@ fn purged_memory_is_gone_everywhere() {
 }
 
 #[test]
-fn purged_source_remains_cited() {
+fn persisted_privacy_keeps_purged_source_citations_only_for_unfiltered_reads() {
     let server = TestServer::new();
     let a = remember(&server, "first", &[]);
     let b = remember(&server, "second", &[]);
@@ -413,6 +439,42 @@ fn purged_source_remains_cited() {
         expected
     );
     assert!(server.ok(&["get", &b])["memories"][0]["consolidated_at"].is_string());
+
+    remember(&server, "fixture", &["--scope", "hidden"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "private",
+    ]);
+    let filtered = server.ok(&["get", id]);
+    assert_eq!(filtered["memories"][0]["support"], "needs_review");
+    assert!(!filtered.to_string().contains(&a));
+    for (args, key) in [
+        (
+            &["recall", "--scope", "*", "--mode", "keyword", "orchard"][..],
+            "results",
+        ),
+        (&["query", "--scope", "*", "--needs-review"][..], "items"),
+    ] {
+        let result = server.ok(args);
+        assert_eq!(result[key][0]["id"], id);
+        assert_eq!(result[key][0]["support"], "needs_review");
+        assert!(!result.to_string().contains(&a));
+    }
+    for args in [
+        vec!["context", "--scope", "*"],
+        vec!["context", "--scope", "*", "--query", "orchard"],
+    ] {
+        let result = server.ok(&args);
+        assert!(!result["items"].to_string().contains(id));
+        assert!(!result.to_string().contains(&a));
+    }
+    assert_eq!(
+        server.ok(&["get", id, "--privacy", "private"])["memories"][0]["derived_from"],
+        expected
+    );
 }
 
 #[cfg(feature = "test-hooks")]

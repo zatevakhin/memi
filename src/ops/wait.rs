@@ -36,6 +36,8 @@ pub struct WaitResult {
     pub pending: i64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub memories: Vec<Observed>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<super::read::Warning>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -221,6 +223,7 @@ async fn observe(
             let request = request.clone();
             let policy = server.policy.clone();
             let enabled = server.embed.is_some();
+            let selection = crate::retrieval::ScopeSelection::broad(server);
             let (result, complete) = server
                 .store
                 .read(move |conn| {
@@ -229,28 +232,38 @@ async fn observe(
                         failed: 0,
                         pending: 0,
                         memories: Vec::new(),
+                        warnings: Vec::new(),
                     };
+                    let tx = conn.unchecked_transaction()?;
                     let now = model::timestamp(model::now());
                     if request.pending {
+                        let names = if request.scopes.is_empty() {
+                            let eligible = selection.eligible(&tx)?;
+                            result.warnings.extend(eligible.warning());
+                            eligible.names
+                        } else {
+                            request.scopes
+                        };
                         if enabled {
-                            let mut stmt = conn.prepare_cached(
+                            let mut stmt = tx.prepare_cached(
                                 "SELECT s.name,e.state,count(*) FROM memory_embeddings e
                             JOIN memories m ON m.id=e.memory_id JOIN scopes s ON s.id=m.scope_id
                             WHERE m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1)
-                            GROUP BY s.name,e.state",
+                              AND s.name IN (SELECT value FROM json_each(?2))
+                             GROUP BY s.name,e.state",
                             )?;
-                            for row in stmt.query_map(params![now], |r| {
-                                Ok((
-                                    r.get::<_, String>(0)?,
-                                    r.get::<_, String>(1)?,
-                                    r.get::<_, i64>(2)?,
-                                ))
-                            })? {
+                            for row in stmt.query_map(
+                                params![now, serde_json::json!(names).to_string()],
+                                |r| {
+                                    Ok((
+                                        r.get::<_, String>(0)?,
+                                        r.get::<_, String>(1)?,
+                                        r.get::<_, i64>(2)?,
+                                    ))
+                                },
+                            )? {
                                 let (scope, state, count) = row?;
-                                if policy.allows(&scope)
-                                    && (request.scopes.is_empty()
-                                        || request.scopes.contains(&scope))
-                                {
+                                if policy.allows(&scope) {
                                     result.count(&state, count);
                                 }
                             }
@@ -258,7 +271,6 @@ async fn observe(
                         let complete = result.pending == 0;
                         return Ok((result, complete));
                     }
-                    let tx = conn.unchecked_transaction()?;
                     for id in request.ids {
                         let embedding = get_required(&tx, &id, &now, &policy)?.embedding;
                         result.count(&embedding.state, 1);
@@ -284,7 +296,8 @@ async fn observe(
                 match change {
                     Ok(event)
                         if event.kind.starts_with("memory.")
-                            || event.kind.starts_with("embedding.") =>
+                            || event.kind.starts_with("embedding.")
+                            || event.kind == "scope.updated" =>
                     {
                         continue 'waiting;
                     }

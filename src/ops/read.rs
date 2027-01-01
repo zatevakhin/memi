@@ -134,7 +134,9 @@ pub(crate) fn links(conn: &Connection, id: &str, policy: &ScopePolicy) -> Result
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (mut link, scope, relation_scope) in rows {
-        if scope.as_ref().is_some_and(|scope| !policy.allows(scope))
+        if scope
+            .as_ref()
+            .map_or_else(|| policy.restricted(), |scope| !policy.allows(scope))
             || !policy.allows(&relation_scope)
         {
             continue;
@@ -193,11 +195,13 @@ fn near_duplicates(
 
 pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) -> Result<GetResult> {
     let policy = server.policy.clone();
+    let selection = ScopeSelection::broad(server);
     let result = server
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
-            get_on(&tx, &policy, request)
+            let (visible, filtered) = selection.neighbours(&tx)?;
+            get_filtered(&tx, &policy, &visible, filtered, request)
         })
         .await?;
     if !no_touch {
@@ -209,14 +213,25 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
     Ok(result)
 }
 
+#[cfg(feature = "lua")]
 pub(crate) fn get_on(
     conn: &Connection,
     policy: &ScopePolicy,
     request: GetRequest,
 ) -> Result<GetResult> {
+    get_filtered(conn, policy, policy, policy.restricted(), request)
+}
+
+pub(crate) fn get_filtered(
+    conn: &Connection,
+    access: &ScopePolicy,
+    policy: &ScopePolicy,
+    filtered: bool,
+    request: GetRequest,
+) -> Result<GetResult> {
     validate_ids(&request.ids)?;
     let now = model::timestamp(model::now());
-    let mut support = SupportReader::new(conn, policy, &now);
+    let mut support = SupportReader::new(conn, policy, &now).reject_unknown_sources(filtered);
     let mut result = GetResult {
         memories: Vec::new(),
         missing: Vec::new(),
@@ -226,7 +241,7 @@ pub(crate) fn get_on(
     for id in request.ids.into_iter().filter(|id| seen.insert(id.clone())) {
         let found = records::by_id(conn, &id, &now)?;
         if let Some(record) = &found {
-            policy.check(&record.memory.scope)?;
+            access.check(&record.memory.scope)?;
         }
         if let Some(mut record) = found
             && (request.include_forgotten || record.memory.state != "forgotten")
@@ -241,7 +256,13 @@ pub(crate) fn get_on(
                     policy,
                 )?,
                 near_duplicates: near_duplicates(conn, &id, &now, policy)?,
-                derived_relations: super::graph::derived_relations(conn, &id, &now, policy)?,
+                derived_relations: super::graph::derived_relations(
+                    conn,
+                    &id,
+                    &now,
+                    policy,
+                    &mut support,
+                )?,
                 insight: support.read(&record.memory)?,
                 memory: record.memory,
             });
@@ -361,6 +382,8 @@ pub struct Warning {
     pub message: String,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub qualification: Option<Qualification>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub counts: std::collections::BTreeMap<crate::retrieval::Privacy, usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -406,6 +429,7 @@ pub(crate) fn scope_warnings(
         vec![Warning {
             code: "default_scopes_empty".into(),
             qualification: None,
+            counts: Default::default(),
             message: format!(
                 "no scope was named and the default scopes ({}) hold no live memory; name scopes, or run scopes to list them",
                 searched.join(", ")
@@ -619,9 +643,13 @@ pub(crate) async fn stats_in(
     selection: Option<ScopeSelection>,
 ) -> Result<super::StatsResult> {
     let policy = server.policy.clone();
+    let selection = selection.unwrap_or_else(|| ScopeSelection::broad(server));
     server
         .store
-        .read(move |conn| stats_on(conn, &policy, selection))
+        .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            stats_on(&tx, &policy, Some(selection))
+        })
         .await
 }
 
@@ -631,26 +659,34 @@ pub(crate) fn stats_on(
     selection: Option<ScopeSelection>,
 ) -> Result<super::StatsResult> {
     let now = model::timestamp(model::now());
-    let selected = selection.as_ref().map(|s| s.resolve(conn)).transpose()?;
-    let mut stmt = conn.prepare("SELECT name FROM scopes")?;
-    let mut scopes = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .map(|r| r.map(|name| (name, Counts::default())))
+    let (names, warnings) = if let Some(selection) = &selection {
+        let eligible = selection.eligible(conn)?;
+        let warnings = eligible.warning().into_iter().collect();
+        (eligible.names, warnings)
+    } else {
+        let mut stmt = conn.prepare("SELECT name FROM scopes")?;
+        let mut names = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        names.retain(|name| policy.allows(name));
+        (names, Vec::new())
+    };
+    let scope_json = serde_json::json!(names).to_string();
+    // Selection keeps requested literals even when they have never existed.
+    let mut scopes = conn
+        .prepare("SELECT name FROM scopes WHERE name IN (SELECT value FROM json_each(?1))")?
+        .query_map([&scope_json], |row| {
+            Ok((row.get::<_, String>(0)?, Counts::default()))
+        })?
         .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
-    match &selected {
-        Some(selected) => scopes.retain(|name, _| selected.binary_search(name).is_ok()),
-        None => scopes.retain(|name, _| policy.allows(name)),
-    }
     let mut counts = Counts::default();
     let mut stmt = conn.prepare("SELECT s.name, CASE WHEN m.status='live' AND m.expires_at <= ?1 THEN 'expired' ELSE m.status END AS effective_state,
             m.kind,e.state,count(*),sum(CASE WHEN m.kind <> 'insight' AND m.consolidated_at IS NULL AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1) THEN 1 ELSE 0 END),
             sum(m.pinned),sum(CASE WHEN m.access_count=0 AND m.use_count=0 THEN 1 ELSE 0 END),max(m.created_at)
             FROM memories m JOIN scopes s ON s.id=m.scope_id LEFT JOIN memory_embeddings e ON e.memory_id=m.id
               AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'
-            WHERE ?2 IS NULL OR s.name=?2 GROUP BY s.name,effective_state,m.kind,e.state")?;
-    // A literal scope narrows the query; a pattern counts every scope, then keeps the selected.
-    let literal = selection.as_ref().and_then(ScopeSelection::single_literal);
-    for group in stmt.query_map(rusqlite::params![now, literal], |r| {
+            WHERE s.name IN (SELECT value FROM json_each(?2)) GROUP BY s.name,effective_state,m.kind,e.state")?;
+    for group in stmt.query_map(rusqlite::params![now, scope_json], |r| {
         Ok(CountGroup {
             scope: r.get(0)?,
             state: r.get(1)?,
@@ -676,7 +712,11 @@ pub(crate) fn stats_on(
         .map(ScopeSelection::literals)
         .unwrap_or_default();
     scopes.retain(|name, scope_counts| !scope_counts.forgotten_only() || literals.contains(name));
-    Ok(super::StatsResult { counts, scopes })
+    Ok(super::StatsResult {
+        counts,
+        scopes,
+        warnings,
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -686,11 +726,20 @@ pub struct ScopesRequest {
     /// Also list scopes whose memories are all superseded, invalidated, expired or inactive.
     #[serde(default)]
     pub all: bool,
+    pub scope: Option<String>,
+    pub privacy: crate::retrieval::Privacy,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ScopeInfo {
     pub scope: String,
+    pub privacy: crate::retrieval::Privacy,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub details: Option<ScopeDetails>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+pub struct ScopeDetails {
     pub description: Option<String>,
     pub live: i64,
     pub updated_at: String,
@@ -714,23 +763,47 @@ pub(crate) fn scopes_on(
     policy: &ScopePolicy,
     request: ScopesRequest,
 ) -> Result<ScopesResult> {
+    use crate::retrieval::Privacy;
+
+    if let Some(scope) = &request.scope {
+        model::validate_scope(scope)?;
+        policy.check(scope)?;
+    }
     let now = model::timestamp(model::now());
-    let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at, s.description FROM scopes s
+    let mut stmt = conn.prepare("SELECT s.name, count(m.id), s.updated_at, s.description, p.privacy
+            FROM scopes s
+            LEFT JOIN scope_privacy p ON p.scope_id=s.id
             LEFT JOIN memories m ON m.scope_id=s.id AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1)
-            WHERE (?2 IS NULL OR instr(s.name,?2)=1)
+            WHERE (?2 IS NULL OR instr(s.name,?2)=1) AND (?3 IS NULL OR s.name=?3)
               AND EXISTS(SELECT 1 FROM memories f WHERE f.scope_id=s.id AND f.status<>'forgotten')
-            GROUP BY s.id ORDER BY s.name")?;
-    let mut scopes = stmt
-        .query_map(rusqlite::params![now, request.prefix], |r| {
-            Ok(ScopeInfo {
-                scope: r.get(0)?,
-                live: r.get(1)?,
-                updated_at: r.get(2)?,
-                description: r.get(3)?,
+            GROUP BY s.id HAVING (?4 OR count(m.id)>0) ORDER BY s.name")?;
+    let mut rows = stmt.query(rusqlite::params![
+        now,
+        request.prefix,
+        request.scope,
+        request.all
+    ])?;
+    let mut scopes = Vec::new();
+    while let Some(row) = rows.next()? {
+        let scope: String = row.get(0)?;
+        if !policy.allows(&scope) {
+            continue;
+        }
+        let privacy = row.get::<_, Option<Privacy>>(4)?.unwrap_or_default();
+        let details = if privacy <= request.privacy || request.scope.is_some() {
+            Some(ScopeDetails {
+                live: row.get(1)?,
+                updated_at: row.get(2)?,
+                description: row.get(3)?,
             })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    // V0.6: scopes without a live memory are listed only with `all`.
-    scopes.retain(|row| policy.allows(&row.scope) && (request.all || row.live > 0));
+        } else {
+            None
+        };
+        scopes.push(ScopeInfo {
+            scope,
+            privacy,
+            details,
+        });
+    }
     Ok(ScopesResult { scopes })
 }

@@ -66,8 +66,9 @@ A view is a saved question with a name. A package can bring views (`commitments.
 memi query --scope personal --view commitments.by-person --parameters '{"person":"person:alex"}' --limit 1
 ```
 
-- A declarative view has its own filters, order and type. You may add only `--scope`, `--limit`, `--cursor` and `--parameters`. Parameters fill in values, nothing else.
-- A view of a package runs in those of your scopes that the package is bound to. If there are none, no rows or program effects are produced.
+- A declarative view has its own filters, order and type. You may add only `--scope`, `--privacy`, `--limit`, `--cursor` and `--parameters`. Parameters fill in values, nothing else.
+- A package view runs only in selected scopes where the package is bound.
+- If the view doesn't exist or no selected scope is eligible, `query` returns `not_found` instead of an empty page. Check `--scope`, or `--privacy` if the task needs a higher level.
 - A [computed view](lua.md#save-a-program) uses read-only Lua and returns a JSON `value` instead of rows. It does not accept `--limit` or `--cursor`.
 
 ### Your own view

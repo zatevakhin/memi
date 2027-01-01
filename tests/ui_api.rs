@@ -457,6 +457,197 @@ async fn ui_honors_the_existing_scope_policy() {
 }
 
 #[tokio::test]
+async fn web_scope_hints_attenuate_broad_reads_and_restored_pins() {
+    let (home, _endpoint, http) = fixture("");
+    let seed = TestServer::start(home.clone(), &[], &[]);
+    let mut ids = Vec::new();
+    for (scope, note) in [
+        ("work:a", "Excluded amber tile"),
+        ("work:b", "Visible copper tile"),
+        ("work:c", "Confidential violet tile"),
+        ("denied", "Denied silver tile"),
+    ] {
+        let written = seed.ok(&["write", note, "--scope", scope, "--entity", "person:tiler"]);
+        ids.push(written["memory"]["id"].clone());
+    }
+    seed.ok(&[
+        "maintenance",
+        "describe-scope",
+        "work:c",
+        "--privacy",
+        "confidential",
+    ]);
+    for scope in ["work:c", "denied"] {
+        let file = seed.home.path().join("preview.json");
+        std::fs::write(
+            &file,
+            r#"{"name":"tiles","description":"Invented tiles","query":{}}"#,
+        )
+        .unwrap();
+        seed.ok(&["saved", "add", file.to_str().unwrap(), "--scope", scope]);
+    }
+    drop(seed);
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "work:*"], &[]);
+    let url = server.ui_url();
+    for scopes in [json!(["*"]), json!(["work:*"])] {
+        let args = json!({"scopes":scopes,"exclude_scopes":["work:a"],"privacy":"normal"});
+        let (status, page) = post(&http, &url, "records", args.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["searched_scopes"], json!(["work:b"]));
+        assert_eq!(page["warnings"][0]["counts"], json!({"confidential":1}));
+        let (status, tally) = post(&http, &url, "tally", args.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{tally}");
+        assert_eq!(tally["records"], 1);
+        let mut detail = args;
+        detail["ids"] = json!([ids[0], ids[1], ids[2]]);
+        let (status, detail) = post(&http, &url, "get", detail).await;
+        assert_eq!(status, StatusCode::OK, "{detail}");
+        assert_eq!(detail["memories"].as_array().unwrap().len(), 1);
+        assert_eq!(detail["memories"][0]["id"], ids[1]);
+    }
+    let (status, exact) = post(
+        &http,
+        &url,
+        "query",
+        json!({"view":"local.tiles","scopes":["work:c"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{exact}");
+    assert_eq!(exact["items"][0]["id"], ids[2]);
+    let (status, pin) = post(
+        &http,
+        &url,
+        "query",
+        json!({"view":"local.tiles","scopes":["work:c"],"pin":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{pin}");
+    let (status, detail) = post(
+        &http,
+        &url,
+        "get",
+        json!({"ids":[ids[2]],"scopes":["work:c"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["memories"], json!([]));
+    let (status, direct) = post(&http, &url, "get", json!({"ids":[ids[2]]})).await;
+    assert_eq!(status, StatusCode::OK, "{direct}");
+    assert_eq!(direct["memories"][0]["privacy"], "confidential");
+    for (scopes, expected) in [(json!(["work:*"]), &ids[1]), (json!(["work:c"]), &ids[2])] {
+        let (status, graph) = post(
+            &http,
+            &url,
+            "graph",
+            json!({"node":"person:tiler","scopes":scopes,"exclude_scopes":["work:a"]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{graph}");
+        assert_eq!(graph["nodes"].as_array().unwrap().len(), 2);
+        assert_eq!(graph["memories"].as_array().unwrap().len(), 1);
+        assert_eq!(&graph["memories"][0]["id"], expected);
+        assert!(!graph.to_string().contains("Denied silver tile"));
+    }
+    for (operation, args) in [
+        (
+            "query",
+            json!({"view":"local.tiles","scopes":["denied"],"pin":true,"privacy":"confidential"}),
+        ),
+        (
+            "get",
+            json!({"ids":[ids[3]],"scopes":["*"],"privacy":"confidential"}),
+        ),
+    ] {
+        let (status, answer) = post(&http, &url, operation, args).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert!(!answer.to_string().contains("Denied silver tile"));
+    }
+}
+
+#[tokio::test]
+async fn activity_privacy_filters_before_enriching_and_advances_the_cursor() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    let original = server.ok(&["write", "Fixture original"]);
+    let old = original["memory"]["id"].as_str().unwrap();
+    let replacement = server.ok(&[
+        "write",
+        "--supersede",
+        old,
+        "--scope",
+        "fixture-a",
+        "--entity",
+        "person:excluded",
+        "Excluded replacement",
+    ]);
+    let hidden = replacement["memory"]["id"].as_str().unwrap();
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "fixture-a",
+        "--privacy",
+        "private",
+    ]);
+    let (status, _) = post(
+        &http,
+        &server.ui_url(),
+        "changes",
+        json!({"entity":"person:excluded"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    server.ok(&["entity", "add", "person:fixture"]);
+    let removed = server.ok(&["entity", "show", "person:fixture"])["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    server.ok(&["entity", "remove", "person:fixture"]);
+    server.ok(&["wait", "--pending"]);
+    let newest = server.ok(&["events"])["next_since"].to_string();
+    let mut response = http
+        .get(format!(
+            "{}/ui/api/activity?privacy=normal&kind=memory.superseded&kind=entity.changed",
+            server.ui_url()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut raw = String::new();
+    while !raw.contains("\n\n") {
+        raw.push_str(std::str::from_utf8(&response.chunk().await.unwrap().unwrap()).unwrap());
+    }
+    let recent = raw.split("\n\n").next().unwrap();
+    assert!(recent.contains("event: recent"), "{recent}");
+    assert!(recent.contains(&format!("id: {newest}\n")), "{recent}");
+    assert!(
+        !recent.contains(old) && !recent.contains(hidden) && !recent.contains(&removed),
+        "{recent}"
+    );
+    let payload: Value = serde_json::from_str(
+        recent
+            .lines()
+            .find_map(|line| line.strip_prefix("data: "))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(payload["events"], json!([]));
+    assert_eq!(payload["warnings"][0]["counts"], json!({"private":1}));
+    assert_eq!(payload["warnings"].as_array().unwrap().len(), 1);
+    for invalid in ["1.25", "2e1", "unknown"] {
+        let response = http
+            .get(format!(
+                "{}/ui/api/activity?privacy={invalid}",
+                server.ui_url()
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+#[tokio::test]
 async fn ui_serves_the_graph_read() {
     let (home, _endpoint, http) = fixture("");
     let server = TestServer::start(home, &["--ui"], &[("MEMI_TEST_SCALE", "0.01")]);
@@ -481,6 +672,10 @@ async fn ui_serves_the_graph_read() {
     assert_eq!(status, StatusCode::OK, "{graph}");
     let mut cli = server.ok(&["graph", id, "--depth", "2"]);
     cli.as_object_mut().unwrap().remove("ok");
+    let mut graph = graph;
+    let memories = graph.as_object_mut().unwrap().remove("memories").unwrap();
+    assert_eq!(memories.as_array().unwrap().len(), 1);
+    assert_eq!(memories[0]["id"], id);
     assert_eq!(graph, cli);
     assert_eq!(graph["nodes"].as_array().unwrap().len(), 3, "{graph}");
     let changed = state();
@@ -967,6 +1162,61 @@ async fn compare_a_view_with_an_agent() {
     .unwrap();
     let after: Vec<Value> = tracked.iter().map(|id| usage(id)).collect();
     assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn web_query_does_not_discover_ineligible_views() {
+    let (home, _endpoint, http) = fixture("");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    commitments(&server);
+    let url = server.ui_url();
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "promises:demo",
+        "--privacy",
+        "confidential",
+    ]);
+    for (name, missing) in [
+        ("commitments.by-person", "commitments.missing"),
+        ("local.waiting", "local.missing"),
+    ] {
+        let (status, hidden) = post(
+            &http,
+            &url,
+            "query",
+            json!({"scopes":["absent*"],"view":name}),
+        )
+        .await;
+        let (absent_status, absent) = post(
+            &http,
+            &url,
+            "query",
+            json!({"scopes":["absent*"],"view":missing}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{hidden}");
+        assert_eq!(status, absent_status, "{absent}");
+        assert_eq!(
+            hidden["error"].to_string().replace(name, missing),
+            absent["error"].to_string()
+        );
+        let (status, pinned) = post(
+            &http,
+            &url,
+            "query",
+            json!({"scopes":["promises:demo"],"view":name,"pin":true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{pinned}");
+        let mut exact = json!({"scopes":["promises:demo"],"view":name});
+        if name.starts_with("commitments.") {
+            exact["parameters"] = json!({"person":"person:alex"});
+        }
+        let (status, visible) = post(&http, &url, "query", exact).await;
+        assert_eq!(status, StatusCode::OK, "{visible}");
+        assert_eq!(visible["view"]["name"], name);
+    }
 }
 
 #[tokio::test]

@@ -17,6 +17,8 @@ pub struct DoctorRequest {}
 #[derive(Default, Deserialize, Serialize, JsonSchema)]
 pub struct DoctorResult {
     pub checks: BTreeMap<String, Check>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<super::read::Warning>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -124,7 +126,12 @@ pub(crate) async fn doctor(server: &Server, _: DoctorRequest) -> DoctorResult {
             .into_iter()
             .map(|name| (name.into(), Check::fail(error.clone())))
             .collect(),
+        warnings: Vec::new(),
     });
+    let mut queue = queue;
+    if let Ok(queue) = &mut queue {
+        result.warnings = std::mem::take(&mut queue.warnings);
+    }
     let expected = queue.as_ref().ok().and_then(|queue| queue.dims);
     result.add(
         "embeddings",

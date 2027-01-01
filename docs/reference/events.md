@@ -54,6 +54,11 @@ The last line has `type` `done`, a `reason` and `next_since`:
 | `timeout` | Go on with `next_since` | 4 if a number was asked for and not reached, else 0 |
 | `server_stopping` | Go on when the server is back | 2 |
 | `lagged` | You read too slowly. Go on with `next_since`. | 3 |
+| `interrupted` | Ctrl-C before the server completed. Resume with `next_since`. | 4 |
+
+Broad reads use current scope levels, defaulting to `normal`. Raise the read level with `--privacy` or name a literal scope with `--scope`. When the server completes a page or follow, `next_since` advances past skipped events and any privacy omissions are reported together in one warning.
+
+If you press Ctrl-C before server completion, the last line has `complete: false` and `omitted: null` (unknown), with no grouped warning. `next_since` is the last event written, or the starting cursor if none was written. Without `--since`, that is the position captured when follow starts. It can lag behind the server. If a scope's privacy is lowered before you resume, events previously skipped after that cursor can now appear. Resuming from a server completion that already covered those events does not replay them.
 
 A position that is older than what is kept fails with `cursor_expired`. Read what is still there with `memi events` without `--since`, page by page, and follow from the last `next_since`. (`--follow` without `--since` would skip it.) Older changes are gone; look into the store for those.
 

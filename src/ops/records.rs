@@ -118,6 +118,9 @@ pub(crate) struct NamedWriteRequest {
     /// Preview the named transaction without committing.
     #[serde(default)]
     pub dry_run: bool,
+    /// Read level for the program; does not change write authority.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privacy: Option<crate::retrieval::Privacy>,
     /// Maximum JSON bytes in a Lua answer, from 1 to 1048576.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_answer_bytes: Option<u32>,
@@ -611,6 +614,7 @@ impl<'a> Ctx<'a> {
     pub(crate) fn new(server: &'a Server, instant: DateTime<Utc>) -> Self {
         Self {
             policy: &server.policy,
+            privacy: server.default_privacy,
             embed: server.embed.as_deref(),
             max_text: server.max_text_bytes,
             instant,
@@ -631,6 +635,7 @@ fn indexed(index: usize, mut error: Error) -> Error {
 
 pub(crate) struct Ctx<'a> {
     pub(crate) policy: &'a crate::server::ScopePolicy,
+    pub(crate) privacy: crate::retrieval::Privacy,
     pub(crate) embed: Option<&'a crate::embed::EmbedClient>,
     pub(crate) max_text: usize,
     pub(crate) instant: DateTime<Utc>,

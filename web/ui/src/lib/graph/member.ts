@@ -1,15 +1,16 @@
 import { ask } from '../api';
 import { notCurrent } from '../filters';
-import { byId, firstOf } from '../pages';
+import { firstOf, selectedDetails } from '../pages';
+import type { ScopeRequest } from '../scopes';
 import { identifies, keyName, named } from '../title';
-import type { Entities, GetResult, GraphEdge, GraphNode, GraphResult, Memory, MemoryDetails, Named, TypeDef } from '../types';
+import type { Entities, GraphEdge, GraphNode, GraphResult, Memory, MemoryDetails, Named, TypeDef } from '../types';
 import type { Bunch } from './fan';
 
 export type Neighbour = {
   id: string; sort: 'record' | 'entity';
   /** The type or kind that marks it; none when its target is gone. */
   mark?: string;
-  record?: Named; label?: string; state?: string; similarity?: number;
+  record?: Named; label?: string; scope?: string; state?: string; similarity?: number;
   /** How many connections it has itself. */
   weight: number;
   /** Of a record that is not current: when it ran out, why it is not, and the record that replaced it. */
@@ -105,34 +106,30 @@ const replacerOf = (record: MemoryDetails) => record.links.incoming.find((link) 
 function describeRecord(record: MemoryDetails): Neighbour {
   const { id, state, links } = record;
   return {
-    id, sort: 'record', mark: record.type ?? record.kind, record: named(record), state, weight: links.outgoing.length + links.incoming.length + record.entities.length,
+    id, sort: 'record', mark: record.type ?? record.kind, record: named(record), scope: record.scope, state, weight: links.outgoing.length + links.incoming.length + record.entities.length,
     ...(state === 'expired' ? { until: record.expires_at ?? undefined } : state === 'invalidated' ? { reason: record.status_reason ?? undefined } : state === 'superseded' ? { by: replacerOf(record) } : {}),
   };
 }
 
-const inScopes = (patterns: string[], scope: string) => patterns.some((pattern) => (pattern.endsWith('*') ? scope.startsWith(pattern.slice(0, -1)) : scope === pattern));
-
 /** The records around a record that did not fit in the graph's answer. */
-async function restOf(record: MemoryDetails, there: Set<string>, scopes: string[]) {
+async function restOf(record: MemoryDetails, there: Set<string>, selection: ScopeRequest) {
   const edges: GraphEdge[] = [...record.links.outgoing, ...record.links.incoming, ...(record.near_duplicates ?? []).map(({ id, similarity }) => ({ from: record.id, to: id, relation: 'near_duplicate', similarity }))];
   const other = (edge: GraphEdge) => (edge.from === record.id ? edge.to : edge.from);
-  const records = (await byId(edges.map(other).filter((id) => !there.has(id)))).filter((one) => one.state !== 'forgotten' && inScopes(scopes, one.scope));
+  const records = (await selectedDetails(edges.map(other).filter((id) => !there.has(id)), selection)).filter((one) => one.state !== 'forgotten');
   const ids = new Set(records.map((one) => one.id));
   return { records, edges: edges.filter((edge) => ids.has(other(edge))) };
 }
 
-export async function readMember(node: string, scopes: string[], types: Map<string, TypeDef>): Promise<MemberPicture> {
-  const graph = await ask<GraphResult>('graph', { node, scopes });
+export async function readMember(node: string, selection: ScopeRequest, types: Map<string, TypeDef>): Promise<MemberPicture> {
+  const graph = await ask<GraphResult>('graph', { node, ...selection });
   const middle = graph.nodes[0];
   const ids = graph.nodes.filter((one) => one.kind === 'memory' && one.summary !== undefined).map((one) => one.id);
   const keys = new Map(graph.nodes.flatMap((one) => (one.key ? [[one.id, one.key] as const] : [])));
-  const [got, used] = await Promise.all([
-    ids.length ? ask<GetResult>('get', { ids: ids.slice(0, 100) }).then((answer) => answer.memories) : Promise.resolve<MemoryDetails[]>([]),
-    keys.size ? ask<Entities>('entities', { keys: [...keys.values()].slice(0, 100), scopes, limit: 100 }).then((answer) => answer.entities) : [],
-  ]);
-  const self = got.find((record) => record.id === middle.id);
+  const used = keys.size ? (await ask<Entities>('entities', { keys: [...keys.values()].slice(0, 100), ...selection, limit: 100 })).entities : [];
+  const got = graph.memories;
+  const self = middle.kind === 'memory' ? got.find(({ id }) => id === middle.id) : undefined;
   if (graph.truncated && self) {
-    const rest = await restOf(self, new Set(ids), scopes);
+    const rest = await restOf(self, new Set(ids), selection);
     got.push(...rest.records);
     graph.edges.push(...rest.edges);
     graph.nodes.push(...rest.records.map(({ id, scope, state, summary, kind }): GraphNode => ({ kind: 'memory', id, scope, state, summary, memory_kind: kind })));
@@ -142,7 +139,7 @@ export async function readMember(node: string, scopes: string[], types: Map<stri
   const describe = (one: GraphNode): Neighbour => {
     if (one.kind === 'entity') return { id: one.key ?? one.id, sort: 'entity', mark: one.key ? typeOfKey(one.key) : undefined, label: one.name || (one.key ? keyName(one.key) : one.id), weight: uses.get(one.id) ?? 0 };
     const record = records.get(one.id);
-    if (!record) return { id: one.id, sort: 'record', mark: one.memory_kind, label: one.summary, state: one.state, weight: 0 };
+    if (!record) return { id: one.id, sort: 'record', mark: one.memory_kind, label: one.summary, scope: one.scope, state: one.state, weight: 0 };
     return describeRecord(record);
   };
   const neighbours = new Map(graph.nodes.map((one) => [one.id, describe(one)]));
@@ -170,36 +167,36 @@ export function pastOf(middle: string, items: PastItem[], mentions: Set<string>,
   return notCurrent(counts).map((one) => ({ ...one, id: `past ${middle} ${one.state}`, items: here(one.state) }));
 }
 
-export type Replacement = { id: string; mark: string; record: Named; state: string };
+export type Replacement = { id: string; scope: string; mark: string; record: Named; state: string };
 
 /** The end of the chain of records that replaced each of these, by the ID of the replaced one. */
-async function replacements(items: Neighbour[]): Promise<[string, Replacement][]> {
+async function replacements(items: Neighbour[], selection: ScopeRequest): Promise<[string, Replacement][]> {
   const known = new Map<string, MemoryDetails>();
   const asked = new Set<string>();
   const next = (record: MemoryDetails) => (record.state === 'live' ? undefined : replacerOf(record));
   let ids = items.flatMap((item) => item.by ?? []);
   while (ids.length) {
     for (const id of ids) asked.add(id);
-    const found = await byId(ids);
+    const found = await selectedDetails(ids, selection);
     for (const record of found) known.set(record.id, record);
     ids = found.flatMap((record) => next(record) ?? []).filter((id) => !asked.has(id));
   }
   return items.flatMap(({ id, by }): [string, Replacement][] => {
     let end = known.get(by ?? '');
     for (const seen = new Set([id]); end && !seen.has(end.id);) { seen.add(end.id); end = known.get(next(end) ?? '') ?? end; }
-    return end && end.state !== 'forgotten' ? [[id, { id: end.id, mark: end.type ?? end.kind, record: named(end), state: end.state }]] : [];
+    return end && end.state !== 'forgotten' ? [[id, { id: end.id, scope: end.scope, mark: end.type ?? end.kind, record: named(end), state: end.state }]] : [];
   });
 }
 
 /** What a list of records that are not current shows: `more` further ones about the entity in the middle, and what replaced them. */
-export async function readPast({ middle }: MemberPicture, past: Past, scopes: string[], types: Map<string, TypeDef>, more: number) {
+export async function readPast({ middle }: MemberPicture, past: Past, selection: ScopeRequest, types: Map<string, TypeDef>, more: number) {
   const { key } = middle;
   const there = new Set(past.items.map((item) => item.id));
   let items = past.items;
   let left = past.count > items.length;
   if (key && more) {
-    const page = await firstOf('records', { entities: [key], state: past.state, scopes }, items.length + more);
-    const records = new Map((await byId(page.items.map((record) => record.id).filter((id) => !there.has(id)))).map((record) => [record.id, record]));
+    const page = await firstOf('records', { entities: [key], state: past.state, ...selection }, items.length + more);
+    const records = new Map((await selectedDetails(page.items.map((record) => record.id).filter((id) => !there.has(id)), selection)).map((record) => [record.id, record]));
     const edges = [...records.values()].flatMap(({ id, relations }): GraphEdge[] => [
       ...(relations?.outgoing ?? []).filter((one) => one.entity.key === key).map(({ relation }) => ({ from: id, to: key, relation })),
       ...(relations?.incoming ?? []).filter((one) => one.entity.key === key).map(({ relation }) => ({ from: key, to: id, relation })),
@@ -208,5 +205,5 @@ export async function readPast({ middle }: MemberPicture, past: Past, scopes: st
     items = [...items, ...bunchesOf(key, edges, new Map([...records].map(([id, record]) => [id, describeRecord(record)])), records, new Map([[key, key]]), types).past];
     left = page.more;
   }
-  return { items, left, replaced: await replacements(items) };
+  return { items, left, replaced: await replacements(items, selection) };
 }

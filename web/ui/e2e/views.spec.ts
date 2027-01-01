@@ -22,6 +22,73 @@ test('Run a view without knowing a key', async ({ page, memi }) => {
   await expect(panel(page).getByText('2030-01-08')).toBeVisible();
 });
 
+test('View parameter choices narrow with the view selection', async ({ page, memi }) => {
+  await memi.install('*');
+  for (const [scope, key] of [['tile:a', 'Amber'], ['tile:b', 'Copper'], ['tile:c', 'Violet']]) {
+    await memi.write({ scope, type: 'tove', fields: { gyre: `vorpal:${key}` } });
+    await memi.write({ scope, type: 'blicket', fields: { chortle: `vorpal:${key}`, brillig: '2030-01-02' }, text: `${key} ticket` });
+  }
+  await memi.run('maintenance', 'describe-scope', 'tile:c', '--privacy', 'confidential');
+  await open(page, memi, 'views/jabber.uffish');
+  await page.getByLabel('day').fill('2030-01-01');
+  const choices = page.getByRole('region', { name: 'Choose thing' });
+  await expect(choices.getByRole('button', { name: /amber/i })).toBeVisible();
+  const scopes = page.locator('.scope-trigger');
+  await scopes.click();
+  const picker = page.getByRole('dialog', { name: 'Scopes' });
+  await picker.getByRole('button', { name: 'Scopes in tile:' }).click();
+  await picker.getByRole('checkbox', { name: /tile:a/ }).uncheck();
+  await page.keyboard.press('Escape');
+  await expect(choices.getByRole('button', { name: /copper/i })).toBeVisible();
+  await expect(choices.getByRole('button', { name: /amber|violet/i })).toHaveCount(0);
+  await page.getByRole('button', { name: 'thing: Choose' }).click();
+  await expect(page.getByRole('option')).toHaveText([/copper/i]);
+  await page.keyboard.press('Escape');
+  await scopes.click();
+  await picker.getByRole('checkbox', { name: /tile:c confidential/ }).check();
+  await page.keyboard.press('Escape');
+  await pick(page, 'thing', 'Violet', /violet/i);
+  await expect(page.getByRole('heading', { name: '1 record', exact: true })).toBeVisible();
+  await expect(page.locator('main a[href*="record="]:visible .privacy-label')).toHaveText('confidential');
+  await expect(page.getByRole('button', { name: /not searched/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Privacy', exact: true })).not.toHaveClass(/active/);
+});
+
+test('A view unavailable in the selection shows an empty state and one omission notice', async ({ page, memi }) => {
+  await memi.install('tile:*');
+  await memi.write({ scope: 'tile:open', type: 'tove', fields: { gyre: 'vorpal:amber', slithy: true } });
+  await memi.write({ scope: 'tile:vault', type: 'tove', fields: { gyre: 'vorpal:violet', slithy: true } });
+  await memi.write({ scope: 'spare', text: 'An unrelated tile' });
+  await memi.run('maintenance', 'describe-scope', 'tile:vault', '--privacy', 'confidential');
+
+  await open(page, memi, 'views/jabber.slithy-toves');
+  await expect(page.getByRole('heading', { name: '1 record', exact: true })).toBeVisible();
+  await page.locator('.scope-trigger').click();
+  const picker = page.getByRole('dialog', { name: 'Scopes' });
+  await picker.getByRole('button', { name: 'Scopes in tile:' }).click();
+  const unavailable = page.waitForResponse((response) => {
+    const request = response.request();
+    if (response.url() !== `${memi.url}/ui/api/query` || request.method() !== 'POST') return false;
+    const { view, exclude_scopes, privacy } = request.postDataJSON();
+    return view === 'jabber.slithy-toves' && privacy === 'normal' && exclude_scopes?.includes('tile:open');
+  });
+  await picker.getByRole('checkbox', { name: /^tile:open/ }).uncheck();
+  await page.keyboard.press('Escape');
+
+  const response = await unavailable;
+  expect(response.status()).toBe(404);
+  const { error } = await response.json();
+  expect(error).toMatchObject({ code: 'not_found', details: { view: 'jabber.slithy-toves' } });
+  await expect(page.getByRole('heading', { name: 'No records', exact: true })).toBeVisible();
+  const notice = page.getByRole('button', { name: /not searched\. Show them/ });
+  await expect(notice).toHaveText(/1 confidential scope not searched/);
+  await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
+  await expect(page.getByText(error.message, { exact: true })).toHaveCount(0);
+  await notice.click();
+  await expect(page.getByRole('heading', { name: '1 record', exact: true })).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
 test('A type without a view', async ({ page, memi }) => {
   await memi.install('home');
   await memi.write({ type: 'tove', fields: { gyre: 'vorpal:one', slithy: false, wabe: 0 } });
@@ -226,7 +293,7 @@ test('Inspect and explicitly run a saved program as passive data', async ({ page
     await run.click();
     await expect(result.locator('pre')).toBeVisible();
     expect(JSON.parse((await result.locator('pre').textContent())!)).toEqual({ data: [false, 0, null], label: 'initial', markup });
-    expect(seen).toEqual([{ view: 'local.answer', scopes: ['home'], parameters: { label: 'initial' }, max_answer_bytes: 1048576 }]);
+    expect(seen).toEqual([{ view: 'local.answer', scopes: ['home'], privacy: 'normal', parameters: { label: 'initial' }, max_answer_bytes: 1048576 }]);
   } else {
     await expect(unavailable).toBeVisible();
     await expect(run).toHaveCount(0);

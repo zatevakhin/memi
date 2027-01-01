@@ -43,6 +43,8 @@ A score is made of these parts. The weights are [settings](settings.md#search).
 
 In `keyword` and `hybrid`, the last three are multiplied by the relevance, so they cannot lift a weak match far. With an empty question they count in full. With equal scores the newer record comes first, then the higher ID.
 
+Words in hidden notes can slightly change the order and which hits make the keyword cut because BM25 uses the shared index, but hidden notes never take a candidate or result slot.
+
 ### Relevance
 
 - **Words** count by how much of the question a record covers, squared. A word and its other forms count once. Literal terms count more.

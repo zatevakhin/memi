@@ -3,6 +3,7 @@
   import { to } from '../address';
   import { Hold } from '../hold.svelte';
   import Mark from '../parts/Mark.svelte';
+  import PrivacyLabel from '../parts/PrivacyLabel.svelte';
   import Waiting from '../parts/Waiting.svelte';
   import { names } from '../store.svelte';
   import type { Overview } from '../types';
@@ -23,7 +24,7 @@
 </script>
 
 {#snippet row(group: Group)}
-  <li><a href={to.group(group.sort, group.name)} data-sveltekit-reset="false"><Mark name={group.name} of={group.sort === 'scope' ? 'scope' : undefined} /><span class="trunc">{group.name}</span>{#if group.sort === 'entity-type'}<span class="quiet small">entities</span>{/if}{#if group.sort === 'kind' && names.types.has(group.name)}<span class="quiet small">untyped</span>{/if}<span class="count">{group.count}</span></a></li>
+  <li><a href={to.group(group.sort, group.name)} data-sveltekit-reset="false"><Mark name={group.name} of={group.sort === 'scope' ? 'scope' : undefined} /><span class="trunc">{group.name}</span>{#if group.sort === 'scope'}<PrivacyLabel scope={group.name} />{/if}{#if group.sort === 'entity-type'}<span class="quiet small">entities</span>{/if}{#if group.sort === 'kind' && names.types.has(group.name)}<span class="quiet small">untyped</span>{/if}<span class="count">{group.count}</span></a></li>
 {/snippet}
 
 <nav aria-label="Shown by">{#each modes as [value, name, , href] (value)}<a {href} aria-current={mode === value ? 'page' : undefined}>{name}</a>{/each}</nav>

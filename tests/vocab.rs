@@ -976,6 +976,80 @@ fn inventory(required: bool) -> Value {
 }
 
 #[test]
+fn persisted_privacy_filters_package_check_before_the_diagnostic_limit() {
+    let server = TestServer::new();
+    apply(&server, &inventory(false));
+    server.ok(&["package", "bind", "inventory", "fixture:*"]);
+    let names = ["fixture:z", "fixture:y", "fixture:x"];
+    let levels = ["normal", "private", "confidential"];
+    let records = std::array::from_fn::<_, 3, _>(|i| {
+        let scope = names[i];
+        let row = server.ok(&[
+            "write",
+            "--scope",
+            scope,
+            "--type",
+            "asset",
+            "--fields",
+            r#"{"tag":"fixture"}"#,
+        ]);
+        server.ok(&[
+            "maintenance",
+            "describe-scope",
+            scope,
+            "--privacy",
+            levels[i],
+        ]);
+        row["memory"]["id"].as_str().unwrap().to_owned()
+    });
+    apply(&server, &inventory(true));
+    for (i, level) in levels.into_iter().enumerate() {
+        let result = server.ok(&[
+            "package",
+            "check",
+            "--name",
+            "inventory",
+            "--scope",
+            "fixture:*",
+            "--privacy",
+            level,
+            "--limit",
+            "1",
+        ]);
+        assert_eq!(result["check"]["total"], i + 1, "{result}");
+        assert_eq!(result["check"]["items"][0]["memory"], records[i]);
+        for omitted in &records[i + 1..] {
+            assert!(!result.to_string().contains(omitted));
+        }
+    }
+    let result = server.ok(&[
+        "package",
+        "check",
+        "--name",
+        "inventory",
+        "--scope",
+        names[2],
+    ]);
+    assert_eq!(result["check"]["total"], 1);
+    assert_eq!(result["check"]["items"][0]["memory"], records[2]);
+
+    server.ok(&["package", "unbind", "inventory", "fixture:*"]);
+    server.ok(&["package", "bind", "inventory", names[2]]);
+    let broad = [
+        "package",
+        "check",
+        "--name",
+        "inventory",
+        "--scope",
+        "fixture:*",
+    ];
+    fault(&server.run(&broad), 3, "not_found");
+    let mut elevated = broad.to_vec();
+    elevated.extend(["--privacy", "confidential"]);
+    assert!(server.ok(&elevated)["check"]["total"].is_number());
+}
+
+#[test]
 fn new_requirements_do_not_invent_facts() {
     let server = TestServer::new();
     apply(&server, &inventory(false));

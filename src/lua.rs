@@ -23,7 +23,7 @@ use crate::{
         lua::{Change, EvalRequest, EvalResult, Mode, SOURCE_BYTES, WriteRequest, WriteResult},
     },
     protocol::{RequestContext, deadline_error},
-    retrieval::ScopeSelection,
+    retrieval::{Privacy, ScopeSelection},
     server::Server,
     views::{self, ProgramDef},
 };
@@ -101,6 +101,7 @@ pub(crate) async fn dispatch(
             parameters,
             max_answer_bytes,
             dry_run,
+            privacy: _,
         } = ops::decode_preserving_numbers(&params)?;
         let mode = if dry_run { Mode::Preview } else { Mode::Commit };
         Request {
@@ -116,6 +117,7 @@ pub(crate) async fn dispatch(
             scopes,
             parameters,
             max_answer_bytes,
+            privacy: _,
         } = ops::decode_preserving_numbers(&params)?;
         Request {
             script,
@@ -151,12 +153,8 @@ pub(crate) async fn dispatch(
     if request.scopes.is_empty() {
         request.scopes.push(server.default_scope.clone());
     }
-    ScopeSelection::new(server, &request.scopes, None, false)?;
-    let default_scope = match request.scopes.as_slice() {
-        [one] if !crate::model::is_scope_pattern(one) => Some(one.as_str()),
-        _ => None,
-    };
-    let scoped = server.scoped(false, Some(&request.scopes), default_scope);
+    let selection = ScopeSelection::new(server, &request.scopes, None, false)?;
+    let scoped = server.scoped(false, Some(&request.scopes), one_scope(&request.scopes));
     let (_cancelled, control) = control(Some(context));
     match request.mode {
         None => {
@@ -164,8 +162,12 @@ pub(crate) async fn dispatch(
                 .store
                 .read(move |conn| {
                     let tx = conn.unchecked_transaction()?;
+                    let eligible = selection.eligible(&tx)?;
+                    let warnings = eligible.warning().into_iter().collect();
+                    request.scopes = eligible.names;
                     encode(EvalResult {
                         value: evaluate(&request, &control, &scoped, &tx, None, None)?,
+                        warnings,
                     })
                 })
                 .await
@@ -352,9 +354,16 @@ pub(crate) fn read_view_on(
     )
 }
 
+// An exact policy freezes the admitted scopes, including outer literal choices above the level.
+fn program_reader(server: &Server, scopes: &[String]) -> Server {
+    let mut reader = server.view_reader(scopes, one_scope(scopes));
+    reader.default_privacy = Privacy::Confidential;
+    reader
+}
+
 fn one_scope(scopes: &[String]) -> Option<&str> {
     match scopes {
-        [one] if !crate::model::is_scope_pattern(one) => Some(one),
+        [one] => Some(one),
         _ => None,
     }
 }
@@ -683,8 +692,11 @@ fn evaluate(
             .map(|name| identity(name, &request.scopes))
             .collect(),
     );
+    let reader = program_reader(server, &request.scopes);
     let host = Host {
-        server,
+        server: &reader,
+        write_server: server,
+        privacy: server.default_privacy,
         conn,
         control,
         scopes: &request.scopes,
@@ -1098,8 +1110,11 @@ struct Writer<'tx, 'conn> {
     remaining: Cell<usize>,
 }
 
+#[derive(Clone, Copy)]
 struct Host<'a, 'tx, 'conn> {
     server: &'a Server,
+    write_server: &'a Server,
+    privacy: Privacy,
     conn: &'a rusqlite::Connection,
     control: &'a Control,
     scopes: &'a [String],
@@ -1147,7 +1162,7 @@ fn outer_call_error(line: Option<usize>) -> Error {
     diagnostic(Error::usage("use memi inside run"), "host", line)
 }
 
-type HostAction<'a, 'tx, 'conn> = fn(&Host<'a, 'tx, 'conn>, Value) -> Result<Value>;
+type HostAction<'tx, 'conn> = for<'a> fn(&Host<'a, 'tx, 'conn>, Value) -> Result<Value>;
 
 fn bindings<'scope, 'env: 'scope, 'a, 'tx, 'conn>(
     lua: &Lua,
@@ -1169,7 +1184,7 @@ fn bindings<'scope, 'env: 'scope, 'a, 'tx, 'conn>(
         Ok(host.expect("open bindings have a host"))
     };
     let bindings = lua.create_table()?;
-    let bind = |name, operation, action: HostAction<'a, 'tx, 'conn>| {
+    let bind = |name, operation, action: HostAction<'tx, 'conn>| {
         bindings.raw_set(
             name,
             scope.create_function(move |lua, argument: LuaValue| {
@@ -1177,33 +1192,49 @@ fn bindings<'scope, 'env: 'scope, 'a, 'tx, 'conn>(
             })?,
         )
     };
-    bind("get", ops::read::GetRequest::META, Host::get)?;
-    bind("history", ops::changes::HistoryRequest::META, Host::history)?;
-    bind("graph", ops::graph::GraphRequest::META, Host::graph)?;
-    bind("stats", ops::StatsRequest::META, Host::stats)?;
-    bind("catalog", ops::catalog::CatalogRequest::META, Host::catalog)?;
+    bind("get", ops::read::GetRequest::META, |host, arg| {
+        host.get(arg)
+    })?;
+    bind(
+        "history",
+        ops::changes::HistoryRequest::META,
+        |host, arg| host.history(arg),
+    )?;
+    bind("graph", ops::graph::GraphRequest::META, |host, arg| {
+        host.graph(arg)
+    })?;
+    bind("stats", ops::StatsRequest::META, |host, arg| {
+        host.stats(arg)
+    })?;
+    bind(
+        "catalog",
+        ops::catalog::CatalogRequest::META,
+        |host, arg| host.catalog(arg),
+    )?;
     bind(
         "recall",
         crate::retrieval::RecallRequest::META,
-        Host::recall,
+        |host, arg| host.recall(arg),
     )?;
     bind(
         "context",
         crate::retrieval::ContextRequest::META,
-        Host::context,
+        |host, arg| host.context(arg),
     )?;
     bind(
         "similar",
         crate::retrieval::similar::SimilarRequest::META,
-        Host::similar,
+        |host, arg| host.similar(arg),
     )?;
     for (name, operation, action) in [
         (
             "write",
             ops::records::WriteRequest::META,
-            Host::write as HostAction<'a, 'tx, 'conn>,
+            (|host: &Host<'_, 'tx, 'conn>, arg| host.write(arg)) as HostAction<'tx, 'conn>,
         ),
-        ("link", ops::changes::LinkAddRequest::META, Host::link),
+        ("link", ops::changes::LinkAddRequest::META, |host, arg| {
+            host.link(arg)
+        }),
     ] {
         bindings.raw_set(
             name,
@@ -1255,20 +1286,58 @@ fn bindings<'scope, 'env: 'scope, 'a, 'tx, 'conn>(
     Ok(bindings)
 }
 
-impl Host<'_, '_, '_> {
+impl<'tx, 'conn> Host<'_, 'tx, 'conn> {
     fn call(
         &self,
         lua: &Lua,
         argument: LuaValue,
         operation: Metadata,
-        action: fn(&Self, Value) -> Result<Value>,
+        action: HostAction<'tx, 'conn>,
     ) -> mlua::Result<LuaValue> {
         self.checked(lua, || {
             self.charge_call()?;
             self.authorize(operation)?;
-            let argument = self.argument(lua, argument)?;
+            let mut argument = self.argument(lua, argument)?;
+            if operation.read_only
+                && let Some((server, scopes, privacy)) = self.narrow_read(&mut argument)?
+            {
+                let child = Host {
+                    server: &server,
+                    scopes: &scopes,
+                    privacy,
+                    ..*self
+                };
+                return self.result(lua, action(&child, argument)?);
+            }
             self.result(lua, action(self, argument)?)
         })
+    }
+
+    fn narrow_read(&self, argument: &mut Value) -> Result<Option<(Server, Vec<String>, Privacy)>> {
+        let Some(level) = argument
+            .as_object_mut()
+            .and_then(|fields| fields.remove("privacy"))
+        else {
+            return Ok(None);
+        };
+        let privacy = ops::parse_read_privacy(&level)?;
+        if privacy > self.privacy {
+            return Err(Error::usage(
+                "a Lua read cannot raise the outer privacy level",
+            ));
+        }
+        if privacy == self.privacy {
+            return Ok(None);
+        }
+        let scopes = ScopeSelection::broad(self.server)
+            .with_privacy(privacy)
+            .eligible(self.conn)?
+            .names;
+        Ok(Some((
+            program_reader(self.server, &scopes),
+            scopes,
+            privacy,
+        )))
     }
 
     fn authorize(&self, operation: Metadata) -> Result<()> {
@@ -1367,7 +1436,13 @@ impl Host<'_, '_, '_> {
         let ids = self.checked(lua, || {
             self.charge_call()?;
             self.authorize(ops::query::QueryRequest::META)?;
-            let input = empty_request(self.argument(lua, argument)?);
+            let mut input = empty_request(self.argument(lua, argument)?);
+            let narrowed = self.narrow_read(&mut input)?;
+            let (server, scopes) = narrowed
+                .as_ref()
+                .map_or((self.server, self.scopes), |(server, scopes, _)| {
+                    (server, scopes.as_slice())
+                });
             if input.as_object().is_some_and(|fields| {
                 ["cursor", "view"]
                     .iter()
@@ -1385,15 +1460,12 @@ impl Host<'_, '_, '_> {
                     self.server.lua_max_rows
                 )));
             }
-            if request.scopes.is_empty() && request.default_scope.is_none() {
-                request.scopes = self.scopes.to_vec();
-            }
-            let ids =
-                ops::query::ids_on(self.server, self.conn, request, &mut || self.charge_row())?;
+            default_selection(scopes, &mut request.scopes, &mut request.default_scope);
+            let ids = ops::query::ids_on(server, self.conn, request, &mut || self.charge_row())?;
             self.iterator_barrier()?;
-            Ok(ids)
+            Ok((ids, server.scoped(false, None, None)))
         })?;
-        self.iterator(scope, ids, self.server.scoped(false, None, None))
+        self.iterator(scope, ids.0, ids.1)
     }
 
     fn nested_view<'scope, 'env: 'scope>(
@@ -1419,12 +1491,12 @@ impl Host<'_, '_, '_> {
                 else {
                     return Err(Error::usage("view parameters must be an object"));
                 };
-                let request = QueryRequest {
-                    scopes: self.scopes.to_vec(),
+                let mut request = QueryRequest {
                     view: Some(name.clone()),
                     parameters: Some(parameters),
                     ..Default::default()
                 };
+                default_selection(self.scopes, &mut request.scopes, &mut request.default_scope);
                 let invocation =
                     query::view_on(self.server, self.conn, request, &mut || self.charge_row())?;
                 match invocation {
@@ -1448,9 +1520,11 @@ impl Host<'_, '_, '_> {
                                 "use fewer nested views",
                             ));
                         }
-                        let server = self.server.view_reader(scopes, one_scope(scopes));
+                        let server = program_reader(self.server, scopes);
                         let child = Host {
                             server: &server,
+                            write_server: self.write_server,
+                            privacy: self.privacy,
                             conn: self.conn,
                             control: self.control,
                             scopes,
@@ -1579,15 +1653,16 @@ impl Host<'_, '_, '_> {
         use ops::records::{self, Ctx, prepare_write};
         let writer = self.writer.expect("only mutation mode binds write");
         let request = records::decode_write(argument)?;
+        let server = self.write_server;
         if let Some(scope) = &request.scope {
-            self.server.policy.check(scope)?;
+            server.policy.check(scope)?;
         }
-        let prepared = prepare_write(&self.server.policy, &self.server.default_scope, request)?;
+        let prepared = prepare_write(&server.policy, &server.default_scope, request)?;
         let mut outbox = writer.outbox.borrow_mut();
         let result = prepared.run(
             writer.tx,
             &mut outbox,
-            &Ctx::new(self.server, crate::model::now()),
+            &Ctx::new(server, crate::model::now()),
             || self.charge_mutation(writer),
         )?;
         for item in result
@@ -1610,13 +1685,14 @@ impl Host<'_, '_, '_> {
         use ops::{changes::LinkAddRequest, relation};
         let writer = self.writer.expect("only mutation mode binds link");
         let LinkAddRequest { link } = decode(argument)?;
+        let server = self.write_server;
         if let Some(scope) = &link.scope {
-            self.server.policy.check(scope)?;
+            server.policy.check(scope)?;
         }
         let role = relation::validate_change(&link, true)?;
         self.charge_mutation(writer)?;
         let mut outbox = writer.outbox.borrow_mut();
-        let result = relation::change_in(writer.tx, &mut outbox, self.server, link, &role, true)?;
+        let result = relation::change_in(writer.tx, &mut outbox, server, link, &role, true)?;
         if result.changed {
             let event = outbox
                 .last_event()
@@ -1634,12 +1710,6 @@ impl Host<'_, '_, '_> {
         encode(result)
     }
 
-    fn scope_defaults(&self, scopes: &mut Vec<String>, default_scope: Option<&str>) {
-        if scopes.is_empty() && default_scope.is_none() {
-            scopes.extend_from_slice(self.scopes);
-        }
-    }
-
     fn require_local(&self, local: bool) -> Result<()> {
         if self.writer.is_some() && !local {
             let error = Error::usage("model-dependent retrieval is not allowed in lua.write");
@@ -1654,7 +1724,7 @@ impl Host<'_, '_, '_> {
         use crate::retrieval::{self, Mode};
         let mut request: retrieval::RecallRequest = decode(argument)?;
         self.require_local(request.mode == Mode::Keyword)?;
-        self.scope_defaults(&mut request.scopes, request.default_scope.as_deref());
+        default_selection(self.scopes, &mut request.scopes, &mut request.default_scope);
         let selection = ScopeSelection::for_retrieval(
             self.server,
             &request.scopes,
@@ -1688,7 +1758,7 @@ impl Host<'_, '_, '_> {
         let mut request: retrieval::ContextRequest = decode(empty_request(argument))?;
         let query = request.query.filter(|q| !q.trim().is_empty());
         self.require_local(query.is_none())?;
-        self.scope_defaults(&mut request.scopes, request.default_scope.as_deref());
+        default_selection(self.scopes, &mut request.scopes, &mut request.default_scope);
         let selection = ScopeSelection::for_retrieval(
             self.server,
             &request.scopes,
@@ -1729,7 +1799,7 @@ impl Host<'_, '_, '_> {
         use crate::retrieval::{semantic, similar};
         let mut request: similar::SimilarRequest = decode(argument)?;
         self.require_local(request.text.is_none())?;
-        self.scope_defaults(&mut request.scopes, request.default_scope.as_deref());
+        default_selection(self.scopes, &mut request.scopes, &mut request.default_scope);
         let selection = ScopeSelection::new(
             self.server,
             &request.scopes,
@@ -1881,6 +1951,20 @@ fn record_change(
         fields,
         issues: memory.validation.issues.clone(),
     })
+}
+
+fn default_selection(
+    eligible: &[String],
+    scopes: &mut Vec<String>,
+    default_scope: &mut Option<String>,
+) {
+    if scopes.is_empty() && default_scope.is_none() {
+        if let Some(scope) = one_scope(eligible) {
+            *default_scope = Some(scope.to_owned());
+        } else {
+            scopes.push("*".to_owned());
+        }
+    }
 }
 
 fn empty_request(value: Value) -> Value {

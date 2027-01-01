@@ -26,7 +26,11 @@ use super::{
 use crate::{
     error::{Error, Result},
     model,
-    ops::feed::{SELECT_EVENT, bounds, visible_event},
+    ops::{
+        feed::{SELECT_EVENT, Visibility, bounds, visible_event, warnings},
+        read::Warning,
+    },
+    retrieval::Privacy,
     server::{ScopePolicy, Server},
     store::{self, events::Event},
 };
@@ -41,6 +45,10 @@ struct Filter {
     last: usize,
     kinds: Vec<String>,
     scopes: Vec<String>,
+    exclude_scopes: Vec<String>,
+    privacy: Privacy,
+    resume: Option<i64>,
+    checkpoints: bool,
     technical: bool,
     /// Record types, and kinds of records without a type.
     types: Vec<String>,
@@ -58,6 +66,10 @@ impl Filter {
             last: LAST,
             kinds: Vec::new(),
             scopes: Vec::new(),
+            exclude_scopes: Vec::new(),
+            privacy: server.default_privacy,
+            resume: None,
+            checkpoints: false,
             technical: false,
             types: Vec::new(),
             untyped: Vec::new(),
@@ -73,6 +85,15 @@ impl Filter {
                 }
                 "kind" => filter.kinds.push(value),
                 "scope" => filter.scopes.push(value),
+                "exclude_scopes" => filter.exclude_scopes.push(value),
+                "privacy" => {
+                    filter.privacy = crate::ops::parse_read_privacy(&json!(value))?;
+                    filter.checkpoints = true;
+                }
+                "resume" => {
+                    filter.resume = Some(sequence(&value)?);
+                    filter.checkpoints = true;
+                }
                 "type" => filter.types.push(value),
                 "untyped" => filter.untyped.push(value),
                 "technical" => {
@@ -96,12 +117,15 @@ impl Filter {
             self.kinds.is_empty()
         };
         (named || unnamed)
-            && (self.scopes.is_empty()
-                || scope.is_some_and(|scope| {
-                    self.scopes
-                        .iter()
-                        .any(|pattern| model::scope_matches(pattern, scope))
-                }))
+            && (self.scopes.is_empty() || scope.is_some_and(|scope| self.selects(scope)))
+    }
+
+    fn selects(&self, scope: &str) -> bool {
+        self.scopes.is_empty()
+            || self
+                .scopes
+                .iter()
+                .any(|pattern| model::scope_matches(pattern, scope))
     }
 
     /// Whether a visible record of the event is of a wanted type or, without a type, of a wanted kind.
@@ -138,6 +162,10 @@ struct Recent {
     covers_from: Option<String>,
     /// Whether the browser asked to resume from a cursor the history no longer covers.
     expired: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reset: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<Warning>,
 }
 
 /// A feed event with what a person needs to recognise its records and entities.
@@ -175,8 +203,31 @@ struct Entity {
 
 enum Page {
     Recent(Recent),
-    /// Events after the cursor.
-    More(Vec<Change>),
+    More {
+        events: Vec<Change>,
+        warnings: Vec<Warning>,
+        reset: bool,
+        checkpoint: bool,
+    },
+}
+
+/// Invalidate old enriched rows if a scope was changed and is now excluded, including
+/// changes committed while disconnected. Do not send the scope name with the notice.
+fn invalidate(conn: &Connection, visibility: &Visibility, since: i64, next: i64) -> Result<bool> {
+    if visibility.omitted.is_empty() {
+        return Ok(false);
+    }
+    let mut statement = conn.prepare_cached(
+        "SELECT s.name FROM events e JOIN scopes s ON s.id=e.scope_id
+         WHERE e.seq>?1 AND e.seq<=?2 AND e.kind='scope.updated'",
+    )?;
+    let mut rows = statement.query(params![since, next])?;
+    while let Some(row) = rows.next()? {
+        if visibility.omitted.contains_key(&row.get::<_, String>(0)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Reads one page in one transaction: after `cursor`, or the recent events without one or when
@@ -186,19 +237,31 @@ fn page(
     filter: &Filter,
     policy: &ScopePolicy,
     cursor: Option<i64>,
+    opening: bool,
 ) -> Result<(Page, i64, bool)> {
     let tx = conn.unchecked_transaction()?;
     let (oldest, newest) = bounds(&tx)?;
+    let literals: Vec<_> = filter
+        .scopes
+        .iter()
+        .filter(|s| !model::is_scope_pattern(s))
+        .cloned()
+        .collect();
+    let policy = super::policy_except(&tx, policy, &filter.exclude_scopes)?;
+    let visibility = Visibility::new(&tx, &policy, filter.privacy, &literals)?;
+    let warnings = warnings(&visibility.omitted, |scope| filter.selects(scope));
     let wanted = |row: &Row<'_>| -> Result<Option<Event>> {
-        let event = visible_event(&tx, policy, row, |kind, scope| filter.accepts(kind, scope))?;
+        let event = visible_event(&tx, &visibility, row, |kind, scope| {
+            filter.accepts(kind, scope)
+        })?;
         Ok(match event {
-            Some(event) if filter.names_type(&tx, policy, &event.ids)? => Some(event),
+            Some(event) if filter.names_type(&tx, &visibility.policy, &event.ids)? => Some(event),
             _ => None,
         })
     };
     // A cursor beyond the head belongs to another store.
-    if let Some(since) = cursor.filter(|since| (oldest.saturating_sub(1)..=newest).contains(since))
-    {
+    let valid = cursor.filter(|since| (oldest.saturating_sub(1)..=newest).contains(since));
+    if let Some(since) = valid.filter(|_| !(opening && filter.resume.is_some())) {
         let mut events = Vec::new();
         let mut next = newest;
         let mut statement =
@@ -214,13 +277,20 @@ fn page(
                 next = newest;
             }
         }
-        let more = Page::More(describe(&tx, policy, events)?);
+        let more = Page::More {
+            events: describe(&tx, &visibility.policy, events)?,
+            warnings,
+            reset: invalidate(&tx, &visibility, since, next)?,
+            checkpoint: filter.checkpoints || !visibility.omitted.is_empty(),
+        };
         return Ok((more, next, next == newest));
     }
     let mut events = Vec::new();
     let mut cut = false;
-    let mut statement = tx.prepare_cached(&format!("{SELECT_EVENT} ORDER BY e.seq DESC"))?;
-    let mut rows = statement.query([])?;
+    let mut statement = tx.prepare_cached(&format!(
+        "{SELECT_EVENT} WHERE e.seq>?1 ORDER BY e.seq DESC"
+    ))?;
+    let mut rows = statement.query([valid.unwrap_or(0)])?;
     while let Some(row) = rows.next()? {
         if let Some(event) = wanted(row)? {
             if events.len() == filter.last {
@@ -236,7 +306,7 @@ fn page(
             Some(event) => event.time.clone(),
             None => model::timestamp(model::now()),
         })
-    } else if oldest > 1 {
+    } else if valid.is_none() && oldest > 1 {
         let time = tx.query_row(
             "SELECT time FROM events WHERE seq=?1",
             params![oldest],
@@ -251,9 +321,14 @@ fn page(
         None
     };
     let recent = Page::Recent(Recent {
-        events: describe(&tx, policy, events)?,
+        events: describe(&tx, &visibility.policy, events)?,
         covers_from,
-        expired: cursor.is_some(),
+        expired: cursor.is_some() && (valid.is_none() || cut),
+        reset: match valid {
+            Some(since) => invalidate(&tx, &visibility, since, newest)?,
+            None => cursor.is_some(),
+        },
+        warnings,
     });
     Ok((recent, newest, true))
 }
@@ -339,14 +414,18 @@ fn last_event_id(headers: &HeaderMap) -> Result<Option<i64>> {
     headers
         .get("last-event-id")
         .map(|header| {
-            header
-                .to_str()
-                .ok()
-                .and_then(|value| value.parse::<i64>().ok())
-                .filter(|seq| *seq >= 0)
-                .ok_or_else(|| Error::usage("Last-Event-ID must be a nonnegative event sequence"))
+            sequence(header.to_str().unwrap_or_default())
+                .map_err(|_| Error::usage("Last-Event-ID must be a nonnegative event sequence"))
         })
         .transpose()
+}
+
+fn sequence(value: &str) -> Result<i64> {
+    value
+        .parse()
+        .ok()
+        .filter(|seq| *seq >= 0)
+        .ok_or_else(|| Error::usage("activity cursor must be a nonnegative event sequence"))
 }
 
 fn data(frame: Frame, value: impl Serialize) -> Result<Frame> {
@@ -357,38 +436,69 @@ fn data(frame: Frame, value: impl Serialize) -> Result<Frame> {
 
 type Frames = mpsc::Sender<std::result::Result<Frame, Infallible>>;
 
+fn omission_counts(warnings: &[Warning]) -> std::collections::BTreeMap<Privacy, usize> {
+    warnings
+        .first()
+        .map(|warning| warning.counts.clone())
+        .unwrap_or_default()
+}
+
 /// Sends until the browser is gone or the store closes.
 async fn run(server: &Server, filter: &Filter, resume: Option<i64>, frames: &Frames) -> Result<()> {
     // Subscribe before the first read, so that no change falls between it and the wait.
     let mut changes = server.store.subscribe();
-    let mut cursor = resume;
-    let mut resuming = resume;
+    let mut cursor = resume.or(filter.resume);
+    let mut opening = true;
+    let mut current_omissions = std::collections::BTreeMap::new();
     loop {
         let (page, next, head) = {
             let (filter, policy) = (filter.clone(), server.policy.clone());
             server
                 .store
-                .read(move |conn| page(conn, &filter, &policy, cursor))
+                .read(move |conn| page(conn, &filter, &policy, cursor, opening))
                 .await?
         };
         let mut out = Vec::new();
         match page {
             Page::Recent(recent) => {
                 let frame = Frame::default().event("recent").id(next.to_string());
+                current_omissions = omission_counts(&recent.warnings);
                 out.push(data(frame, recent)?);
             }
-            Page::More(events) => {
-                if let Some(since) = resuming {
-                    let frame = Frame::default().event("ready").id(since.to_string());
+            Page::More {
+                events,
+                warnings,
+                reset,
+                checkpoint,
+            } => {
+                if opening {
+                    let frame = Frame::default()
+                        .event("ready")
+                        .id(cursor.unwrap_or(0).to_string());
                     out.push(data(frame, json!({}))?);
                 }
+                let omissions = omission_counts(&warnings);
+                if reset || current_omissions != omissions {
+                    current_omissions = omissions;
+                    out.push(data(
+                        Frame::default().event("privacy"),
+                        json!({"warnings": warnings, "reset": reset}),
+                    )?);
+                }
+                let last = events.last().map(|change| change.event.seq).or(cursor);
                 for change in events {
                     let frame = Frame::default().id(change.event.seq.to_string());
                     out.push(data(frame, change)?);
                 }
+                if checkpoint && last.is_none_or(|last| next > last) {
+                    out.push(data(
+                        Frame::default().event("checkpoint").id(next.to_string()),
+                        json!({}),
+                    )?);
+                }
             }
         }
-        resuming = None;
+        opening = false;
         cursor = Some(next);
         for frame in out {
             if frames.send(Ok(frame)).await.is_err() {
@@ -452,6 +562,10 @@ mod tests {
             last: LAST,
             kinds: Vec::new(),
             scopes: vec!["lab*".into()],
+            exclude_scopes: Vec::new(),
+            privacy: Privacy::Normal,
+            resume: None,
+            checkpoints: false,
             technical: false,
             types: Vec::new(),
             untyped: Vec::new(),

@@ -67,6 +67,7 @@ pub struct Meta {
 pub struct RequestContext {
     pub meta: Meta,
     pub stopping: watch::Receiver<bool>,
+    pub(crate) import_session: crate::ops::transfer::import::ImportSession,
     #[cfg(feature = "lua")]
     pub(crate) lua_operations: Option<Arc<[&'static str]>>,
     id: Value,
@@ -82,6 +83,7 @@ impl RequestContext {
                 no_touch,
             },
             stopping,
+            import_session: Default::default(),
             #[cfg(feature = "lua")]
             lua_operations: None,
             id: Value::Null,
@@ -103,10 +105,13 @@ impl RequestContext {
 
     /// A follower can finish with `lagged` if the connection's queue is full.
     pub(crate) async fn stream(&mut self, item: Value) -> crate::error::Result<()> {
+        let frame =
+            json!({"jsonrpc":"2.0", "method":"stream", "params":{"id":self.id, "item":item}});
+        check_export_frame(&frame)?;
         tokio::select! {
             biased;
             _ = self.stopping.wait_for(|stopping| *stopping) => Err(Error::new("server_stopping", "server is stopping")),
-            sent = self.output.send(json!({"jsonrpc":"2.0", "method":"stream", "params":{"id":self.id, "item":item}})) => {
+            sent = self.output.send(frame) => {
                 sent.map_err(|_| Error::new("connection_lost", "export connection closed"))
             }
         }
@@ -148,6 +153,16 @@ impl Request {
             return Err(invalid());
         }
         let method = value["method"].as_str().ok_or_else(invalid)?.to_owned();
+        if method == "export" && value.get("params").is_some_and(Value::is_object) {
+            #[derive(Deserialize)]
+            struct RawParams<'a> {
+                #[serde(borrow)]
+                params: &'a serde_json::value::RawValue,
+            }
+            let raw: RawParams<'_> = serde_json::from_slice(line).map_err(|_| invalid())?;
+            crate::ops::transfer::unique_selectors(raw.params)
+                .map_err(|error| failure(id.clone().unwrap_or_default(), -32602, error))?;
+        }
         let mut params = value.get("params").cloned().unwrap_or_else(|| json!({}));
         let obj = params.as_object_mut().ok_or_else(|| {
             failure(
@@ -190,6 +205,57 @@ pub fn protocol_mismatch(peer: &Value) -> Error {
         format!("protocol mismatch: local {VERSION}, peer {peer}; run `memi server restart`"),
     )
     .with_details(json!({"local":VERSION,"peer":peer}))
+}
+
+pub(crate) fn require_partial_import(supported: bool) -> crate::error::Result<()> {
+    if supported {
+        return Ok(());
+    }
+    Err(Error::new(
+        "protocol_mismatch",
+        "server does not advertise partial import safeguards; upgrade the server and run `memi server restart`",
+    ))
+}
+
+pub(crate) fn require_export_selection(supported: bool) -> crate::error::Result<()> {
+    if supported {
+        return Ok(());
+    }
+    Err(Error::new(
+        "protocol_mismatch",
+        "server does not advertise JSONL export selection; upgrade the server and run `memi server restart`",
+    ))
+}
+
+pub(crate) fn check_export_frame(frame: &impl serde::Serialize) -> crate::error::Result<()> {
+    check_frame(
+        frame,
+        "export exceeds the 8 MiB protocol frame limit; try a smaller selection or omit stored vectors",
+    )
+}
+
+pub(crate) fn check_import_frame(frame: &impl serde::Serialize) -> crate::error::Result<()> {
+    check_frame(
+        frame,
+        "import exceeds the 8 MiB protocol frame limit; shorten oversized JSONL records or remove optional vectors",
+    )
+}
+
+fn check_frame(frame: &impl serde::Serialize, message: &str) -> crate::error::Result<()> {
+    struct Budget(usize);
+    impl io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| io::Error::other("frame too large"))?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Budget(MAX_FRAME), frame).map_err(|_| Error::usage(message))
 }
 
 pub fn deadline_error() -> Error {
@@ -259,7 +325,7 @@ pub(crate) async fn serve_connection(
                     (
                         success(
                             id,
-                            json!({"protocol":VERSION, "server":{"name":"memi", "version":crate::VERSION, "build":crate::BUILD}, "features":{"mcp":server.mcp.is_some()}}),
+                            json!({"protocol":VERSION, "server":{"name":"memi", "version":crate::VERSION, "build":crate::BUILD}, "features":{"mcp":server.mcp.is_some(),"export_selection":true,"partial_import":true}}),
                         ),
                         true,
                     )
@@ -289,6 +355,7 @@ pub(crate) async fn serve_connection(
         }
     });
     let mut tasks = JoinSet::new();
+    let import_session = crate::ops::transfer::import::ImportSession::default();
     let mut requests = HashMap::<String, Option<oneshot::Sender<()>>>::new();
     // read_frame is not cancellation-safe. Keep the same future until it returns.
     let drain = 'connection: loop {
@@ -385,6 +452,7 @@ pub(crate) async fn serve_connection(
         let ctx = RequestContext {
             meta: request.meta,
             stopping: stopping.clone(),
+            import_session: import_session.clone(),
             #[cfg(feature = "lua")]
             lua_operations: None,
             id: id.clone(),

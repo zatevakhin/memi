@@ -228,7 +228,7 @@ async fn overview_describes_a_package_with_unknown_names() {
     // The untyped wug: Snicker, the other vorpal thing and the tove.
     assert_eq!(
         overview["record_types"]["items"][2]["members"],
-        json!([{"id":wug,"label":"an untyped wug","connections":3}])
+        json!([{"id":wug,"scope":"lab","label":"an untyped wug","connections":3}])
     );
     assert_eq!(
         overview["record_types"]["items"][0]["members"][2]["id"], plain,
@@ -433,7 +433,7 @@ async fn overview_cuts_pairs_of_topics_and_completes_those_of_one() {
 }
 
 #[tokio::test]
-async fn entities_are_ordered_by_use_filtered_and_paged() {
+async fn entities_are_ordered_by_use_filtered_and_paged_with_privacy_cursors() {
     let server = TestServer::start(TestHome::new(), &["--ui"], &[]);
     install(&server, "*");
     let url = server.ui_url();
@@ -516,6 +516,52 @@ async fn entities_are_ordered_by_use_filtered_and_paged() {
     assert_eq!((&past["live"], &past["memories"]), (&json!(0), &json!(1)));
     let named = read(&url, "entities", json!({"keys":["vorpal:past","no:body"]})).await;
     assert_eq!(named["entities"], json!([past]));
+
+    for operation in ["entities", "entity.list", "query"] {
+        let scopes = if operation == "query" {
+            vec!["*"]
+        } else {
+            vec![]
+        };
+        let mut args = json!({"limit":1,"scopes":scopes});
+        let first = read(&url, operation, args.clone()).await;
+        args["cursor"] = first["next_cursor"].clone();
+        assert!(args["cursor"].is_string());
+        assert_ne!(read(&url, operation, args.clone()).await, first);
+        let mut higher = args.clone();
+        higher["privacy"] = json!("private");
+        let (status, error) = call(&url, operation, higher).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{operation}: {error}");
+        assert!(error.to_string().contains("restart"), "{error}");
+        let set_global = |level| {
+            server.ok(&[
+                "maintenance",
+                "describe-scope",
+                "global",
+                "--privacy",
+                level,
+            ]);
+        };
+        set_global("private");
+        let (status, error) = call(&url, operation, args).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{operation}: {error}");
+        assert!(error.to_string().contains("restart"), "{error}");
+        let fresh = read(&url, operation, json!({"limit":1,"scopes":scopes})).await;
+        if operation == "query" {
+            assert_eq!(fresh["items"], json!([]));
+        } else {
+            assert_eq!(fresh["entities"][0]["memories"], 0, "{fresh}");
+            let next = read(
+                &url,
+                operation,
+                json!({"limit":1,"cursor":fresh["next_cursor"]}),
+            )
+            .await;
+            assert_ne!(fresh["entities"][0]["id"], next["entities"][0]["id"]);
+            assert_eq!(next["entities"][0]["memories"], 0, "{next}");
+        }
+        set_global("normal");
+    }
     for bad in [
         json!({"limit":0}),
         json!({"limit":101}),
@@ -569,7 +615,7 @@ async fn entities_go_on_where_the_overview_stops() {
     // No record mentions this one, so none of the past does.
     server.ok(&["entity", "add", "vorpal:unused", "--name", "Curated"]);
 
-    for scopes in [json!([]), json!(["lab"])] {
+    for scopes in [json!([]), json!(["*"]), json!(["lab"])] {
         let overview = read(&url, "overview", json!({"scopes":scopes})).await;
         let group = overview["entity_types"]["items"]
             .as_array()
@@ -609,7 +655,7 @@ async fn entities_go_on_where_the_overview_stops() {
             .collect();
         assert!(numbers.is_sorted_by(|a, b| a >= b), "{numbers:?}");
         let unused = listed.iter().any(|one| one["key"] == "vorpal:unused");
-        assert_eq!(unused, scopes == json!([]));
+        assert_eq!(unused, scopes != json!(["lab"]));
     }
     server.ok(&["write", "--scope", "attic", "--entity", "blicket:b", "y"]);
     let gone = write(&server, &["--scope", "attic", "--entity", "blicket:a", "z"]);
@@ -839,6 +885,134 @@ async fn ui_reads_reveal_nothing_of_hidden_scopes() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn web_graph_and_overview_use_the_filtered_snapshot() {
+    let home = TestHome::new();
+    let seed = TestServer::start(home.clone(), &[], &[]);
+    let thing = "person:sculptor";
+    let scopes = ["tiles:open", "tiles:studio", "tiles:vault", "locked:annex"];
+    let levels = ["normal", "private", "confidential", "confidential"];
+    let mut records = Vec::new();
+    for (scope, level) in scopes.into_iter().zip(levels) {
+        let id = write(
+            &seed,
+            &[
+                "--scope", scope, "--entity", thing, "--topic", "mosaic", scope,
+            ],
+        );
+        if level != "normal" {
+            seed.ok(&["maintenance", "describe-scope", scope, "--privacy", level]);
+        }
+        if let Some(first) = records.first().map(String::as_str) {
+            // Enrichment must also filter the links of a record that was admitted.
+            seed.ok(&["link", "add", first, &id, "--relation", "related"]);
+        }
+        records.push(id);
+    }
+    drop(seed);
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "tiles:*"], &[]);
+    let url = server.ui_url();
+
+    for (privacy, selection, included, omitted) in [
+        (
+            "normal",
+            json!(["*"]),
+            &scopes[..1],
+            json!({"private":1,"confidential":1}),
+        ),
+        (
+            "private",
+            json!(["*"]),
+            &scopes[..2],
+            json!({"confidential":1}),
+        ),
+        ("confidential", json!(["*"]), &scopes[..3], Value::Null),
+        ("normal", json!([scopes[2]]), &scopes[2..3], Value::Null),
+    ] {
+        let overview = read(
+            &url,
+            "overview",
+            json!({"scopes":selection,"privacy":privacy}),
+        )
+        .await;
+        let graph = read(
+            &url,
+            "graph",
+            json!({"node":thing,"scopes":selection,"privacy":privacy}),
+        )
+        .await;
+        for (operation, body) in [("graph", &graph), ("overview", &overview)] {
+            if omitted.is_null() {
+                assert!(body.get("warnings").is_none(), "{operation}: {body}");
+            } else {
+                let warnings = body["warnings"].as_array().unwrap();
+                assert_eq!(warnings.len(), 1, "{operation}: {body}");
+                assert_eq!(warnings[0]["code"], "privacy");
+                assert_eq!(warnings[0]["counts"], omitted, "{operation}: {body}");
+            }
+            let raw = body.to_string();
+            for (scope, id) in scopes.iter().zip(&records) {
+                if !included.contains(scope) {
+                    assert!(!raw.contains(scope), "{operation} leaked {scope}: {raw}");
+                    assert!(!raw.contains(id), "{operation} leaked {id}: {raw}");
+                }
+            }
+        }
+
+        let count = included.len();
+        let nodes = graph["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), count + 1);
+        assert_eq!(nodes[0]["key"], thing);
+        assert_eq!(nodes[0]["memories"], count);
+        assert_eq!(graph["edges"].as_array().unwrap().len(), count);
+        assert_eq!(graph["truncated"], false);
+        let graph_records = nodes.iter().filter(|n| n["kind"] == "memory");
+        let memories = graph["memories"].as_array().unwrap();
+        let members = overview["record_types"]["items"][0]["members"]
+            .as_array()
+            .unwrap();
+        for rows in [
+            graph_records.collect::<Vec<_>>(),
+            memories.iter().collect(),
+            members.iter().collect(),
+        ] {
+            assert_eq!(rows.len(), count, "{rows:?}");
+            for (scope, id) in scopes
+                .iter()
+                .zip(&records)
+                .filter(|(scope, _)| included.contains(scope))
+            {
+                let row = rows.iter().find(|row| row["id"] == *id).unwrap();
+                assert_eq!(row["scope"], *scope, "{row}");
+            }
+        }
+        assert_eq!(overview["records"], count);
+        assert_eq!(overview["scopes"]["total"], count);
+        assert_eq!(
+            overview["kinds"]["items"],
+            json!([{"kind":"note","records":count}])
+        );
+        assert_eq!(overview["record_types"]["total"], 1);
+        assert_eq!(overview["record_types"]["items"][0]["records"], count);
+        let entity = &overview["entity_types"]["items"][0];
+        assert_eq!(entity["entities"], 1);
+        assert_eq!(entity["records"], count);
+        assert_eq!(entity["members"][0]["connections"], count);
+        assert!(entity["members"][0].get("scope").is_none());
+        assert_eq!(
+            overview["topics"]["items"],
+            json!([{"topic":"mosaic","records":count}])
+        );
+        let mentions = overview["connections"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|link| link["via"] == "mention")
+            .unwrap();
+        assert_eq!(mentions["count"], count);
+    }
 }
 
 #[tokio::test]
@@ -1210,6 +1384,99 @@ async fn failed_embeddings_are_listed() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     panic!("the embedding did not fail");
+}
+
+#[tokio::test]
+async fn failed_embeddings_use_web_selection_before_counting_and_paging() {
+    let fake = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&fake.url, "");
+    let seed = TestServer::start(home.clone(), &["--ui"], &[]);
+    fake.configure(|behavior| {
+        behavior
+            .errors
+            .extend(vec![(400, "input refused".to_owned()); 20]);
+    });
+    let open = write(&seed, &["--scope", "tiles:open", "Unembedded tile"]);
+    let vault = write(&seed, &["--scope", "tiles:vault", "Unembedded vault"]);
+    let denied = write(&seed, &["--scope", "locked:annex", "Unembedded annex"]);
+    for scope in ["tiles:vault", "locked:annex"] {
+        seed.ok(&[
+            "maintenance",
+            "describe-scope",
+            scope,
+            "--privacy",
+            "confidential",
+        ]);
+    }
+    let mut total = 0;
+    for _ in 0..100 {
+        let failed = read(&seed.ui_url(), "failed", json!({"privacy":"confidential"})).await;
+        total = failed["total"].as_u64().unwrap();
+        if total == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        total, 3,
+        "all three embeddings must fail before testing selection"
+    );
+    drop(seed);
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "tiles:*"], &[]);
+    let url = server.ui_url();
+    for (selection, expected, omitted) in [
+        (json!({"scopes":["tiles:vault"]}), json!([vault]), false),
+        (
+            json!({"scopes":["*","tiles:vault"],"exclude_scopes":["tiles:open"]}),
+            json!([vault]),
+            false,
+        ),
+        (
+            json!({"scopes":["*","tiles:vault"],"exclude_scopes":["tiles:vault"]}),
+            json!([open]),
+            false,
+        ),
+        (json!({"scopes":["locked:*"]}), json!([]), false),
+        (json!({"scopes":["*"]}), json!([open]), true),
+        (json!({}), json!([open]), true),
+    ] {
+        let mut request = selection;
+        request["privacy"] = json!("normal");
+        let total = expected.as_array().unwrap().len();
+        for (offset, ids) in [(0, expected), (1, json!([]))] {
+            request["offset"] = json!(offset);
+            let (status, mut body) = call(&url, "failed", request.clone()).await;
+            assert_eq!(status, StatusCode::OK, "{request}: {body}");
+            let raw = body.to_string();
+            assert!(
+                !raw.contains(&denied) && !raw.contains("locked:annex"),
+                "{raw}"
+            );
+            assert!(!raw.contains("tiles:vault"), "{raw}");
+            let warnings = body.as_object_mut().unwrap().remove("warnings");
+            if omitted {
+                let warnings = warnings.as_ref().and_then(Value::as_array).unwrap();
+                assert_eq!(warnings.len(), 1, "{request}: {warnings:?}");
+                assert_eq!(warnings[0]["code"], "privacy");
+                assert_eq!(warnings[0]["counts"], json!({"confidential":1}));
+            } else {
+                assert!(warnings.is_none(), "{request}: {warnings:?}");
+            }
+            assert_eq!(body, json!({"ids": ids,"total":total}), "{request}");
+        }
+    }
+    let (status, body) = call(
+        &url,
+        "failed",
+        json!({"scopes":["locked:annex"],"privacy":"normal"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"]["code"], "permission_denied");
+    assert!(!body.to_string().contains(&denied), "{body}");
+    assert!(body.get("ids").is_none() && body.get("total").is_none());
+    assert!(body.get("warnings").is_none());
 }
 
 #[tokio::test]

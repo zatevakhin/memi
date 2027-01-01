@@ -1,13 +1,15 @@
 <script lang="ts">
   import { to } from '../address';
   import Mark from '../parts/Mark.svelte';
+  import PrivacyLabel from '../parts/PrivacyLabel.svelte';
+  import type { ScopeRequest } from '../scopes';
   import { place } from '../place.svelte';
   import RecordSaid from '../parts/RecordSaid.svelte';
   import { names } from '../store.svelte';
   import { keyName } from '../title';
   import type { MemberPicture, Neighbour } from './member';
   import PastSide from './PastSide.svelte';
-  let { member, scopes, open = $bindable() }: { member: MemberPicture; scopes: string[]; open: string[] } = $props();
+  let { member, selection, open = $bindable() }: { member: MemberPicture; selection: ScopeRequest; open: string[] } = $props();
   const FIRST = 5;
   const middle = $derived(member.middle);
   const title = $derived(middle.record ? names.title(middle.record) : { title: middle.label ?? '', rest: '' });
@@ -38,7 +40,7 @@
     <ul>
       {#each all ? bunch.items : bunch.items.slice(0, FIRST) as item (item.id)}
         <li>
-          {#if item.mark}<a href={to.node(item.sort, item.id)} data-sveltekit-reset="false"><Mark name={item.mark} /><span class="trunc" title={nameOf(item)}>{nameOf(item)}</span></a>
+          {#if item.mark}<a href={to.node(item.sort, item.id)} data-sveltekit-reset="false"><Mark name={item.mark} /><span class="trunc" title={nameOf(item)}>{nameOf(item)}</span><PrivacyLabel scope={item.scope} /></a>
           {:else}<span class="gone quiet">Unavailable <code>{item.id.slice(-8)}</code></span>{/if}
         </li>
       {/each}
@@ -47,7 +49,7 @@
   </section>
 {:else}{#if !member.past.length}<p class="quiet">No connections</p>{/if}{/each}
 {#if member.beyond && middle.key}<p><a href={to.list('entity', middle.key)}>{member.beyond} more records mention it</a></p>{/if}
-{#if member.past.length}<div class="past">{#each member.past as past (past.id)}<PastSide {member} {past} {scopes} open={open.includes(past.id)} ontoggle={() => toggle(past.id)} />{/each}</div>{/if}
+{#if member.past.length}<div class="past">{#each member.past as past (past.id)}<PastSide {member} {past} {selection} open={open.includes(past.id)} ontoggle={() => toggle(past.id)} />{/each}</div>{/if}
 
 <style>
   .said { display: flex; flex-direction: column; gap: 12px; align-items: stretch; }

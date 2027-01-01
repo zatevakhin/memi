@@ -2,20 +2,22 @@
   import { to } from '../address';
   import Icon from '../parts/Icon.svelte';
   import Mark from '../parts/Mark.svelte';
+  import PrivacyLabel from '../parts/PrivacyLabel.svelte';
+  import type { ScopeRequest } from '../scopes';
   import Trouble from '../parts/Trouble.svelte';
   import When from '../parts/When.svelte';
   import { Read } from '../read.svelte';
   import { names } from '../store.svelte';
   import { readPast, type MemberPicture, type Neighbour, type Past } from './member';
   // The neighbours in one state that is not current. They are asked for when somebody opens the list.
-  let { member, past, scopes, open, ontoggle }: { member: MemberPicture; past: Past; scopes: string[]; open: boolean; ontoggle: () => void } = $props();
+  let { member, past, selection, open, ontoggle }: { member: MemberPicture; past: Past; selection: ScopeRequest; open: boolean; ontoggle: () => void } = $props();
   const STEP = 100;
   let asked = $state(0);
   /** A list the picture has nothing of starts with its first ones. */
   const more = $derived(asked + (past.items.length ? 0 : STEP));
   // Read again with the picture, which waits while the reader is on it.
-  const read = new Read(async () => (open ? { more, ...(await readPast(member, past, scopes, names.types, more)) } : undefined), { paused: () => true })
-    .use(() => JSON.stringify([open, more, past.count, scopes, past.items.map((item) => item.id)]));
+  const read = new Read(async () => (open ? { more, ...(await readPast(member, past, selection, names.types, more)) } : undefined), { paused: () => true })
+    .use(() => JSON.stringify([open, more, past.count, selection, past.items.map((item) => item.id)]));
   /** The picture has the first ones at once. */
   const items = $derived.by(() => { const own = new Set(past.items.map((item) => item.id)); return [...past.items, ...(read.value?.items ?? []).filter((item) => !own.has(item.id))]; });
   const replaced = $derived(new Map(read.value?.replaced));
@@ -31,13 +33,13 @@
       {#each items as item (item.id)}
         {const now = $derived(replaced.get(item.id))}
         <li>
-          <a href={to.node('record', item.id)} data-sveltekit-reset="false">{#if item.mark}<Mark name={item.mark} />{/if}<span class="trunc" title={titleOf(item)}>{titleOf(item)}</span></a>
+          <a href={to.node('record', item.id)} data-sveltekit-reset="false">{#if item.mark}<Mark name={item.mark} />{/if}<span class="trunc" title={titleOf(item)}>{titleOf(item)}</span><PrivacyLabel scope={item.scope} /></a>
           <p class="quiet small wrap">
             <span>{#if item.how.direction !== 'both'}<span aria-label={item.how.direction === 'out' ? 'to' : 'from'}>{item.how.direction === 'out' ? '\u2192' : '\u2190'}</span>{/if} {item.how.name}</span>
             {#if item.until}<span>ran out <When at={item.until} /></span>{/if}
             {#if item.reason}<span>{item.reason}</span>{/if}
           </p>
-          {#if now}<p class="quiet small now">replaced by <a class="trunc" title={titleOf(now)} href={to.node('record', now.id)} data-sveltekit-reset="false">{titleOf(now)}</a>{#if now.state !== 'live'}<span>{now.state}</span>{/if}</p>{/if}
+          {#if now}<p class="quiet small now">replaced by <a class="trunc" title={titleOf(now)} href={to.node('record', now.id)} data-sveltekit-reset="false">{titleOf(now)}</a><PrivacyLabel scope={now.scope} />{#if now.state !== 'live'}<span>{now.state}</span>{/if}</p>{/if}
         </li>
       {/each}
     </ul>

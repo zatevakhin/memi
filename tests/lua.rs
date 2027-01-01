@@ -222,17 +222,35 @@ fn computed_view_is_not_a_page_and_stays_within_package_bindings() {
             "{result}"
         );
     }
-    let result = request(
+    for scope in ["test", "fleet:*", "fleet:a"] {
+        server.ok(&[
+            "maintenance",
+            "describe-scope",
+            scope,
+            "--privacy",
+            "confidential",
+        ]);
+    }
+    for params in [
+        json!({"scopes":["other"],"view":"answers.flag"}),
+        json!({"scopes":["*"],"view":"answers.flag"}),
+        json!({"scopes":["absent*"],"view":"answers.flag","parameters":{"unknown":true}}),
+    ] {
+        let result = request(&mut socket, "query", params);
+        assert_eq!(result["error"]["data"]["code"], "not_found", "{result}");
+    }
+    let nested = request(
+        &mut socket,
+        "lua.eval",
+        json!({"scopes":["other"],"lua":"return memi.view('answers.flag', {})"}),
+    );
+    assert!(nested.get("error").is_some(), "{nested}");
+    let exact = request(
         &mut socket,
         "query",
-        json!({"scopes":["other"],"view":"answers.flag"}),
+        json!({"scopes":["test"],"view":"answers.flag"}),
     );
-    assert_eq!(result["result"]["searched_scopes"], json!([]), "{result}");
-    assert_eq!(
-        result["result"].get("value"),
-        Some(&Value::Null),
-        "{result}"
-    );
+    assert_eq!(exact["result"]["value"], false, "{exact}");
 }
 
 #[test]
@@ -320,6 +338,176 @@ fn nested_views_share_authority_without_sharing_globals() {
     }
     assert_eq!(run(&mut socket, "answers.peek")["result"]["value"], 0);
     assert_eq!(retrieval_requests(), 1);
+}
+
+#[test]
+fn outer_privacy_fences_lua_reads_and_nested_views() {
+    if !cfg!(feature = "lua") {
+        return;
+    }
+    let server = server(true);
+    let mut ids = Vec::new();
+    for (scope, level) in [
+        ("fixture:a", "normal"),
+        ("fixture:b", "private"),
+        ("fixture:c", "confidential"),
+    ] {
+        let row = server.ok(&["write", "--scope", scope, scope]);
+        ids.push(row["memory"]["id"].as_str().unwrap().to_owned());
+        server.ok(&["maintenance", "describe-scope", scope, "--privacy", level]);
+    }
+    let mut socket = connect(&server);
+    let program = format!(
+        r#"
+        return {{type='view',name='outer',description='Outer',run=function()
+            local n=0
+            for _ in memi.view('fixture.rows', {{}}) do n+=1 end
+            return {{n=n, stats=memi.stats(), lookup=memi.get('{0}').scope,
+                graph=memi.graph({{node='{0}'}}), recall=memi.recall({{query='',mode='keyword'}})}}
+        end}}
+    "#,
+        ids[1]
+    );
+    let saved = request(
+        &mut socket,
+        "package.apply",
+        json!({
+            "definition":{"name":"fixture","description":"Fixture","views":{"rows":{"description":"Rows","query":{}}}},
+            "lua":[program,
+                "return {type='view',name='raise',description='Raise',run=function() return memi.stats({privacy='confidential'}) end}"]
+        }),
+    );
+    assert_eq!(saved["result"]["version"], 1, "{saved}");
+    for scope in ["fixture:a", "fixture:b", "fixture:c"] {
+        server.ok(&["package", "bind", "fixture", scope]);
+    }
+    let script = "return memi.view('fixture.outer', {})";
+    let scopes = ["fixture:*"];
+    let private = request(
+        &mut socket,
+        "lua.eval",
+        json!({"scopes":scopes,"privacy":"private",
+            "lua":"local n=0 for _ in memi.query({privacy='normal'}) do n+=1 end return n"}),
+    );
+    assert_eq!(private["result"]["value"], 1, "{private}");
+    let verify = |result: &Value| {
+        let value = &result["value"];
+        assert_eq!(value["n"], 2, "{result}");
+        assert_eq!(value["stats"]["scopes"].as_object().unwrap().len(), 2);
+        assert_eq!(value["lookup"], "fixture:b");
+        assert!(value["graph"].is_object());
+        assert!(!value.to_string().contains("privacy"));
+        assert!(!value.to_string().contains("fixture:c"));
+        let warnings = result["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1, "{result}");
+        assert_eq!(warnings[0]["counts"], json!({"confidential":1}));
+    };
+    for (method, args) in [
+        (
+            "query",
+            json!({"view":"fixture.outer","scopes":scopes,"privacy":"private"}),
+        ),
+        (
+            "lua.eval",
+            json!({"scopes":scopes,"privacy":"private","lua":script}),
+        ),
+    ] {
+        let reply = request(&mut socket, method, args);
+        let result = &reply["result"];
+        verify(result);
+        let text = memi::render::text(method, result);
+        assert_eq!(text.matches("Use --privacy confidential").count(), 1);
+        let rendered: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(rendered["value"], result["value"]);
+    }
+    let path = server.home.path().join("fixture.lua");
+    std::fs::write(&path, script).unwrap();
+    verify(&server.ok(&[
+        "lua",
+        "eval",
+        "--scope",
+        "fixture:*",
+        "--privacy",
+        "private",
+        "--in",
+        path.to_str().unwrap(),
+    ]));
+    let exact = request(
+        &mut socket,
+        "lua.eval",
+        json!({"scopes":["fixture:c"],"lua":format!("return memi.get({:?}).scope", ids[2])}),
+    );
+    assert_eq!(exact["result"]["value"], "fixture:c", "{exact}");
+    for script in [
+        "return memi.view('fixture.raise', {})".into(),
+        "return memi.stats({scope='fixture:c'})".into(),
+        format!("return memi.get({:?})", ids[2]),
+        format!("return memi.history({:?})", ids[2]),
+        format!("return memi.graph({{node={:?}}})", ids[2]),
+    ] {
+        let reply = request(
+            &mut socket,
+            "lua.eval",
+            json!({"scopes":scopes,"lua":script}),
+        );
+        assert!(reply.get("error").is_some(), "{reply}");
+    }
+    let hidden = "error('hidden-source-canary')";
+    let edit = "memi.write({text='staged fixture'}) return memi.view('fixture.outer', {})";
+    let blocked = "memi.write({text='rolled back fixture'}) return memi.get(args.id)";
+    for (scope, name, kind, body) in [
+        ("fixture:c", "hidden-view", "view", hidden),
+        ("fixture:c", "hidden-operation", "operation", hidden),
+        ("fixture:b", "edit", "operation", edit),
+        ("fixture:b", "blocked", "operation", blocked),
+    ] {
+        let params = if name == "blocked" {
+            "parameters={id={type='string'}},"
+        } else {
+            ""
+        };
+        let lua = format!(
+            "return {{type='{kind}',name='{name}',description='Discovery {name}',{params}run=function(args) {body} end}}"
+        );
+        let saved = request(&mut socket, "saved.add", json!({"scope":scope,"lua":lua}));
+        assert_eq!(saved["result"]["version"], 1, "{saved}");
+    }
+    for needle in ["hidden-view", "hidden-operation", "hidden-source-canary"] {
+        let list = server.ok(&["catalog", "--search", needle]);
+        assert!(!list.to_string().contains(needle), "{list}");
+    }
+    let exact = server.ok(&[
+        "catalog",
+        "--scope",
+        "fixture:c",
+        "--view",
+        "local.hidden-view",
+    ]);
+    assert!(exact["views"][0]["lua"].to_string().contains(hidden));
+    let mut write = |operation, privacy, preview, parameters| {
+        request(
+            &mut socket,
+            "write",
+            json!({"scope":"fixture:b","operation":operation,"privacy":privacy,
+                "dry_run":preview,"parameters":parameters}),
+        )
+    };
+    let rows = || {
+        server.ok(&["query", "--scope", "fixture:b"])["items"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    let preview = write("local.edit", "normal", true, json!({}));
+    assert_eq!(preview["result"]["committed"], false, "{preview}");
+    assert_eq!(preview["result"]["value"]["n"], 2, "{preview}");
+    assert_eq!(rows(), 1);
+    let blocked = write("local.blocked", "confidential", false, json!({"id":ids[2]}));
+    assert!(blocked.get("error").is_some(), "{blocked}");
+    assert_eq!(rows(), 1);
+    let commit = write("local.edit", "normal", false, json!({}));
+    assert_eq!(commit["result"]["committed"], true, "{commit}");
+    assert_eq!(rows(), 2);
 }
 
 #[cfg(feature = "lua")]
@@ -1330,6 +1518,59 @@ fn lua_mutation_is_explicit_and_never_grants_write_access() {
         eval(&mut socket, "return memi.stats().total")["result"]["value"],
         0
     );
+}
+
+#[cfg(feature = "lua")]
+#[test]
+fn lexical_recall_in_lua_sees_drafts_without_publishing_them() {
+    let server = server(true);
+    server.ok(&["write", "quartz", "--scope", "test"]);
+    server.ok(&["write", "quartz", "--scope", "hidden"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "confidential",
+    ]);
+    let mut socket = connect(&server);
+    let recall = |socket: &mut _| {
+        let reply = request(
+            socket,
+            "recall",
+            json!({
+                "query":"quartz", "scopes":["test"], "mode":"keyword", "explain":true,
+                "_meta":{"no_touch":true},
+            }),
+        );
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"]["results"].clone()
+    };
+    let before = recall(&mut socket);
+    assert_eq!(before.as_array().unwrap().len(), 1);
+    let lua = r#"
+        local new=memi.write({text='quartz draft'})
+        local hits=memi.recall({query='quartz', mode='keyword'}).results
+        for _, hit in hits do
+            if hit.id == new.memory.id then return #hits end
+        end
+        error('draft missing from keyword recall')
+    "#;
+    for dry_run in [true, false] {
+        let reply = request(
+            &mut socket,
+            "lua.write",
+            json!({"lua":lua,"scopes":["test"],"dry_run":dry_run}),
+        );
+        assert_eq!(reply["result"]["committed"], !dry_run, "{reply}");
+        assert_eq!(reply["result"]["value"], 2, "{reply}");
+        let after = recall(&mut socket);
+        if dry_run {
+            assert_eq!(after, before);
+        } else {
+            assert_eq!(after.as_array().unwrap().len(), 2);
+        }
+    }
 }
 
 #[cfg(feature = "lua")]

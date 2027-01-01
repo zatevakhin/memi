@@ -101,6 +101,8 @@ pub struct SourcesListRequest {
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct SourcesListResult {
     sources: Vec<Source>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<super::read::Warning>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -124,24 +126,26 @@ pub(crate) async fn list(
     server: &Server,
     request: SourcesListRequest,
 ) -> Result<SourcesListResult> {
-    if let Some(scope) = &request.scope {
-        model::validate_scope(scope)?;
-        server.policy.check(scope)?;
-    }
-    let policy = server.policy.clone();
+    use crate::retrieval::ScopeSelection;
+    let selection = match &request.scope {
+        Some(scope) => ScopeSelection::literal(server, scope)?,
+        None => ScopeSelection::broad(server),
+    };
     server.store.read(move |conn| {
+        let tx = conn.unchecked_transaction()?;
+        let eligible = selection.eligible(&tx)?;
+        let scope_json = serde_json::json!(eligible.names).to_string();
         let now = model::timestamp(model::now());
-        let mut stmt = conn.prepare(
+        let mut stmt = tx.prepare(
             "SELECT src.name,src.layer,s.name,src.last_synced_at,m.status,m.expires_at
              FROM sources src JOIN scopes s ON s.id=src.scope_id
              LEFT JOIN memories m ON m.scope_id=s.id AND m.managed_source=src.name AND m.managed_layer=src.layer
-             WHERE (?1 IS NULL OR s.name=?1) ORDER BY s.name,src.name,src.layer",
+             WHERE s.name IN (SELECT value FROM json_each(?1)) ORDER BY s.name,src.name,src.layer",
         )?;
-        let mut rows = stmt.query([request.scope])?;
+        let mut rows = stmt.query([scope_json])?;
         let mut sources = BTreeMap::new();
         while let Some(row) = rows.next()? {
             let scope: String = row.get(2)?;
-            if !policy.allows(&scope) { continue; }
             let name: String = row.get(0)?;
             let layer: String = row.get(1)?;
             let last_synced_at = row.get(3)?;
@@ -153,7 +157,10 @@ pub(crate) async fn list(
                 *source.counts.entry(model::effective_state(&status, expires_at.as_deref(), &now)).or_default() += 1;
             }
         }
-        Ok(SourcesListResult { sources: sources.into_values().collect() })
+        Ok(SourcesListResult {
+            sources: sources.into_values().collect(),
+            warnings: eligible.warning().into_iter().collect(),
+        })
     }).await
 }
 

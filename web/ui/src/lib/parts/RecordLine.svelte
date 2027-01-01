@@ -6,6 +6,7 @@
   import { factsOf, named, type Called } from '../title';
   import type { Memory } from '../types';
   import Mark from './Mark.svelte';
+  import PrivacyLabel from './PrivacyLabel.svelte';
   import When from './When.svelte';
   // One record in a list: what it is called, and quietly what it is and what else it says.
   type Props = {
@@ -33,7 +34,7 @@
 <div class="line">
   <a class={{ bare: leave.includes('type') }} href={place.recordHref(record.id)} data-sveltekit-reset="false">
     {#if !leave.includes('type')}<span class="badge"><Mark name={mark} /></span>{/if}
-    <span class="trunc title">{@render words(title.title)}</span>
+    <span class="title"><span class="trunc">{@render words(title.title)}</span><PrivacyLabel scope={record.scope} /></span>
     {#if facts || rest || record.state !== 'live'}<span class="trunc quiet small sub">{#if record.state !== 'live'}<span class="state">{record.state}</span>{/if}{#if facts}<span>{facts}</span>{/if}{#if rest}<span>{@render words(rest)}</span>{/if}</span>{/if}
   </a>
   <span class="end">{#if time}<When at={record.updated_at} />{/if}{@render end?.()}</span>
@@ -49,12 +50,13 @@
   .bare > .sub { grid-column: 1; }
   .bare ~ .below { padding-left: 12px; }
   .badge { align-self: center; grid-row: span 2; }
-  .title { font-weight: 500; }
+  .title { display: flex; gap: 6px; align-items: baseline; font-weight: 500; }
+  .title :global(.privacy-label) { flex: none; }
   .sub { grid-column: 2; }
   .sub > span + span::before { content: '\00b7'; margin: 0 6px; }
   .state { color: var(--text); }
   .end { display: flex; flex-direction: column; align-items: flex-end; padding-right: 12px; color: var(--muted); font-size: 12.5px; }
   .below { grid-column: 1 / 3; padding: 0 12px 10px 42px; min-width: 0; }
-  @media (max-width: 760px) { .title { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; } }
+  @media (max-width: 760px) { .title .trunc { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; } }
   mark { background: var(--accent-soft); color: inherit; border-radius: 2px; }
 </style>

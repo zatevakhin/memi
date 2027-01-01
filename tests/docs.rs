@@ -605,11 +605,18 @@ fn documented_okf_reference_workflow() {
 #[test]
 fn guide_back_up_and_import() {
     let guide = "docs/guides/back-up-and-import.md";
+    let lowering = "memi maintenance describe-scope SCOPE --privacy normal";
+    assert!(page(guide).contains(&format!("`{lowering}`")));
+    let commands = tested(guide, "");
+    let (export, import) = commands.split_once('\n').unwrap();
+    let commands = format!(
+        "{export}\nmemi maintenance describe-scope global --privacy private >/dev/null\n{import}"
+    );
     let out = run_page(
         &TestHome::new(),
         "memi server start >/dev/null\nmemi write 'One' >/dev/null",
-        &tested(guide, ""),
-        "",
+        &commands,
+        &lowering.replace("SCOPE", "global"),
     );
     let lines: Vec<serde_json::Value> = out
         .lines()
@@ -619,6 +626,8 @@ fn guide_back_up_and_import() {
         (&lines[0]["memories"], &lines[1]["skipped"]),
         (&1.into(), &1.into())
     );
+    assert_eq!(lines[1]["retained_privacy"]["global"], "private");
+    assert_eq!(lines[2]["privacy"], "normal");
     let out = run_page(
         &TestHome::new(),
         "memi server start >/dev/null\nmkdir notes\necho 'Deploys run on Monday.' > notes/deploy.md\necho 'Two people review.' > notes/review.md",

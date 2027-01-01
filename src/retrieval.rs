@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) mod semantic;
 pub mod similar;
@@ -218,6 +218,7 @@ impl SupportStatus {
             .into(),
             message: format!("{prefix} {id}: {status}"),
             qualification: None,
+            counts: Default::default(),
         }
     }
 }
@@ -285,6 +286,109 @@ impl Operation for RecallRequest {
     };
 }
 
+/// Read visibility ceiling, not a permission or a record property.
+#[derive(
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Serialize,
+    JsonSchema,
+    clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Privacy {
+    #[default]
+    Normal,
+    Private,
+    Confidential,
+}
+
+impl Privacy {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Normal => "normal",
+            Self::Private => "private",
+            Self::Confidential => "confidential",
+        }
+    }
+
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "normal" => Some(Self::Normal),
+            "private" => Some(Self::Private),
+            "confidential" => Some(Self::Confidential),
+            _ => None,
+        }
+    }
+}
+
+// Derived enum decoding would also accept objects such as {"confidential":null}.
+impl<'de> Deserialize<'de> for Privacy {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(&value).ok_or_else(|| {
+            serde::de::Error::unknown_variant(&value, &["normal", "private", "confidential"])
+        })
+    }
+}
+
+pub(crate) fn stored_privacy(conn: &Connection, scope: &str) -> Result<Privacy> {
+    use rusqlite::OptionalExtension;
+    let level: Option<String> = conn
+        .query_row(
+            "SELECT p.privacy FROM scope_privacy p JOIN scopes s ON s.id=p.scope_id WHERE s.name=?1",
+            [scope],
+            |row| row.get(0),
+        )
+        .optional()?;
+    level.map_or(Ok(Privacy::Normal), |level| {
+        Privacy::parse(&level)
+            .ok_or_else(|| Error::new("internal_error", "invalid stored scope privacy"))
+    })
+}
+
+/// Selection before record predicates. Count each omitted, allowed scope once; no names.
+pub(crate) struct EligibleScopes {
+    pub(crate) names: Vec<String>,
+    pub(crate) omitted: BTreeMap<Privacy, usize>,
+}
+
+impl EligibleScopes {
+    pub(crate) fn warning(&self) -> Option<Warning> {
+        if self.omitted.is_empty() {
+            return None;
+        }
+        let groups = self
+            .omitted
+            .iter()
+            .map(|(level, count)| {
+                let scopes = if *count == 1 { "scope" } else { "scopes" };
+                format!("{count} {} {scopes}", level.as_str())
+            })
+            .collect::<Vec<_>>()
+            .join(" and ");
+        let options = self
+            .omitted
+            .keys()
+            .map(|level| format!("privacy {}", level.as_str()))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        Some(Warning {
+            code: "privacy".into(),
+            message: format!("{groups} not searched. Use {options} only if the task needs them."),
+            qualification: None,
+            counts: self.omitted.clone(),
+        })
+    }
+}
+
 /// The scopes a read asked for, validated and checked against the access policy, before the
 /// patterns among them are resolved against the store (design D1, D2).
 ///
@@ -300,6 +404,8 @@ pub(crate) struct ScopeSelection {
     patterns: Vec<String>,
     policy: ScopePolicy,
     defaulted: bool,
+    implicit_global: bool,
+    privacy: Privacy,
 }
 
 impl ScopeSelection {
@@ -309,12 +415,53 @@ impl ScopeSelection {
         default_scope: Option<&str>,
         include_global: bool,
     ) -> Result<Self> {
-        let policy = server.policy.clone();
+        Self::from_request(
+            server.policy.clone(),
+            requested,
+            default_scope.or(Some(&server.default_scope)),
+            include_global,
+        )
+        .map(|selection| selection.with_privacy(server.default_privacy))
+    }
+
+    pub(crate) fn with_privacy(mut self, privacy: Privacy) -> Self {
+        self.privacy = privacy;
+        self
+    }
+
+    /// Select all allowed scopes without inheriting a default scope.
+    pub(crate) fn broad(server: &Server) -> Self {
+        Self {
+            literals: Vec::new(),
+            patterns: vec!["*".into()],
+            policy: server.policy.clone(),
+            defaulted: false,
+            implicit_global: false,
+            privacy: server.default_privacy,
+        }
+    }
+
+    fn from_request(
+        policy: ScopePolicy,
+        requested: &[String],
+        effective_default: Option<&str>,
+        include_global: bool,
+    ) -> Result<Self> {
         if requested.is_empty() {
-            let default = default_scope.unwrap_or(&server.default_scope);
+            let Some(default) = effective_default else {
+                return Ok(Self {
+                    literals: Vec::new(),
+                    patterns: vec!["*".into()],
+                    policy,
+                    defaulted: true,
+                    implicit_global: false,
+                    privacy: Privacy::Normal,
+                });
+            };
             model::validate_scope(default)?;
             let mut literals = vec![default.to_owned()];
-            if include_global && default != "global" {
+            let implicit_global = include_global && default != "global";
+            if implicit_global {
                 literals.push("global".into());
             }
             literals.retain(|scope| policy.allows(scope));
@@ -326,6 +473,8 @@ impl ScopeSelection {
                 patterns: Vec::new(),
                 policy,
                 defaulted: true,
+                implicit_global,
+                privacy: Privacy::Normal,
             });
         }
         let (patterns, literals): (Vec<_>, Vec<_>) = requested
@@ -346,6 +495,8 @@ impl ScopeSelection {
             patterns,
             policy,
             defaulted: false,
+            implicit_global: false,
+            privacy: Privacy::Normal,
         })
     }
 
@@ -356,15 +507,13 @@ impl ScopeSelection {
         default_scope: Option<&str>,
         include_global: bool,
     ) -> Result<Self> {
-        if requested.is_empty() && default_scope.is_none() && !server.default_scope_supplied {
-            return Ok(Self {
-                literals: Vec::new(),
-                patterns: vec!["*".into()],
-                policy: server.policy.clone(),
-                defaulted: true,
-            });
-        }
-        Self::new(server, requested, default_scope, include_global)
+        let default = default_scope.or_else(|| {
+            server
+                .default_scope_supplied
+                .then_some(server.default_scope.as_str())
+        });
+        Self::from_request(server.policy.clone(), requested, default, include_global)
+            .map(|selection| selection.with_privacy(server.default_privacy))
     }
 
     /// One literal scope, checked against the policy; never a pattern, even with a trailing `*`.
@@ -376,6 +525,8 @@ impl ScopeSelection {
             patterns: Vec::new(),
             policy: server.policy.clone(),
             defaulted: false,
+            implicit_global: false,
+            privacy: server.default_privacy,
         })
     }
 
@@ -400,6 +551,87 @@ impl ScopeSelection {
     /// The selected scope names, sorted and deduplicated; possibly empty. Run it in the read
     /// transaction of the query so the pattern sees the same scopes as the query.
     pub(crate) fn resolve(&self, conn: &Connection) -> Result<Vec<String>> {
+        // Existing callers stay unfiltered until they supply a snapshot level lookup.
+        let resolved =
+            self.resolve_eligible(conn, Privacy::Confidential, |_| Ok(Privacy::Normal))?;
+        debug_assert!(resolved.omitted.is_empty());
+        Ok(resolved.names)
+    }
+
+    pub(crate) fn eligible(&self, conn: &Connection) -> Result<EligibleScopes> {
+        self.eligible_where(conn, |_| true)
+    }
+
+    pub(crate) fn eligible_where(
+        &self,
+        conn: &Connection,
+        includes: impl Fn(&str) -> bool,
+    ) -> Result<EligibleScopes> {
+        self.filter_levels(self.resolve_names(conn)?, self.privacy, includes, |name| {
+            stored_privacy(conn, name)
+        })
+    }
+
+    /// Neighbour previews historically span scopes, but only deliberate selections grant exceptions.
+    pub(crate) fn neighbours(&self, conn: &Connection) -> Result<(ScopePolicy, bool)> {
+        if self.privacy == Privacy::Confidential {
+            return Ok((self.policy.clone(), self.policy.restricted()));
+        }
+        let broad = Self {
+            patterns: vec!["*".into()],
+            ..self.clone()
+        };
+        let eligible = broad.eligible(conn)?;
+        let filtered = !eligible.omitted.is_empty() || self.policy.restricted();
+        let policy = if filtered {
+            self.policy.intersect_literals(&eligible.names)
+        } else {
+            self.policy.clone()
+        };
+        Ok((policy, filtered))
+    }
+
+    /// Apply a level lookup from the same read snapshot, after policy and deduplication.
+    pub(crate) fn resolve_eligible(
+        &self,
+        conn: &Connection,
+        ceiling: Privacy,
+        level: impl FnMut(&str) -> Result<Privacy>,
+    ) -> Result<EligibleScopes> {
+        self.filter_levels(self.resolve_names(conn)?, ceiling, |_| true, level)
+    }
+
+    fn filter_levels(
+        &self,
+        mut names: Vec<String>,
+        ceiling: Privacy,
+        includes: impl Fn(&str) -> bool,
+        mut level: impl FnMut(&str) -> Result<Privacy>,
+    ) -> Result<EligibleScopes> {
+        names.retain(|name| includes(name));
+        let mut omitted = BTreeMap::new();
+        if ceiling != Privacy::Confidential {
+            let mut selected = Vec::new();
+            for name in names {
+                let exact =
+                    !(self.implicit_global && name == "global") && self.literals.contains(&name);
+                if exact {
+                    selected.push(name);
+                    continue;
+                }
+                let stored = level(&name)?;
+                if stored <= ceiling {
+                    selected.push(name);
+                } else {
+                    *omitted.entry(stored).or_default() += 1;
+                }
+            }
+            names = selected;
+        }
+        Ok(EligibleScopes { names, omitted })
+    }
+
+    fn resolve_names(&self, conn: &Connection) -> Result<Vec<String>> {
         let mut names = self.literals.clone();
         if !self.patterns.is_empty() {
             let mut stmt = conn.prepare_cached("SELECT name FROM scopes")?;
@@ -640,9 +872,12 @@ fn search_on(
             }
         }
         let groups = groups.into_values().map(fts_query).collect::<Vec<_>>();
-        let scope_names = selection.resolve(tx)?;
-        let mut warnings = scope_warnings(tx, &selection, &scope_names, &now)?;
-        let mut support = SupportReader::new(tx, policy, &now);
+        let eligible = selection.eligible(tx)?;
+        let mut warnings = scope_warnings(tx, &selection, &eligible.names, &now)?;
+        warnings.extend(eligible.warning());
+        let scope_names = eligible.names;
+        let (visible, filtered) = selection.neighbours(tx)?;
+        let mut support = SupportReader::new(tx, &visible, &now).reject_unknown_sources(filtered);
         add_scopes(&mut conditions, &scope_names);
         narrow.apply(tx, policy, &scope_names, &mut conditions)?;
         let (limit, lexical_ceiling) = match purpose {
@@ -651,9 +886,9 @@ fn search_on(
         };
         let mut candidates = HashMap::<i64, Signals>::new();
         let base = conditions.where_sql();
-        if mode != Mode::Semantic && !fts_terms.is_empty() {
+        if mode != Mode::Semantic && !fts_terms.is_empty() && !scope_names.is_empty() {
             let query = fts_query(&fts_terms);
-            // Apply the scoring coverage before the candidate cut, not only after BM25.
+            // BM25 uses the shared corpus; eligible scopes and all record filters apply before the cut.
             let literal_count = if literals.is_empty() {
                 "0".to_owned()
             } else {
@@ -702,7 +937,7 @@ fn search_on(
         // memory-graph: entities named in the query (key, alias, or key without its type) feed
         // the entity signal through `memory_entities`, whatever the FTS tokenizer splits.
         let mut recognised = if mode != Mode::Semantic && !terms.is_empty() {
-            crate::store::entities::recognise(tx, &query_text, policy)?
+            crate::store::entities::recognise(tx, &query_text, &visible)?
         } else {
             Default::default()
         };
@@ -946,7 +1181,7 @@ fn search_on(
             .iter()
             .map(|item| item.0.id.as_str())
             .collect::<Vec<_>>();
-        let mut neighbours = crate::ops::graph::neighbours(tx, policy, &now, &page)?;
+        let mut neighbours = crate::ops::graph::neighbours(tx, &visible, &now, &page)?;
         let eligible_hits = ranked
             .iter()
             .filter(|item| {
@@ -1164,14 +1399,14 @@ fn related_leads(
             *truncated = true;
             return Ok(());
         }
-        let reason = if let Some(relation) = row.get(4)? {
+        let reason = if let Some(relation) = row.get(3)? {
             LeadReason::Relation {
                 relation,
-                direction: row.get(5)?,
+                direction: row.get(4)?,
             }
         } else {
             LeadReason::Entity {
-                entity: row.get(6)?,
+                entity: row.get(5)?,
             }
         };
         leads.push(Lead {
@@ -1203,8 +1438,8 @@ fn qualifications(
         if !relationship_supported(row, support, &id)? {
             return Ok(());
         }
-        let relation: String = row.get(4)?;
-        let (from, to) = if row.get::<_, String>(5)? == "out" {
+        let relation: String = row.get(3)?;
+        let (from, to) = if row.get::<_, String>(4)? == "out" {
             (hit, id.clone())
         } else {
             (id.clone(), hit)
@@ -1221,6 +1456,7 @@ fn qualifications(
                 code: "relationship_qualification".into(),
                 message: format!("{from} {relation} {to} ({explanation})"),
                 qualification: Some(qualification),
+                counts: Default::default(),
             });
         }
         if let Some((result, budget, has_core_reference)) = &mut briefing
@@ -1299,8 +1535,8 @@ fn visit_relationships(
         ), paths(hit, target, relation, direction, entity, evidence, since, until) AS (
             {} UNION ALL {} {mentions}
         )
-        SELECT p.hit, m.public_id, s.name, m.kind='insight', p.relation, p.direction, p.entity,
-            evidence.public_id, evidence.kind='insight', m.kind, {summary} AS summary, p.since, p.until,
+        SELECT p.hit, m.public_id, s.name, p.relation, p.direction, p.entity,
+            evidence.public_id, m.kind, {summary} AS summary, p.since, p.until,
             {outdated} AS outdated
         FROM paths p JOIN memories m ON m.id=p.target JOIN scopes s ON s.id=m.scope_id
         LEFT JOIN memories evidence ON evidence.public_id=p.evidence
@@ -1348,14 +1584,13 @@ fn relationship_supported(
     support: &mut SupportReader<'_>,
     id: &str,
 ) -> Result<bool> {
-    if row.get::<_, bool>(3)? && support.insight(id)?.support.affected() {
+    if support.affected(id)? {
         return Ok(false);
     }
-    Ok(row.get::<_, Option<bool>>(8)? != Some(true)
-        || !support
-            .insight(&row.get::<_, String>(7)?)?
-            .support
-            .affected())
+    match row.get::<_, Option<String>>(6)? {
+        Some(evidence) => Ok(!support.affected(&evidence)?),
+        None => Ok(true),
+    }
 }
 
 /// The query's literal tokens (design V0.5): whitespace-separated, stripped of surrounding
@@ -1479,12 +1714,14 @@ pub(crate) struct SupportReader<'a> {
     policy: &'a ScopePolicy,
     now: &'a str,
     memo: HashMap<String, InsightSupport>,
+    reject_unknown_sources: bool,
 }
 
 struct SupportFrame {
     id: String,
     sources: Vec<(Source, bool)>,
     next: usize,
+    omitted: bool,
 }
 
 impl<'a> SupportReader<'a> {
@@ -1494,18 +1731,49 @@ impl<'a> SupportReader<'a> {
             policy,
             now,
             memo: HashMap::new(),
+            reject_unknown_sources: false,
         }
     }
 
+    pub(crate) fn reject_unknown_sources(mut self, reject: bool) -> Self {
+        self.reject_unknown_sources = reject;
+        self
+    }
+
     pub(crate) fn read(&mut self, memory: &Memory) -> Result<Option<InsightSupport>> {
-        if memory.kind != Kind::insight() {
-            // A typed record that cites evidence is judged like a derivative, without
-            // becoming an insight; one without evidence has nothing to support or doubt.
-            if memory.type_name.is_none() || !self.has_evidence(&memory.id)? {
-                return Ok(None);
-            }
+        if !self.is_derivative(
+            &memory.id,
+            memory.kind == Kind::insight(),
+            memory.type_name.is_some(),
+        )? {
+            return Ok(None);
         }
         self.insight(&memory.id).map(Some)
+    }
+
+    pub(crate) fn affected(&mut self, id: &str) -> Result<bool> {
+        use rusqlite::OptionalExtension;
+        if let Some(record) = self.memo.get(id) {
+            return Ok(record.support.affected());
+        }
+        let flags = self
+            .conn
+            .prepare_cached(
+                "SELECT kind='insight',type IS NOT NULL FROM memories WHERE public_id=?1",
+            )?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        if let Some((insight, typed)) = flags
+            && self.is_derivative(id, insight, typed)?
+        {
+            return Ok(self.insight(id)?.support.affected());
+        }
+        Ok(false)
+    }
+
+    fn is_derivative(&self, id: &str, insight: bool, typed: bool) -> Result<bool> {
+        // A typed record without lineage has nothing to support or doubt.
+        Ok(insight || (typed && self.has_evidence(id)?))
     }
 
     fn has_evidence(&self, id: &str) -> Result<bool> {
@@ -1524,8 +1792,8 @@ impl<'a> SupportReader<'a> {
         let mut visiting = HashSet::from([id.to_owned()]);
         let mut stack = vec![self.frame(id.to_owned())?];
         while let Some(frame) = stack.last_mut() {
-            if let Some((source, is_insight)) = frame.sources.get_mut(frame.next) {
-                if *is_insight && source.reason.is_none() {
+            if let Some((source, derivative)) = frame.sources.get_mut(frame.next) {
+                if *derivative && source.reason.is_none() {
                     if let Some(result) = self.memo.get(&source.id) {
                         if result.support != SupportStatus::Supported {
                             source.reason = Some(SupportReason::AffectedInsight);
@@ -1549,7 +1817,7 @@ impl<'a> SupportReader<'a> {
                 .collect::<Vec<_>>();
             let support = if !derived_from.iter().any(|source| source.state == "live") {
                 SupportStatus::Unsupported
-            } else if derived_from.iter().any(|source| source.reason.is_some()) {
+            } else if frame.omitted || derived_from.iter().any(|source| source.reason.is_some()) {
                 SupportStatus::NeedsReview
             } else {
                 SupportStatus::Supported
@@ -1582,21 +1850,34 @@ impl<'a> SupportReader<'a> {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut sources = Vec::new();
+        let mut omitted = false;
         for (id, captured_version, edge_scope) in edges {
             if !self.policy.allows(&edge_scope) {
+                omitted = true;
                 continue;
             }
             let source = crate::store::records::by_id(self.conn, &id, self.now)?.map(|s| s.memory);
             if source
                 .as_ref()
-                .is_some_and(|memory| !self.policy.allows(&memory.scope))
+                .map_or(self.reject_unknown_sources, |memory| {
+                    !self.policy.allows(&memory.scope)
+                })
             {
+                omitted = true;
                 continue;
             }
             let state = source
                 .as_ref()
                 .map_or_else(|| "purged".into(), |m| m.state.clone());
-            let is_insight = source.as_ref().is_some_and(|m| m.kind == Kind::insight());
+            let derivative = if let Some(memory) = &source {
+                self.is_derivative(
+                    &id,
+                    memory.kind == Kind::insight(),
+                    memory.type_name.is_some(),
+                )?
+            } else {
+                false
+            };
             let reason = match (source.as_ref(), captured_version) {
                 (Some(memory), Some(version)) if memory.state == "live" => {
                     self.compare(memory, version)?
@@ -1613,13 +1894,14 @@ impl<'a> SupportReader<'a> {
                     captured_version,
                     reason,
                 },
-                is_insight,
+                derivative,
             ));
         }
         Ok(SupportFrame {
             id,
             sources,
             next: 0,
+            omitted,
         })
     }
 
@@ -1810,11 +2092,13 @@ pub(crate) fn standing_context_on(
     let cutoff = model::timestamp(instant - chrono::Duration::days(30));
     let count_recall = server.recall_counts_as_use;
     let mut conditions = conditions(&RecallRequest::default(), &now, None)?;
-    let policy = &server.policy;
     let (briefing, searched_scopes, warnings) = {
-        let searched_scopes = selection.resolve(conn)?;
-        let mut warnings = scope_warnings(conn, &selection, &searched_scopes, &now)?;
-        let mut support = SupportReader::new(conn, policy, &now);
+        let eligible = selection.eligible(conn)?;
+        let mut warnings = scope_warnings(conn, &selection, &eligible.names, &now)?;
+        warnings.extend(eligible.warning());
+        let searched_scopes = eligible.names;
+        let (visible, filtered) = selection.neighbours(conn)?;
+        let mut support = SupportReader::new(conn, &visible, &now).reject_unknown_sources(filtered);
         add_scopes(&mut conditions, &searched_scopes);
         let mut stmt = conn.prepare(&format!("{SELECT_MEMORY} WHERE {} AND (m.pinned OR m.kind='insight' OR (m.created_at>=? AND m.importance>=0.7)) ORDER BY m.created_at DESC,m.public_id DESC", conditions.where_sql()))?;
         let mut pinned = Vec::new();
@@ -1937,5 +2221,165 @@ impl ContextResult {
         self.text.push_str(&line);
         self.items.push(item);
         true
+    }
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+    use Privacy::{Confidential, Normal, Private};
+
+    fn fixture() -> (Connection, ScopePolicy) {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE scopes (id INTEGER PRIMARY KEY, name TEXT UNIQUE, level TEXT);
+             CREATE TABLE memories (scope_id INTEGER, sequence INTEGER);
+             INSERT INTO scopes VALUES (1,'global','normal'), (2,'notes:two','private'),
+                (3,'notes:one','confidential'), (4,'notes:three','confidential'),
+                (5,'notes:denied','confidential');
+             INSERT INTO memories VALUES (1,1), (2,2), (3,3), (4,4), (5,5);",
+        )
+        .unwrap();
+        let allowed = ["global", "notes:one", "notes:two", "notes:three"].map(str::to_owned);
+        (conn, ScopePolicy::unrestricted().narrow(Some(&allowed)))
+    }
+
+    fn eligible(conn: &Connection, selection: &ScopeSelection, ceiling: Privacy) -> EligibleScopes {
+        selection
+            .resolve_eligible(conn, ceiling, |name| {
+                // The lookup stands in for step 2's storage, not for selection or policy.
+                let level: String =
+                    conn.query_row("SELECT level FROM scopes WHERE name=?1", [name], |r| {
+                        r.get(0)
+                    })?;
+                assert_ne!(
+                    name, "notes:denied",
+                    "denied names must not reach level lookup"
+                );
+                Ok(serde_json::from_value(serde_json::Value::String(level)).unwrap())
+            })
+            .unwrap()
+    }
+
+    fn latest(conn: &Connection, scopes: &[String], min_sequence: i64) -> Option<String> {
+        let mut conditions = Conditions::default();
+        add_scopes(&mut conditions, scopes);
+        conditions.add("m.sequence>=?", [min_sequence.into()]);
+        conn.query_row(
+            &format!(
+                "SELECT s.name FROM memories m JOIN scopes s ON s.id=m.scope_id
+                      WHERE {} ORDER BY m.sequence DESC LIMIT 1",
+                conditions.where_sql()
+            ),
+            params_from_iter(conditions.values),
+            |r| r.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            _ => Err(e),
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn privacy_latest_is_limited_after_selection() {
+        let (conn, policy) = fixture();
+        let selection =
+            ScopeSelection::from_request(policy, &["*".into()], Some("global"), false).unwrap();
+        for (ceiling, expected) in [
+            (Normal, "global"),
+            (Private, "notes:two"),
+            (Confidential, "notes:three"),
+        ] {
+            let scopes = eligible(&conn, &selection, ceiling);
+            assert_eq!(latest(&conn, &scopes.names, 0).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn privacy_overlaps_count_only_distinct_allowed_omissions_even_on_empty_pages() {
+        let (conn, policy) = fixture();
+        let broad = ["*", "notes:*"].map(str::to_owned);
+        let selection =
+            ScopeSelection::from_request(policy.clone(), &broad, Some("global"), true).unwrap();
+        let scopes = eligible(&conn, &selection, Normal);
+        assert_eq!(scopes.names, ["global"]);
+        assert_eq!(scopes.omitted, [(Private, 1), (Confidential, 2)].into());
+        assert_eq!(latest(&conn, &scopes.names, 2), None);
+
+        let mixed = ["notes:*", "notes:one", "notes:one"].map(str::to_owned);
+        let selection =
+            ScopeSelection::from_request(policy.clone(), &mixed, Some("global"), true).unwrap();
+        let scopes = eligible(&conn, &selection, Private);
+        assert_eq!(scopes.names, ["notes:one", "notes:two"]);
+        assert_eq!(scopes.omitted, [(Confidential, 1)].into());
+        let scopes = eligible(&conn, &selection, Normal);
+        assert_eq!(scopes.names, ["notes:one"]);
+        assert_eq!(scopes.omitted, [(Private, 1), (Confidential, 1)].into());
+
+        let denied = ["notes:*", "notes:denied"].map(str::to_owned);
+        let Err(error) =
+            ScopeSelection::from_request(policy.clone(), &denied, Some("global"), true)
+        else {
+            panic!("a policy-denied literal must fail")
+        };
+        assert_eq!(error.code, "permission_denied");
+
+        let higher_only =
+            ScopeSelection::from_request(policy, &["notes:*".into()], Some("global"), true)
+                .unwrap();
+        let scopes = eligible(&conn, &higher_only, Normal);
+        assert!(scopes.names.is_empty());
+        assert_eq!(latest(&conn, &scopes.names, 0), None);
+    }
+
+    #[test]
+    fn privacy_exact_default_is_not_discovery_or_global_fallback() {
+        let (conn, policy) = fixture();
+        conn.execute(
+            "UPDATE scopes SET level='confidential' WHERE name='global'",
+            [],
+        )
+        .unwrap();
+        let read = |default, include_global| {
+            let selection =
+                ScopeSelection::from_request(policy.clone(), &[], default, include_global).unwrap();
+            eligible(&conn, &selection, Normal)
+        };
+        let default = read(Some("notes:one"), true);
+        assert_eq!(default.names, ["notes:one"]);
+        assert_eq!(default.omitted, [(Confidential, 1)].into());
+        assert_eq!(read(Some("global"), true).names, ["global"]);
+        assert!(read(None, true).names.is_empty());
+    }
+
+    #[test]
+    fn privacy_levels_round_trip_and_reject_non_names() {
+        for (level, name) in [
+            (Normal, "normal"),
+            (Private, "private"),
+            (Confidential, "confidential"),
+        ] {
+            let json = format!("\"{name}\"");
+            assert_eq!(serde_json::to_string(&level).unwrap(), json);
+            assert_eq!(serde_json::from_str::<Privacy>(&json).unwrap(), level);
+        }
+        assert_eq!(Privacy::default(), Normal);
+        assert!(Normal < Private && Private < Confidential);
+        for invalid in [
+            "\"restricted\"",
+            "\"Private\"",
+            "null",
+            "1",
+            "1.0",
+            "1e0",
+            r#"{"confidential":null}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<Privacy>(invalid).is_err(),
+                "accepted {invalid}"
+            );
+        }
     }
 }

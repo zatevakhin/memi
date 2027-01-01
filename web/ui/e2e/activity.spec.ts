@@ -48,6 +48,24 @@ test('Activity recovers from a long break', async ({ page, memi }) => {
   await expect(page.getByText('Connected', { exact: true })).toBeVisible();
 });
 
+test('Activity drops stale rows even while held and reports omissions once', async ({ page, memi }) => {
+  await memi.write({ text: 'Previously eligible', scope: 'sample' });
+  await open(page, memi, 'activity');
+  await expect(title(page)).toHaveText(['Previously eligible']);
+  await lines(page).first().hover();
+  await memi.write({ text: 'Held update', scope: 'sample' });
+  await expect(page.getByRole('button', { name: '1 new' })).toBeVisible();
+  await memi.run('maintenance', 'describe-scope', 'sample', '--privacy', 'private');
+  await expect(title(page)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: / new$/ })).toHaveCount(0);
+  await expect(page.getByText(/^1 private scope not searched/)).toHaveCount(1);
+  await memi.write({ text: 'Not delivered', scope: 'sample' });
+  await memi.write({ text: 'Still visible' });
+  await page.getByRole('button', { name: '1 new' }).click();
+  await expect(title(page)).toHaveText(['Still visible']);
+  await expect(page.getByText(/^1 private scope not searched/)).toHaveCount(1);
+});
+
 test('New lines wait while the reader is on a line or further down', async ({ page, memi }) => {
   await memi.batch(Array.from({ length: 60 }, (_, n) => ({ text: `Record ${n}` })));
   await open(page, memi, 'activity');

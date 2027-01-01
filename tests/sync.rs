@@ -1094,7 +1094,7 @@ fn conflicting_import_does_not_confirm_a_different_premise() {
         "Port 9000 is configured",
     ]);
     let insight = insight["memory"]["id"].as_str().unwrap();
-    let original = export_records(&from, &[]);
+    let original = export_all(&from, &[]);
     let mut different = original.iter().find(|r| r["id"] == id).unwrap().clone();
     // Same ID, time, text and version, but not the evidence cited in the export.
     different["references"][0]["locator"] = json!("notes/other.md");
@@ -1161,7 +1161,7 @@ fn conflicting_history_does_not_confirm_a_different_premise() {
     ]);
     let insight = insight["memory"]["id"].as_str().unwrap();
     from.ok(&["write", "--id", id, "Corrected premise"]);
-    let original = export_records(&from, &[]);
+    let original = export_all(&from, &[]);
     let source_row = original
         .iter()
         .find(|r| r["type"] == "memory" && r["id"] == id)
@@ -1272,7 +1272,7 @@ fn re_import_skips_existing_memories() {
     let to = TestServer::new();
     let result = from.ok(&["write", "movable memory", "--scope", "myapp"]);
     let id = result["memory"]["id"].as_str().unwrap();
-    let file = export_file(&from, &to, &[]);
+    let file = write_jsonl(&to, "transfer.jsonl", &export_all(&from, &[]));
     let args = ["import", "--in", file.to_str().unwrap()];
     assert_eq!(to.ok(&args)["imported"], 1);
     assert_eq!(to.ok(&args)["skipped"], 1);
@@ -1431,23 +1431,76 @@ fn restricted_export_omits_hidden_programs() {
     fs::write(home.path().join("config.toml"), "[lua]\nenabled = true\n").unwrap();
     let server = TestServer::start(home, &[], &[]);
     let file = server.home.path().join("package.json");
-    for (name, scope) in [("hidden", "secret"), ("visible", "work")] {
-        fs::write(server.home.path().join("run.lua"), format!("return {{type='operation',name='run',description='Script',run=function() return '{scope}' end}}")).unwrap();
+    let lua = server.home.path().join("run.lua");
+    let copied = "copied phrase stays in admitted Lua";
+    let source = |text| {
+        format!(
+            "return {{type='operation',name='run',description='Script',run=function() return '{text}' end}}"
+        )
+    };
+    for (name, scope, text) in [
+        ("hidden", "secret", "sealed-package-source"),
+        ("visible", "work", copied),
+    ] {
+        server.ok(&["write", "fixture", "--scope", scope]);
+        fs::write(&lua, source(text)).unwrap();
         let definition = json!({"name":name,"description":"Programs","lua_files":["run.lua"]});
         fs::write(&file, definition.to_string()).unwrap();
         server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
         server.ok(&["package", "bind", name, scope]);
+        fs::write(
+            &lua,
+            source(if scope == "secret" {
+                "sealed-local-source"
+            } else {
+                copied
+            }),
+        )
+        .unwrap();
+        server.ok(&["saved", "add", lua.to_str().unwrap(), "--scope", scope]);
     }
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "secret",
+        "--privacy",
+        "confidential",
+    ]);
+    let verify = |server: &TestServer, extra: &[&str]| {
+        let mut args = vec!["export"];
+        args.extend_from_slice(extra);
+        let output = server.run(&args);
+        assert!(output.status.success(), "{output:?}");
+        let text = std::str::from_utf8(&output.stdout).unwrap();
+        let rows = lines(text);
+        assert!(
+            rows.iter()
+                .any(|r| r["type"] == "package" && r.to_string().contains(&source(copied)))
+        );
+        assert!(
+            rows.iter()
+                .any(|r| r["type"] == "saved_view" && r.to_string().contains(&source(copied)))
+        );
+        for surface in [
+            text,
+            std::str::from_utf8(&output.stderr).unwrap(),
+            &json!(rows).to_string(),
+        ] {
+            for marker in [
+                "secret",
+                "hidden",
+                "sealed-package-source",
+                "sealed-local-source",
+            ] {
+                assert!(!surface.contains(marker), "{surface}");
+            }
+        }
+    };
+    verify(&server, &["--privacy", "normal"]);
     let home = server.home.clone();
     drop(server);
     let server = TestServer::start(home, &["--allow-scope", "work"], &[]);
-    let records = export_all(&server, &["--scope", "work"]);
-    let text = json!(records).to_string();
-    assert!(text.contains("return 'work'"));
-    assert!(
-        !text.contains("secret") && !text.contains("hidden"),
-        "{text}"
-    );
+    verify(&server, &[]);
 }
 
 fn okf_export(server: &TestServer, scope: &str, path: &Path) -> std::process::Output {
@@ -1690,6 +1743,21 @@ fn okf_conflicts_do_not_overwrite_or_prune() {
     let original = fs::read(&manifest).unwrap();
     let root = fs::read(path.join("index.md")).unwrap();
     let bytes = fs::read(path.join(page)).unwrap();
+    let missing = fault(
+        &okf_export(&server, "wrong-scope", &path),
+        1,
+        "invalid_argument",
+    );
+    assert!(
+        missing["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not exist")
+    );
+    assert_eq!(fs::read(&manifest).unwrap(), original);
+    assert_eq!(fs::read(path.join("index.md")).unwrap(), root);
+    assert_eq!(fs::read(path.join(page)).unwrap(), bytes);
+    server.ok(&["write", "Another scope's page", "--scope", "wrong-scope"]);
     fault(&okf_export(&server, "wrong-scope", &path), 3, "conflict");
     let outside = server.home.path().join("outside");
     fs::create_dir(&outside).unwrap();
@@ -1775,6 +1843,472 @@ fn export_to_standard_output_or_a_file() {
 }
 
 #[test]
+fn export_selection_and_coverage() {
+    use std::os::unix::fs::PermissionsExt;
+    use support::server::ok;
+
+    let server = TestServer::new();
+    let scopes = [
+        ("orchard:north", "normal"),
+        ("orchard:south", "normal"),
+        ("annex", "private"),
+        ("vault-a", "confidential"),
+        ("vault-b", "confidential"),
+        ("blocked", "private"),
+    ];
+    for (scope, privacy) in scopes {
+        server.ok(&["write", "fixture text", "--scope", scope]);
+        server.ok(&["maintenance", "describe-scope", scope, "--privacy", privacy]);
+    }
+    let home = server.home.clone();
+    drop(server);
+    let server = TestServer::start(
+        home,
+        &[
+            "--allow-scope",
+            "orchard:*",
+            "--allow-scope",
+            "annex",
+            "--allow-scope",
+            "vault-*",
+        ],
+        &[],
+    );
+    let run = |args: &[&str]| {
+        server
+            .home
+            .command(args)
+            .env("MEMI_SCOPE", "annex")
+            .output()
+            .unwrap()
+    };
+    let decode = |bytes: &[u8]| {
+        std::str::from_utf8(bytes)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let records = |args: &[&str]| {
+        let output = run(args);
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        decode(&output.stdout)
+    };
+    for (extra, included, omitted, count) in [
+        (
+            vec![],
+            json!({"normal":2,"private":1,"confidential":2}),
+            json!({}),
+            5,
+        ),
+        (
+            vec!["--privacy", "normal"],
+            json!({"normal":2}),
+            json!({"private":1,"confidential":2}),
+            2,
+        ),
+        (
+            vec!["--privacy", "private"],
+            json!({"normal":2,"private":1}),
+            json!({"confidential":2}),
+            3,
+        ),
+        (
+            vec!["--privacy", "confidential"],
+            json!({"normal":2,"private":1,"confidential":2}),
+            json!({}),
+            5,
+        ),
+        (
+            vec!["--scope", "annex"],
+            json!({"private":1}),
+            json!({"normal":2,"confidential":2}),
+            1,
+        ),
+        (
+            vec!["--scope", "annex", "--privacy", "private"],
+            json!({"private":1}),
+            json!({"normal":2,"confidential":2}),
+            1,
+        ),
+    ] {
+        let mut args = vec!["export"];
+        args.extend(extra);
+        let rows = records(&args);
+        assert_eq!(rows[0]["version"], 4);
+        assert_eq!(rows[0]["schema"], 4);
+        assert_eq!(rows[0]["partial"], true); // policy alone is partial
+        assert_eq!(rows[0]["included"], included);
+        assert_eq!(rows[0]["omitted"], omitted);
+        assert_eq!(rows.len(), 1 + 2 * count);
+        for row in rows.iter().filter(|row| row["type"] == "scope") {
+            let (_, privacy) = scopes
+                .iter()
+                .find(|(name, _)| row["name"] == *name)
+                .unwrap();
+            assert_eq!(row["privacy"], *privacy);
+            assert_ne!(row["name"], "blocked");
+        }
+        args.extend(["--out", "backup.jsonl"]);
+        let report = ok(&run(&args));
+        for key in ["included", "omitted", "partial"] {
+            assert_eq!(report[key], rows[0][key]);
+        }
+        let path = server.home.path().join("backup.jsonl");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let file = decode(&fs::read(path).unwrap());
+        assert_eq!(file[1..], rows[1..]);
+    }
+    let path = server.home.path().join("backup.jsonl");
+    let original = fs::read(&path).unwrap();
+    for (mut args, code, error) in [
+        (
+            vec!["export", "--scope", "orchard:*"],
+            1,
+            "invalid_argument",
+        ),
+        (
+            vec!["export", "--scope", "annex", "--privacy", "normal"],
+            1,
+            "invalid_argument",
+        ),
+        (
+            vec!["export", "--scope", "orchard:north", "--scope", "annex"],
+            1,
+            "invalid_argument",
+        ),
+        (
+            vec!["--scope", "annex", "export", "--scope=orchard:north"],
+            1,
+            "invalid_argument",
+        ),
+        (
+            vec!["export", "--privacy", "unknown"],
+            1,
+            "invalid_argument",
+        ),
+        (vec!["export", "--scope", "blocked"], 3, "permission_denied"),
+    ] {
+        let output = run(&args);
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        fault(&output, code, error);
+        args.extend(["--out", "backup.jsonl"]);
+        let output = run(&args);
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+        fault(&output, code, error);
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    server.ok(&["write", "literal asterisk", "--scope", "orchard:*"]);
+    let rows = records(&["export", "--scope", "orchard:*"]);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[1]["name"], "orchard:*");
+    fs::write(
+        server.home.path().join("batch"),
+        "export --out backup.jsonl\n",
+    )
+    .unwrap();
+    for selector in [["--scope", "annex"], ["--privacy", "normal"]] {
+        let output = run(&[selector[0], selector[1], "exec", "--in", "batch"]);
+        fault(&output, 1, "invalid_argument");
+        assert_eq!(fs::read(&path).unwrap(), original);
+    }
+    let batch = server.home.path().join("batch");
+    fs::write(
+        &batch,
+        "export --scope annex --privacy private --out subset.jsonl\n",
+    )
+    .unwrap();
+    assert!(run(&["exec", "--in", "batch"]).status.success());
+    let subset = fs::read(server.home.path().join("subset.jsonl")).unwrap();
+    assert_eq!(decode(&subset)[0]["included"], json!({"private":1}));
+
+    let to = TestServer::new();
+    fs::write(to.home.path().join("subset.jsonl"), &subset).unwrap();
+    for selector in ["--scope annex", "--privacy normal"] {
+        fs::write(
+            to.home.path().join("batch"),
+            format!("import {selector} --in subset.jsonl\n"),
+        )
+        .unwrap();
+        let output = to.run(&["exec", "--in", "batch"]);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let results = decode(&output.stdout);
+        assert_eq!(results[0]["error"]["code"], "invalid_argument");
+        assert_eq!(results[1]["failed"], 1);
+        assert_eq!(to.ok(&["query", "--scope", "annex"])["items"], json!([]));
+    }
+}
+
+#[test]
+fn subset_export_closes_records_and_scans_all_cli_surfaces() {
+    use support::server::{SubsetFixture, ok};
+
+    let embedder = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&embedder.url, "dims = 768");
+    let server = TestServer::start(home, &[], &[]);
+    let fixture = SubsetFixture::seed(&server, true);
+    let full = export_all(&server, &["--include-vectors", "--include-forgotten"]);
+    assert!(
+        full.iter()
+            .any(|r| r["type"] == "relation" && r["to"]["memory"] == fixture.purged)
+    );
+    assert!(
+        full.iter()
+            .any(|r| r["type"] == "entity" && r["key"] == "host:sealcanary-curated")
+    );
+    assert!(
+        full.iter()
+            .any(|r| r["type"] == "vectors" && r["id"] == fixture.hidden)
+    );
+    let path = server.home.path().join("subset.jsonl");
+    for include_forgotten in [false, true] {
+        let mut args = vec!["export", "--privacy", "normal", "--include-vectors"];
+        if include_forgotten {
+            args.push("--include-forgotten");
+        }
+        let output = server.run(&args);
+        assert!(output.status.success(), "{output:?}");
+        fixture.scan(&output.stdout, include_forgotten);
+        fixture.scan(&output.stderr, include_forgotten);
+        let dropped = if include_forgotten { 5 } else { 6 };
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(&format!("{dropped} derived records"))
+        );
+        let rows = lines(std::str::from_utf8(&output.stdout).unwrap());
+        let memories = rows
+            .iter()
+            .filter(|r| r["type"] == "memory")
+            .collect::<Vec<_>>();
+        let mut owners = vec![fixture.kept.as_str(), &fixture.intact];
+        if include_forgotten {
+            owners.extend([fixture.forgotten.as_str(), &fixture.forget_claim]);
+        }
+        assert_eq!(memories.len(), owners.len());
+        assert!(
+            memories
+                .iter()
+                .all(|r| owners.contains(&r["id"].as_str().unwrap()))
+        );
+        assert!(
+            memories
+                .iter()
+                .any(|r| r["id"] == fixture.kept && r["state"] == "superseded")
+        );
+        let of = |kind: &str| {
+            rows.iter()
+                .filter(|r| r["type"] == kind)
+                .collect::<Vec<_>>()
+        };
+        for row in of("vectors") {
+            assert!(owners.contains(&row["id"].as_str().unwrap()));
+            assert!(full.contains(row), "wrong vector owner or payload");
+        }
+        assert_eq!(of("vectors").len(), owners.len());
+        let versions = of("version");
+        assert_eq!(versions.len(), 1);
+        assert_eq!(versions[0]["id"], fixture.kept);
+        assert_eq!(versions[0]["snapshot"]["id"], fixture.kept);
+        assert_eq!(versions[0]["snapshot"]["scope"], "work:a");
+        assert_eq!(versions[0]["snapshot"]["text"], "Visible old snapshot");
+        assert_eq!(of("binding").len(), 1);
+        assert_eq!(of("binding")[0]["pattern"], "work:a");
+        assert_eq!(of("package").len(), 1);
+        assert_eq!(of("package")[0]["definition"]["name"], "shared");
+        assert_eq!(of("saved_view").len(), 1);
+        assert_eq!(of("saved_view")[0]["name"], "keep-view");
+        let entities = of("entity");
+        assert_eq!(entities.len(), 3);
+        assert!(entities.iter().any(|r| r["key"] == "host:projection-only"));
+        assert!(
+            entities
+                .iter()
+                .any(|r| r["key"] == "host:shared" && r["aliases"] == json!(["host:shared-alias"]))
+        );
+        assert!(entities.iter().any(|r| r["key"] == "host:included-end"));
+        let relations = of("relation");
+        assert_eq!(relations.len(), if include_forgotten { 6 } else { 4 });
+        for edge in &relations {
+            assert_eq!(edge["scope"], "work:a");
+            for end in [&edge["from"], &edge["to"]] {
+                if let Some(id) = end["memory"].as_str() {
+                    assert!(owners.contains(&id));
+                } else {
+                    assert!(entities.iter().any(|r| r["key"] == end["entity"]));
+                }
+            }
+        }
+        assert!(relations.iter().any(|r| r["relation"] == "derived_from"
+            && r["from"]["memory"] == fixture.intact
+            && r["source_version"] == 1));
+        assert!(relations.iter().any(|r| r["relation"] == "depends_on"
+            && r["from"]["memory"] == fixture.kept
+            && r.get("evidence").is_none()));
+        assert!(relations.iter().any(|r| r["relation"] == "depends_on"
+            && r["from"]["memory"] == fixture.intact
+            && r["evidence"] == fixture.kept));
+        assert_eq!(
+            relations
+                .iter()
+                .any(|r| r["relation"] == "contradicts" && r["evidence"] == fixture.forgotten),
+            include_forgotten
+        );
+        assert!(of("event").is_empty());
+
+        args.extend(["--out", path.to_str().unwrap()]);
+        let result = server.run(&args);
+        fixture.scan(&result.stdout, include_forgotten);
+        fixture.scan(&result.stderr, include_forgotten);
+        assert_eq!(ok(&result)["dropped_derivatives"], dropped);
+        let file = fs::read(&path).unwrap();
+        fixture.scan(&file, include_forgotten);
+        assert_eq!(rows[1..], lines(std::str::from_utf8(&file).unwrap())[1..]);
+    }
+
+    let baseline = fs::read(&path).unwrap();
+    server.ok(&["write", "Literal star scope", "--scope", "work:*"]);
+    for extra in [
+        vec![
+            "--scope",
+            SubsetFixture::HIDDEN_SCOPE,
+            "--privacy",
+            "normal",
+        ],
+        vec!["--scope", "work:*"],
+    ] {
+        let mut args = vec!["export"];
+        args.extend(extra);
+        for file in [false, true] {
+            if file {
+                args.extend(["--out", path.to_str().unwrap()]);
+            }
+            let out = server.run(&args);
+            assert!(out.stdout.is_empty());
+            fixture.scan(&out.stdout, false);
+            fixture.scan(&out.stderr, false);
+            fault(&out, 1, "invalid_argument");
+            assert_eq!(fs::read(&path).unwrap(), baseline);
+        }
+    }
+
+    let conn = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    for (field, wrong) in [
+        ("$.id", fixture.hidden.as_str()),
+        ("$.scope", SubsetFixture::HIDDEN_SCOPE),
+    ] {
+        let original: String = conn.query_row("SELECT snapshot_json FROM memory_versions v JOIN memories m ON m.id=v.memory_id WHERE m.public_id=?1", [&fixture.kept], |r| r.get(0)).unwrap();
+        conn.execute("UPDATE memory_versions SET snapshot_json=json_set(snapshot_json,?1,?2) WHERE memory_id=(SELECT id FROM memories WHERE public_id=?3)", rusqlite::params![field,wrong,fixture.kept]).unwrap();
+        for out in [
+            server.run(&["export", "--scope", "work:a"]),
+            server.run(&[
+                "export",
+                "--scope",
+                "work:a",
+                "--out",
+                path.to_str().unwrap(),
+            ]),
+        ] {
+            fixture.scan(&out.stdout, false);
+            fixture.scan(&out.stderr, false);
+            assert_eq!(out.status.code(), Some(2));
+            assert!(
+                String::from_utf8_lossy(&out.stderr)
+                    .contains("version snapshot owner does not match")
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), baseline);
+        conn.execute("UPDATE memory_versions SET snapshot_json=?1 WHERE memory_id=(SELECT id FROM memories WHERE public_id=?2)", rusqlite::params![original,fixture.kept]).unwrap();
+    }
+}
+
+#[test]
+fn subset_export_does_not_redact_authored_content() {
+    let server = TestServer::new();
+    let copied = "copied signed-off phrase / 01940000-0000-7000-8000-00eeeeeeeeee";
+    server.ok(&["write", "Only a private fixture", "--scope", "other"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "other",
+        "--privacy",
+        "private",
+    ]);
+    let metadata = json!({"copy":copied}).to_string();
+    let refs = json!([{"locator":"invented/local.md","description":copied}]).to_string();
+    let field = json!({"place":copied}).to_string();
+    let memory = server.ok(&[
+        "write",
+        "--scope",
+        "work:a",
+        "--type",
+        "reference",
+        "--fields",
+        &field,
+        "--metadata",
+        &metadata,
+        "--references",
+        &refs,
+        copied,
+    ]);
+    server.ok(&[
+        "write",
+        "--id",
+        memory["memory"]["id"].as_str().unwrap(),
+        "Later wording",
+    ]);
+    let package = server.home.path().join("copied-definition.json");
+    fs::write(
+        &package,
+        json!({"name":"shared","description":copied}).to_string(),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", package.to_str().unwrap()]);
+    server.ok(&["package", "bind", "shared", "*"]);
+    let rows = export_all(&server, &["--privacy", "normal"]);
+    for (kind, path) in [
+        ("package", "/definition/description"),
+        ("version", "/snapshot/text"),
+        ("version", "/snapshot/metadata/copy"),
+        ("memory", "/metadata/copy"),
+        ("memory", "/references/0/description"),
+        ("memory", "/fields/place"),
+    ] {
+        assert_eq!(
+            rows.iter()
+                .find(|r| r["type"] == kind)
+                .unwrap()
+                .pointer(path)
+                .unwrap(),
+            copied
+        );
+    }
+}
+
+#[test]
+fn export_full_and_empty_filtered_selection() {
+    let server = TestServer::new();
+    server.ok(&["write", "confidential fixture", "--scope", "cabinet"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "cabinet",
+        "--privacy",
+        "confidential",
+    ]);
+    let full = export_all(&server, &[]);
+    assert_eq!(full[0]["partial"], false);
+    assert_eq!(full[0]["included"], json!({"confidential":1}));
+    assert_eq!(full[0]["omitted"], json!({}));
+    let none = server.run(&["export", "--privacy", "private"]);
+    assert!(none.stdout.is_empty());
+    fault(&none, 1, "invalid_argument");
+}
+
+#[test]
 fn document_with_an_invalid_entity() {
     let server = TestServer::new();
     let root = docs(&server);
@@ -1857,6 +2391,637 @@ fn header() -> Value {
     json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2026-01-01T00:00:00Z"})
 }
 
+fn restore_scope(name: &str, level: Option<&str>) -> Value {
+    let mut row = json!({"type":"scope","name":name,"created_at":"2026-01-01T00:00:00Z"});
+    if let Some(level) = level {
+        row["privacy"] = json!(level);
+    }
+    row
+}
+
+fn restore_rows(to: &TestServer, mode: &str, rows: &[Value]) -> std::process::Output {
+    let file = write_jsonl(to, "restore.jsonl", rows);
+    to.run(&[
+        "import",
+        "--on-conflict",
+        mode,
+        "--in",
+        file.to_str().unwrap(),
+    ])
+}
+
+fn fixture_memory(index: usize, scope: &str) -> Value {
+    json!({"type":"memory","scope":scope,"id":format!("01940000-0000-7000-8000-{index:012x}"),
+        "text":format!("Invented sample {index}"),"created_at":"2026-01-01T00:00:00Z"})
+}
+
+#[test]
+fn whole_restore_validates_declarations_through_eof() {
+    use std::{io::Write, process::Stdio};
+    let to = TestServer::new();
+    let before = export_all(&to, &[]);
+    let mut rows = vec![
+        header(),
+        restore_scope("sample", Some("private")),
+        fixture_memory(1, "sample"),
+    ];
+    rows.extend(std::iter::repeat_n(
+        restore_scope("sample", Some("private")),
+        998,
+    ));
+    for level in ["unknown", "normal"] {
+        rows.push(restore_scope("sample", Some(level)));
+        assert_eq!(
+            fault(&restore_rows(&to, "skip", &rows), 1, "invalid_argument")["recovery"]["committed"],
+            0
+        );
+        let mut child = to
+            .home
+            .command(&["import"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for row in &rows[..rows.len() - 1] {
+            writeln!(stdin, "{row}").unwrap();
+        }
+        assert_eq!(&export_all(&to, &[])[1..], &before[1..]);
+        writeln!(stdin, "{}", rows.last().unwrap()).unwrap();
+        drop(stdin);
+        assert_eq!(
+            fault(&child.wait_with_output().unwrap(), 1, "invalid_argument")["recovery"]["committed"],
+            0
+        );
+        assert_eq!(&export_all(&to, &[])[1..], &before[1..]);
+        rows.pop();
+    }
+    let file = write_jsonl(&to, "duplicate.jsonl", &rows);
+    let mut output = fs::OpenOptions::new().append(true).open(&file).unwrap();
+    writeln!(
+        output,
+        r#"{{"type":"scope","name":"sample","created_at":"2026-01-01T00:00:00Z","privacy":"normal","privacy":"private"}}"#
+    )
+    .unwrap();
+    let result = to.run(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(
+        fault(&result, 1, "invalid_argument")["recovery"]["committed"],
+        0
+    );
+    assert_eq!(&export_all(&to, &[])[1..], &before[1..]);
+    let file = write_jsonl(&to, "duplicate-type.jsonl", &rows);
+    let mut output = fs::OpenOptions::new().append(true).open(&file).unwrap();
+    writeln!(
+        output,
+        r#"{{"type":"scope","type":"scope","name":"sample","created_at":"2026-01-01T00:00:00Z","privacy":"unknown"}}"#
+    )
+    .unwrap();
+    let result = to.run(&["import", "--in", file.to_str().unwrap()]);
+    assert_eq!(
+        fault(&result, 1, "invalid_argument")["recovery"]["committed"],
+        0
+    );
+    assert_eq!(&export_all(&to, &[])[1..], &before[1..]);
+    rows.push(json!({"type":"invalid_record"}));
+    assert_eq!(
+        fault(&restore_rows(&to, "skip", &rows), 1, "invalid_argument")["recovery"]["committed"],
+        1000
+    );
+    assert_eq!(to.ok(&["stats", "--privacy", "confidential"])["total"], 1);
+}
+
+#[test]
+fn late_scope_declarations_protect_file_and_stdin_batches() {
+    for input in ["file", "stdin"] {
+        for partial in [false, true] {
+            for mode in ["skip", "replace"] {
+                let case = format!("{input}, partial={partial}, mode={mode}");
+                let to = TestServer::new();
+                to.ok(&["write", "fixture already at normal", "--scope", "promoted"]);
+                let mut h = header();
+                h["partial"] = json!(partial);
+                let mut rows = vec![h, fixture_memory(1, "fresh"), fixture_memory(2, "promoted")];
+                rows.extend((3..=1000).map(|i| fixture_memory(i, "fresh")));
+                rows.extend([
+                    json!({"type":"invalid_record"}),
+                    restore_scope("fresh", Some("private")),
+                    restore_scope("promoted", Some("confidential")),
+                ]);
+                let restore = |rows: &[Value]| {
+                    if input == "file" {
+                        restore_rows(&to, mode, rows)
+                    } else {
+                        write_jsonl(&to, "restore.jsonl", rows);
+                        to.home.run_script(&format!(
+                            r#""$MEMI_BIN" import --on-conflict {mode} < restore.jsonl"#
+                        ))
+                    }
+                };
+                let output = restore(&rows);
+                assert_eq!(
+                    fault(&output, 1, "invalid_argument")["recovery"]["committed"],
+                    1000,
+                    "{case}"
+                );
+                let total = |privacy| to.ok(&["stats", "--privacy", privacy])["total"].clone();
+                assert_eq!(total("normal"), 0, "{case}");
+                assert_eq!(total("private"), 997, "{case}");
+                assert_eq!(total("confidential"), 999, "{case}");
+                rows.remove(1001);
+                let replay = restore(&rows);
+                assert!(replay.status.success(), "{case}: {replay:?}");
+                assert_eq!(
+                    value(&replay)["input_coverage"]["partial"],
+                    partial,
+                    "{case}"
+                );
+                assert_eq!(total("normal"), 0, "{case}");
+                assert_eq!(total("confidential"), 1001, "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn whole_restore_checks_coverage_and_merges_levels() {
+    let to = TestServer::new();
+    let file = to.home.path().join("restore.jsonl");
+    for number in ["1.0", "1e0", "-1", "null"] {
+        let raw = header().to_string();
+        fs::write(
+            &file,
+            format!(
+                "{},\"partial\":true,\"included\":{{\"normal\":{number}}}}}\n",
+                &raw[..raw.len() - 1]
+            ),
+        )
+        .unwrap();
+        fault(
+            &to.run(&["import", "--in", file.to_str().unwrap()]),
+            1,
+            "invalid_argument",
+        );
+    }
+    let mut partial = header();
+    partial["partial"] = json!(true);
+    partial["included"] = json!({"private":1});
+    partial["omitted"] = json!({"confidential":2});
+    let memory = fixture_memory(1, "sample");
+    let first = restore_rows(
+        &to,
+        "skip",
+        &[
+            partial,
+            restore_scope("sample", Some("private")),
+            memory.clone(),
+        ],
+    );
+    assert!(first.status.success(), "{first:?}");
+    assert_eq!(
+        value(&first)["input_coverage"],
+        json!({"partial":true,"included":{"private":1},"omitted":{"confidential":2}})
+    );
+    let level = || to.ok(&["catalog", "--scopes"])["scopes"][0]["privacy"].clone();
+    assert_eq!(level(), "private");
+    for (mode, privacy) in [
+        ("skip", Some("confidential")),
+        ("skip", Some("normal")),
+        ("replace", None),
+    ] {
+        let result = restore_rows(&to, mode, &[header(), restore_scope("sample", privacy)]);
+        assert!(result.status.success(), "{result:?}");
+        assert!(value(&result)["input_coverage"]["partial"].is_null());
+        assert_eq!(level(), "confidential");
+    }
+    let before = export_all(&to, &[]);
+    let scope_updates = || {
+        to.ok(&[
+            "events",
+            "--kind",
+            "scope.updated",
+            "--privacy",
+            "confidential",
+        ])["events"]
+            .clone()
+    };
+    let before_events = scope_updates();
+    assert!(!before_events.as_array().unwrap().is_empty());
+    for mode in ["skip", "replace"] {
+        for partial in [false, true] {
+            for across_batches in [false, true] {
+                let mut h = header();
+                h["partial"] = json!(partial);
+                let mut rows = vec![h, restore_scope("sample", Some("normal"))];
+                if across_batches {
+                    // A kept level in the first batch must survive result aggregation.
+                    rows.extend((2..=1000).map(|i| fixture_memory(i, "filler")));
+                }
+                rows.push(memory.clone());
+                let result = restore_rows(&to, mode, &rows);
+                assert!(result.status.success(), "{result:?}");
+                assert_eq!(
+                    value(&result)["retained_privacy"],
+                    json!({"sample":"confidential"})
+                );
+                assert!(export_all(&to, &["--scope", "sample"]).contains(&before[1]));
+                assert_eq!(scope_updates(), before_events);
+            }
+        }
+    }
+}
+
+#[test]
+fn whole_restore_partial_cross_batch_merge_and_alias_round_trip() {
+    let from = TestServer::new();
+    software_store(&from);
+    from.ok(&["entity", "alias", "host:node1", "host:build-node"]);
+    let mut seed = vec![header()];
+    seed.extend((1..=1001).map(|i| fixture_memory(i, "project:a")));
+    let result = restore_rows(&from, "skip", &seed);
+    assert!(result.status.success(), "{result:?}");
+    let first = seed[1]["id"].as_str().unwrap();
+    from.ok(&["write", "Revised invented sample", "--id", first]);
+    let evidence = seed[3]["id"].as_str().unwrap();
+    from.ok(&[
+        "link",
+        "add",
+        first,
+        "host:node1",
+        "--relation",
+        "about",
+        "--evidence",
+        evidence,
+    ]);
+    from.ok(&["write", "omitted fixture", "--scope", "project:b"]);
+    from.ok(&[
+        "maintenance",
+        "describe-scope",
+        "project:b",
+        "--privacy",
+        "private",
+    ]);
+    let subset = export_all(&from, &["--privacy", "normal"]);
+    assert!(subset.len() > 1001);
+    assert_eq!(subset[0]["partial"], true);
+    assert!(
+        subset
+            .iter()
+            .position(|row| row["type"] == "memory" && row["id"] == first)
+            .unwrap()
+            <= 1000
+    );
+    assert!(
+        subset
+            .iter()
+            .position(|row| row["type"] == "relation" && row["from"]["memory"] == first)
+            .unwrap()
+            > 1000
+    );
+    for mode in ["skip", "replace"] {
+        let to = TestServer::new();
+        // Preinstall shared definitions, but leave the entity and its aliases for the merge.
+        let shared = subset
+            .iter()
+            .filter(|row| {
+                !matches!(
+                    row["type"].as_str(),
+                    Some("entity" | "memory" | "version" | "relation")
+                )
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let result = restore_rows(&to, "skip", &shared);
+        assert!(result.status.success(), "{result:?}");
+        to.ok(&[
+            "maintenance",
+            "describe-scope",
+            "project:a",
+            "--privacy",
+            "private",
+        ]);
+        let local = to.ok(&[
+            "write",
+            "Retained local sample",
+            "--scope",
+            "project:b",
+            "--entity",
+            "host:local-node",
+        ]);
+        let other = to.ok(&["write", "Other retained sample", "--scope", "project:b"]);
+        let local_id = local["memory"]["id"].as_str().unwrap();
+        let other_id = other["memory"]["id"].as_str().unwrap();
+        to.ok(&["link", "add", local_id, other_id, "--relation", "related"]);
+        let retained = export_all(&to, &["--scope", "project:b"]);
+        let mut prior = seed[2].clone();
+        prior["text"] = json!("Locally changed record");
+        let result = restore_rows(&to, "skip", &[header(), prior.clone()]);
+        assert!(result.status.success(), "{result:?}");
+        let result = restore_rows(&to, mode, &subset);
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(
+            value(&result)["retained_privacy"],
+            json!({"project:a":"private"})
+        );
+        assert_eq!(
+            value(&result)[if mode == "skip" {
+                "skipped"
+            } else {
+                "replaced"
+            }],
+            1
+        );
+        let replay = restore_rows(&to, "skip", &subset);
+        assert!(replay.status.success(), "{replay:?}");
+        assert_eq!(value(&replay)["skipped"], 1002);
+        assert_eq!(
+            &export_all(&to, &["--scope", "project:b"])[1..],
+            &retained[1..]
+        );
+        let restored = export_all(&to, &["--scope", "project:a"]);
+        for row in &subset[1..] {
+            if row["type"] == "scope" {
+                let scope = restored.iter().find(|r| r["type"] == "scope").unwrap();
+                assert_eq!(scope["name"], row["name"]);
+                assert_eq!(scope["privacy"], "private");
+            } else if row["id"] != prior["id"] || mode == "replace" {
+                assert!(restored.contains(row), "not restored: {row}");
+            }
+        }
+        for alias in ["host:N1", "host:build-node"] {
+            let entity = to.ok(&["entity", "show", alias, "--scope", "project:a"]);
+            assert_eq!(entity["key"], "host:node1");
+            assert_eq!(entity["aliases"], json!(["host:build-node", "host:n1"]));
+        }
+        let before = export_all(&to, &[]);
+        let orphan = subset.iter().find(|row| row["type"] == "version").unwrap();
+        let cross_scope = json!({"type":"memory","id":local_id,"scope":"project:a","text":"not its owner","created_at":"2026-01-01T00:00:00Z"});
+        for row in [orphan, &cross_scope] {
+            fault(
+                &restore_rows(&to, mode, &[subset[0].clone(), row.clone()]),
+                3,
+                "conflict",
+            );
+            assert_eq!(&export_all(&to, &[])[1..], &before[1..]);
+        }
+    }
+}
+
+#[test]
+fn partial_replace_keeps_local_history_and_links_without_rewriting_evidence() {
+    use support::server::ok;
+
+    let source = TestServer::new();
+    let wrote = source.ok(&["write", "Initial fixture", "--scope", "garden"]);
+    let id = wrote["memory"]["id"].as_str().unwrap();
+    let peer = source.ok(&["write", "Linked fixture", "--scope", "garden"]);
+    let peer_id = peer["memory"]["id"].as_str().unwrap();
+    source.ok(&["write", "Second fixture", "--id", id]);
+    source.ok(&["link", "add", id, peer_id, "--relation", "related"]);
+    let baseline = export_all(&source, &[]);
+    source.ok(&["write", "Third fixture", "--id", id]);
+    let subset = export_all(&source, &["--scope", "garden"]);
+    let destination = TestServer::new();
+    ok(&restore_rows(&destination, "skip", &baseline));
+    let omitted = destination.ok(&["write", "Omitted fixture", "--scope", "shed"]);
+    let omitted_id = omitted["memory"]["id"].as_str().unwrap();
+    destination.ok(&["link", "add", omitted_id, id, "--relation", "related"]);
+    let before = export_all(&destination, &[]);
+
+    let mut older = subset
+        .iter()
+        .find(|row| row["id"] == id && row["type"] == "memory")
+        .unwrap()
+        .clone();
+    older["version"] = json!(1);
+    fault(
+        &restore_rows(&destination, "replace", &[subset[0].clone(), older]),
+        3,
+        "conflict",
+    );
+    assert_eq!(export_all(&destination, &[])[1..], before[1..]);
+
+    // Keep a relation not selected by the backup, including its scope and endpoints.
+    let unrelated = before
+        .iter()
+        .find(|row| row["from"]["memory"] == omitted_id)
+        .unwrap();
+    let mut batched = subset.clone();
+    let child = batched
+        .iter()
+        .position(|row| row["type"] == "version")
+        .unwrap();
+    batched.splice(child..child, (100..1100).map(|i| fixture_memory(i, "fill")));
+    let result = ok(&restore_rows(&destination, "replace", &batched));
+    assert_eq!(result["replaced"], 1, "{result}");
+    assert_eq!(result["skipped"], 1, "{result}");
+    let restored = export_all(&destination, &[]);
+    assert!(restored.contains(unrelated));
+    for child in subset
+        .iter()
+        .filter(|row| matches!(row["type"].as_str(), Some("version" | "relation")))
+    {
+        assert!(restored.contains(child), "missing supplied child: {child}");
+    }
+    assert_eq!(
+        destination.ok(&["--no-touch", "get", id])["memories"][0]["text"],
+        "Third fixture"
+    );
+
+    destination.ok(&[
+        "link",
+        "add",
+        omitted_id,
+        peer_id,
+        "--relation",
+        "related",
+        "--evidence",
+        id,
+    ]);
+    let before = export_all(&destination, &[]);
+    let mut changed = subset
+        .into_iter()
+        .find(|row| row["id"] == id && row["type"] == "memory")
+        .unwrap();
+    changed["text"] = json!("Would change unsupplied evidence");
+    fault(
+        &restore_rows(&destination, "replace", &[batched[0].clone(), changed]),
+        3,
+        "conflict",
+    );
+    assert_eq!(export_all(&destination, &[])[1..], before[1..]);
+}
+
+#[test]
+fn whole_restore_partial_entity_alias_conflicts_are_atomic() {
+    let mut partial = header();
+    partial["partial"] = json!(true);
+    let entity = |key: &str, aliases: &[&str]| json!({"type":"entity","key":key,"aliases":aliases});
+    for mode in ["skip", "replace"] {
+        let to = TestServer::new();
+        let original = to.ok(&["entity", "add", "host:original"]);
+        to.ok(&["entity", "alias", "host:original", "host:owned"]);
+        to.ok(&["entity", "alias", "host:original", "host:extra"]);
+        let mut hidden = fixture_memory(1, "hidden-fixture");
+        hidden["state"] = json!("inactive");
+        hidden["entities"] = json!(["host:!unresolved-hidden"]);
+        let mut forgotten = fixture_memory(2, "forgotten-fixture");
+        forgotten["state"] = json!("forgotten");
+        forgotten["forgotten_at"] = forgotten["created_at"].clone();
+        forgotten["entities"] = json!(["host:!unresolved-forgotten"]);
+        let seed = restore_rows(
+            &to,
+            "skip",
+            &[
+                header(),
+                restore_scope("hidden-fixture", Some("confidential")),
+                hidden,
+                forgotten,
+            ],
+        );
+        assert!(seed.status.success(), "{seed:?}");
+        let snapshot = || export_all(&to, &["--include-forgotten"]);
+        let before = snapshot();
+        let mut taken = entity("host:incoming", &["host:free"]);
+        taken["id"] = original["entity"]["id"].clone();
+        let mut reused = entity("host:original", &["host:owned"]);
+        reused["id"] = json!("01940000-0000-7000-8000-000000000099");
+        let mut reassigned = entity("host:incoming", &["host:free"]);
+        reassigned["id"] = reused["id"].clone();
+        let mut claims = vec![partial.clone()];
+        claims.extend(std::iter::repeat_n(reused, 1000));
+        claims.push(reassigned);
+        fault(&restore_rows(&to, mode, &claims), 3, "conflict");
+        assert_eq!(snapshot()[1..], before[1..]);
+        let cases = [
+            vec![entity("host:OWNED", &["host:free"])],
+            vec![entity("host:incoming", &["host:free", "host:ORIGINAL"])],
+            vec![entity("host:incoming", &["host:free", "host:OWNED"])],
+            vec![taken],
+            vec![entity(
+                "host:incoming",
+                &["host:free", "host:!UNRESOLVED-HIDDEN"],
+            )],
+            vec![entity(
+                "host:incoming",
+                &["host:free", "host:!unresolved-forgotten"],
+            )],
+            vec![
+                entity("host:incoming", &["host:free"]),
+                entity("host:FREE", &[]),
+            ],
+            vec![entity("host:original", &["host:owned", "host:new"])],
+        ];
+        for (index, rows) in cases.into_iter().enumerate() {
+            let rows = std::iter::once(partial.clone())
+                .chain(rows)
+                .collect::<Vec<_>>();
+            let result = restore_rows(&to, mode, &rows);
+            fault(&result, 3, "conflict");
+            let diagnostics = format!(
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            for private in [
+                "hidden-fixture",
+                "forgotten-fixture",
+                "unresolved-",
+                "Invented sample",
+            ] {
+                assert!(
+                    !diagnostics.to_lowercase().contains(&private.to_lowercase()),
+                    "{diagnostics}"
+                );
+            }
+            if index == 7 {
+                assert!(diagnostics.contains("memi entity alias"), "{diagnostics}");
+            }
+            assert_eq!(snapshot()[1..], before[1..]);
+        }
+        let result = restore_rows(
+            &to,
+            mode,
+            &[partial.clone(), entity("host:ORIGINAL", &["host:OWNED"])],
+        );
+        assert!(result.status.success(), "{result:?}");
+        assert_eq!(snapshot()[1..], before[1..]);
+
+        // The exact-case type does not conflate an alias with a differently cased key.
+        to.ok(&["package", "apply", "--in", SOFTWARE]);
+        to.ok(&["entity", "add", "branch:Ops"]);
+        let result = restore_rows(
+            &to,
+            mode,
+            &[partial.clone(), entity("branch:main", &["branch:ops"])],
+        );
+        assert!(result.status.success(), "{result:?}");
+        for (name, key) in [("branch:Ops", "branch:Ops"), ("branch:ops", "branch:main")] {
+            assert_eq!(to.ok(&["entity", "show", name])["key"], key);
+        }
+    }
+}
+
+#[test]
+fn whole_restore_all_levels_preserve_exported_rows() {
+    let from = TestServer::new();
+    for (scope, level) in [
+        ("orchard", "normal"),
+        ("shed", "private"),
+        ("loft", "confidential"),
+    ] {
+        let wrote = from.ok(&["write", "Invented initial sample", "--scope", scope]);
+        let id = wrote["memory"]["id"].as_str().unwrap();
+        from.ok(&["write", "Invented revised sample", "--id", id]);
+        if level == "private" {
+            from.ok(&["maintenance", "forget", id]);
+        }
+        from.ok(&["maintenance", "describe-scope", scope, "--privacy", level]);
+    }
+    let backup = export_all(&from, &["--include-forgotten"]);
+    assert_eq!(backup[0]["partial"], false);
+    let to = TestServer::new();
+    let result = restore_rows(&to, "skip", &backup);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        value(&result)["input_coverage"]["included"],
+        json!({"normal":1,"private":1,"confidential":1})
+    );
+    assert_eq!(
+        &export_all(&to, &["--include-forgotten"])[1..],
+        &backup[1..]
+    );
+
+    let subset = export_all(&from, &["--privacy", "private", "--include-forgotten"]);
+    let to = TestServer::new();
+    to.ok(&["write", "Unrelated invented sample", "--scope", "loft"]);
+    to.ok(&["write", "Existing invented sample", "--scope", "orchard"]);
+    to.ok(&[
+        "maintenance",
+        "describe-scope",
+        "orchard",
+        "--privacy",
+        "confidential",
+    ]);
+    let before = export_all(&to, &[]);
+    for mode in ["skip", "replace"] {
+        let result = restore_rows(&to, mode, &subset);
+        assert!(result.status.success(), "{result:?}");
+        let report = value(&result);
+        assert_eq!(report["input_coverage"]["partial"], true);
+        assert_eq!(
+            report["retained_privacy"],
+            json!({"orchard":"confidential"})
+        );
+        let restored = export_all(&to, &["--include-forgotten"]);
+        for row in subset.iter().skip(1).chain(before.iter().skip(1)) {
+            if row["type"] != "scope" {
+                assert!(restored.contains(row), "{mode}: missing {row}");
+            }
+        }
+    }
+}
+
 /// The spec's store: `software` bound to `project:*`, a curated `host:node1` with an alias, and
 /// a memory in `project:a` that mentions it and is `about` it.
 fn software_store(server: &TestServer) -> String {
@@ -1875,6 +3040,84 @@ fn software_store(server: &TestServer) -> String {
     let id = memory["memory"]["id"].as_str().unwrap().to_owned();
     server.ok(&["link", "add", &id, "host:node1", "--relation", "about"]);
     id
+}
+
+#[test]
+fn partial_restore_keeps_an_interior_asterisk_literal() {
+    let from = TestServer::new();
+    let to = TestServer::new();
+    from.ok(&["package", "apply", "--in", SOFTWARE]);
+    from.ok(&["package", "bind", "software", "project:*"]);
+    from.ok(&["write", "--scope", "project:a*b", "sample"]);
+    let file = to.home.path().join("transfer.jsonl");
+    let path = file.to_str().unwrap();
+    from.ok(&["export", "--scope", "project:a*b", "--out", path]);
+    let result = to.ok(&["import", "--in", path]);
+    assert_eq!(result["imported"], 1);
+    let bindings: Vec<_> = export_all(&to, &[])
+        .into_iter()
+        .filter(|row| row["type"] == "binding")
+        .map(|row| row["pattern"].clone())
+        .collect();
+    assert_eq!(bindings, [json!("project:a*b")]);
+}
+
+#[test]
+fn partial_restore_reuses_wider_binding_on_skip() {
+    partial_restore_binding_coverage("skip");
+}
+
+#[test]
+fn partial_restore_reuses_wider_binding_on_replace() {
+    partial_restore_binding_coverage("replace");
+}
+
+fn partial_restore_binding_coverage(mode: &str) {
+    let from = TestServer::new();
+    from.ok(&["package", "apply", "--in", SOFTWARE]);
+    from.ok(&["package", "bind", "software", "project:*"]);
+    from.ok(&["write", "Imported fixture", "--scope", "project:a"]);
+    let subset = export_all(&from, &["--scope", "project:a"]);
+    assert_eq!(subset[0]["partial"], true);
+    let binding = subset.iter().find(|row| row["type"] == "binding").unwrap();
+    assert_eq!(binding["pattern"], "project:a");
+
+    let to = TestServer::new();
+    to.ok(&["package", "apply", "--in", SOFTWARE]);
+    to.ok(&["package", "bind", "software", "project:*"]);
+    for scope in ["project:a", "project:b"] {
+        to.ok(&["write", "Local fixture", "--scope", scope]);
+    }
+    let package_rows = || {
+        export_all(&to, &[])
+            .into_iter()
+            .filter(|row| matches!(row["type"].as_str(), Some("package" | "binding")))
+            .collect::<Vec<_>>()
+    };
+    let db = rusqlite::Connection::open(to.home.path().join("memi.db")).unwrap();
+    let change_count = || {
+        db.query_row(
+            "SELECT count(*) FROM package_changes WHERE package='software'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    let (before, changes) = (package_rows(), change_count());
+    let result = restore_rows(&to, mode, &subset);
+    assert!(result.status.success(), "{mode}: {result:?}");
+    assert_eq!(value(&result)["imported"], 1);
+    assert_eq!(package_rows(), before);
+    assert_eq!(change_count(), changes);
+
+    // Without a covering binding, applying the literal would configure existing local data.
+    let uncovered = TestServer::new();
+    uncovered.ok(&["package", "apply", "--in", SOFTWARE]);
+    uncovered.ok(&["package", "bind", "software", "project:b"]);
+    uncovered.ok(&["write", "Uncovered local fixture", "--scope", "project:a"]);
+    let before = export_all(&uncovered, &[]);
+    fault(&restore_rows(&uncovered, mode, &subset), 3, "conflict");
+    assert_eq!(&export_all(&uncovered, &[])[1..], &before[1..]);
 }
 
 #[test]
@@ -1898,7 +3141,10 @@ fn export_holds_vocabularies_entities_and_relations() {
     let bindings = of("binding");
     assert_eq!(bindings.len(), 1);
     assert_eq!(bindings[0]["package"], "software");
-    assert_eq!(bindings[0]["pattern"], "project:*");
+    assert_eq!(bindings[0]["pattern"], "project:a");
+    assert!(export_all(&server, &[]).iter().any(|r| {
+        r["type"] == "binding" && r["package"] == "software" && r["pattern"] == "project:*"
+    }));
     let entities = of("entity");
     let node = entities
         .iter()
@@ -2058,8 +3304,10 @@ fn historical_backup_preserves_records_relations_and_restore_outcomes() {
         "--on-conflict",
         "replace",
     ]);
-    assert_eq!(result["replaced"], 6, "{result}");
-    assert_eq!(result["historical"], 5, "{result}");
+    // Identical owners with local history or relations are kept, not deleted and rebuilt.
+    assert_eq!(result["replaced"], 4, "{result}");
+    assert_eq!(result["skipped"], 2, "{result}");
+    assert_eq!(result["historical"], 3, "{result}");
     assert_eq!(backup[1..], export_all(&to, &selection)[1..]);
 
     let invalid_relations = write_jsonl(
@@ -2770,7 +4018,8 @@ fn saved_views_round_trip_with_their_scope() {
         1,
         "{records:?}"
     );
-    // A restricted scope sees none of it.
+    // A different existing scope sees none of it.
+    to.ok(&["write", "unrelated fixture", "--scope", "elsewhere"]);
     let other = export_all(&to, &["--scope", "elsewhere"]);
     assert!(!other.iter().any(|r| r["type"] == "saved_view"));
     // A saved view that is not a view definition, or has a bad short name, is rejected.

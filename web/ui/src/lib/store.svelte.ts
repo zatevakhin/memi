@@ -17,7 +17,7 @@ export const embeddings = new Read(() => ask<EmbeddingStatus>('embeddings.status
 /** Every scope that has or had records. */
 export const scopes = new Read(() => ask<CatalogResult>('catalog', { section: 'scopes', all: true }));
 /** Nothing is there and nothing ever was. For pages that use `overview`. */
-export const isEmpty = () => overview.value?.records === 0 && live.status !== 'waiting' && !live.events.length;
+export const isEmpty = () => overview.value?.records === 0 && !overview.value.warnings?.length && live.status !== 'waiting' && !live.events.length;
 
 export type MarkOf = 'scope' | 'state';
 /** The store's own names, from its catalog. */
@@ -29,6 +29,7 @@ class Names {
   marks = $derived(assignMarks([...this.types.keys(), ...this.kinds.keys()], this.entities.keys()));
 
   scopeMarks = $derived(assignMarks((scopes.value?.scopes ?? []).map(({ scope }) => scope)));
+  scopePrivacy = $derived(new Map((scopes.value?.scopes ?? []).map(({ scope, privacy }) => [scope, privacy])));
   stateMarks = assignMarks(states);
 
   mark = (name: string, of?: MarkOf) => (of === 'scope' ? this.scopeMarks : of === 'state' ? this.stateMarks : this.marks).get(name) ?? looseMark(name);

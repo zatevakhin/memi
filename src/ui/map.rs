@@ -18,7 +18,8 @@ use crate::{
     embed::{queue::table_exists, worker::meta},
     error::{Error, Result},
     model,
-    retrieval::semantic,
+    ops::read::Warning,
+    retrieval::{Privacy, ScopeSelection, semantic},
     server::{ScopePolicy, Server},
     vocab::Catalog,
 };
@@ -26,6 +27,7 @@ use crate::{
 #[derive(Deserialize)]
 pub(super) struct MapRequest {
     query: Option<String>,
+    privacy: Option<Privacy>,
 }
 
 #[derive(Serialize)]
@@ -52,6 +54,8 @@ pub(super) struct MapResult {
     query_xy_f32le: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     query_unavailable: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warnings: Option<[Warning; 1]>,
 }
 
 struct Snapshot {
@@ -63,6 +67,7 @@ struct Snapshot {
     /// Keys of the entities of the rows, without their type.
     keys: HashSet<String>,
     vectors: Vec<f64>,
+    warnings: Option<[Warning; 1]>,
 }
 
 pub(super) async fn project(
@@ -76,9 +81,11 @@ pub(super) async fn project(
 
 async fn run(server: &Server, request: MapRequest) -> Result<MapResult> {
     let policy = server.policy.clone();
+    let selection = ScopeSelection::broad(server)
+        .with_privacy(request.privacy.unwrap_or(server.default_privacy));
     let snapshot = server
         .store
-        .read(move |conn| snapshot(conn, &policy))
+        .read(move |conn| snapshot(conn, &policy, &selection))
         .await?;
     let query = if let Some(text) = request
         .query
@@ -102,8 +109,14 @@ async fn run(server: &Server, request: MapRequest) -> Result<MapResult> {
         .map_err(|_| Error::new("internal_error", "map projection failed"))
 }
 
-fn snapshot(conn: &Connection, policy: &ScopePolicy) -> Result<Snapshot> {
+fn snapshot(
+    conn: &Connection,
+    policy: &ScopePolicy,
+    selection: &ScopeSelection,
+) -> Result<Snapshot> {
     let tx = conn.unchecked_transaction()?;
+    let eligible = selection.eligible(&tx)?;
+    let policy = policy.intersect_literals(&eligible.names);
     let generation = meta(&tx, "embedding.generation")?;
     let dims = meta(&tx, "embedding.dims")?
         .and_then(|value| value.parse().ok())
@@ -115,12 +128,13 @@ fn snapshot(conn: &Connection, policy: &ScopePolicy) -> Result<Snapshot> {
         texts: Vec::new(),
         keys: HashSet::new(),
         vectors: Vec::new(),
+        warnings: eligible.warning().map(|warning| [warning]),
     };
     if dims == 0 || !table_exists(&tx)? {
         return Ok(snapshot);
     }
     let now = model::timestamp(model::now());
-    let texts = string_fields(&Catalog::load(&tx)?.discoverable(policy));
+    let texts = string_fields(&Catalog::load(&tx)?.discoverable(&policy));
     let names = entity_names(&tx)?;
     let mut stmt = tx.prepare(
         "SELECT m.public_id,s.name,m.kind,m.status,m.expires_at,m.summary,v.embedding,
@@ -271,6 +285,7 @@ fn fit(
         keys,
         dims,
         vectors,
+        warnings,
         ..
     } = snapshot;
     let component_dim = 32.min(dims).min(rows.len());
@@ -378,6 +393,7 @@ fn fit(
         row_term_starts_u32le: labels.row_term_starts_u32le,
         query_xy_f32le,
         query_unavailable,
+        warnings,
     }
 }
 
@@ -406,6 +422,7 @@ mod tests {
             texts,
             keys: HashSet::new(),
             vectors: vectors.concat(),
+            warnings: None,
         };
         fit(snapshot, Some(Ok(query.to_vec())))
     }

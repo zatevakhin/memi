@@ -3,7 +3,7 @@
 //! `POST /ui/api/tally` counts what a filter matches, and `POST /ui/api/failed` names the records
 //! that could not be embedded.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     Json,
@@ -18,9 +18,9 @@ use crate::{
     model,
     ops::{
         query::{self, Narrow, QueryRequest, QueryResult},
-        read::{Conditions, Filters},
+        read::{Conditions, Filters, Warning},
     },
-    retrieval::{self, RecallRequest, RecallResult, ScopeSelection, add_scopes},
+    retrieval::{self, Privacy, RecallRequest, RecallResult, ScopeSelection, add_scopes},
     server::Server,
     store::entities::filter_matches,
     views::Condition,
@@ -60,6 +60,9 @@ pub(super) struct SearchRequest {
     recall: RecallRequest,
     #[serde(flatten)]
     narrow: NarrowRequest,
+    privacy: Option<Privacy>,
+    #[serde(default)]
+    exclude_scopes: Vec<String>,
 }
 
 /// `recall` with its explanation, among the records of a type that meet conditions.
@@ -70,29 +73,46 @@ pub(super) async fn search(
     let Json(request) = body.map_err(|_| Error::usage("invalid search parameters"))?;
     let server = ui.server()?;
     let result = ui.bounded(&server, async {
+        let reader = super::excluding(&server, &request.exclude_scopes).await?;
+        let server = reader.as_ref().unwrap_or(&server);
         let mut recall = request.recall;
+        if recall.scopes.is_empty() && recall.default_scope.is_none() {
+            recall.scopes.push("*".into());
+        }
         recall.explain = true;
         let state = request.narrow.state.as_deref().unwrap_or("live");
         recall.include = Vec::from_iter((state != "live").then(|| state.to_owned()));
         let selection = ScopeSelection::for_retrieval(
-            &server,
+            server,
             &recall.scopes,
             recall.default_scope.as_deref(),
             true,
-        )?;
-        retrieval::recall_narrowed(&server, recall, true, selection, request.narrow.into()).await
+        )?
+        .with_privacy(request.privacy.unwrap_or(server.default_privacy));
+        retrieval::recall_narrowed(server, recall, true, selection, request.narrow.into()).await
     });
     Ok(Json(result.await?))
 }
 
 /// `query` as it is, with the records changed last first unless the request orders them.
-pub(super) async fn records(State(ui): State<Ui>, body: Body<QueryRequest>) -> Answer<QueryResult> {
-    let Json(mut request) = body.map_err(|_| Error::usage("invalid query parameters"))?;
+pub(super) async fn records(
+    State(ui): State<Ui>,
+    body: Body<serde_json::Value>,
+) -> Answer<QueryResult> {
+    let Json(mut params) = body.map_err(|_| Error::usage("invalid query parameters"))?;
+    let except = super::take_exclusions(&mut params)?;
     let server = ui.server()?;
+    let scoped = crate::ops::read_scope_override(&server, &params)?;
+    let mut request: QueryRequest = query::decode_request(params)?;
     request.by_change =
         request.view.is_none() && request.order.is_none() && request.order_by.is_none();
     Ok(Json(
-        ui.bounded(&server, query::query(&server, request)).await?,
+        ui.bounded(&server, async {
+            let server = scoped.as_ref().unwrap_or(&server);
+            let reader = super::excluding(server, &except).await?;
+            query::query(reader.as_ref().unwrap_or(server), request).await
+        })
+        .await?,
     ))
 }
 
@@ -105,6 +125,9 @@ pub(super) struct TallyRequest {
     filters: Filters,
     #[serde(flatten)]
     narrow: NarrowRequest,
+    privacy: Option<Privacy>,
+    #[serde(default)]
+    exclude_scopes: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -116,6 +139,8 @@ pub(super) struct Tally {
     /// For a request with a `type`: how many of them have a value in each field.
     #[serde(skip_serializing_if = "Option::is_none")]
     fields: Option<BTreeMap<String, i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warnings: Option<[Warning; 1]>,
 }
 
 #[derive(Serialize)]
@@ -133,7 +158,10 @@ pub(super) async fn tally(State(ui): State<Ui>, body: Body<TallyRequest>) -> Ans
 }
 
 async fn count(server: &Server, request: TallyRequest) -> Result<Tally> {
-    let selection = selection(server, &request.scopes)?;
+    let reader = super::excluding(server, &request.exclude_scopes).await?;
+    let server = reader.as_ref().unwrap_or(server);
+    let selection = selection(server, &request.scopes)?
+        .with_privacy(request.privacy.unwrap_or(server.default_privacy));
     let policy = server.policy.clone();
     let now = model::timestamp(model::now());
     let narrow = Narrow::from(request.narrow);
@@ -141,7 +169,9 @@ async fn count(server: &Server, request: TallyRequest) -> Result<Tally> {
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
-            let scopes = selection.resolve(&tx)?;
+            let eligible = selection.eligible(&tx)?;
+            let scopes = &eligible.names;
+            let policy = policy.intersect_literals(scopes);
             let entities = filter_matches(&tx, &request.filters.entities)?;
             let mut conditions = Conditions::default();
             conditions.filters(request.filters, &entities)?;
@@ -149,8 +179,8 @@ async fn count(server: &Server, request: TallyRequest) -> Result<Tally> {
                 "m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)",
                 [now.into()],
             );
-            add_scopes(&mut conditions, &scopes);
-            narrow.apply(&tx, &policy, &scopes, &mut conditions)?;
+            add_scopes(&mut conditions, scopes);
+            narrow.apply(&tx, &policy, scopes, &mut conditions)?;
             let mut statement = tx.prepare(&format!(
                 "SELECT m.type,m.kind,count(*) AS records FROM memories m
                 JOIN scopes s ON s.id=m.scope_id WHERE {}
@@ -183,6 +213,7 @@ async fn count(server: &Server, request: TallyRequest) -> Result<Tally> {
                 records: groups.iter().map(|group| group.records).sum(),
                 groups,
                 fields,
+                warnings: eligible.warning().map(|warning| [warning]),
             })
         })
         .await
@@ -197,6 +228,11 @@ pub(super) struct FailedRequest {
     /// How many to leave out at the start.
     #[serde(default)]
     offset: usize,
+    privacy: Option<Privacy>,
+    #[serde(default)]
+    scopes: Vec<String>,
+    #[serde(default)]
+    exclude_scopes: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -205,14 +241,25 @@ pub(super) struct Failed {
     ids: Vec<String>,
     /// All of them, as `embeddings.status` counts.
     total: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warnings: Option<[Warning; 1]>,
 }
 
 pub(super) async fn failed(State(ui): State<Ui>, body: Body<FailedRequest>) -> Answer<Failed> {
-    let Json(FailedRequest { offset }) = body.map_err(|_| Error::usage("invalid parameters"))?;
+    let Json(FailedRequest {
+        offset,
+        privacy,
+        scopes,
+        exclude_scopes,
+    }) = body.map_err(|_| Error::usage("invalid parameters"))?;
     let server = ui.server()?;
-    let policy = server.policy.clone();
+    let selection =
+        selection(&server, &scopes)?.with_privacy(privacy.unwrap_or(server.default_privacy));
+    let excluded: BTreeSet<_> = exclude_scopes.into_iter().collect();
     let read = server.store.read(move |conn| {
-        let mut statement = conn.prepare_cached(
+        let tx = conn.unchecked_transaction()?;
+        let eligible = selection.eligible_where(&tx, |scope| !excluded.contains(scope))?;
+        let mut statement = tx.prepare_cached(
             "SELECT m.public_id,s.name FROM memory_embeddings e JOIN memories m ON m.id=e.memory_id
             JOIN scopes s ON s.id=m.scope_id WHERE e.state='failed' AND m.status<>'forgotten'
             AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'
@@ -222,13 +269,17 @@ pub(super) async fn failed(State(ui): State<Ui>, body: Body<FailedRequest>) -> A
         let mut ids = Vec::new();
         for row in rows {
             let (id, scope): (String, _) = row?;
-            if policy.allows(&scope) {
+            if eligible.names.binary_search(&scope).is_ok() {
                 ids.push(id);
             }
         }
         let total = ids.len();
         let ids = ids.into_iter().skip(offset).take(FAILED).collect();
-        Ok(Failed { ids, total })
+        Ok(Failed {
+            ids,
+            total,
+            warnings: eligible.warning().map(|warning| [warning]),
+        })
     });
     Ok(Json(ui.bounded(&server, read).await?))
 }

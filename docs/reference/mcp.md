@@ -88,7 +88,14 @@ default_scope = "notes:inbox"
 
 - `toolset` is `agent`, `admin` (only the administration), `all`, or a list of tool names.
 - `scopes` can only narrow what the server allows. A profile cannot make a read-only server writable.
-- A profile is not a login. Whoever reaches the listener can choose any profile.
+- A profile is not a login. Whoever reaches the listener can choose any profile. Use an authenticating proxy for protected access.
+- `privacy` in `[mcp.profiles.NAME]` sets the default for broad reads, including prompts and resources. A tool request's `privacy` overrides it in either direction for that request only; without either setting it is `normal`. An allowed exact scope or the profile's effective default still counts above the level, and the profile's scope policy always applies. See [Scope privacy](records.md#scope-privacy).
+
+## JSONL transfer
+
+The admin tools `memory_export` and `memory_import` transfer inline `jsonl` up to 5 MiB, also subject to the 8 MiB frame limit. Use the CLI for larger files. Export defaults to all allowed scopes at all privacy levels, independently of profile defaults. Only export accepts selection: one literal `scope`, an inclusive `privacy` limit, or both. `include_forgotten` and `include_vectors` are opt-in. The selection report is outside `structuredContent.jsonl`; it reports coverage, not redaction or delivery.
+
+Import reads the entire file, even one marked partial. Restore into an empty store for a faithful copy; otherwise `skip` keeps existing records and `replace` overwrites included records without lowering scope privacy. Interrupted imports retain committed batches. memi 0.5.0 and older ignore privacy. See [Export format](export-format.md) for header fields, safeguards and recovery.
 
 ## Lua tools
 

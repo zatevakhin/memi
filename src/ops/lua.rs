@@ -33,6 +33,9 @@ pub(crate) struct EvalRequest {
     /// Maximum JSON bytes in the answer, from 1 to 1048576.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_answer_bytes: Option<u32>,
+    /// Highest scope privacy level for reads in the program.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privacy: Option<crate::retrieval::Privacy>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -47,6 +50,9 @@ pub(crate) struct WriteRequest {
     /// Maximum JSON bytes in the answer, from 1 to 1048576.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_answer_bytes: Option<u32>,
+    /// Highest scope privacy level for reads in the program.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub privacy: Option<crate::retrieval::Privacy>,
     /// Run the transaction and roll it back instead of committing it.
     #[serde(default)]
     pub dry_run: bool,
@@ -68,6 +74,8 @@ pub(crate) enum Mode {
 #[derive(Deserialize, Serialize, JsonSchema)]
 pub(crate) struct EvalResult {
     pub value: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<super::read::Warning>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]

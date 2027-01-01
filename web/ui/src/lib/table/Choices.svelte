@@ -5,12 +5,13 @@
   import Trouble from '../parts/Trouble.svelte';
   import Waiting from '../parts/Waiting.svelte';
   import { Read } from '../read.svelte';
+  import type { ScopeRequest } from '../scopes';
   import { keyName } from '../title';
   import type { Entities, FieldDef } from '../types';
   import type { Given } from './views.svelte';
   // Something to choose from for a parameter that still lacks a value: the most used entities, or the values it accepts.
-  let { name, def, scopes, onchoose }: { name: string; def: FieldDef; scopes?: string[]; onchoose: (given: Given) => void } = $props();
-  const entities = new Read<Pick<Entities, 'entities' | 'total'>>(async () => (def.type === 'entity' ? findEntities(def.accepts ?? [], '', scopes, 24) : { entities: [], total: 0 })).use(() => name);
+  let { name, def, selection, onchoose }: { name: string; def: FieldDef; selection: ScopeRequest; onchoose: (given: Given) => void } = $props();
+  const entities = new Read<Pick<Entities, 'entities' | 'total'>>(async () => (def.type === 'entity' ? findEntities(def.accepts ?? [], '', selection, 24) : { entities: [], total: 0 })).use(() => JSON.stringify([name, def.accepts, selection]));
   const list = new Hold(() => entities.value?.entities, (entity) => entity.id);
   const values = $derived(def.type === 'boolean' ? [true, false] : def.type === 'enum' ? def.values ?? [] : []);
 </script>

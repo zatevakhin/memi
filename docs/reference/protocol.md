@@ -45,6 +45,21 @@ The socket needs no token. memi has no TLS.
 - An error of memi has the code `-32000`. Its `error.data` has a stable `code`, `retryable`, and sometimes `details` and `recovery`. An unknown method has `-32601`.
 - `_meta.timeout_ms` limits a request, counted from its arrival; the command line sets 30 seconds. `_meta.no_touch` records no use.
 
+## Scope privacy
+
+Content reads that accept `privacy` use it as an inclusive `normal`, `private`, or `confidential` limit on broad selections. The default is `normal`. Allowed exact scopes, effective defaults and direct record IDs follow the exceptions in [Scope privacy](records.md#scope-privacy). Omitted allowed scopes contribute one `warnings` entry with `code: privacy` and counts by level, not names. Scope discovery can still show allowed names and levels. `maintenance.describe_scope` sets a stored level, independently of request defaults.
+
+## JSONL transfer
+
+`export` streams format 4 JSONL across all allowed levels unless given one literal `scope`, an inclusive `privacy` limit, or both. `include_forgotten` and `include_vectors` are opt-in. Check `result.features.export_selection: true` in `hello` before a selective export; protocol 2 alone does not establish support. A client cannot rely on older peers to reject or honor the new selectors.
+
+Only export accepts selectors. `import` processes the entire supplied file in batches of at most 1,000 rows under the usual policy and conflict rules. Check `result.features.partial_import: true` before sending any rows of a file marked `partial: true`. If required support is missing, fail with `protocol_mismatch` and upgrade advice. Header `partial`, `included` and `omitted` describe allowed-scope coverage, not delivery or restore instructions. See [Export format](export-format.md) for staging, limits and recovery.
+
+When `hello` advertises `features.partial_import: true`, control `import` requests can include two optional batch fields in `params`. The server applies partial-import protection if the header has `partial: true` or the server's scope policy is restricted.
+
+- `first` (boolean): use `true` to start a new import and replace any prior ownership journal on this connection. Use `false` for subsequent batches on the same connection; it fails with `no partial import in progress` if there is no journal to continue. Omit it (or send `null`) for a standalone batch that neither inherits nor saves a journal. With partial protection, the journal lets dependent records such as versions, vectors and relations refer to matching memory owners from this import, not merely to IDs already in the store. A journal is carried forward only after an explicitly marked batch commits without `last: true`. Without partial protection, `first` has no effect.
+- `binding_scopes` (array of strings, default `[]`): list literal scope names declared in the file that match binding rows in this batch. This lets the server recognize declarations when bindings come before their scope rows. The list is batch-local, is combined with scope rows in the current batch, and cannot have more entries than `records` (at most 1,000). Under partial protection, a declaration can qualify a literal for reuse under an existing binding or for a new binding if the scope has no local memories, saved views or relations. It does not authorize wildcard expansion, bypass scope policy or prove ownership for dependent records.
+
 ## Lua and saved definitions
 
 See [Lua: Control and MCP](lua.md#control-and-mcp) for `lua.eval`, `lua.write`, `saved.add`, `saved.remove` and invoking saved definitions. The socket and `/api` use the same request shapes.

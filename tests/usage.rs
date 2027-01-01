@@ -149,6 +149,58 @@ fn task_briefing_records_no_usage() {
 }
 
 #[test]
+fn persisted_privacy_briefings_filter_before_budget_without_recording_usage() {
+    let server = TestServer::new();
+    let ids = ["fixture:normal", "fixture:private", "fixture:confidential"].map(|scope| {
+        server.ok(&["write", "--scope", scope, "--pin", "quartz fixture"])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    for (scope, level) in [
+        ("fixture:private", "private"),
+        ("fixture:confidential", "confidential"),
+    ] {
+        server.ok(&["maintenance", "describe-scope", scope, "--privacy", level]);
+    }
+    for task in [false, true] {
+        let briefing = |scope| {
+            let mut args = vec!["context", "--scope", scope, "--budget", "100"];
+            if task {
+                args.extend(["--query", "quartz"]);
+            }
+            server.ok(&args)
+        };
+        let broad = briefing("*");
+        let exact = briefing("fixture:normal");
+        assert_eq!(broad["items"][0]["id"], ids[0]);
+        for field in ["items", "text", "used_chars", "truncated"] {
+            assert_eq!(broad[field], exact[field]);
+        }
+        assert_eq!(briefing("fixture:private")["items"][0]["id"], ids[1]);
+        let mut args = vec!["context", "--budget", "100"];
+        if task {
+            args.extend(["--query", "quartz"]);
+        }
+        let defaulted = support::server::ok(
+            &server
+                .home
+                .command(&args)
+                .env("MEMI_SCOPE", "fixture:confidential")
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(defaulted["items"][0]["id"], ids[2]);
+    }
+    for id in &ids {
+        let usage = &get(&server, id)["usage"];
+        for field in ["access_count", "use_count", "recall_count"] {
+            assert_eq!(usage[field], 0);
+        }
+    }
+}
+
+#[test]
 fn listing_records_nothing() {
     let server = TestServer::start(TestHome::new(), &[], &[("MEMI_TEST_SCALE", "0.01")]);
     let m = remember(&server, "no touch on list");

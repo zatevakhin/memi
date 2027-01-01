@@ -66,6 +66,8 @@ pub struct EntityView {
         skip_serializing_if = "Option::is_none"
     )]
     pub type_definition: Option<TypeView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<super::read::Warning>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -73,6 +75,8 @@ pub struct EntityListResult {
     pub entities: Vec<EntityView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<super::read::Warning>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -316,6 +320,7 @@ pub(crate) fn view(
         description: None,
         metadata: None,
         type_definition: None,
+        warnings: Vec::new(),
     };
     if detail {
         view.description = row.description.clone();
@@ -346,13 +351,30 @@ pub(crate) async fn list(server: &Server, request: EntityListRequest) -> Result<
     if !(1..=100).contains(&limit) {
         return Err(Error::usage("limit must be from 1 to 100"));
     }
-    for pattern in &request.scopes {
-        model::validate_scope_pattern(pattern)?;
-    }
+    use crate::retrieval::ScopeSelection;
+    let selection = if request.scopes.is_empty() {
+        ScopeSelection::broad(server)
+    } else {
+        ScopeSelection::new(server, &request.scopes, None, false)?
+    };
     let policy = server.policy.clone();
+    let privacy = server.default_privacy;
     server
         .store
         .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let conn = &tx;
+            let eligible = selection.eligible(conn)?;
+            let binding = super::query::cursor_binding(json!({
+                "privacy": privacy, "scopes": eligible.names, "policy": policy.fingerprint(),
+                "selectors": request.scopes, "types": request.types, "match": request.match_text,
+            }));
+            let after = request
+                .cursor
+                .as_deref()
+                .map(|cursor| super::query::cursor_position(cursor, &binding))
+                .transpose()?;
+            let policy = policy.intersect_literals(&eligible.names);
             let rows = {
                 let mut statement = conn.prepare(&format!("{SELECT} ORDER BY type||':'||key"))?;
                 statement
@@ -369,7 +391,7 @@ pub(crate) async fn list(server: &Server, request: EntityListRequest) -> Result<
             let mut next_cursor = None;
             for row in rows {
                 let key = format!("{}:{}", row.type_name, row.key);
-                if request.cursor.as_ref().is_some_and(|cursor| key <= *cursor)
+                if after.is_some_and(|cursor| key.as_str() <= cursor)
                     || (!types.is_empty() && !types.contains(&row.type_name))
                 {
                     continue;
@@ -378,7 +400,9 @@ pub(crate) async fn list(server: &Server, request: EntityListRequest) -> Result<
                 // D13: an entity seen only in disallowed scopes behaves as if it did not
                 // exist; the counts already honour the policy.
                 let used = view.memories > 0 || view.relations > 0;
-                if !(used || (row.curated && request.scopes.is_empty())) {
+                let broad =
+                    request.scopes.is_empty() || request.scopes.iter().any(|scope| scope == "*");
+                if !(used || (row.curated && broad)) {
                     continue;
                 }
                 if let Some(needle) = &needle {
@@ -396,7 +420,9 @@ pub(crate) async fn list(server: &Server, request: EntityListRequest) -> Result<
                     }
                 }
                 if entities.len() == limit {
-                    next_cursor = entities.last().map(|e: &EntityView| e.key.clone());
+                    next_cursor = entities
+                        .last()
+                        .map(|e: &EntityView| format!("{binding}.{}", e.key));
                     break;
                 }
                 entities.push(view);
@@ -404,23 +430,31 @@ pub(crate) async fn list(server: &Server, request: EntityListRequest) -> Result<
             Ok(EntityListResult {
                 entities,
                 next_cursor,
+                warnings: eligible.warning().into_iter().collect(),
             })
         })
         .await
 }
 
 pub(crate) async fn show(server: &Server, request: EntityShowRequest) -> Result<EntityView> {
+    let selection = crate::retrieval::ScopeSelection::broad(server);
     let policy = server.policy.clone();
     server
         .store
         .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let conn = &tx;
+            let eligible = selection.eligible(conn)?;
+            let policy = policy.intersect_literals(&eligible.names);
             let row = lookup(conn, &request.entity)?
                 .filter(|row| {
                     entities::visible(conn, row.id, &row.public_id, row.curated, &policy)
                         .unwrap_or(false)
                 })
                 .ok_or_else(|| not_found(&request.entity))?;
-            view(conn, &row, &policy, &[], true)
+            let mut found = view(conn, &row, &policy, &[], true)?;
+            found.warnings.extend(eligible.warning());
+            Ok(found)
         })
         .await
 }
@@ -522,7 +556,7 @@ pub(crate) async fn add(server: &Server, request: EntityAddRequest) -> Result<En
         request.metadata.as_ref(),
     )?;
     let now = model::timestamp(model::now());
-    let policy = server.policy.clone();
+    let selection = crate::retrieval::ScopeSelection::broad(server);
     server
         .store
         .write(move |tx, outbox| {
@@ -551,8 +585,9 @@ pub(crate) async fn add(server: &Server, request: EntityAddRequest) -> Result<En
                 changed_event(tx, outbox, &now, &row.public_id, "add")?;
             }
             let row = reread(tx, id)?;
+            let (visible, _) = selection.neighbours(tx)?;
             Ok(EntityChangeResult {
-                entity: view(tx, &row, &policy, &[], true)?,
+                entity: view(tx, &row, &visible, &[], true)?,
                 changed,
             })
         })
@@ -567,7 +602,7 @@ pub(crate) async fn set(server: &Server, request: EntitySetRequest) -> Result<En
         request.metadata.as_ref(),
     )?;
     let now = model::timestamp(model::now());
-    let policy = server.policy.clone();
+    let selection = crate::retrieval::ScopeSelection::broad(server);
     server
         .store
         .write(move |tx, outbox| {
@@ -584,8 +619,9 @@ pub(crate) async fn set(server: &Server, request: EntitySetRequest) -> Result<En
                 changed_event(tx, outbox, &now, &row.public_id, "set")?;
             }
             let row = reread(tx, row.id)?;
+            let (visible, _) = selection.neighbours(tx)?;
             Ok(EntityChangeResult {
-                entity: view(tx, &row, &policy, &[], true)?,
+                entity: view(tx, &row, &visible, &[], true)?,
                 changed,
             })
         })
@@ -627,7 +663,7 @@ pub(crate) async fn alias(
 ) -> Result<EntityChangeResult> {
     unrestricted(server)?;
     let now = model::timestamp(model::now());
-    let policy = server.policy.clone();
+    let selection = crate::retrieval::ScopeSelection::broad(server);
     server
         .store
         .write(move |tx, outbox| {
@@ -688,8 +724,9 @@ pub(crate) async fn alias(
                 )?;
             }
             let row = reread(tx, row.id)?;
+            let (visible, _) = selection.neighbours(tx)?;
             Ok(EntityChangeResult {
-                entity: view(tx, &row, &policy, &[], true)?,
+                entity: view(tx, &row, &visible, &[], true)?,
                 changed,
             })
         })

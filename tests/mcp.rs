@@ -1536,6 +1536,14 @@ async fn tools_describe_themselves() {
         );
         let schema = Value::Object((*tool.input_schema).clone());
         check_properties(&tool.name, &schema, &schema, &mut Default::default());
+        let properties = &schema["properties"];
+        assert!(properties.get("exclude_scopes").is_none(), "{}", tool.name);
+        if tool.name == "memory_get" {
+            assert!(properties.get("scopes").is_none());
+        }
+        if tool.name == "memory_query" {
+            assert!(properties.get("pin").is_none());
+        }
     }
     cancel(client).await;
 }
@@ -1574,8 +1582,13 @@ async fn output_schema_is_opt_in() {
                 assert!(value.get(name.as_str().unwrap()).is_some());
             }
             let properties = schema["properties"].as_object().unwrap();
-            assert_eq!(properties.len(), 2);
+            assert_eq!(properties.len(), 6);
             assert_eq!(properties["jsonl"]["type"], "string");
+            assert_eq!(properties["dropped_derivatives"]["type"], "integer");
+            assert_eq!(value["dropped_derivatives"], 0);
+            assert_eq!(properties["partial"]["type"], "boolean");
+            assert_eq!(properties["included"]["type"], "object");
+            assert_eq!(properties["omitted"]["type"], "object");
             assert_eq!(properties["ok"]["type"], "boolean");
             assert_eq!(properties["ok"]["const"], value["ok"]);
         }
@@ -1639,6 +1652,12 @@ async fn inline_export() {
         .unwrap();
     let jsonl = result["jsonl"].as_str().unwrap();
     assert!(jsonl.lines().any(|line| line.contains("portable data")));
+    let header: Value = serde_json::from_str(jsonl.lines().next().unwrap()).unwrap();
+    assert_eq!(header["partial"], true);
+    assert_eq!(header["included"], json!({"normal":1}));
+    for key in ["partial", "included", "omitted"] {
+        assert_eq!(result[key], header[key]);
+    }
     assert_eq!(files(), before);
     let target_client = unix(&target.home, "/mcp/admin").await;
     let result = call(&target_client, "memory_import", json!({"jsonl":jsonl}))
@@ -1646,7 +1665,66 @@ async fn inline_export() {
         .structured_content
         .unwrap();
     assert_eq!(result["imported"], 1);
+    assert_eq!(
+        result["input_coverage"],
+        json!({"partial":true,"included":{"normal":1},"omitted":{}})
+    );
     assert_eq!(target.ok(&["stats", "--scope", "s"])["total"], 1);
+    let stamp = "2026-01-01T00:00:00Z";
+    let scope = json!({"type":"scope","name":"fixture","privacy":"private","created_at":stamp});
+    let rows = format!(
+        "{header}\n{}{}\n",
+        format!("{scope}\n").repeat(1000),
+        json!({"type":"scope","name":"fixture","privacy":"unknown","created_at":stamp})
+    );
+    let failure = call(&target_client, "memory_import", json!({"jsonl":rows}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(failure["error"]["code"], "invalid_argument");
+    let committed = &failure["error"]["recovery"]["committed"];
+    assert!(committed.is_null() || committed == 0, "{failure}");
+    assert!(
+        !target.ok(&["catalog", "--scopes", "--all"])["scopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["scope"] == "fixture")
+    );
+    assert_eq!(
+        target.ok(&["stats", "--privacy", "confidential"])["total"],
+        1
+    );
+    // Even `catalog --scopes --all` hides a declaration with no memories.
+    let scope_count: i64 = rusqlite::Connection::open_with_flags(
+        target.home.path().join("memi.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap()
+    .query_row(
+        "SELECT count(*) FROM scopes WHERE name = 'fixture'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap();
+    assert_eq!(
+        scope_count, 0,
+        "invalid import committed a scope declaration"
+    );
+    let hidden = json!({"type":"memory","id":"01940000-0000-7000-8000-000000000001",
+        "scope":"fixture","text":"invented private sample","created_at":stamp});
+    let rows = format!(
+        "{header}\n{hidden}\n{}{}\n{scope}\n",
+        format!("{hidden}\n").repeat(999),
+        json!({"type":"invalid_record"}),
+    );
+    let failure = call(&target_client, "memory_import", json!({"jsonl":rows}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(failure["error"]["code"], "invalid_argument", "{failure}");
+    assert_eq!(target.ok(&["stats"])["total"], 1);
+    assert_eq!(target.ok(&["stats", "--privacy", "private"])["total"], 2);
     let oversized = call(
         &target_client,
         "memory_import",
@@ -1658,6 +1736,358 @@ async fn inline_export() {
         "invalid_argument"
     );
     cancel(target_client).await;
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn late_scope_declarations_protect_inline_batches() {
+    let target = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let client = unix(&target.home, "/mcp/admin").await;
+    let stamp = "2026-01-01T00:00:00Z";
+    for (case, (mode, partial)) in [
+        ("skip", false),
+        ("skip", true),
+        ("replace", false),
+        ("replace", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let promoted = format!("promoted:{case}");
+        let fresh = format!("fresh:{case}");
+        remember_in(&target, &promoted, "fixture already at normal", &[]);
+        let header = json!({"type":"header","format":"memi-export","version":4,"schema":4,"partial":partial,"exported_at":stamp});
+        let mut rows = format!("{header}\n");
+        for i in 1..=1000 {
+            let scope = if i == 2 { &promoted } else { &fresh };
+            rows.push_str(&format!("{}\n", json!({"type":"memory","id":format!("01940000-0000-7000-8000-{:012x}", case * 1000 + i),"scope":scope,"text":"invented sample","created_at":stamp})));
+        }
+        let scopes = format!(
+            "{}\n{}",
+            json!({"type":"scope","name":fresh,"privacy":"private","created_at":stamp}),
+            json!({"type":"scope","name":promoted,"privacy":"confidential","created_at":stamp})
+        );
+        let invalid = json!({"type":"invalid_record"});
+        let failure = call(
+            &client,
+            "memory_import",
+            json!({"jsonl":format!("{rows}{invalid}\n{scopes}"),"on_conflict":mode}),
+        )
+        .await
+        .structured_content
+        .unwrap();
+        assert_eq!(failure["error"]["code"], "invalid_argument", "{failure}");
+        assert_eq!(failure["error"]["recovery"]["committed"], 1000, "{failure}");
+        assert_eq!(
+            target.ok(&["stats"])["total"],
+            0,
+            "mode={mode}, partial={partial}"
+        );
+        assert_eq!(target.ok(&["stats", "--scope", &fresh])["total"], 997);
+        assert_eq!(target.ok(&["stats", "--scope", &promoted])["total"], 2);
+        let replay = call(
+            &client,
+            "memory_import",
+            json!({"jsonl":format!("{rows}{scopes}"),"on_conflict":mode}),
+        )
+        .await;
+        assert_eq!(replay.is_error, Some(false), "{replay:?}");
+        assert_eq!(target.ok(&["stats"])["total"], 0);
+        assert_eq!(target.ok(&["stats", "--scope", &fresh])["total"], 999);
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn guarded_inline_transfers_are_not_forwarded_to_legacy_peers() {
+    let partial = concat!(
+        r#"{"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2026-01-01T00:00:00Z","partial":true}"#,
+        "\n"
+    );
+    for (name, arguments) in [
+        ("memory_export", json!({"privacy":"normal"})),
+        ("memory_import", json!({"jsonl":partial})),
+    ] {
+        not_forwarded_to_legacy_peer(name, arguments).await;
+    }
+}
+
+async fn not_forwarded_to_legacy_peer(name: &str, arguments: Value) {
+    let home = TestHome::new().with_socket("legacy.sock");
+    let listener = tokio::net::UnixListener::bind(home.socket()).unwrap();
+    let peer = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        assert!(line.contains("hello"));
+        stream
+            .get_mut()
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocol\":2}}\n")
+            .await
+            .unwrap();
+        line.clear();
+        stream.read_line(&mut line).await.unwrap();
+        assert!(line.contains("mcp.attach"));
+        stream
+            .get_mut()
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n")
+            .await
+            .unwrap();
+        line.clear();
+        assert_eq!(stream.read_line(&mut line).await.unwrap(), 0, "{line}");
+    });
+    let mut child = bridge(&home, &["mcp"]);
+    let mut request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":arguments}}).to_string();
+    request.push('\n');
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.as_bytes())
+        .await
+        .unwrap();
+    let output = timeout(BOUND, child.wait_with_output())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(output.stdout.is_empty());
+    support::server::fault(&output, 2, "protocol_mismatch");
+    timeout(BOUND, peer).await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn subset_export_scans_mcp_text_and_structured_results() {
+    use support::server::SubsetFixture;
+
+    let embedder = fake_embedder::FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&embedder.url, "dims = 768");
+    let server = TestServer::start(home, &["--mcp"], &[]);
+    let fixture = SubsetFixture::seed(&server, true);
+    let client = reqwest::Client::builder()
+        .unix_socket(unix_path(&server.home))
+        .tls_certs_only([])
+        .no_proxy()
+        .timeout(BOUND)
+        .build()
+        .unwrap();
+    let post = |frame: Value| {
+        client
+            .post("http://localhost/mcp/admin")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", "2025-11-25")
+            .json(&frame)
+    };
+    let initialized = post(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}
+    }})).send().await.unwrap().error_for_status().unwrap();
+    let session = initialized.headers()["mcp-session-id"].clone();
+    post(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+        .header("mcp-session-id", &session)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let scanned = |args: Value, forgotten| {
+        let request = post(
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                "name":"memory_export","arguments":args
+            }}),
+        )
+        .header("mcp-session-id", &session);
+        let fixture = &fixture;
+        async move {
+            let raw = request
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .bytes()
+                .await
+                .unwrap();
+            fixture.scan(&raw, forgotten);
+            let body = std::str::from_utf8(&raw).unwrap();
+            let text = body
+                .lines()
+                .find_map(|line| {
+                    line.strip_prefix("data:")
+                        .filter(|line| !line.trim().is_empty())
+                })
+                .unwrap_or(body);
+            fixture.scan(text.as_bytes(), forgotten);
+            let wire: Value = serde_json::from_str(text).unwrap();
+            let reply: CallToolResult = serde_json::from_value(wire["result"].clone()).unwrap();
+            assert!(!reply.content.is_empty());
+            for item in &reply.content {
+                if let Some(text) = item.as_text() {
+                    fixture.scan(text.text.as_bytes(), forgotten);
+                }
+            }
+            let structured = reply.structured_content.unwrap();
+            fixture.scan(&serde_json::to_vec(&structured).unwrap(), forgotten);
+            if let Some(jsonl) = structured["jsonl"].as_str() {
+                fixture.scan(jsonl.as_bytes(), forgotten);
+            }
+            structured
+        }
+    };
+    for forgotten in [false, true] {
+        let payload = scanned(
+            json!({"privacy":"normal","include_forgotten":forgotten,"include_vectors":true}),
+            forgotten,
+        )
+        .await;
+        assert_eq!(payload["ok"], true);
+        assert_eq!(
+            payload["dropped_derivatives"],
+            if forgotten { 5 } else { 6 }
+        );
+        let mut args = vec!["export", "--privacy", "normal", "--include-vectors"];
+        if forgotten {
+            args.push("--include-forgotten");
+        }
+        let cli = server.run(&args);
+        assert!(cli.status.success());
+        fixture.scan(&cli.stderr, forgotten);
+        assert_eq!(
+            std::str::from_utf8(&cli.stdout)
+                .unwrap()
+                .split_once('\n')
+                .unwrap()
+                .1,
+            payload["jsonl"]
+                .as_str()
+                .unwrap()
+                .split_once('\n')
+                .unwrap()
+                .1
+        );
+    }
+    let error = scanned(
+        json!({"scope":SubsetFixture::HIDDEN_SCOPE,"privacy":"normal"}),
+        false,
+    )
+    .await;
+    assert_eq!(error["error"]["code"], "invalid_argument");
+    assert!(error.get("jsonl").is_none());
+    let conn = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    conn.execute("UPDATE memory_versions SET snapshot_json=json_set(snapshot_json,'$.id',?1) WHERE memory_id=(SELECT id FROM memories WHERE public_id=?2)", [&fixture.hidden, &fixture.kept]).unwrap();
+    let error = scanned(json!({"privacy":"normal"}), false).await;
+    assert_eq!(error["error"]["code"], "store_unavailable");
+    assert!(error.get("jsonl").is_none());
+}
+
+#[tokio::test]
+async fn inline_export_selection_and_bounds() {
+    let server = with_config(
+        "[mcp.profiles.backup]\ntoolset = 'admin'\nprivacy = 'normal'\ndefault_scope = 'outbox'\n",
+    );
+    server.ok(&["write", "normal fixture", "--scope", "outbox"]);
+    let added = server.ok(&["write", "higher-level fixture", "--scope", "cabinet"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "cabinet",
+        "--privacy",
+        "confidential",
+    ]);
+    let client = unix(&server.home, "/mcp/backup").await;
+    let listed = tools(&client).await;
+    for (name, export) in [("memory_export", true), ("memory_import", false)] {
+        let tool = listed.iter().find(|t| t.name == name).unwrap();
+        let properties = &tool.input_schema["properties"];
+        for selector in ["scope", "privacy"] {
+            assert_eq!(properties.get(selector).is_some(), export, "{name}");
+        }
+        assert!(properties.get("scopes").is_none(), "{name}");
+        let description = tool.description.as_deref().unwrap().to_lowercase();
+        for phrase in [
+            "all allowed scopes",
+            "partial",
+            "0.5.0 and older ignore privacy",
+            "empty store",
+            "overwrites included records",
+            "committed batches",
+        ] {
+            assert!(description.contains(phrase), "{name}: {phrase}");
+        }
+    }
+    let jsonl = "{\"type\":\"header\",\"format\":\"memi-export\",\"version\":4,\"schema\":4,\"exported_at\":\"2026-01-01T00:00:00Z\"}\n";
+    for (field, value) in [
+        ("scope", json!("outbox")),
+        ("scopes", json!(["outbox"])),
+        ("privacy", json!("normal")),
+    ] {
+        let mut args = json!({"jsonl":jsonl});
+        args[field] = value;
+        let reply = call(&client, "memory_import", args).await;
+        assert_eq!(reply.is_error, Some(true), "{field}: {reply:?}");
+        assert_eq!(
+            reply.structured_content.unwrap()["error"]["code"],
+            "invalid_argument"
+        );
+    }
+    let full = call(&client, "memory_export", json!({}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(full["partial"], false);
+    assert_eq!(full["included"], json!({"normal":1,"confidential":1}));
+    let selected = call(&client, "memory_export", json!({"privacy":"normal"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(selected["omitted"], json!({"confidential":1}));
+    let output = server.run(&["export", "--privacy", "normal"]);
+    let cli = String::from_utf8(output.stdout).unwrap();
+    let tail = |text: &str| text.split_once('\n').unwrap().1.to_owned();
+    assert_eq!(tail(&cli), tail(selected["jsonl"].as_str().unwrap()));
+    for params in [
+        json!({"privacy":1.0}),
+        json!({"scope":null}),
+        json!({"privacy":"private","scope":"cabinet"}),
+    ] {
+        let error = call(&client, "memory_export", params)
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(error["error"]["code"], "invalid_argument");
+        assert!(error.get("jsonl").is_none());
+    }
+    server.ok(&[
+        "write",
+        "new revision",
+        "--id",
+        added["memory"]["id"].as_str().unwrap(),
+    ]);
+    let db = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    for (padding, expected) in [
+        ("x".repeat(5 * 1024 * 1024), "5 MiB"),
+        ("\"".repeat(2 * 1024 * 1024 + 128), "8 MiB"),
+    ] {
+        assert_eq!(
+            db.execute(
+                "UPDATE memory_versions SET snapshot_json=json_set(snapshot_json, '$.text', ?1)",
+                [padding]
+            )
+            .unwrap(),
+            1
+        );
+        let error = call(&client, "memory_export", json!({}))
+            .await
+            .structured_content
+            .unwrap();
+        assert_eq!(error["error"]["code"], "invalid_argument");
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains(expected) && message.contains("CLI"),
+            "{error}"
+        );
+        assert!(error.get("jsonl").is_none());
+    }
     cancel(client).await;
 }
 
@@ -2111,6 +2541,33 @@ async fn all_tools() {
 }
 
 #[tokio::test]
+async fn web_snapshot_fields_are_not_in_mcp_output() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let record = server.ok(&["write", "--entity", "person:sculptor", "A clay tile"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    let client = unix(&server.home, "/mcp/admin").await;
+    let reply = call(&client, "memory_graph", json!({"node":"person:sculptor"})).await;
+    let graph = reply.structured_content.unwrap();
+    assert!(graph.get("memories").is_none());
+    assert_eq!(graph["nodes"][0]["memories"], 1);
+    assert_eq!(graph["nodes"][1]["id"], id);
+    assert_eq!(graph["nodes"][1]["scope"], "global");
+    assert_eq!(graph["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(graph["truncated"], false);
+    assert_eq!(graph, server.ok(&["graph", "person:sculptor"]));
+    let text = &reply.content[0].as_text().unwrap().text;
+    let cli = server.run(&["--text", "graph", "person:sculptor"]);
+    assert!(cli.status.success());
+    assert_eq!(text.trim(), String::from_utf8(cli.stdout).unwrap().trim());
+
+    let reply = call(&client, "memory_stats", json!({})).await;
+    let stats = reply.structured_content.unwrap();
+    assert!(stats["scopes"]["global"].is_object());
+    assert!(stats.get("record_types").is_none()); // Overview members are web-only.
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn admin_can_set_and_clear_a_visible_scope_description() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     remember_in(&server, "docs", "pump manual", &[]);
@@ -2167,6 +2624,156 @@ async fn admin_can_set_and_clear_a_visible_scope_description() {
         "not_found",
     )
     .await;
+    cancel(reader).await;
+    cancel(admin).await;
+}
+
+#[tokio::test]
+async fn scope_privacy_discovery_across_cli_mcp_and_resources() {
+    let home = TestHome::new();
+    fs::write(
+        home.path().join("config.toml"),
+        "[mcp.profiles.discovery]\nscopes = ['fixture:*']\ndefault_scope = 'fixture:closed'\nprivacy = 'private'\n",
+    )
+    .unwrap();
+    let mut server = TestServer::start(home.clone(), &["--mcp"], &[]);
+    for scope in [
+        "fixture:open",
+        "fixture:limited",
+        "fixture:closed",
+        "outside",
+    ] {
+        remember_in(&server, scope, "Fixture record", &["--pin"]);
+    }
+    let edit =
+        |scope, privacy| server.ok(&["maintenance", "describe-scope", scope, "--privacy", privacy]);
+    assert_eq!(edit("fixture:limited", "private")["privacy"], "private");
+    assert_eq!(
+        edit("fixture:closed", "confidential")["privacy"],
+        "confidential"
+    );
+    let description = server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "fixture:closed",
+        "--description",
+        "Fixture detail",
+    ]);
+    assert_eq!(description["privacy"], "confidential");
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &["--mcp", "--allow-scope", "fixture:*"], &[]);
+    let cli = server.ok(&["catalog", "--scopes", "--privacy", "private"]);
+    let rows = cli["scopes"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(
+        rows[0],
+        json!({"scope":"fixture:closed","privacy":"confidential"})
+    );
+    for (row, privacy) in rows[1..].iter().zip(["private", "normal"]) {
+        assert_eq!(row["privacy"], privacy);
+        assert_eq!(row["live"], 1);
+        assert_eq!(row["description"], Value::Null);
+        assert!(row["updated_at"].is_string());
+    }
+    let reader = unix(&server.home, "/mcp/discovery").await;
+    let catalog = |args| async {
+        call(&reader, "memory_catalog", args)
+            .await
+            .structured_content
+            .unwrap()
+    };
+    assert_eq!(catalog(json!({"section":"scopes"})).await, cli);
+    assert_eq!(
+        catalog(json!({"section":"scopes","privacy":"private"})).await,
+        cli
+    );
+    let hidden = catalog(json!({"section":"scopes","privacy":"normal","all":true})).await;
+    assert_eq!(
+        hidden["scopes"][1],
+        json!({"scope":"fixture:limited","privacy":"private"})
+    );
+    let full = catalog(json!({"section":"scopes","privacy":"confidential"})).await;
+    assert_eq!(full["scopes"][0]["description"], "Fixture detail");
+    let exact = catalog(json!({"section":"scopes","scope":"fixture:closed"})).await;
+    assert_eq!(exact["scopes"], json!([full["scopes"][0]]));
+    assert_eq!(catalog(json!({"section":"scopes"})).await, cli);
+    let (list, _) = read_resource(&reader, "memi://scopes").await;
+    assert_eq!(serde_json::from_str::<Value>(&list).unwrap(), cli["scopes"]);
+    let resources = timeout(BOUND, reader.list_all_resources())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        resources
+            .iter()
+            .any(|r| r.uri == "memi://scopes/fixture%3Aclosed/context")
+    );
+    assert!(!resources.iter().any(|r| r.uri.contains("outside")));
+    assert!(
+        read_resource(&reader, "memi://scopes/fixture%3Aclosed/context")
+            .await
+            .0
+            .contains("Fixture record")
+    );
+    let admin = unix(&server.home, "/mcp/admin").await;
+    let invalid_levels = [
+        json!("unknown"),
+        json!(null),
+        json!({"private":null}),
+        serde_json::from_str("1.0").unwrap(),
+        serde_json::from_str("1e0").unwrap(),
+    ];
+    for privacy in invalid_levels {
+        tool_fault(
+            &admin,
+            "memory_describe_scope",
+            json!({"name":"fixture:closed","privacy":privacy}),
+            "invalid_argument",
+        )
+        .await;
+        tool_fault(
+            &reader,
+            "memory_catalog",
+            json!({"section":"scopes","privacy":privacy}),
+            "invalid_argument",
+        )
+        .await;
+    }
+    tool_fault(
+        &admin,
+        "memory_describe_scope",
+        json!({"name":"fixture:closed"}),
+        "invalid_argument",
+    )
+    .await;
+    for (name, code) in [
+        ("fixture:unknown", "not_found"),
+        ("outside", "permission_denied"),
+    ] {
+        tool_fault(
+            &admin,
+            "memory_describe_scope",
+            json!({"name":name,"privacy":"private"}),
+            code,
+        )
+        .await;
+    }
+    let reset = call(
+        &admin,
+        "memory_describe_scope",
+        json!({"name":"fixture:closed","privacy":"normal"}),
+    )
+    .await
+    .structured_content
+    .unwrap();
+    assert_eq!(reset["changed"], true);
+    assert_eq!(reset["privacy"], "normal");
+    assert_eq!(reset["description"], "Fixture detail");
+    let db = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    let overrides: i64 = db
+        .query_row("SELECT count(*) FROM scope_privacy", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(overrides, 1);
     cancel(reader).await;
     cancel(admin).await;
 }
@@ -2432,13 +3039,14 @@ async fn cancelled_wait() {
 }
 
 async fn read_resource(client: &Client, uri: &str) -> (String, String) {
-    let reply = timeout(
-        BOUND,
-        client.read_resource(ReadResourceRequestParams::new(uri)),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    resource_request(client, ReadResourceRequestParams::new(uri)).await
+}
+
+async fn resource_request(client: &Client, request: ReadResourceRequestParams) -> (String, String) {
+    let reply = timeout(BOUND, client.read_resource(request))
+        .await
+        .unwrap()
+        .unwrap();
     let [
         ResourceContents::TextResourceContents {
             text, mime_type, ..
@@ -2836,6 +3444,289 @@ async fn documented_connections() {
                 .unwrap()
                 .success()
         );
+    }
+}
+
+#[tokio::test]
+async fn mcp_query_and_catalog_do_not_discover_ineligible_views() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    remember_in(&server, "orchard:a", "invented orchard note", &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    for (tool, args) in [
+        (
+            "memory_saved",
+            json!({"action":"add","scope":"orchard:a","view":{"name":"rows","description":"orchard-view-canary","query":{}}}),
+        ),
+        (
+            "memory_package",
+            json!({"action":"apply","definition":{"name":"orchard","description":"Invented package","views":{"rows":{"description":"orchard-view-canary","query":{}}}}}),
+        ),
+        (
+            "memory_package",
+            json!({"action":"bind","package":"orchard","pattern":"orchard:*"}),
+        ),
+        (
+            "memory_describe_scope",
+            json!({"name":"orchard:a","privacy":"confidential"}),
+        ),
+    ] {
+        let reply = call(&client, tool, args).await;
+        assert_eq!(reply.is_error, Some(false), "{reply:?}");
+    }
+    let list = call(
+        &client,
+        "memory_catalog",
+        json!({"search":"orchard-view-canary"}),
+    )
+    .await;
+    assert!(!text_block(&list).contains("orchard-view-canary"));
+    assert!(list.structured_content.unwrap()["views"].is_null());
+    let exact = call(
+        &client,
+        "memory_catalog",
+        json!({"scope":"orchard:a","search":"orchard-view-canary"}),
+    )
+    .await;
+    assert_eq!(
+        exact.structured_content.unwrap()["views"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for (name, missing) in [
+        ("orchard.rows", "orchard.missing"),
+        ("local.rows", "local.missing"),
+    ] {
+        let exact = call(
+            &client,
+            "memory_query",
+            json!({"scopes":["orchard:a"],"view":name}),
+        )
+        .await;
+        assert_eq!(
+            exact.structured_content.unwrap()["items"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        let hidden = call(
+            &client,
+            "memory_query",
+            json!({"scopes":["absent*"],"view":name}),
+        )
+        .await;
+        let absent = call(
+            &client,
+            "memory_query",
+            json!({"scopes":["absent*"],"view":missing}),
+        )
+        .await;
+        assert_eq!(hidden.is_error, Some(true), "{hidden:?}");
+        let hidden = hidden.structured_content.unwrap()["error"].clone();
+        let absent = absent.structured_content.unwrap()["error"].clone();
+        assert_eq!(hidden["code"], "not_found");
+        assert_eq!(
+            hidden.to_string().replace(name, missing),
+            absent.to_string()
+        );
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn memory_catalog_rejects_absent_scope_pattern_without_view_metadata() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    remember_in(&server, "orchard:a", "invented orchard note", &[]);
+    let client = unix(&server.home, "/mcp/admin").await;
+    for (tool, args) in [
+        (
+            "memory_package",
+            json!({"action":"apply","definition":{"name":"orchard","description":"Invented package","views":{"rows":{"description":"orchard-view-canary","query":{}}}}}),
+        ),
+        (
+            "memory_package",
+            json!({"action":"bind","package":"orchard","pattern":"orchard:*"}),
+        ),
+        (
+            "memory_describe_scope",
+            json!({"name":"orchard:a","privacy":"confidential"}),
+        ),
+    ] {
+        let reply = call(&client, tool, args).await;
+        assert_eq!(reply.is_error, Some(false), "{reply:?}");
+    }
+    for name in ["orchard.rows", "orchard.missing"] {
+        let result = call(
+            &client,
+            "memory_catalog",
+            json!({"scope":"absent*","view":name}),
+        )
+        .await;
+        assert_eq!(result.is_error, Some(true), "{result:?}");
+        assert!(!text_block(&result).contains(name), "{result:?}");
+        let data = result.structured_content.unwrap();
+        assert_eq!(data["error"]["code"], "invalid_argument");
+        assert_eq!(
+            data["error"]["message"],
+            "catalog takes a literal scope, not a pattern"
+        );
+        assert!(!data.to_string().contains(name), "{data}");
+    }
+    cancel(client).await;
+}
+
+#[tokio::test]
+async fn outer_privacy_defaults_and_overrides_on_both_mcp_transports() {
+    let server = with_config(
+        "[mcp.profiles.fixture]\nscopes = ['fixture:*']\nprivacy = 'private'\nread_only = true\n\
+         [mcp.profiles.editor]\ntoolset = 'admin'\nprivacy = 'confidential'\n",
+    );
+    for (scope, text, level) in [
+        ("fixture:a", "ordinary-canary", "normal"),
+        ("fixture:b", "private-canary", "private"),
+        ("fixture:c", "confidential-canary", "confidential"),
+        ("outside", "denied-canary", "confidential"),
+    ] {
+        remember_in(&server, scope, text, &["--pin"]);
+        server.ok(&["maintenance", "describe-scope", scope, "--privacy", level]);
+    }
+    let admin = unix(&server.home, "/mcp/editor").await;
+    for (tool, args) in [
+        (
+            "memory_saved",
+            json!({"action":"add","scope":"fixture:c","view":{"name":"hidden-view","description":"Hidden view canary","query":{}}}),
+        ),
+        (
+            "memory_package",
+            json!({"action":"apply","definition":{"name":"hidden_package","description":"Hidden binding canary"}}),
+        ),
+        (
+            "memory_package",
+            json!({"action":"bind","package":"hidden_package","pattern":"fixture:c"}),
+        ),
+    ] {
+        let result = call(&admin, tool, args).await;
+        assert_eq!(result.is_error, Some(false), "{result:?}");
+    }
+    let revised = call(
+        &admin,
+        "memory_describe_scope",
+        json!({"name":"fixture:c","description":"hidden-description-canary"}),
+    )
+    .await;
+    assert_eq!(
+        revised.structured_content.unwrap()["privacy"],
+        "confidential"
+    );
+    cancel(admin).await;
+    let mut child = bridge(&server.home, &["mcp", "--profile", "fixture"]);
+    for client in [
+        tcp(&address(&server), "/mcp/fixture", None).await,
+        stdio(&mut child).await,
+    ] {
+        let info = client.peer_info().unwrap();
+        let instructions = info.instructions.as_deref().unwrap();
+        assert!(instructions.contains("Read privacy defaults to private"));
+        let tool_names = tools(&client).await;
+        assert!(
+            tool_names
+                .iter()
+                .all(|tool| tool.annotations.as_ref().unwrap().read_only_hint == Some(true))
+        );
+        for (level, visible, counts) in [
+            (None, 2, json!({"confidential":1})),
+            (Some("confidential"), 3, Value::Null),
+            (Some("normal"), 1, json!({"private":1,"confidential":1})),
+            (None, 2, json!({"confidential":1})),
+        ] {
+            let mut args = json!({"scopes":["*"]});
+            if let Some(level) = level {
+                args["privacy"] = json!(level);
+            }
+            let result = call(&client, "memory_query", args).await;
+            let text = text_block(&result);
+            let data = result.structured_content.unwrap();
+            assert_eq!(data["items"].as_array().unwrap().len(), visible, "{data}");
+            assert!(!data.to_string().contains("denied-canary"));
+            let warnings = data["warnings"].as_array().unwrap();
+            assert_eq!(warnings.len(), usize::from(!counts.is_null()));
+            if let Some(warning) = warnings.first() {
+                assert_eq!(warning["code"], "privacy");
+                assert_eq!(warning["counts"], counts);
+                assert!(text.contains("privacy confidential") && !text.contains("--privacy"));
+            }
+        }
+        for search in ["hidden-view", "Hidden binding canary"] {
+            let response = call(&client, "memory_catalog", json!({"search":search})).await;
+            assert!(!text_block(&response).contains(search));
+            let data = response.structured_content.unwrap();
+            for field in ["packages", "views", "operations"] {
+                assert!(data[field].as_array().is_none_or(Vec::is_empty), "{data}");
+            }
+        }
+        let briefing = prompt(&client, "session_start", json!({})).await;
+        assert!(briefing.contains("ordinary-canary") && briefing.contains("private-canary"));
+        assert!(!briefing.contains("confidential-canary") && !briefing.contains("denied-canary"));
+        let full = prompt(&client, "session_start", json!({"privacy":"confidential"})).await;
+        assert!(full.contains("confidential-canary") && !full.contains("denied-canary"));
+        let normal = prompt(&client, "session_start", json!({"privacy":"normal"})).await;
+        assert!(normal.contains("ordinary-canary") && !normal.contains("private-canary"));
+        assert_eq!(prompt(&client, "session_start", json!({})).await, briefing);
+        let (health, _) = read_resource(&client, "memi://health").await;
+        assert!(!health.contains("fixture:c") && !health.contains("outside"));
+        let (scopes, _) = read_resource(&client, "memi://scopes").await;
+        let rows: Value = serde_json::from_str(&scopes).unwrap();
+        let hidden = json!({"scope":"fixture:c","privacy":"confidential"});
+        assert_eq!(rows[2], hidden);
+        let mut meta = RequestMetaObject::new();
+        meta.insert("privacy".to_owned(), json!("confidential"));
+        let expanded = ReadResourceRequestParams::new("memi://scopes").with_meta(meta);
+        let (expanded, _) = resource_request(&client, expanded).await;
+        assert!(expanded.contains("hidden-description-canary") && !expanded.contains("outside"));
+        assert_eq!(read_resource(&client, "memi://scopes").await.0, scopes);
+        let exact = read_resource(&client, "memi://scopes/fixture%3Ac/context").await;
+        assert!(exact.0.contains("confidential-canary"));
+        let denied = ReadResourceRequestParams::new("memi://scopes/outside/context");
+        assert!(client.read_resource(denied).await.is_err());
+        for level in [r#""bad""#, "1.0", "1e0"] {
+            let privacy: Value = serde_json::from_str(level).unwrap();
+            tool_fault(
+                &client,
+                "memory_query",
+                json!({"scopes":["*"],"privacy":privacy}),
+                "invalid_argument",
+            )
+            .await;
+        }
+        tool_fault(
+            &client,
+            "memory_query",
+            json!({"scopes":["outside"],"privacy":"confidential"}),
+            "permission_denied",
+        )
+        .await;
+        assert_eq!(tools(&client).await, tool_names);
+        cancel(client).await;
+    }
+    let everything = server.ok(&["query", "--scope", "fixture:*", "--privacy", "confidential"]);
+    for row in everything["items"].as_array().unwrap() {
+        assert_eq!(row["usage"]["access_count"], 0);
+        assert_eq!(row["usage"]["recall_count"], 0);
+    }
+}
+
+#[test]
+fn malformed_profile_privacy_is_invalid_config() {
+    for value in ["'unknown'", "1.0", "1e0"] {
+        let home = TestHome::new();
+        fs::write(
+            home.path().join("config.toml"),
+            format!("[mcp.profiles.fixture]\nprivacy = {value}\n"),
+        )
+        .unwrap();
+        support::server::fault(&home.run(&["serve", "--mcp"]), 1, "invalid_config");
     }
 }
 

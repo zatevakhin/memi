@@ -567,6 +567,67 @@ fn cursor_pages_through_results() {
 }
 
 #[test]
+fn privacy_invalidates_record_and_saved_view_cursors() {
+    let server = TestServer::new();
+    starter(&server, "commitments");
+    for (scope, due) in [
+        ("fixture:a", "2027-01-02"),
+        ("fixture:a", "2027-01-03"),
+        ("fixture:b", "2027-01-04"),
+    ] {
+        promise(&server, scope, "person:fixture", Some(due), "open");
+    }
+    let commands = [
+        vec!["query", "--scope", "fixture:*", "--limit", "1"],
+        vec![
+            "query",
+            "--scope",
+            "fixture:*",
+            "--view",
+            "commitments.open-promises",
+            "--limit",
+            "1",
+        ],
+    ];
+    for command in commands {
+        let first = server.ok(&command);
+        let cursor = first["next_cursor"].as_str().unwrap();
+        let mut resume = command.clone();
+        resume.extend(["--cursor", cursor]);
+        let second = server.ok(&resume);
+        assert_ne!(first["items"][0]["id"], second["items"][0]["id"]);
+        let mut higher = resume.clone();
+        higher.extend(["--privacy", "private"]);
+        let error = fault(&server.run(&higher), 1, "invalid_argument");
+        assert!(error["message"].as_str().unwrap().contains("restart"));
+        server.ok(&[
+            "maintenance",
+            "describe-scope",
+            "fixture:b",
+            "--privacy",
+            "private",
+        ]);
+        let error = fault(&server.run(&resume), 1, "invalid_argument");
+        assert!(error["message"].as_str().unwrap().contains("restart"));
+        let fresh = server.ok(&command);
+        let mut resume = command;
+        resume.extend(["--cursor", fresh["next_cursor"].as_str().unwrap()]);
+        let tail = server.ok(&resume);
+        assert_eq!(fresh["items"][0]["scope"], "fixture:a");
+        assert_eq!(tail["items"][0]["scope"], "fixture:a");
+        assert_ne!(fresh["items"][0]["id"], tail["items"][0]["id"]);
+        assert!(tail["next_cursor"].is_null());
+        server.ok(&[
+            "maintenance",
+            "describe-scope",
+            "fixture:b",
+            "--privacy",
+            "normal",
+        ]);
+    }
+}
+
+#[test]
 fn imported_submicrosecond_boundary() {
     let server = TestServer::new();
     let path = server.home.path().join("cursor.jsonl");
@@ -747,6 +808,55 @@ fn superseded_memory_cannot_be_superseded_again() {
         "invalid_state",
     );
     assert_eq!(error["details"]["superseded_by"], new["memory"]["id"]);
+}
+
+#[test]
+fn persisted_privacy_keeps_write_authority_but_hides_cross_scope_replacement_diagnostics() {
+    let server = TestServer::new();
+    let seed = server.ok(&["write", "--scope", "hidden", "fixture seed"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "confidential",
+    ]);
+    let old = remember_id(&server, "fixture original");
+    let replacement = server.ok(&[
+        "write",
+        "--scope",
+        "hidden",
+        "--supersede",
+        &old,
+        "fixture replacement",
+    ]);
+    let replacement = replacement["memory"]["id"].as_str().unwrap();
+    let failure = fault(
+        &server.run(&["write", "--supersede", &old]),
+        3,
+        "invalid_state",
+    );
+    assert!(!failure.to_string().contains(replacement));
+    assert!(failure["details"].is_null());
+    let insight = server.ok(&[
+        "maintenance",
+        "consolidate",
+        "--scope",
+        "hidden",
+        "--source",
+        seed["memory"]["id"].as_str().unwrap(),
+        "--source",
+        replacement,
+        "--summary",
+        "fixture summary",
+        "--insight",
+        "fixture insight",
+    ]);
+    assert_eq!(insight["memory"]["scope"], "hidden");
+    let broad = server.ok(&["query", "--scope", "*", "--kind", "insight"]);
+    assert_eq!(broad["items"], serde_json::json!([]));
+    let direct = server.ok(&["query", "--scope", "hidden", "--kind", "insight"]);
+    assert_eq!(direct["items"][0]["support"], "supported");
 }
 
 #[test]
@@ -1013,6 +1123,7 @@ fn prefix_filter() {
     assert_eq!(scopes.len(), 2);
     for (row, scope) in scopes.iter().zip(["project:/a", "project:/b"]) {
         assert_eq!(row["scope"], scope);
+        assert_eq!(row["privacy"], "normal");
         assert_eq!(row["live"], 1);
         assert!(row["updated_at"].is_string());
     }
@@ -1372,6 +1483,13 @@ fn named_forgotten_only_scope_still_reports() {
 fn forgotten_only_scope_is_hidden() {
     let server = TestServer::new();
     forgotten(&server, "old", 2);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "old",
+        "--privacy",
+        "confidential",
+    ]);
     let [kept] = seed(|args| server.ok(args), &["kept"]).try_into().unwrap();
     server.ok(&[
         "write",
@@ -1714,6 +1832,26 @@ fn descriptions_do_not_create_scopes_or_change_scope_selection() {
     let rows = server.ok(&["catalog", "--scopes"]);
     assert_eq!(rows["scopes"][0]["description"], "Service manuals");
     assert_eq!(rows["scopes"][0]["live"], 1);
+    let privacy = [
+        "maintenance",
+        "describe-scope",
+        "docs:manuals",
+        "--privacy",
+        "private",
+    ];
+    let updated = server.ok(&privacy);
+    assert_eq!(updated["description"], "Service manuals");
+    assert_eq!(updated["privacy"], "private");
+    assert_eq!(updated["changed"], true);
+    assert_eq!(server.ok(&privacy)["changed"], false);
+    assert_eq!(
+        server.ok(&["catalog", "--scopes"])["scopes"],
+        serde_json::json!([{"scope":"docs:manuals","privacy":"private"}])
+    );
+    assert_eq!(
+        server.ok(&["catalog", "--scopes", "--scope", "docs:manuals"])["scopes"][0]["live"],
+        1
+    );
     let id = memory["memory"]["id"].as_str().unwrap();
     server.ok(&["maintenance", "invalidate", id]);
     assert_eq!(
@@ -1721,9 +1859,28 @@ fn descriptions_do_not_create_scopes_or_change_scope_selection() {
         serde_json::json!([])
     );
     assert_eq!(
-        server.ok(&["catalog", "--scopes", "--all"])["scopes"][0]["description"],
-        "Service manuals"
+        server.ok(&["catalog", "--scopes", "--all"])["scopes"],
+        serde_json::json!([{"scope":"docs:manuals","privacy":"private"}])
     );
+    assert!(server.stop().success());
+    server = TestServer::start(home.clone(), &[], &[]);
+    assert_eq!(server.ok(&privacy)["changed"], false);
+    let row = &server.ok(&["catalog", "--scopes", "--all", "--privacy", "private"])["scopes"][0];
+    assert_eq!(row["description"], "Service manuals");
+    assert_eq!(row["live"], 0);
+    assert_eq!(row["privacy"], "private");
+    for args in [
+        vec!["maintenance", "describe-scope", "docs:manuals"],
+        vec![
+            "maintenance",
+            "describe-scope",
+            "docs:manuals",
+            "--privacy",
+            "unknown",
+        ],
+    ] {
+        fault(&server.run(&args), 1, "invalid_argument");
+    }
     assert!(server.stop().success());
     let readonly = TestServer::start(home, &["--read-only"], &[]);
     fault(
@@ -1737,9 +1894,10 @@ fn descriptions_do_not_create_scopes_or_change_scope_selection() {
         3,
         "read_only",
     );
+    fault(&readonly.run(&privacy), 3, "read_only");
     assert_eq!(
-        readonly.ok(&["catalog", "--scopes", "--all"])["scopes"][0]["description"],
-        "Service manuals"
+        readonly.ok(&["catalog", "--scopes", "--all"])["scopes"],
+        serde_json::json!([{"scope":"docs:manuals","privacy":"private"}])
     );
 }
 
@@ -1766,16 +1924,8 @@ fn scope_without_live_memories_is_hidden() {
             .collect::<Vec<_>>()
     };
     let cli = server.ok(&["catalog", "--scopes"]);
-    let tool = mcp_call(
-        &server,
-        "memory_catalog",
-        serde_json::json!({"section":"scopes"}),
-    );
-    let tool_all = mcp_call(
-        &server,
-        "memory_catalog",
-        serde_json::json!({"section":"scopes","all":true}),
-    );
+    let tool = mcp_call(&server, "memory_catalog", serde_json::json!({}));
+    let tool_all = mcp_call(&server, "memory_catalog", serde_json::json!({"all":true}));
     for result in [&cli, &tool["structuredContent"]] {
         assert!(names(result).contains(&"s".to_owned()), "{result}");
         assert!(!names(result).contains(&"kept".to_owned()), "{result}");
@@ -2664,18 +2814,28 @@ fn package_bindings_constrain_a_view() {
     ]);
     assert_eq!(found["searched_scopes"], serde_json::json!(["work:a"]));
     assert_eq!(ids(&found), [bound]);
-    // An empty intersection does not fall back to another scope.
-    let none = server.ok(&[
-        "query",
-        "--scope",
-        "play:*",
-        "--view",
-        "commitments.by-person",
-        "--parameters",
-        parameters,
-    ]);
-    assert_eq!(none["searched_scopes"], serde_json::json!([]));
-    assert!(none["items"].as_array().unwrap().is_empty());
+    // An empty intersection neither falls back nor reveals the definition.
+    let none = |name| {
+        fault(
+            &server.run(&[
+                "query",
+                "--scope",
+                "play:*",
+                "--view",
+                name,
+                "--parameters",
+                r#"{"unknown":true}"#,
+            ]),
+            3,
+            "not_found",
+        )
+    };
+    assert_eq!(
+        none("commitments.by-person")
+            .to_string()
+            .replace("commitments.by-person", "commitments.missing"),
+        none("commitments.missing").to_string()
+    );
 }
 
 #[test]

@@ -23,6 +23,9 @@ pub mod text;
 pub mod typed;
 #[cfg(feature = "ui")]
 mod ui;
+#[cfg(feature = "ui")]
+#[doc(hidden)]
+pub use ui::api_operations as ui_api_operations;
 mod usage;
 pub mod views;
 pub mod vocab;

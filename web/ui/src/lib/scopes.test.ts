@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  groupOf, groupScopes, groupState, isChecked, noSelection, searchScopes, selectAll, selectionLabel, selectionPatterns,
+  groupOf, groupScopes, groupState, isChecked, noSelection, scopeRequest, searchScopes, selectAll, selectionLabel, selectionPatterns,
   toggleGroup, toggleScope, totalLive, type ScopeRow,
 } from './scopes';
 
@@ -49,8 +49,7 @@ describe('scope grouping', () => {
     expect(groupScopes(lone).entries).toEqual([
       { kind: 'scope', row: { scope: 'fleet:node1', live: 2 } }, { kind: 'scope', row: { scope: 'plain', live: 1 } },
     ]);
-    // Narrowing everything names such scopes instead of sending a pattern no group stands for.
-    expect(selectionPatterns(toggleScope(selectAll(true), 'plain', false, lone))).toEqual(['fleet:gone', 'fleet:node1']);
+    expect(scopeRequest(toggleScope(selectAll(true), 'plain', false, lone))).toEqual({ scopes: ['*'], exclude_scopes: ['plain'] });
   });
 
   it('search keeps matching scopes with their group and matches folded scopes', () => {
@@ -77,34 +76,29 @@ describe('selection to patterns', () => {
     selection = toggleScope(selection, 'global', true, rows);
     expect(selectionPatterns(selection)).toEqual(['fleet:rig6', 'global']);
     selection = toggleGroup(selection, 'fleet:', true, rows);
-    // The group pattern replaces its members; they show as checked and are not sent separately.
-    expect(selectionPatterns(selection)).toEqual(['fleet:*', 'global']);
-    expect(selectionLabel(selection)).toBe('fleet:*, global');
+    // A broad selector does not erase the deliberate exact choice.
+    expect(selectionPatterns(selection)).toEqual(['fleet:*', 'fleet:rig6', 'global']);
+    expect(selectionLabel(selection)).toBe('fleet:*, fleet:rig6, global');
     expect(isChecked(selection, 'fleet:node2')).toBe(true);
     expect(isChecked(selection, 'fleet')).toBe(false);
     expect(groupState(selection, 'fleet:', rows)).toBe('all');
     expect(selectionPatterns(toggleGroup(selection, 'fleet:', false, rows))).toEqual(['global']);
   });
 
-  it('unchecking a member of a selected group sends the remaining names', () => {
+  it('unchecking a member keeps the pattern and sends an exclusion', () => {
     const selection = toggleScope(toggleGroup(toggleScope(noSelection, 'global', true, rows), 'fleet:', true, rows), 'fleet:node2', false, rows);
-    expect(selectionPatterns(selection)).toEqual(['fleet:node1', 'fleet:rig6', 'global']);
+    expect(scopeRequest(selection)).toEqual({ scopes: ['fleet:*', 'global'], exclude_scopes: ['fleet:node2'] });
     expect(groupState(selection, 'fleet:', rows)).toBe('some');
-    // Checking every remaining member again does not turn into the pattern by itself.
-    expect(selectionPatterns(toggleScope(selection, 'fleet:node2', true, rows))).toEqual(['fleet:node1', 'fleet:node2', 'fleet:rig6', 'global']);
+    expect(scopeRequest(toggleScope(selection, 'fleet:node2', true, rows))).toEqual({ scopes: ['fleet:*', 'global'] });
   });
 
-  it('remaining names include group members without live memories, which the pattern also matched', () => {
-    const selection = toggleScope(toggleGroup(noSelection, 'project:', true, rows), 'project:memi', false, rows);
-    expect(selectionPatterns(selection)).toEqual(['project:old', 'project:web']);
-  });
-
-  it('narrowing all sends the other groups as patterns and the remaining names', () => {
-    expect(selectionPatterns(toggleScope(selectAll(true), 'fleet:rig6', false, rows)))
-      .toEqual(['project:*', 'fleet', 'fleet:node1', 'fleet:node2', 'global', 'inbox', 'work']);
-    expect(selectionPatterns(toggleGroup(selectAll(true), 'project:', false, rows)))
-      .toEqual(['fleet:*', 'fleet', 'global', 'inbox', 'work']);
-    expect(selectionPatterns(toggleScope(selectAll(true), 'fleet', false, rows)))
-      .toEqual(['fleet:*', 'project:*', 'global', 'inbox', 'work']);
+  it('narrowing All does not opt in to an omitted sibling', () => {
+    const mixed = [...rows, { scope: 'fleet:sealed', privacy: 'confidential' } as const];
+    const selection = toggleScope(selectAll(true), 'fleet:rig6', false, mixed);
+    expect(scopeRequest(selection)).toEqual({ scopes: ['*'], exclude_scopes: ['fleet:rig6'] });
+    expect(isChecked(selection, 'fleet:sealed', false)).toBe(false);
+    const exact = toggleScope(selection, 'fleet:sealed', true, mixed);
+    expect(scopeRequest(exact)).toEqual({ scopes: ['*', 'fleet:sealed'], exclude_scopes: ['fleet:rig6'] });
+    expect(selectionLabel(exact)).toBe('All + fleet:sealed except fleet:rig6');
   });
 });

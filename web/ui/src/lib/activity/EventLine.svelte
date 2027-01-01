@@ -1,6 +1,7 @@
 <script lang="ts">
   import { to } from '../address';
   import Mark from '../parts/Mark.svelte';
+  import PrivacyLabel from '../parts/PrivacyLabel.svelte';
   import { place } from '../place.svelte';
   import { catalog, names } from '../store.svelte';
   import { clockTime, exact } from '../time.svelte';
@@ -25,7 +26,7 @@
   <span class="says">
     <span class="trunc what">{event.what}</span>
     <span class="mark">{#if mark}<Mark name={mark} />{/if}</span>
-    <span class="trunc about"><span class="title">{title?.title ?? event.name}</span>{#if rest}<span class="quiet small rest">{rest}</span>{/if}</span>
+    <span class="trunc about"><span class="title">{title?.title ?? event.name}</span><PrivacyLabel scope={event.scope} />{#if rest}<span class="quiet small rest">{rest}</span>{/if}</span>
     {#if scoped}<span class="trunc quiet small scope" title={event.scope}>{event.scope ?? ''}</span>{/if}
   </span>
 {/snippet}

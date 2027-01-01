@@ -379,3 +379,281 @@ pub fn fault(output: &Output, code: i32, error: &str) -> Value {
     assert_eq!(value["error"]["code"], error);
     value["error"].clone()
 }
+
+pub struct SubsetFixture {
+    pub kept: String,
+    pub forgotten: String,
+    pub intact: String,
+    pub forget_claim: String,
+    pub hidden: String,
+    pub purged: String,
+    pub dropped: Vec<String>,
+}
+
+impl SubsetFixture {
+    pub const HIDDEN_SCOPE: &str = "work:sealcanary-scope";
+    pub const MISSING: &str = "01940000-0000-7000-8000-00eeeeeeeeee";
+
+    pub fn seed(server: &TestServer, vectors: bool) -> Self {
+        let write = |scope: &str, text: &str, extra: &[&str]| {
+            let mut args = vec!["write", "--scope", scope, text];
+            args.extend_from_slice(extra);
+            if vectors {
+                args.extend(["--wait", "10s"]);
+            }
+            server.ok(&args)["memory"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let kept = write(
+            "work:a",
+            "Visible old snapshot",
+            &["--entity", "host:shared"],
+        );
+        let hidden = write(
+            Self::HIDDEN_SCOPE,
+            "sealcanary-old-snapshot",
+            &[
+                "--entity",
+                "host:sealcanary-entity",
+                "--topic",
+                "sealcanary-term",
+                "--references",
+                r#"[{"locator":"sealed/sealcanary-attachment.md"}]"#,
+            ],
+        );
+        let mut hidden_edit = vec!["write", "--id", &hidden, "sealcanary-current"];
+        if vectors {
+            hidden_edit.extend(["--wait", "10s"]);
+        }
+        server.ok(&hidden_edit);
+        server.ok(&[
+            "entity",
+            "alias",
+            "host:sealcanary-entity",
+            "host:sealcanary-alias",
+        ]);
+        server.ok(&["entity", "alias", "host:shared", "host:shared-alias"]);
+        server.ok(&[
+            "entity",
+            "add",
+            "host:sealcanary-curated",
+            "--description",
+            "sealcanary-standalone",
+        ]);
+        server.ok(&[
+            "maintenance",
+            "describe-scope",
+            Self::HIDDEN_SCOPE,
+            "--privacy",
+            "confidential",
+            "--description",
+            "sealcanary-description",
+        ]);
+        let definition = server.home.path().join("subset-fixture.json");
+        for (name, pattern) in [
+            ("shared", "work:*"),
+            ("sealcanary_package", Self::HIDDEN_SCOPE),
+        ] {
+            std::fs::write(
+                &definition,
+                format!(r#"{{"name":"{name}","description":"Fixture {name}"}}"#),
+            )
+            .unwrap();
+            server.ok(&["package", "apply", "--in", definition.to_str().unwrap()]);
+            server.ok(&["package", "bind", name, pattern]);
+        }
+        server.ok(&["package", "bind", "shared", "work:a"]);
+        for (scope, name) in [
+            ("work:a", "keep-view"),
+            (Self::HIDDEN_SCOPE, "sealcanary-view"),
+        ] {
+            std::fs::write(&definition, format!(r#"{{"name":"{name}","description":"Fixture {name}","query":{{"kind":"fact"}}}}"#)).unwrap();
+            server.ok(&[
+                "saved",
+                "add",
+                definition.to_str().unwrap(),
+                "--scope",
+                scope,
+            ]);
+        }
+        let forgotten = write("work:a", "Forgotten premise", &[]);
+        let purged = write("work:a", "Purged premise", &[]);
+        let claim = |text, evidence: &str| {
+            write(
+                "work:a",
+                text,
+                &[
+                    "--type",
+                    "reference",
+                    "--fields",
+                    &format!(r#"{{"place":"Shelf {text}"}}"#),
+                    "--evidence",
+                    evidence,
+                ],
+            )
+        };
+        let intact = claim("intact", &kept);
+        let forget_claim = claim("forgotten-support", &forgotten);
+        let purged_claim = claim("purged-support", &purged);
+        let cross = write(
+            "work:a",
+            "Cross-boundary claim",
+            &["--entity", "host:sealcanary-derived-only"],
+        );
+        let transitive = claim("transitive", &cross);
+        let leaf = claim("leaf", &transitive);
+        let missing = write("work:a", "Missing premise claim", &[]);
+        server.ok(&["maintenance", "forget", &forgotten, &purged]);
+        server.ok(&["maintenance", "purge", "--yes", &purged]);
+        let mut edit = vec!["write", "--id", &kept, "Visible current record"];
+        if vectors {
+            edit.extend(["--wait", "10s"]);
+        }
+        server.ok(&edit);
+        server.ok(&[
+            "link",
+            "add",
+            &kept,
+            "host:included-end",
+            "--relation",
+            "about",
+        ]);
+        server.ok(&["entity", "add", "host:projection-only"]);
+        let conn = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+        conn.execute(
+            "INSERT INTO memory_projections(memory_id,relation,from_entity,to_entity)
+             SELECT m.id,'related',f.id,t.id FROM memories m, entities f, entities t
+             WHERE m.public_id=?1 AND f.type='host' AND f.key='shared'
+               AND t.type='host' AND t.key='projection-only'",
+            [&intact],
+        )
+        .unwrap();
+        // Historical or imported relationships can cross scopes; the live write API
+        // deliberately does not author these cross-scope provenance pairs.
+        for (owner, target, relation, evidence, scope) in [
+            (
+                cross.as_str(),
+                hidden.as_str(),
+                "derived_from",
+                None,
+                "work:a",
+            ),
+            (
+                cross.as_str(),
+                kept.as_str(),
+                "derived_from",
+                None,
+                "work:a",
+            ),
+            (
+                missing.as_str(),
+                Self::MISSING,
+                "derived_from",
+                None,
+                "work:a",
+            ),
+            (kept.as_str(), hidden.as_str(), "supersedes", None, "work:a"),
+            (
+                hidden.as_str(),
+                kept.as_str(),
+                "supersedes",
+                None,
+                Self::HIDDEN_SCOPE,
+            ),
+            (
+                kept.as_str(),
+                intact.as_str(),
+                "depends_on",
+                Some(hidden.as_str()),
+                "work:a",
+            ),
+            (
+                intact.as_str(),
+                kept.as_str(),
+                "depends_on",
+                Some(kept.as_str()),
+                "work:a",
+            ),
+            (
+                intact.as_str(),
+                forget_claim.as_str(),
+                "contradicts",
+                Some(forgotten.as_str()),
+                "work:a",
+            ),
+            (
+                kept.as_str(),
+                intact.as_str(),
+                "related",
+                None,
+                Self::HIDDEN_SCOPE,
+            ),
+        ] {
+            conn.execute(
+                "INSERT INTO relations(from_kind,from_id,to_kind,to_id,relation,scope_id,created_at,evidence_id)
+                 SELECT 'memory',?1,'memory',?2,?3,id,created_at,?4 FROM scopes WHERE name=?5",
+                rusqlite::params![owner,target,relation,evidence,scope],
+            ).unwrap();
+        }
+        conn.execute(
+            "UPDATE memories SET kind='insight' WHERE public_id=?1",
+            [&cross],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE memories SET status='superseded' WHERE public_id=?1",
+            [&kept],
+        )
+        .unwrap();
+        conn.execute("UPDATE events SET data_json='{\"marker\":\"sealcanary-event\"}' WHERE seq=(SELECT max(seq) FROM events)", []).unwrap();
+        Self {
+            kept,
+            forgotten,
+            intact,
+            forget_claim,
+            hidden,
+            purged,
+            dropped: vec![purged_claim, cross, transitive, leaf, missing],
+        }
+    }
+
+    pub fn scan(&self, bytes: &[u8], include_forgotten: bool) {
+        let text = std::str::from_utf8(bytes).unwrap();
+        let mut denied = vec![
+            "sealcanary",
+            Self::MISSING,
+            self.hidden.as_str(),
+            self.purged.as_str(),
+        ];
+        denied.extend(self.dropped.iter().map(String::as_str));
+        if !include_forgotten {
+            denied.extend([self.forgotten.as_str(), self.forget_claim.as_str()]);
+        }
+        fn decoded_contains(value: &Value, needle: &str) -> bool {
+            match value {
+                Value::String(s) => {
+                    s.contains(needle)
+                        || s.lines().any(|line| {
+                            serde_json::from_str::<Value>(line)
+                                .is_ok_and(|v| decoded_contains(&v, needle))
+                        })
+                }
+                Value::Array(values) => values.iter().any(|v| decoded_contains(v, needle)),
+                Value::Object(object) => object
+                    .iter()
+                    .any(|(key, value)| key.contains(needle) || decoded_contains(value, needle)),
+                _ => value.to_string().contains(needle),
+            }
+        }
+        for marker in denied {
+            assert!(!text.contains(marker), "raw canary {marker} in {text}");
+            assert!(
+                !text.lines().any(|line| serde_json::from_str::<Value>(line)
+                    .is_ok_and(|v| decoded_contains(&v, marker))),
+                "decoded canary {marker} in {text}"
+            );
+        }
+    }
+}

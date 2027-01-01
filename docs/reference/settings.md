@@ -80,6 +80,10 @@ max_answer_bytes = 131072
 | | `MEMI_LOG`, then `RUST_LOG` | `-v` | `info` for `serve`, else `warn` | What is logged |
 | | | `--log-format` | `text` | `text` or `json` |
 
+### Read privacy
+
+`--privacy normal|private|confidential` sets the inclusive [scope privacy](records.md#scope-privacy) level for one read. There is no lasting CLI setting. MCP uses a request override first, then `[mcp.profiles.NAME] privacy`, then `normal`. A configured default scope is a literal choice for reads that use it, even above the read level. Scope policy still applies. These defaults do not select JSONL backup or restore rows.
+
 ## The server
 
 | File | Environment | Flag | Default | Meaning |

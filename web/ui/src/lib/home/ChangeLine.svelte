@@ -2,6 +2,7 @@
   import { to } from '../address';
   import { lineTitle, type Line } from '../changes';
   import Mark from '../parts/Mark.svelte';
+  import PrivacyLabel from '../parts/PrivacyLabel.svelte';
   import When from '../parts/When.svelte';
   import { place } from '../place.svelte';
   import { names } from '../store.svelte';
@@ -15,7 +16,7 @@
 
 {#snippet body()}
   <span class="mark">{#if mark}<Mark name={mark} />{/if}</span>
-  <span class="trunc title">{title.title}</span>
+  <span class="title"><span class="trunc">{title.title}</span><PrivacyLabel scope={line.scope} /></span>
   <When at={line.time} />
   <span class="trunc quiet small sub"><span class="what">{line.what}</span>{#if facts}<span>{facts}</span>{/if}{#if title.rest}<span class="rest">{title.rest}</span>{/if}</span>
 {/snippet}
@@ -28,7 +29,8 @@
   .line { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; column-gap: 12px; align-items: baseline; padding: 8px 12px; border-radius: var(--r); color: var(--text); }
   a.line:hover { background: var(--hover); text-decoration: none; }
   .mark { align-self: center; grid-row: span 2; }
-  .title { font-weight: 500; }
+  .title { display: flex; gap: 6px; align-items: baseline; font-weight: 500; }
+  .title :global(.privacy-label) { flex: none; }
   .line :global(time) { color: var(--muted); font-size: 12.5px; }
   .sub { grid-column: 2 / 4; }
   .sub span + span::before { content: '\00b7'; margin: 0 6px; }

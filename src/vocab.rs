@@ -326,6 +326,13 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn load(conn: &Connection) -> Result<Self> {
+        Self::load_packages(conn, None)
+    }
+
+    pub(crate) fn load_packages(
+        conn: &Connection,
+        selected: Option<&std::collections::HashSet<&str>>,
+    ) -> Result<Self> {
         let mut vocabularies = vec![Stored {
             definition: core(),
             version: 1,
@@ -376,6 +383,9 @@ impl Catalog {
             })
         };
         for (name, description, version, created_at, updated_at) in rows {
+            if selected.is_some_and(|names| !names.contains(name.as_str())) {
+                continue;
+            }
             let types = types
                 .query_map([&name], |r| {
                     Ok(TypeDef {

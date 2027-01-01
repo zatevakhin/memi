@@ -6,10 +6,11 @@
     type ScopeEntry, type ScopeRow, type Selection,
   } from '../scopes';
   import Icon from './Icon.svelte';
+  import PrivacyLabel from './PrivacyLabel.svelte';
 
   let { value = $bindable() }: { value: Selection } = $props();
   read.use();
-  const rows = $derived<ScopeRow[]>((read.value?.scopes ?? []).map(({ scope, live }) => ({ scope, live })));
+  const rows = $derived<ScopeRow[]>(read.value?.scopes ?? []);
   const grouped = $derived(groupScopes(rows));
 
   let open = $state(false);
@@ -27,13 +28,13 @@
 {#snippet scopeRow(row: ScopeRow, inner: boolean)}
   <label class={["line", { inner }]}>
     <span class="fold"></span>
-    <input type="checkbox" checked={isChecked(value, row.scope)} onchange={(event) => set(toggleScope(value, row.scope, event.currentTarget.checked, rows))} />
-    <span class="trunc" title={row.scope}>{row.scope}</span><span class="count">{row.live}</span>
+    <input type="checkbox" checked={isChecked(value, row.scope, row.live !== undefined)} onchange={(event) => set(toggleScope(value, row.scope, event.currentTarget.checked, rows))} />
+    <span class="trunc" title={row.scope}>{row.scope}</span><PrivacyLabel level={row.privacy} />{#if row.live !== undefined}<span class="count">{row.live}</span>{/if}
   </label>
 {/snippet}
 
 <Popover.Root bind:open onOpenChange={(now) => { if (now) search = ''; }}>
-  <Popover.Trigger class="btn choose scope-trigger"><span class="quiet">Scopes</span><span class="trunc">{value.all ? 'All' : selectionLabel(value)}</span><Icon name="down" size={14} /></Popover.Trigger>
+  <Popover.Trigger class="btn choose scope-trigger"><span class="quiet">Scopes</span><span class="trunc">{value.all && !value.except?.length && !value.scopes.length ? 'All' : selectionLabel(value)}</span><Icon name="down" size={14} /></Popover.Trigger>
   <Popover.Portal>
     <Popover.Content class="popover scope-picker" align="end" sideOffset={6} collisionPadding={8} aria-label="Scopes">
       <input class="field" type="search" placeholder="Find a scope" aria-label="Find a scope" bind:value={search} />
@@ -41,7 +42,7 @@
         {#if !search.trim()}
           <label class="line all">
             <span class="fold"></span>
-            <input type="checkbox" checked={value.all} onchange={(event) => set(selectAll(event.currentTarget.checked))} />
+            <input type="checkbox" checked={value.all && !value.except?.length} indeterminate={value.all && Boolean(value.except?.length)} onchange={(event) => set(selectAll(event.currentTarget.checked))} />
             <span>All scopes</span><span class="count">{totalLive(rows)}</span>
           </label>
         {/if}

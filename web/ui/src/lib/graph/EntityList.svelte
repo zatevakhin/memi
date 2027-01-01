@@ -7,13 +7,14 @@
   import Trouble from '../parts/Trouble.svelte';
   import Waiting from '../parts/Waiting.svelte';
   import { Read } from '../read.svelte';
+  import type { ScopeRequest } from '../scopes';
   import { keyName } from '../title';
   import type { Member } from '../types';
   // Every entity of a type, the most connected first. The overview has the first ones; the rest is read when it is asked for.
-  let { type, members, count, scopes, asked }: { type: string; members: Member[]; count: number; scopes: string[]; /** What the overview was asked for. */ asked: string } = $props();
+  let { type, members, count, selection, asked }: { type: string; members: Member[]; count: number; selection: ScopeRequest; /** What the overview was asked for. */ asked: string } = $props();
   const STEP = 100;
   let steps = $state(0);
-  const read = new Read(async () => (steps ? { steps, of: scopes.join(), ...(await mostConnected(type, scopes, steps * STEP)) } : undefined)).use(() => `${steps} ${scopes.join()}`);
+  const read = new Read(async () => (steps ? { steps, of: asked, ...(await mostConnected(type, selection.scopes, steps * STEP, selection.exclude_scopes)) } : undefined)).use(() => `${steps} ${asked}`);
   /** An answer for other scopes is not of this list. */
   const found = $derived(steps && read.value?.of === asked ? read.value : undefined);
 

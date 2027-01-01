@@ -69,14 +69,27 @@ pub(crate) const fn write_meta(
 pub struct DescribeScopeRequest {
     /// Existing literal scope name.
     pub name: String,
-    /// Scope description. An empty string clears it.
-    pub description: String,
+    /// Scope description. An empty string clears it; omitting it leaves it unchanged.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::read::present"
+    )]
+    pub description: Option<String>,
+    /// Stored level. Set to normal to clear an override; omit to leave it unchanged.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::read::present"
+    )]
+    pub privacy: Option<crate::retrieval::Privacy>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct DescribeScopeResult {
     pub scope: String,
     pub description: Option<String>,
+    pub privacy: crate::retrieval::Privacy,
     pub changed: bool,
 }
 
@@ -97,35 +110,65 @@ pub(crate) async fn describe_scope(
     server: &Server,
     request: DescribeScopeRequest,
 ) -> Result<DescribeScopeResult> {
+    use crate::retrieval::Privacy;
     use rusqlite::OptionalExtension;
 
     let scope = request.name;
     model::validate_scope(&scope)?;
     server.policy.check(&scope)?;
-    let description = (!request.description.is_empty()).then_some(request.description);
+    if request.description.is_none() && request.privacy.is_none() {
+        return Err(Error::usage("supply a description or privacy level"));
+    }
     let now = model::timestamp(model::now());
     server
         .store
         .write(move |tx, outbox| {
-            let (id, current): (i64, Option<String>) = tx
+            let (id, current, stored): (i64, Option<String>, Option<Privacy>) = tx
                 .query_row(
-                    "SELECT id,description FROM scopes WHERE name=?1",
+                    "SELECT s.id,s.description,p.privacy FROM scopes s
+                     LEFT JOIN scope_privacy p ON p.scope_id=s.id WHERE s.name=?1",
                     [&scope],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()?
                 .ok_or_else(|| Error::new("not_found", "scope not found"))?;
-            let changed = description != current;
-            if changed {
+            let stored = stored.unwrap_or_default();
+            let privacy = request.privacy.unwrap_or(stored);
+            let description = match request.description {
+                Some(text) => (!text.is_empty()).then_some(text),
+                None => current.clone(),
+            };
+            let description_changed = description != current;
+            let changed = description_changed || privacy != stored;
+            if privacy != stored {
+                if privacy == Privacy::Normal {
+                    tx.execute("DELETE FROM scope_privacy WHERE scope_id=?1", [id])?;
+                } else {
+                    tx.execute(
+                        "INSERT INTO scope_privacy(scope_id,privacy) VALUES (?1,?2)
+                         ON CONFLICT(scope_id) DO UPDATE SET privacy=excluded.privacy",
+                        params![id, privacy.as_str()],
+                    )?;
+                }
+            }
+            if description_changed {
                 tx.execute(
                     "UPDATE scopes SET description=?2, updated_at=?3 WHERE id=?1",
                     params![id, description, now],
                 )?;
+            } else if changed {
+                tx.execute(
+                    "UPDATE scopes SET updated_at=?2 WHERE id=?1",
+                    params![id, now],
+                )?;
+            }
+            if changed {
                 outbox.append(tx, &now, "scope.updated", Some(id), vec![], json!({}))?;
             }
             Ok(DescribeScopeResult {
                 scope,
                 description,
+                privacy,
                 changed,
             })
         })
@@ -555,6 +598,7 @@ pub(crate) fn supersede_in(
 ) -> Result<SupersedeResult> {
     let &super::records::Ctx {
         policy,
+        privacy,
         embed,
         max_text: max_text_bytes,
         instant,
@@ -573,13 +617,23 @@ pub(crate) fn supersede_in(
         let mut error = Error::new("invalid_state", "only a live memory can be superseded");
         if previous.state == "superseded" {
             let links = super::read::links(tx, &request.id, policy)?;
-            if let Some(link) = links
+            for link in links
                 .incoming
                 .into_iter()
-                .find(|link| link.relation == "supersedes")
+                .filter(|link| link.relation == "supersedes")
             {
-                error.message = format!("memory already superseded by {}", link.from);
-                error.details = Some(json!({"superseded_by":link.from}));
+                let Some(replacement) = records::by_id(tx, &link.from, &now)? else {
+                    continue;
+                };
+                let scope = &replacement.memory.scope;
+                if scope == &previous.scope
+                    || request.scope.as_ref() == Some(scope)
+                    || crate::retrieval::stored_privacy(tx, scope)? <= privacy
+                {
+                    error.message = format!("memory already superseded by {}", link.from);
+                    error.details = Some(json!({"superseded_by":link.from}));
+                    break;
+                }
             }
         }
         return Err(error);

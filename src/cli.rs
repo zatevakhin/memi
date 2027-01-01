@@ -37,14 +37,17 @@ use crate::{
         sources::{SourcesListRequest, SyncFormat, SyncRequest},
         transfer::{
             ExportRequest,
-            import::{BATCH_SIZE, Conflict, Header, ImportRequest, ImportResult, parse_record},
+            import::{
+                BATCH_SIZE, Conflict, Header, ImportRequest, ImportResult, ScopeDeclarations,
+                parse_record,
+            },
         },
         view::{SavedAddRequest, SavedRemoveRequest},
         wait::{self, WaitRequest},
     },
     paths::{Paths, absolute},
     render,
-    retrieval::{ContextRequest, Mode, RecallRequest, similar::SimilarRequest},
+    retrieval::{ContextRequest, Mode, Privacy, RecallRequest, similar::SimilarRequest},
     server,
 };
 
@@ -81,6 +84,9 @@ struct Cli {
         help = "Scope (repeatable); reads also take patterns like 'fleet:*' (quote them), writes are literal"
     )]
     scope: Vec<String>,
+    /// Highest scope privacy level for this read (default: normal). Exact scopes still count.
+    #[arg(long, global = true)]
+    privacy: Option<Privacy>,
     #[arg(long, global = true)]
     no_touch: bool,
     #[arg(long, global = true)]
@@ -107,8 +113,9 @@ const EXEC_HELP: &str = "Execute a batch of commands over one connection.
 
 The batch (--in FILE, or standard input) holds one CLI command per line, without the
 leading `memi`, shell-quoted as on a command line. Blank lines and lines starting with
-`#` are skipped. Global options given to `exec`, such as --scope, apply to lines
-without their own. The output is NDJSON: one result per command with its `line`
+`#` are skipped. Global options such as --scope normally apply to lines without
+one. JSONL export selectors must be explicit on the export line; import takes
+no selectors. The output is NDJSON: one result per command with its `line`
 number, then a {\"type\":\"done\",...} line with the `succeeded` and `failed` counts.
 
 Example batch file that writes two memories:
@@ -231,20 +238,48 @@ enum Cmd {
     Events(EventsArgs),
     /// Export portable JSONL or publish one scope as OKF Markdown.
     ///
-    /// OKF performs no redaction. Publish only what others may read, including names,
-    /// machines, places and authored text. Use JSONL for backups.
+    /// JSONL backs up all allowed scopes at all privacy levels by default, ignoring read
+    /// defaults. Select a partial backup with one literal --scope or an inclusive --privacy
+    /// limit. Forgotten records and stored vectors are opt-in. memi 0.5.0 and older ignore
+    /// privacy. Selection does not redact included text (including inferred text), history,
+    /// metadata, indirect references or definitions.
+    ///
+    /// Import restores the whole file: use an empty store for a faithful restore, otherwise
+    /// it merges. Replace overwrites included records; interrupted imports keep committed
+    /// batches. Use --out to keep any previous file until the new export completes.
+    ///
+    /// OKF is a public copy, not a backup. It needs one literal --scope and, above normal,
+    /// an explicit --privacy at least as high as the scope's level. Publish only what others
+    /// may read.
     Export {
         #[arg(long, value_enum, default_value = "jsonl")]
         format: ExportFormat,
         /// JSONL output file, or required publication folder for OKF.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Include forgotten records in JSONL.
         #[arg(long)]
         include_forgotten: bool,
+        /// Include stored vectors in JSONL.
         #[arg(long)]
         include_vectors: bool,
     },
-    /// Import portable JSONL in committed batches.
+    /// Restore the whole JSONL file in committed batches.
+    ///
+    /// Export defaults to all allowed scopes at all levels; forgotten records and stored
+    /// vectors are opt-in. A partial header describes the export, not a restore selector.
+    /// memi 0.5.0 and older ignore privacy.
+    ///
+    /// Restore into an empty store for a faithful copy. In a populated store import merges:
+    /// skip keeps existing records; replace overwrites included records, not omitted data.
+    /// Interrupted imports keep committed batches (see recovery.committed).
+    ///
+    /// Import never lowers scope privacy, even with --on-conflict replace. It reports the
+    /// retained level when it is higher. To lower it deliberately:
+    /// memi maintenance describe-scope SCOPE --privacy normal
+    ///
+    /// Import does not add aliases to existing things. Review the conflict and use
+    /// memi entity alias deliberately before retrying.
     Import {
         #[arg(long = "in")]
         input: Option<PathBuf>,
@@ -478,11 +513,12 @@ enum SavedAction {
 
 #[derive(Subcommand)]
 enum MaintenanceAction {
-    /// Set an existing scope's description, or clear it with an empty string.
+    /// Set an existing scope's description, privacy, or both.
     DescribeScope {
         name: String,
+        /// An empty string clears the description.
         #[arg(long)]
-        description: String,
+        description: Option<String>,
     },
     /// Consolidate source memories into an insight.
     Consolidate(Box<ConsolidateArgs>),
@@ -739,7 +775,7 @@ struct CatalogArgs {
     /// With --scopes: only scopes starting with this prefix.
     #[arg(long)]
     prefix: Option<String>,
-    /// With --scopes: also scopes whose memories are all superseded, invalidated, expired or inactive.
+    /// List only scopes, including those whose non-forgotten memories are all non-live.
     #[arg(long)]
     all: bool,
 }
@@ -1044,17 +1080,20 @@ enum ConfigAction {
     },
 }
 
-fn read_import_input(
-    path: Option<PathBuf>,
-    limit: usize,
-) -> Result<tokio::sync::mpsc::Receiver<Result<String>>> {
-    use std::io::{BufRead, BufReader};
+struct ImportInput {
+    declarations: tokio::sync::oneshot::Receiver<Result<ScopeDeclarations>>,
+    rows: tokio::sync::mpsc::Receiver<Result<String>>,
+}
+
+fn read_import_input(path: Option<PathBuf>, limit: usize) -> Result<ImportInput> {
+    use std::io::{BufRead, BufReader, Seek};
     let (sender, receiver) = tokio::sync::mpsc::channel(4);
+    let (ready, declarations) = tokio::sync::oneshot::channel();
     // A blocked stdin read must not hold up the CLI when an import is interrupted.
     std::thread::Builder::new()
         .name("memi-import-input".into())
         .spawn(move || {
-            let read = || -> Result<()> {
+            let stage = || -> Result<_> {
                 let mut input: Box<dyn BufRead> = if let Some(path) = path {
                     Box::new(BufReader::new(
                         std::fs::File::open(path)
@@ -1063,30 +1102,102 @@ fn read_import_input(
                 } else {
                     Box::new(io::stdin().lock())
                 };
+                let stage_error = |e| Error::new("io_error", format!("cannot stage import: {e}"));
+                // Replay declarations first, in bounded batches, so even an interrupted
+                // restore cannot commit records at a lower level than their declaration.
+                let mut prelude = tempfile::tempfile().map_err(stage_error)?;
+                let mut body = tempfile::tempfile().map_err(stage_error)?;
+                let scopes = ScopeDeclarations::new()?;
+                let mut first = true;
+                let mut line = Vec::new();
                 while !sender.is_closed() {
-                    let mut line = String::new();
+                    line.clear();
                     let bytes = (&mut input)
                         .take(limit as u64)
-                        .read_line(&mut line)
+                        .read_until(b'\n', &mut line)
                         .map_err(|e| Error::usage(format!("cannot read import: {e}")))?;
                     if bytes == 0 {
                         break;
                     }
                     if bytes == limit {
-                        return Err(Error::usage("import record exceeds the frame limit"));
+                        return Err(Error::usage(
+                            "import record exceeds the frame limit; shorten the JSONL record",
+                        ));
                     }
-                    if sender.blocking_send(Ok(line)).is_err() {
+                    if first {
+                        Header::parse(std::str::from_utf8(&line).unwrap_or_default())?;
+                        first = false;
+                        prelude.write_all(&line).map_err(stage_error)?;
+                        continue;
+                    }
+                    if let Ok(text) = std::str::from_utf8(&line) {
+                        // Identify declarations independently of strict parsing: duplicate
+                        // privacy keys must fail here, not after earlier batches commit.
+                        #[derive(serde::Deserialize)]
+                        struct Tag {
+                            r#type: String,
+                        }
+                        let is_scope = match serde_json::from_str::<Tag>(text) {
+                            Ok(tag) => tag.r#type == "scope",
+                            // A repeated type fails Tag decoding. Use replay's last-key
+                            // semantics to identify declarations, then validate strictly.
+                            Err(_) => serde_json::from_str::<crate::package_file::JsonValue>(text)
+                                .is_ok_and(|value| value.0["type"] == "scope"),
+                        };
+                        if is_scope {
+                            scopes.check(&parse_record(text)?)?;
+                            // A final scope line without a newline can now precede body rows.
+                            prelude.write_all(&line).map_err(stage_error)?;
+                            if !line.ends_with(b"\n") {
+                                prelude.write_all(b"\n").map_err(stage_error)?;
+                            }
+                            continue;
+                        }
+                    }
+                    body.write_all(&line).map_err(stage_error)?;
+                }
+                if first {
+                    Header::parse("")?;
+                }
+                prelude.rewind().map_err(stage_error)?;
+                body.rewind().map_err(stage_error)?;
+                Ok((scopes, BufReader::new(prelude).chain(BufReader::new(body))))
+            };
+            let mut replay = match stage() {
+                Ok((scopes, replay)) => {
+                    if ready.send(Ok(scopes)).is_err() {
+                        return;
+                    }
+                    replay
+                }
+                Err(error) => {
+                    let _ = ready.send(Err(error));
+                    return;
+                }
+            };
+            while !sender.is_closed() {
+                let mut line = String::new();
+                match replay.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if sender.blocking_send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = sender.blocking_send(Err(Error::usage(format!(
+                            "cannot read staged import: {error}"
+                        ))));
                         break;
                     }
                 }
-                Ok(())
-            };
-            if let Err(error) = read() {
-                let _ = sender.blocking_send(Err(error));
             }
         })
         .map_err(|e| Error::new("io_error", format!("cannot start import input reader: {e}")))?;
-    Ok(receiver)
+    Ok(ImportInput {
+        declarations,
+        rows: receiver,
+    })
 }
 
 fn wait_millis(duration: Duration) -> Result<u64> {
@@ -1260,6 +1371,13 @@ impl Cli {
 
     async fn run(&self) -> Result<Outcome> {
         let no_options = ServeOptions::default();
+        if matches!(self.command, Cmd::Import { .. })
+            && (self.privacy.is_some() || (!self.scope.is_empty() && !self.inherited_scope))
+        {
+            return Err(Error::usage(
+                "import takes the whole file; --scope and --privacy are export selectors",
+            ));
+        }
         match &self.command {
             Cmd::Version => return Ok(Outcome::Version),
             Cmd::Doctor => return self.doctor(&no_options).await,
@@ -1373,7 +1491,7 @@ impl Cli {
                     self.request(&config, "server.status", json!({}), false)
                         .await?
                 } else {
-                    lifecycle::status(paths, deadline).await?
+                    lifecycle::status_with_privacy(paths, deadline, self.privacy).await?
                 };
                 ("server status", status)
             }
@@ -1415,12 +1533,16 @@ impl Cli {
                     }
                     return self.export_okf(&config, path, scope).await;
                 }
+                if self.inherited_scope || self.scope.len() > 1 {
+                    return Err(Error::usage("export accepts one explicit literal --scope"));
+                }
                 return self
                     .export(
                         &config,
                         out.as_deref(),
                         ExportRequest {
-                            scope: self.scope.last().cloned(),
+                            scope: self.scope.first().cloned(),
+                            privacy: self.privacy,
                             include_forgotten: *include_forgotten,
                             include_vectors: *include_vectors,
                         },
@@ -1560,6 +1682,7 @@ impl Cli {
                         section: args.scopes.then(|| "scopes".to_owned()),
                         prefix: args.prefix.clone(),
                         all: args.all,
+                        privacy: self.privacy,
                         ..CatalogRequest::default()
                     },
                 )
@@ -1610,6 +1733,7 @@ impl Cli {
                                 scopes,
                                 parameters,
                                 max_answer_bytes: *max_answer_bytes,
+                                privacy: self.privacy,
                                 dry_run: mode == lua::Mode::Preview,
                             },
                         )
@@ -1624,6 +1748,7 @@ impl Cli {
                                 scopes,
                                 parameters,
                                 max_answer_bytes: *max_answer_bytes,
+                                privacy: self.privacy,
                             },
                         )
                         .await?,
@@ -1987,6 +2112,7 @@ impl Cli {
                 scope: scope.clone(),
                 operation: operation.clone(),
                 parameters: args.parameters.clone().unwrap_or_default(),
+                privacy: self.privacy,
                 dry_run: args.dry_run,
                 max_answer_bytes: args.max_answer_bytes,
             });
@@ -2238,6 +2364,7 @@ impl Cli {
                     DescribeScopeRequest {
                         name: name.clone(),
                         description: description.clone(),
+                        privacy: self.privacy,
                     },
                 )
                 .await?,
@@ -2423,10 +2550,12 @@ impl Cli {
             }
             Err(_) => match Paths::resolve(None, self.config.as_deref(), self.socket.as_deref()) {
                 Ok(paths) => {
+                    let mut params = json!({});
+                    self.apply_read_privacy("doctor", &mut params);
                     client::call(
                         &paths.socket,
                         "doctor",
-                        json!({}),
+                        params,
                         self.deadline.unwrap_or(Duration::from_secs(30)),
                         true,
                         false,
@@ -2454,6 +2583,9 @@ impl Cli {
                 "one or more health checks failed",
             ));
             error["checks"] = ops::encode(report.checks)?;
+            if !report.warnings.is_empty() {
+                error["warnings"] = ops::encode(report.warnings)?;
+            }
             Ok(Outcome::DiagnosticFailure("doctor", error))
         } else {
             Ok(Outcome::Result("doctor", ops::encode(report)?))
@@ -2511,8 +2643,18 @@ impl Cli {
         let mut interrupt = signal(SignalKind::interrupt()).map_err(wait_signal_error)?;
         let mut terminate = signal(SignalKind::terminate()).map_err(wait_signal_error)?;
         let max_bytes = crate::protocol::MAX_FRAME - 1024;
-        let mut input = read_import_input(path.map(std::path::Path::to_path_buf), max_bytes)?;
+        let ImportInput {
+            declarations,
+            rows: mut input,
+        } = read_import_input(path.map(std::path::Path::to_path_buf), max_bytes)?;
         let interrupted = || Error::new("interrupted", "import interrupted");
+        let zero = |error: Error| error.with_recovery(json!({"committed":0}));
+        let declarations = tokio::select! {
+            biased;
+            _ = interrupt.recv() => return Err(zero(interrupted())),
+            _ = terminate.recv() => return Err(zero(interrupted())),
+            result = declarations => result.map_err(|_| Error::new("io_error", "import staging stopped"))?.map_err(zero)?,
+        };
         let header = tokio::select! {
             biased;
             _ = interrupt.recv() => return Err(interrupted()),
@@ -2529,6 +2671,10 @@ impl Cli {
             client = self.connect(config).await?;
             &mut client
         };
+        let partial = header.partial();
+        if partial {
+            crate::protocol::require_partial_import(connection.partial_import)?;
+        }
         let until = wait
             .map(|delay| {
                 Instant::now()
@@ -2536,7 +2682,7 @@ impl Cli {
                     .ok_or_else(|| Error::usage("wait is out of range"))
             })
             .transpose()?;
-        let mut total = ImportResult::default();
+        let mut total = header.result();
         let mut carry = None;
         // The last batch tells the server the import is complete (design D13); when the input
         // ends right after a full batch, an empty last batch follows.
@@ -2575,10 +2721,14 @@ impl Cli {
                     continue;
                 }
                 let record = parse_record(&line).map_err(|e| recovery(e, total.committed))?;
-                let size = serde_json::to_string(&record)
+                let mut size = serde_json::to_string(&record)
                     .expect("JSON Value encodes")
                     .len()
                     + 1;
+                if connection.partial_import && record["type"] == "binding" {
+                    // The declaration metadata can repeat the binding's literal scope.
+                    size += record["pattern"].to_string().len() + 1;
+                }
                 if size + overhead > max_bytes {
                     return Err(recovery(
                         Error::usage("import record exceeds the frame limit"),
@@ -2595,14 +2745,30 @@ impl Cli {
             if records.is_empty() && !sent {
                 break;
             }
+            let first = connection.partial_import.then_some(!sent);
             sent = true;
-            total.exclude_skipped(&mut records);
+            if !partial {
+                total.exclude_skipped(&mut records);
+            }
+            let binding_scopes = if connection.partial_import {
+                declarations
+                    .binding_scopes(&records)
+                    .map_err(|error| recovery(error, total.committed))?
+            } else {
+                vec![]
+            };
             let mut params = ops::request(ImportRequest {
                 header: header.clone(),
                 records,
                 on_conflict: conflict,
-                rejected_memories: total.rejected_memories(),
+                rejected_memories: if partial {
+                    vec![]
+                } else {
+                    total.rejected_memories()
+                },
                 last: ended,
+                first,
+                binding_scopes,
             })?;
             let mut bound = config.deadline.value;
             if let Some(until) = until {
@@ -2658,8 +2824,9 @@ impl Cli {
                 return Err(recovery(interrupted(), total.committed));
             }
             #[cfg(feature = "test-hooks")]
-            if total.committed == 3000
-                && std::env::var("MEMI_TEST_FAULT").as_deref() == Ok("pause_after_3000:import")
+            if total.committed == BATCH_SIZE
+                && std::env::var("MEMI_TEST_FAULT").as_deref()
+                    == Ok("pause_after_first_batch:import")
             {
                 tokio::select! {
                     _ = interrupt.recv() => return Err(recovery(interrupted(), total.committed)),
@@ -2695,8 +2862,10 @@ impl Cli {
         scope: &str,
     ) -> Result<Outcome> {
         let deadline = tokio::time::Instant::now() + config.deadline.value;
+        let ceiling = self.privacy.unwrap_or(Privacy::Normal);
         let mut params = ops::request(ExportRequest {
             scope: Some(scope.to_owned()),
+            privacy: Some(ceiling),
             include_forgotten: false,
             include_vectors: false,
         })?;
@@ -2711,20 +2880,40 @@ impl Cli {
                 client = self.connect(config).await?;
                 &mut client
             };
+            crate::protocol::require_export_selection(connection.export_selection)?;
             connection
                 .exchange("export", params, false, |item| {
                     bundle.record(scope, item);
                     Ok(())
                 })
                 .await
+                .map_err(|error| {
+                    let required = error
+                        .details
+                        .as_ref()
+                        .and_then(|details| details["required_privacy"].as_str())
+                        .and_then(Privacy::parse);
+                    match required {
+                        Some(level) if error.code == "invalid_argument" && level > ceiling => {
+                            okf::publication_refused(level)
+                        }
+                        _ => error,
+                    }
+                })
         };
         let result = tokio::select! {
             biased;
             _ = tokio::signal::ctrl_c() => return Err(Error::new("interrupted", "export interrupted")),
             result = tokio::time::timeout_at(deadline, exchange) => result.map_err(|_| crate::protocol::deadline_error())??,
         };
-        bundle.check(&result)?;
+        let level = bundle.check(&result, ceiling)?;
         let report = okf::publish(path, scope, bundle)?;
+        if level > Privacy::Normal {
+            eprintln!(
+                "warning: OKF is a public copy without privacy enforcement ({} scope).",
+                level.as_str()
+            );
+        }
         Ok(Outcome::Result("export", report))
     }
 
@@ -2739,7 +2928,13 @@ impl Cli {
                 "export to stdout requires NDJSON output outside a batch",
             ));
         }
-        let deadline = tokio::time::Instant::now() + config.deadline.value;
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut interrupt = signal(SignalKind::interrupt()).map_err(wait_signal_error)?;
+        let mut terminate = signal(SignalKind::terminate()).map_err(wait_signal_error)?;
+        let deadline = tokio::time::Instant::now()
+            .checked_add(config.deadline.value)
+            .ok_or_else(|| Error::usage("export deadline is out of range"))?;
+        let selected = request.selected();
         let mut params = ops::request(request)?;
         params["_meta"] = json!({"timeout_ms":wait_millis(config.deadline.value)?});
         let exchange = async {
@@ -2751,39 +2946,96 @@ impl Cli {
                 client = self.connect(config).await?;
                 &mut client
             };
+            if selected {
+                crate::protocol::require_export_selection(connection.export_selection)?;
+            }
+            let io_error =
+                |e: io::Error| Error::new("io_error", format!("cannot write export file: {e}"));
             let mut file = None;
+            let mut first = true;
+            let mut output_error = None;
             let result = connection
                 .exchange("export", params, false, |item| {
-                    if let Some(path) = path {
-                        if file.is_none() {
-                            file = Some(io::BufWriter::new(std::fs::File::create(path).map_err(
-                                |error| {
-                                    Error::new(
-                                        "io_error",
-                                        format!("cannot create export file: {error}"),
-                                    )
-                                },
-                            )?));
+                    if first {
+                        first = false;
+                        if item["type"] != "header" {
+                            return Err(Error::new(
+                                "protocol_mismatch",
+                                "export did not begin with a header",
+                            ));
                         }
-                        let file = file.as_mut().unwrap();
-                        serde_json::to_writer(&mut *file, &item)
-                            .map_err(|e| Error::new("io_error", e.to_string()))?;
-                        writeln!(file).map_err(|e| Error::new("io_error", e.to_string()))
+                    }
+                    if let Some(path) = path {
+                        if output_error.is_none() {
+                            let mut write = || -> Result<()> {
+                                if file.is_none() {
+                                    let parent = path
+                                        .parent()
+                                        .filter(|p| !p.as_os_str().is_empty())
+                                        .unwrap_or_else(|| std::path::Path::new("."));
+                                    let temp = tempfile::Builder::new()
+                                        .prefix(".memi-export-")
+                                        .tempfile_in(parent)
+                                        .map_err(io_error)?;
+                                    file = Some(io::BufWriter::new(temp));
+                                }
+                                let file = file.as_mut().unwrap();
+                                serde_json::to_writer(&mut *file, &item)
+                                    .map_err(|e| io_error(e.into()))?;
+                                writeln!(file).map_err(io_error)
+                            };
+                            // Consume the reply even after a local write error, so a batch can
+                            // continue using the connection.
+                            output_error = write().err();
+                        }
+                        Ok(())
                     } else {
                         write_ndjson(&item)
                     }
                 })
                 .await?;
-            if let Some(mut file) = file {
-                file.flush()
-                    .map_err(|e| Error::new("io_error", e.to_string()))?;
+            if let Some(error) = output_error {
+                return Err(error);
+            }
+            if first {
+                return Err(Error::new("protocol_mismatch", "export returned no header"));
+            }
+            if let (Some(file), Some(path)) = (file, path) {
+                use std::os::fd::IntoRawFd;
+                let (file, temp_path) = file
+                    .into_inner()
+                    .map_err(|e| io_error(e.into_error()))?
+                    .into_parts();
+                file.sync_all().map_err(io_error)?;
+                // Close before publishing and surface any late error instead of
+                // relying on File::drop, which ignores close errors.
+                if unsafe { libc::close(file.into_raw_fd()) } != 0 {
+                    return Err(io_error(io::Error::last_os_error()));
+                }
+                // Sync and close can block past the deadline or a pending signal.
+                tokio::task::yield_now().await;
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(crate::protocol::deadline_error());
+                }
+                temp_path.persist(path).map_err(|e| io_error(e.error))?;
             }
             Ok::<_, Error>(result)
         };
         let result = tokio::select! {
+            biased;
+            _ = interrupt.recv() => return Err(Error::new("interrupted", "export interrupted")),
+            _ = terminate.recv() => return Err(Error::new("interrupted", "export interrupted")),
             result = tokio::time::timeout_at(deadline, exchange) => result.map_err(|_| crate::protocol::deadline_error())??,
-            _ = tokio::signal::ctrl_c() => return Err(Error::new("interrupted", "export interrupted")),
         };
+        if (path.is_none() || self.text)
+            && let Some(count) = result["dropped_derivatives"]
+                .as_u64()
+                .filter(|count| *count > 0)
+        {
+            eprintln!(
+                "warning: {count} derived records omitted because required premises are unavailable."
+            );
+        }
         if path.is_some() {
             Ok(Outcome::Result("export", result))
         } else {
@@ -2791,22 +3043,48 @@ impl Cli {
         }
     }
 
-    async fn follow(&self, config: &Config, request: FollowRequest) -> Result<Outcome> {
+    async fn follow(&self, config: &Config, mut request: FollowRequest) -> Result<Outcome> {
         if self.pretty || self.text {
             return Err(Error::usage("streams require NDJSON output"));
         }
         let has_count = request.until_count.is_some();
-        let mut cursor = request.events.since.unwrap_or(0);
-        let mut count = 0;
         let mut client = self.connect(config).await?;
-        let params = ops::request(request)?;
+        let mut cursor = if let Some(since) = request.events.since {
+            since
+        } else {
+            // An empty kind matches no events, so the page reports just the current head.
+            let deadline = tokio::time::Instant::now()
+                .checked_add(config.deadline.value)
+                .ok_or_else(|| Error::usage("deadline is too large"))?;
+            let head = client
+                .request(
+                    EventsRequest::META.method,
+                    json!({"kinds":[""]}),
+                    deadline,
+                    self.no_touch,
+                    false,
+                )
+                .await?;
+            let since = head["next_since"]
+                .as_i64()
+                .ok_or_else(|| Error::new("connection_lost", "invalid event cursor from server"))?;
+            request.events.since = Some(since);
+            since
+        };
+        let mut count = 0;
+        let mut params = ops::request(request)?;
+        self.apply_read_privacy(FollowRequest::META.method, &mut params);
         let completed = tokio::select! {
             result = client.exchange(FollowRequest::META.method, params, false, |event| {
+                write_ndjson(&event)?;
                 cursor = event["seq"].as_i64().unwrap_or(cursor);
                 count += 1;
-                write_ndjson(&event)
+                Ok(())
             }) => result?,
-            _ = tokio::signal::ctrl_c() => json!({"type":"done", "reason":"interrupted", "next_since":cursor,"count":count}),
+            _ = tokio::signal::ctrl_c() => json!({
+                "type":"done", "reason":"interrupted", "complete":false,
+                "next_since":cursor, "count":count, "omitted":null,
+            }),
         };
         write_ndjson(&completed)?;
         let code = match completed["reason"].as_str() {
@@ -2864,6 +3142,19 @@ impl Cli {
                     | Cmd::Import { input: None, .. }
             ) {
                 return Err(invalid("command is unavailable in a batch"));
+            }
+            if matches!(
+                parsed.command,
+                Cmd::Export {
+                    format: ExportFormat::Jsonl,
+                    ..
+                }
+            ) && ((!self.scope.is_empty() && parsed.scope.is_empty())
+                || (self.privacy.is_some() && parsed.privacy.is_none()))
+            {
+                return Err(invalid(
+                    "export selectors must be explicit on the batch line",
+                ));
             }
             lines.push((index + 1, parsed));
         }
@@ -2974,6 +3265,7 @@ impl Cli {
                     .ok_or_else(|| Error::usage("wait timeout is out of range"))?,
             )
         };
+        self.apply_read_privacy(method, &mut params);
         params["_meta"] = json!({"no_touch":self.no_touch});
         let exchange = async {
             let (mut client, mut shared);
@@ -3032,13 +3324,23 @@ impl Cli {
         .await
     }
 
+    fn apply_read_privacy(&self, method: &str, params: &mut Value) {
+        if let Some(level) = self.privacy
+            && (ops::accepts_read_privacy(method)
+                || (method == "write" && params.get("operation").is_some()))
+        {
+            params["privacy"] = json!(level);
+        }
+    }
+
     async fn request(
         &self,
         config: &Config,
         method: &str,
-        params: Value,
+        mut params: Value,
         mutation: bool,
     ) -> Result<Value> {
+        self.apply_read_privacy(method, &mut params);
         if let Some(shared) = &self.batch {
             return shared
                 .lock()
@@ -3158,8 +3460,113 @@ fn parse_cli_from<T: Into<std::ffi::OsString> + Clone>(
                 || render_flag(sub)
         })
     }
-    let matches = group_help(add_render_flag(Cli::command())).try_get_matches_from(args)?;
+    let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    let command = group_help(add_render_flag(Cli::command()));
+    let global = |id| {
+        command
+            .get_arguments()
+            .find(|arg| arg.get_id() == id)
+            .expect("transfer selector is a global argument")
+            .clone()
+    };
+    let scope = global("scope");
+    let privacy = global("privacy");
+    let mut command = command
+        .mut_subcommand("maintenance", |sub| {
+            sub.mut_subcommand("describe-scope", |sub| {
+                sub.arg(privacy.clone().help(
+                    "Set the scope's stored privacy level; normal clears the override",
+                ))
+            })
+        })
+        .mut_subcommand("write", |sub| {
+            sub.arg(
+                privacy
+                    .clone()
+                    .help("Only applies to reads inside a named operation"),
+            )
+        })
+        .mut_subcommand("lua", |sub| {
+            sub.mut_subcommand("eval", |sub| {
+                sub.arg(privacy.clone().help(
+                    "Highest scope privacy level for reads inside the program (default: normal). Exact scopes still count",
+                ))
+            })
+        });
+    // Keep global argument parsing unchanged, but don't advertise privacy on writes that ignore it.
+    let hidden = privacy.clone().hide(true);
+    for (group, actions) in [
+        ("config", &["init"][..]),
+        ("embeddings", &["reindex", "retry"]),
+        ("entity", &["add", "set", "alias", "unalias", "remove"]),
+        ("link", &["add", "remove"]),
+        (
+            "maintenance",
+            &[
+                "consolidate",
+                "used",
+                "invalidate",
+                "restore",
+                "forget",
+                "purge",
+            ],
+        ),
+        ("package", &["apply", "bind", "unbind"]),
+        ("saved", &["add", "remove"]),
+        ("server", &["start", "restart", "stop"]),
+        ("sources", &["sync"]),
+    ] {
+        command = command.mut_subcommand(group, |mut sub| {
+            for action in actions {
+                sub = sub.mut_subcommand(*action, |leaf| leaf.arg(hidden.clone()));
+            }
+            sub
+        });
+    }
+    let matches = command
+        .mut_subcommand("serve", |sub| sub.arg(hidden.clone()))
+        .mut_subcommand("link", |sub| sub.arg(hidden))
+        .mut_subcommand("export", |sub| {
+            sub.arg(
+                scope
+                    .clone()
+                    .help("Export one literal scope; no pattern expansion"),
+            )
+            .arg(privacy.clone().help(
+                "Inclusive export limit: normal, private, confidential (JSONL default: all levels)",
+            ))
+        })
+        .mut_subcommand("import", |sub| {
+            // Recognize misplaced global selectors only to reject them, not as import options.
+            sub.arg(scope.hide(true)).arg(privacy.hide(true))
+        })
+        .try_get_matches_from(&args)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
+    if let Cmd::Export { format, .. } = &cli.command {
+        // Clap can shadow a global argument supplied on both sides of the subcommand.
+        for flag in ["--scope", "--privacy"] {
+            if args
+                .iter()
+                .skip(1)
+                .take_while(|arg| *arg != "--")
+                .filter_map(|arg| arg.to_str())
+                .filter(|arg| {
+                    *arg == flag || arg.strip_prefix(flag).is_some_and(|s| s.starts_with('='))
+                })
+                .count()
+                > 1
+            {
+                let command = match format {
+                    ExportFormat::Okf => "OKF export",
+                    ExportFormat::Jsonl => "export",
+                };
+                return Err(clap::Error::raw(
+                    ErrorKind::ArgumentConflict,
+                    format!("{command} accepts only one {flag}"),
+                ));
+            }
+        }
+    }
     cli.text |= render_flag(&matches);
     if cli.text && cli.pretty {
         return Err(clap::Error::raw(
@@ -3186,15 +3593,20 @@ pub async fn main() -> ExitCode {
             return ExitCode::from(code as u8);
         }
         Err(error) => {
-            // Keep redirected files clean even when `saved show` fails before dispatch.
-            let show = Cli::command()
+            // Keep redirected files clean even when a streaming command fails before dispatch.
+            let streaming = Cli::command()
                 .ignore_errors(true)
                 .try_get_matches()
                 .is_ok_and(|args| {
                     args.subcommand_matches("saved")
                         .is_some_and(|saved| saved.subcommand_name() == Some("show"))
+                        || args.subcommand_matches("export").is_some_and(|export| {
+                            !export
+                                .get_one::<ExportFormat>("format")
+                                .is_some_and(|format| matches!(format, ExportFormat::Okf))
+                        })
                 });
-            return fail(&Error::usage(error.to_string()), false, show);
+            return fail(&Error::usage(error.to_string()), false, streaming);
         }
     };
     // Load logging only after clap has handled help/version; enable no logging on quiet clients.
@@ -3234,6 +3646,10 @@ pub async fn main() -> ExitCode {
                 || matches!(
                     cli.command,
                     Cmd::Mcp { .. }
+                        | Cmd::Export {
+                            format: ExportFormat::Jsonl,
+                            ..
+                        }
                         | Cmd::Saved {
                             action: SavedAction::Show { .. }
                         }

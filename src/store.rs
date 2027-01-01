@@ -47,6 +47,12 @@ impl Store {
             "CREATE TABLE IF NOT EXISTS local_references (
                 memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE)",
         )?;
+        // An additive schema-4 table: absence means normal, including in older stores.
+        writer.execute_batch(
+            "CREATE TABLE IF NOT EXISTS scope_privacy (
+                scope_id INTEGER PRIMARY KEY REFERENCES scopes(id) ON DELETE CASCADE,
+                privacy TEXT NOT NULL CHECK (privacy IN ('private', 'confidential')))",
+        )?;
         // Do not change the on-disk journal mode before the schema is known.
         writer.pragma_update(None, "journal_mode", "WAL")?;
         let (return_reader, readers) = mpsc::unbounded_channel();
@@ -215,6 +221,18 @@ pub(crate) fn create(conn: &mut Connection) -> Result<()> {
     tx.commit()?;
     tracing::info!(schema = SCHEMA, "store created");
     Ok(())
+}
+
+impl rusqlite::types::FromSql for crate::retrieval::Privacy {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        let value = value.as_str()?;
+        Self::parse(value).ok_or_else(|| {
+            rusqlite::types::FromSqlError::other(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid stored scope privacy",
+            ))
+        })
+    }
 }
 
 fn closed() -> Error {

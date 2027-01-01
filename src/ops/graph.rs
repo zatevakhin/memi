@@ -114,7 +114,11 @@ pub(crate) fn derived_relations(
     id: &str,
     now: &str,
     policy: &ScopePolicy,
+    support_reader: &mut crate::retrieval::SupportReader<'_>,
 ) -> Result<Vec<DerivedRelation>> {
+    if support_reader.affected(id)? {
+        return Ok(Vec::new());
+    }
     let mut statement = conn.prepare_cached(
         "SELECT p.relation,e1.type||':'||e1.key,e2.type||':'||e2.key,s.name,m2.public_id
         FROM memories m JOIN memory_projections p ON p.memory_id=m.id
@@ -139,7 +143,7 @@ pub(crate) fn derived_relations(
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out: Vec<DerivedRelation> = Vec::new();
     for (relation, from, to, scope, support) in rows {
-        if !policy.allows(&scope) {
+        if !policy.allows(&scope) || support_reader.affected(&support)? {
             continue;
         }
         match out
@@ -166,6 +170,8 @@ pub struct GraphResult {
     pub edges: Vec<GraphEdge>,
     /// True when more nodes were reachable than the cap of 100.
     pub truncated: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<super::read::Warning>,
 }
 
 impl Operation for GraphRequest {
@@ -429,9 +435,14 @@ impl Walk<'_> {
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
+        let now = self.now.clone();
+        let mut support = crate::retrieval::SupportReader::new(self.conn, self.policy, &now);
         let mut grouped: Vec<(String, String, String, String, String, Vec<String>)> = Vec::new();
         for (relation, from, to, scope, memory, time) in rows {
-            if !self.selected_scope(&scope) || self.memory(&memory)?.is_none() {
+            if !self.selected_scope(&scope)
+                || support.affected(&memory)?
+                || self.memory(&memory)?.is_none()
+            {
                 continue;
             }
             match grouped
@@ -505,12 +516,12 @@ fn kind_of(kind: &str) -> &'static str {
 
 /// Resolves the start node: a memory fails like `get`; an entity that is unknown or invisible
 /// is `not_found` (design D13, D15).
-fn start(walk: &mut Walk<'_>, value: &str) -> Result<GraphNode> {
+fn start(walk: &mut Walk<'_>, access: &ScopePolicy, value: &str) -> Result<GraphNode> {
     let value = value.trim();
     if uuid::Uuid::parse_str(value).is_ok() {
         let stored = crate::store::records::by_id(walk.conn, value, &walk.now)?;
         if let Some(stored) = stored {
-            walk.policy.check(&stored.memory.scope)?;
+            access.check(&stored.memory.scope)?;
             if stored.memory.state == "forgotten" && !walk.include_forgotten {
                 return Err(Error::new("not_found", "memory not found"));
             }
@@ -570,7 +581,7 @@ pub(crate) fn relations_of(
         now: model::timestamp(model::now()),
         memories: HashMap::new(),
     };
-    let first = start(&mut walk, entity)?;
+    let first = start(&mut walk, policy, entity)?;
     let mut found = walk.edges(&(kind_of(&first.kind), first.id.clone()))?;
     found.retain(|candidate| candidate.category == 0);
     found.sort_by(|a, b| {
@@ -588,15 +599,49 @@ pub(crate) fn relations_of(
 }
 
 pub(crate) async fn graph(server: &Server, request: GraphRequest) -> Result<GraphResult> {
+    graph_with(server, request, |_, _, _, result| Ok(result)).await
+}
+
+/// Project a graph and any surface-specific details from the same eligible snapshot.
+pub(crate) async fn graph_with<T: Send + 'static>(
+    server: &Server,
+    request: GraphRequest,
+    project: impl FnOnce(&Connection, &ScopePolicy, &ScopePolicy, GraphResult) -> Result<T>
+    + Send
+    + 'static,
+) -> Result<T> {
+    use crate::retrieval::ScopeSelection;
     let policy = server.policy.clone();
+    let selection = if request.scopes.is_empty() {
+        ScopeSelection::broad(server)
+    } else {
+        ScopeSelection::new(server, &request.scopes, None, false)?
+    };
     server
         .store
-        .read(move |conn| graph_on(conn, &policy, request))
+        .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let eligible = selection.eligible(&tx)?;
+            let visible = policy.intersect_literals(&eligible.names);
+            let mut result = graph_filtered(&tx, &policy, &visible, request)?;
+            result.warnings.extend(eligible.warning());
+            project(&tx, &policy, &visible, result)
+        })
         .await
 }
 
+#[cfg(feature = "lua")]
 pub(crate) fn graph_on(
     conn: &Connection,
+    policy: &ScopePolicy,
+    request: GraphRequest,
+) -> Result<GraphResult> {
+    graph_filtered(conn, policy, policy, request)
+}
+
+fn graph_filtered(
+    conn: &Connection,
+    access: &ScopePolicy,
     policy: &ScopePolicy,
     request: GraphRequest,
 ) -> Result<GraphResult> {
@@ -610,12 +655,13 @@ pub(crate) fn graph_on(
     for relation in &request.relations {
         super::changes::validate_relation(relation)?;
     }
-    read(conn, policy, &request, depth)
+    read(conn, access, policy, &request, depth)
 }
 
 /// The breadth-first walk of a validated request.
 fn read(
     conn: &Connection,
+    access: &ScopePolicy,
     policy: &ScopePolicy,
     request: &GraphRequest,
     depth: u8,
@@ -628,7 +674,7 @@ fn read(
         now: model::timestamp(model::now()),
         memories: HashMap::new(),
     };
-    let first = start(&mut walk, &request.node)?;
+    let first = start(&mut walk, access, &request.node)?;
     let mut seen: HashSet<Key> = HashSet::from([(kind_of(&first.kind), first.id.clone())]);
     let mut frontier = vec![(kind_of(&first.kind), first.id.clone())];
     let mut nodes = vec![first];
@@ -695,6 +741,7 @@ fn read(
         nodes,
         edges,
         truncated,
+        warnings: Vec::new(),
     })
 }
 
@@ -971,9 +1018,9 @@ mod tests {
             include_forgotten: false,
         };
         let started = Instant::now();
-        let first = read(&conn, &policy, &request, 3).unwrap();
+        let first = read(&conn, &policy, &policy, &request, 3).unwrap();
         let elapsed = started.elapsed();
-        let second = read(&conn, &policy, &request, 3).unwrap();
+        let second = read(&conn, &policy, &policy, &request, 3).unwrap();
         assert_eq!(first.nodes.len(), MAX_NODES);
         assert!(first.truncated);
         let ids = |result: &GraphResult| {

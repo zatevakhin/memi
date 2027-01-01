@@ -41,15 +41,22 @@ pub struct CatalogRequest {
     /// pattern to check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
-    /// `scopes` lists scopes with live memories and their descriptions.
+    /// `scopes` lists only scopes, with details when included by privacy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
     /// With `section: scopes`: only scopes starting with this prefix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
-    /// With `section: scopes`: also scopes whose memories are all non-live.
+    /// List only scopes, including scopes whose non-forgotten memories are all non-live.
     #[serde(default)]
     pub all: bool,
+    /// Highest level for scope listing details; allowed names and levels remain visible.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "super::read::present"
+    )]
+    pub privacy: Option<crate::retrieval::Privacy>,
     /// Preview what a binding would break, without changing anything: list stored entity
     /// strings, relations and typed fields that break the rules in effect. `package` checks as
     /// if it were also bound to the selected scopes.
@@ -102,6 +109,8 @@ pub struct CatalogResult {
     pub scopes: Option<Vec<ScopeInfo>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<PackageCheckResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<super::read::Warning>,
 }
 
 impl Operation for CatalogRequest {
@@ -174,8 +183,40 @@ pub(crate) async fn catalog(server: &Server, request: CatalogRequest) -> Result<
     let scoped = server.scoped(false, None, None);
     server
         .store
-        .read(move |conn| catalog_on(conn, &scoped, request, false))
+        .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            catalog_on(&tx, &scoped, request, false)
+        })
         .await
+}
+
+// Filter binding metadata before parsing definitions, including for ordinary queries.
+pub(super) fn load_visible(
+    conn: &rusqlite::Connection,
+    policy: &crate::server::ScopePolicy,
+    scopes: Option<&[String]>,
+) -> Result<Catalog> {
+    let mut statement = conn.prepare_cached(
+        "SELECT p.name,b.pattern FROM packages p LEFT JOIN package_bindings b ON b.package=p.name",
+    )?;
+    let packages = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let visible = packages
+        .iter()
+        .filter(|(_, pattern)| match (scopes, pattern) {
+            (Some(scopes), Some(pattern)) => {
+                scopes.iter().any(|s| model::scope_matches(pattern, s))
+            }
+            (Some(_), None) => false,
+            (None, Some(pattern)) => policy.may_match(pattern),
+            (None, None) => true,
+        })
+        .map(|(name, _)| name.as_str())
+        .collect();
+    Ok(Catalog::load_packages(conn, Some(&visible))?.visible(policy))
 }
 
 pub(crate) fn catalog_on(
@@ -195,51 +236,75 @@ pub(crate) fn catalog_on(
                 "`check` previews a binding: it takes only `package`, `scope`, `scopes` and `limit`",
             ));
         }
+        use crate::retrieval::ScopeSelection;
         let mut scopes = request.scopes;
         scopes.extend(request.scope);
-        if script && !scopes.is_empty() {
-            crate::retrieval::ScopeSelection::new(server, &scopes, None, false)?;
-        }
+        let selection = if scopes.is_empty() {
+            ScopeSelection::broad(server)
+        } else {
+            ScopeSelection::new(server, &scopes, None, false)?
+        };
+        let eligible = selection.eligible(conn)?;
+        let visible = server.policy.intersect_literals(&eligible.names);
+        let (discoverable, filtered) = selection.neighbours(conn)?;
+        let package_visibility = if script {
+            Some(&visible)
+        } else {
+            filtered.then_some(&discoverable)
+        };
         let check = super::vocab::check_on(
             conn,
-            &server.policy,
+            &visible,
             PackageCheckRequest {
-                scopes,
+                scopes: Vec::new(),
                 name: request.package,
                 limit: request.limit,
             },
-            script,
+            package_visibility,
         )?;
         return Ok(CatalogResult {
             check: Some(check),
+            warnings: eligible.warning().into_iter().collect(),
             ..CatalogResult::default()
         });
     }
     if !request.scopes.is_empty() || request.limit.is_some() {
         return Err(Error::usage("`scopes` and `limit` belong to `check`"));
     }
-    match request.section.as_deref() {
-        None => {}
-        Some("scopes") => {
-            let result = super::read::scopes_on(
-                conn,
-                &server.policy,
-                ScopesRequest {
-                    prefix: request.prefix,
-                    all: request.all,
-                },
-            )?;
-            return Ok(CatalogResult {
-                scopes: Some(result.scopes),
-                ..CatalogResult::default()
-            });
-        }
+    let scopes_only = match request.section.as_deref() {
+        None => request.all,
+        Some("scopes") => true,
         Some(_) => return Err(Error::usage("section must be `scopes`")),
+    };
+    if request.prefix.is_some() && !scopes_only {
+        return Err(Error::usage("`prefix` belongs to `section: scopes`"));
     }
-    if request.prefix.is_some() || request.all {
-        return Err(Error::usage(
-            "`prefix` and `all` belong to `section: scopes`",
-        ));
+    let overview = request.scope.is_none()
+        && request.search.is_none()
+        && request.package.is_none()
+        && request.type_name.is_none()
+        && request.view.is_none()
+        && request.operation.is_none();
+    let scope_rows = if scopes_only || overview {
+        let scopes = super::read::scopes_on(
+            conn,
+            &server.policy,
+            ScopesRequest {
+                prefix: request.prefix,
+                all: request.all,
+                scope: request.scope.clone(),
+                privacy: request.privacy.unwrap_or(server.default_privacy),
+            },
+        )?;
+        Some(scopes.scopes)
+    } else {
+        None
+    };
+    if scopes_only {
+        return Ok(CatalogResult {
+            scopes: scope_rows,
+            ..CatalogResult::default()
+        });
     }
     if let Some(scope) = &request.scope {
         model::validate_scope(scope)?;
@@ -248,9 +313,21 @@ pub(crate) fn catalog_on(
         }
         server.policy.check(scope)?;
     }
-    let policy = &server.policy;
-    let catalog = Catalog::load(conn)?.discoverable(policy);
+    let mut warnings = Vec::new();
+    let policy = if let Some(scope) = &request.scope {
+        let selection = crate::retrieval::ScopeSelection::literal(server, scope)?;
+        selection.neighbours(conn)?.0
+    } else {
+        let eligible = crate::retrieval::ScopeSelection::broad(server).eligible(conn)?;
+        if let Some(warning) = eligible.warning() {
+            warnings.push(warning);
+            server.policy.intersect_literals(&eligible.names)
+        } else {
+            server.policy.clone()
+        }
+    };
     let scope = request.scope.clone();
+    let catalog = load_visible(conn, &policy, scope.as_ref().map(std::slice::from_ref))?;
     let search = request.search.as_ref().map(|s| s.to_lowercase());
     let searching = search.is_some();
     let hit = |texts: &[&str]| {
@@ -269,6 +346,8 @@ pub(crate) fn catalog_on(
     };
     let mut result = CatalogResult {
         scope: scope.clone(),
+        scopes: scope_rows,
+        warnings,
         ..CatalogResult::default()
     };
     if request.operation.is_some() && (request.view.is_some() || request.type_name.is_some()) {

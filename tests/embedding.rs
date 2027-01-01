@@ -792,6 +792,206 @@ fn status_after_failures() {
 }
 
 #[test]
+fn persisted_privacy_omits_failed_embedding_counts_and_errors() {
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    fake.configure(|b| {
+        b.errors
+            .push_back((400, "fixture omitted embedding error".into()))
+    });
+    let hidden = server.ok(&[
+        "write",
+        "--scope",
+        "hidden",
+        "fixture failed record",
+        "--topic",
+        "hidden-topic",
+    ]);
+    let id = hidden["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "failed");
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "confidential",
+    ]);
+
+    for level in ["normal", "private"] {
+        let stats = server.ok(&["stats", "--privacy", level]);
+        assert_eq!(stats["embedding"]["failed"], 0);
+        assert_eq!(stats["total"], 0);
+        let status = server.ok(&["embeddings", "status", "--privacy", level]);
+        assert_eq!(status["failed"], 0);
+        assert!(status["last_error"].is_null());
+        assert_eq!(
+            status["warnings"][0]["counts"],
+            serde_json::json!({"confidential": 1})
+        );
+        let doctor = server.ok(&["doctor", "--privacy", level]);
+        assert_eq!(doctor["checks"]["embeddings"]["details"]["failed"], 0);
+        assert!(
+            !doctor
+                .to_string()
+                .contains("fixture omitted embedding error")
+        );
+        assert_eq!(
+            server.ok(&["wait", "--pending", "--privacy", level])["failed"],
+            0
+        );
+    }
+    let status = server.ok(&["server", "status"]);
+    assert_eq!(status["embedding"]["failed"], 0);
+    let url = format!("http://{}", status["http"]["address"].as_str().unwrap());
+    let local = server.ok(&["server", "status", "--privacy", "confidential"]);
+    let http = server.ok(&[
+        "--url",
+        &url,
+        "server",
+        "status",
+        "--privacy",
+        "confidential",
+    ]);
+    assert_eq!(local["embedding"]["failed"], 1);
+    assert_eq!(local["embedding"]["failed"], http["embedding"]["failed"]);
+    assert_eq!(local["warnings"], http["warnings"]);
+    assert_eq!(
+        server.ok(&["embeddings", "status", "--privacy", "confidential"])["failed"],
+        1
+    );
+    assert_eq!(
+        server.ok(&["stats", "--scope", "hidden"])["embedding"]["failed"],
+        1
+    );
+}
+
+#[test]
+fn partial_replace_rebuilds_only_replaced_vectors_and_duplicates() {
+    use serde_json::Value;
+
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    let old_text = "orchard apricots";
+    let new_text = "meadow violets";
+    let peer_text = "grove chestnuts";
+    let axis = |coordinate| {
+        let mut v = vec![0.0; 768];
+        v[coordinate] = 1.0;
+        v
+    };
+    fake.configure(|b| {
+        let mut peer = axis(0);
+        peer[0] = 0.95;
+        peer[1] = (1.0_f32 - 0.95_f32.powi(2)).sqrt();
+        for (text, vector) in [(old_text, axis(0)), (new_text, axis(2)), (peer_text, peer)] {
+            b.vectors
+                .insert(format!("title: none | text: {text}"), vector);
+        }
+        b.vectors
+            .insert(format!("task: search result | query: {new_text}"), axis(2));
+    });
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let id = remember(&server, old_text);
+    server.wait_embedding(&id, "embedded");
+    let peer = remember(&server, peer_text);
+    server.wait_embedding(&peer, "embedded");
+    let get = |id| server.ok(&["--no-touch", "get", id])["memories"][0].clone();
+    assert_eq!(get(&id)["near_duplicates"][0]["id"], peer);
+    let export = || {
+        let output = server.run(&["export", "--include-vectors", "--scope", "global"]);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = export();
+    assert_eq!(before[0]["partial"], true);
+    let vector_rows = |rows: &[Value]| {
+        rows.iter()
+            .filter(|row| row["type"] == "vectors")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let before_vectors = vector_rows(&before);
+    assert_eq!(before_vectors.len(), 2);
+    let mut incoming = before
+        .iter()
+        .find(|row| row["type"] == "memory" && row["id"] == id)
+        .unwrap()
+        .clone();
+    incoming["text"] = Value::String(new_text.into());
+    incoming["summary"] = Value::String(new_text.into());
+    let peer_memory = before
+        .iter()
+        .find(|row| row["type"] == "memory" && row["id"] == peer)
+        .unwrap();
+    let gate = tokio_util::sync::CancellationToken::new();
+    fake.configure(|b| b.response_gate = Some(gate.clone()));
+    let release_responses = gate.drop_guard();
+    std::fs::write(
+        server.home.path().join("partial.jsonl"),
+        format!("{}\n{incoming}\n", before[0]),
+    )
+    .unwrap();
+    let result = server.ok(&[
+        "import",
+        "--in",
+        "partial.jsonl",
+        "--on-conflict",
+        "replace",
+    ]);
+    assert_eq!(result["replaced"], 1, "{result}");
+    assert_eq!(get(&id)["embedding"]["state"], "pending");
+    assert!(get(&id)["near_duplicates"].is_null());
+    assert!(get(&peer)["near_duplicates"].is_null());
+    let during = export();
+    let peer_vectors = vector_rows(&during);
+    assert_eq!(peer_vectors.len(), 1);
+    assert!(before_vectors.contains(&peer_vectors[0]));
+    assert!(during.contains(peer_memory));
+    drop(release_responses);
+    server.wait_embedding(&id, "embedded");
+    let after = export();
+    let after_vectors = vector_rows(&after);
+    assert_eq!(after_vectors.len(), 2);
+    assert!(after_vectors.contains(&peer_vectors[0]));
+    assert_eq!(
+        before_vectors
+            .iter()
+            .filter(|row| after_vectors.contains(row))
+            .count(),
+        1
+    );
+    assert!(after.contains(peer_memory));
+    assert!(get(&id)["near_duplicates"].is_null());
+    assert_eq!(get(&id)["text"], new_text);
+    let keyword = |text| server.ok(&["--no-touch", "recall", "--mode", "keyword", text]);
+    assert!(
+        !keyword(old_text)["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == id)
+    );
+    assert_eq!(keyword(new_text)["results"][0]["id"], id);
+    let semantic = server.ok(&[
+        "--no-touch",
+        "recall",
+        "--mode",
+        "semantic",
+        "--limit",
+        "1",
+        new_text,
+    ]);
+    assert_eq!(semantic["results"][0]["id"], id);
+}
+
+#[test]
 fn forgotten_memories_are_not_covered() {
     let home = TestHome::new();
     let fake = FakeEmbedder::start();

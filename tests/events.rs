@@ -1,3 +1,5 @@
+#[path = "support/mcp_client.rs"]
+mod mcp_client;
 mod support;
 
 use serde_json::{Value, json};
@@ -56,10 +58,21 @@ fn scope_and_evidence_events_only_carry_identifiers() {
         "describe-scope",
         "global",
         "--description",
-        "Private description",
+        "Fixture description",
+        "--privacy",
+        "private",
     ];
-    server.ok(&describe);
+    assert_eq!(server.ok(&describe)["changed"], true);
     assert_eq!(server.ok(&describe)["changed"], false);
+    let level_only = [
+        "maintenance",
+        "describe-scope",
+        "global",
+        "--privacy",
+        "confidential",
+    ];
+    assert_eq!(server.ok(&level_only)["changed"], true);
+    assert_eq!(server.ok(&level_only)["changed"], false);
     server.ok(&[
         "write",
         "--id",
@@ -69,18 +82,20 @@ fn scope_and_evidence_events_only_carry_identifiers() {
         "--references",
         r#"[{"locator":"notes/evidence"}]"#,
     ]);
-    let read = server.ok(&["get", "--no-touch", insight]);
+    let read = server.ok(&["get", "--no-touch", "--privacy", "confidential", insight]);
     assert_eq!(read["memories"][0]["support"], "needs_review");
-    let result = server.ok(&["events", "--since", &since]);
+    let result = server.ok(&["events", "--scope", "global", "--since", &since]);
     let events = result["events"].as_array().unwrap();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0]["kind"], "scope.updated");
-    assert_eq!(events[0]["scope"], "global");
-    assert_eq!(events[0]["ids"], json!([]));
-    assert_eq!(events[0]["data"], json!({}));
-    assert_eq!(events[1]["kind"], "memory.updated");
-    assert_eq!(events[1]["ids"], json!([id]));
-    assert_eq!(events[1]["data"], json!({"version":2}));
+    assert_eq!(events.len(), 3);
+    for event in &events[..2] {
+        assert_eq!(event["kind"], "scope.updated");
+        assert_eq!(event["scope"], "global");
+        assert_eq!(event["ids"], json!([]));
+        assert_eq!(event["data"], json!({}));
+    }
+    assert_eq!(events[2]["kind"], "memory.updated");
+    assert_eq!(events[2]["ids"], json!([id]));
+    assert_eq!(events[2]["data"], json!({"version":2}));
 }
 
 #[test]
@@ -201,15 +216,21 @@ struct Follower {
 
 impl Follower {
     fn start(server: &TestServer, args: &[&str]) -> Self {
-        let output = server.home.path().join("follower.out");
-        let mut command = server.home.command(&[
-            "events",
-            "--follow",
-            "--since",
-            "0",
-            "--kind",
-            "memory.created",
-        ]);
+        Self::named(server, "follower.out", args)
+    }
+
+    fn named(server: &TestServer, name: &str, args: &[&str]) -> Self {
+        Self::with_args(server, name, Some("0"), args)
+    }
+
+    fn with_args(server: &TestServer, name: &str, since: Option<&str>, args: &[&str]) -> Self {
+        let output = server.home.path().join(name);
+        let mut command = server
+            .home
+            .command(&["events", "--follow", "--kind", "memory.created"]);
+        if let Some(since) = since {
+            command.args(["--since", since]);
+        }
         let child = command
             .args(args)
             .stdout(fs::File::create(&output).unwrap())
@@ -322,6 +343,306 @@ fn time_window_without_a_count() {
         lines,
         [json!({"type":"done","reason":"timeout","next_since":0,"count":0})]
     );
+}
+
+#[test]
+fn privacy_toggle_while_followers_are_connected() {
+    let server = TestServer::new();
+    let set = |scope, level| {
+        server.ok(&["maintenance", "describe-scope", scope, "--privacy", level]);
+    };
+    let write = |scope, text| server.ok(&["write", "--scope", scope, text])["memory"]["id"].clone();
+    let initial = write("fixture-a", "First included");
+    set("fixture-a", "private");
+    let neighbour = write("fixture-b", "Excluded endpoint");
+    set("fixture-b", "confidential");
+    let broad = Follower::start(
+        &server,
+        &[
+            "--privacy",
+            "private",
+            "--kind",
+            "link.added",
+            "--until-count",
+            "3",
+            "--timeout",
+            "10s",
+        ],
+    );
+    let exact = Follower::named(
+        &server,
+        "literal.out",
+        &[
+            "--scope",
+            "fixture-a",
+            "--kind",
+            "link.added",
+            "--until-count",
+            "3",
+            "--timeout",
+            "10s",
+        ],
+    );
+    for follower in [&broad, &exact] {
+        assert_eq!(
+            follower.wait_lines(1, Duration::from_secs(2))[0]["ids"],
+            json!([initial])
+        );
+    }
+    set("fixture-a", "confidential");
+    let hidden = write("fixture-a", "Intervening record");
+    server.ok(&[
+        "link",
+        "add",
+        hidden.as_str().unwrap(),
+        neighbour.as_str().unwrap(),
+        "--scope",
+        "fixture-a",
+        "--relation",
+        "related",
+    ]);
+    let fence = write("global", "Visible cursor fence");
+    assert_eq!(
+        exact.wait_lines(2, Duration::from_secs(2))[1]["ids"],
+        json!([hidden])
+    );
+    assert_eq!(
+        broad.wait_lines(2, Duration::from_secs(2))[1]["ids"],
+        json!([fence])
+    );
+    set("fixture-a", "private");
+    let restored = write("fixture-a", "Subsequent record");
+    let broad = broad.finish(0);
+    let exact = exact.finish(0);
+    for lines in [&broad, &exact] {
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(lines[2]["ids"], json!([restored]));
+        assert!(lines[1]["seq"].as_i64().unwrap() > lines[0]["seq"].as_i64().unwrap() + 1);
+        assert_eq!(lines[3]["next_since"], lines[2]["seq"]);
+    }
+    assert_eq!(broad[3]["warnings"][0]["counts"], json!({"confidential":2}));
+    assert_eq!(broad[3]["warnings"].as_array().unwrap().len(), 1);
+    let resumed = server.ok(&[
+        "events",
+        "--privacy",
+        "private",
+        "--since",
+        &broad[3]["next_since"].to_string(),
+    ]);
+    assert_eq!(resumed["events"], json!([]));
+    let replay = server.ok(&["events", "--kind", "memory.created", "--kind", "link.added"]);
+    assert_eq!(replay["events"].as_array().unwrap().len(), 1, "{replay}");
+    assert_eq!(replay["events"][0]["ids"], json!([fence]));
+    assert_eq!(replay["next_since"], broad[3]["next_since"]);
+    assert_eq!(
+        replay["warnings"][0]["counts"],
+        json!({"private":1,"confidential":1})
+    );
+    assert_eq!(replay["warnings"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn privacy_mcp_replay_resolves_scope_less_and_cross_scope_ids() {
+    let server = TestServer::start(support::server::TestHome::new(), &["--mcp"], &[]);
+    let old = remember(&server, "Original synthetic record");
+    let replacement = server.ok(&[
+        "write",
+        "--supersede",
+        &old,
+        "--scope",
+        "fixture-a",
+        "Synthetic replacement",
+    ]);
+    let new = &replacement["memory"]["id"];
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "fixture-a",
+        "--privacy",
+        "private",
+    ]);
+    server.ok(&["entity", "add", "person:fixture"]);
+    let gone = server.ok(&["entity", "show", "person:fixture"])["id"].clone();
+    server.ok(&["entity", "remove", "person:fixture"]);
+    server.ok(&["entity", "add", "person:other-fixture"]);
+    let kept = server.ok(&["entity", "show", "person:other-fixture"])["id"].clone();
+    let client = mcp_client::connect(&server.home, "/mcp/admin").await;
+    let kinds = json!(["entity.changed", "memory.superseded"]);
+    let call = |args| mcp_client::call(&client, "memory_events", args);
+    let normal = call(json!({"kinds":kinds,"since":0,"limit":1}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(normal["events"].as_array().unwrap().len(), 1, "{normal}");
+    assert_eq!(normal["events"][0]["ids"], json!([kept]));
+    assert_eq!(normal["next_since"], normal["events"][0]["seq"]);
+    assert_eq!(normal["warnings"][0]["counts"], json!({"private":1}));
+    let private = call(json!({"kinds":kinds,"privacy":"private"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert_eq!(private["events"][0]["ids"], json!([old, new]));
+    assert!(
+        !private.to_string().contains(gone.as_str().unwrap()),
+        "{private}"
+    );
+    let unrestricted = call(json!({"kinds":kinds,"privacy":"confidential"}))
+        .await
+        .structured_content
+        .unwrap();
+    assert!(
+        unrestricted.to_string().contains(gone.as_str().unwrap()),
+        "{unrestricted}"
+    );
+    assert_eq!(normal["next_since"], unrestricted["next_since"]);
+    for number in ["1.25", "2e1"] {
+        let args = serde_json::from_str(&format!(r#"{{"privacy":{number}}}"#)).unwrap();
+        let error = call(args).await;
+        assert_eq!(error.is_error, Some(true), "{error:?}");
+        assert!(
+            serde_json::to_string(&error)
+                .unwrap()
+                .contains("invalid_argument")
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn interrupt_follow_with_skipped_events(deliver_first: bool) {
+    let server = TestServer::new();
+    let hidden_write = |text| server.ok(&["write", "--scope", "fixture-private", text]);
+    hidden_write("Set up the private scope");
+    let set = |level| {
+        server.ok(&[
+            "maintenance",
+            "describe-scope",
+            "fixture-private",
+            "--privacy",
+            level,
+        ]);
+    };
+    set("private");
+    server.ok(&["wait", "--pending"]);
+    let head = || server.ok(&["events"])["next_since"].as_i64().unwrap();
+    let start = head();
+    let delivered = deliver_first.then(|| {
+        remember(&server, "Last delivered fixture");
+        server.ok(&[
+            "events",
+            "--since",
+            &start.to_string(),
+            "--kind",
+            "memory.created",
+        ])["events"][0]["seq"]
+            .as_i64()
+            .unwrap()
+    });
+    let hidden = hidden_write("Previously skipped fixture");
+    let hidden_id = &hidden["memory"]["id"];
+    server.ok(&["wait", "--pending"]);
+    let skipped_head = head();
+    assert!(skipped_head > delivered.unwrap_or(start));
+
+    let since = start.to_string();
+    let since = Some(since.as_str());
+    let follower = Follower::with_args(&server, "interrupted.out", since, &["--timeout", "0"]);
+    if let Some(seq) = delivered {
+        assert_eq!(
+            follower.wait_lines(1, Duration::from_secs(2))[0]["seq"],
+            seq
+        );
+    }
+    let completed =
+        Follower::with_args(&server, "completed.out", since, &["--timeout", "250ms"]).finish(0);
+    let done = completed.last().unwrap();
+    assert_eq!(done["reason"], "timeout");
+    assert_eq!(done["count"], u64::from(deliver_first));
+    assert_eq!(done["next_since"], skipped_head);
+    assert_eq!(done["warnings"].as_array().unwrap().len(), 1);
+    assert_eq!(done["warnings"][0]["code"], "privacy");
+    assert_eq!(done["warnings"][0]["counts"], json!({"private":1}));
+
+    let interrupted = interrupt(follower);
+    let cursor = delivered.unwrap_or(start);
+    assert_eq!(interrupted.len(), usize::from(deliver_first) + 1);
+    assert_eq!(
+        interrupted.last().unwrap(),
+        &json!({
+            "type":"done", "reason":"interrupted", "complete":false,
+            "next_since":cursor, "count":u64::from(deliver_first), "omitted":null,
+        })
+    );
+
+    set("normal");
+    let resume = |cursor: i64| {
+        server.ok(&[
+            "events",
+            "--since",
+            &cursor.to_string(),
+            "--kind",
+            "memory.created",
+        ])
+    };
+    let replayed = resume(cursor);
+    assert_eq!(replayed["events"].as_array().unwrap().len(), 1);
+    assert_eq!(replayed["events"][0]["ids"], json!([hidden_id]));
+    assert_eq!(resume(skipped_head)["events"], json!([]));
+}
+
+#[cfg(target_os = "linux")]
+fn interrupt(follower: Follower) -> Vec<Value> {
+    // Wait for the CLI's actual SIGINT handler rather than guessing at startup time.
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let status = fs::read_to_string(format!("/proc/{}/status", follower.child.id())).unwrap();
+        let caught = status
+            .lines()
+            .find_map(|line| line.strip_prefix("SigCgt:"))
+            .unwrap();
+        if u64::from_str_radix(caught.trim(), 16).unwrap() & (1 << (libc::SIGINT - 1)) != 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < until,
+            "follower did not install the signal handler"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        unsafe { libc::kill(follower.child.id() as i32, libc::SIGINT) },
+        0
+    );
+    follower.finish(4)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn privacy_interrupt_without_since_keeps_the_initial_head() {
+    let server = TestServer::new();
+    remember(&server, "A record before follow started");
+    server.ok(&["wait", "--pending"]);
+    let head = server.ok(&["events"])["next_since"].as_i64().unwrap();
+    assert!(head > 0);
+    let follower = Follower::with_args(&server, "implicit.out", None, &["--timeout", "0"]);
+    assert_eq!(
+        interrupt(follower),
+        [json!({
+            "type":"done", "reason":"interrupted", "complete":false,
+            "next_since":head, "count":0, "omitted":null,
+        })]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn privacy_interrupt_before_first_delivery_keeps_the_start_cursor() {
+    interrupt_follow_with_skipped_events(false);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn privacy_interrupted_follow_can_replay_an_event_after_a_downgrade() {
+    interrupt_follow_with_skipped_events(true);
 }
 
 #[test]

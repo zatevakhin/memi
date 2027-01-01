@@ -63,7 +63,21 @@ pub trait Operation: Serialize + DeserializeOwned + JsonSchema {
 }
 
 pub fn schemas<T: Operation>() -> (Schema, Schema) {
-    (schema_for!(T), schema_for!(T::Output))
+    let mut input = schema_for!(T);
+    if accepts_read_privacy(T::META.method)
+        && let Some(properties) = input
+            .ensure_object()
+            .entry("properties")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+    {
+        properties.entry("privacy").or_insert_with(|| serde_json::json!({
+            "type": "string",
+            "enum": ["normal", "private", "confidential"],
+            "description": "Highest scope privacy level for this read. Exact scopes are still included."
+        }));
+    }
+    (input, schema_for!(T::Output))
 }
 
 pub fn request<T: Operation>(request: T) -> Result<Value> {
@@ -81,6 +95,8 @@ pub struct StatsResult {
     #[serde(flatten)]
     pub counts: read::Counts,
     pub scopes: std::collections::BTreeMap<String, read::Counts>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<read::Warning>,
 }
 
 impl Operation for StatsRequest {
@@ -190,6 +206,49 @@ pub(crate) fn encode<T: Serialize>(result: T) -> Result<Value> {
         .map_err(|_| Error::new("internal_error", "cannot encode operation result"))
 }
 
+pub(crate) fn accepts_read_privacy(method: &str) -> bool {
+    matches!(
+        method,
+        "query"
+            | "recall"
+            | "context"
+            | "similar"
+            | "catalog"
+            | "stats"
+            | "get"
+            | "history"
+            | "graph"
+            | "entity.list"
+            | "entity.show"
+            | "embeddings.status"
+            | "sources.list"
+            | "doctor"
+            | "wait"
+            | "server.status"
+            | "events"
+            | "events.follow"
+            | "lua.eval"
+            | "lua.write"
+    )
+}
+
+pub(crate) fn read_scope_override(server: &Server, params: &Value) -> Result<Option<Server>> {
+    let Some(level) = params.get("privacy") else {
+        return Ok(None);
+    };
+    let level = parse_read_privacy(level)?;
+    let mut scoped = server.scoped(false, None, None);
+    scoped.default_privacy = level;
+    Ok(Some(scoped))
+}
+
+pub(crate) fn parse_read_privacy(level: &Value) -> Result<retrieval::Privacy> {
+    level
+        .as_str()
+        .and_then(retrieval::Privacy::parse)
+        .ok_or_else(|| Error::usage("privacy must be normal, private or confidential"))
+}
+
 pub async fn dispatch(
     server: &Server,
     method: &str,
@@ -206,6 +265,14 @@ pub async fn dispatch(
     if server.read_only && !metadata.read_only {
         return Err(Error::new("read_only", "server is read-only"));
     }
+    let scoped = if accepts_read_privacy(method)
+        || (method == "write" && params.get("operation").is_some())
+    {
+        read_scope_override(server, &params)?
+    } else {
+        None
+    };
+    let server = scoped.as_ref().unwrap_or(server);
     match method {
         method if method == transfer::import::ImportRequest::META.method => {
             let mut params = params;
@@ -217,7 +284,7 @@ pub async fn dispatch(
             if let Some(records) = records {
                 request.records = records;
             }
-            encode(transfer::import::import(server, request).await?)
+            encode(transfer::import::import(server, request, context.import_session).await?)
         }
         method if method == transfer::ExportRequest::META.method => {
             encode(transfer::export(server, decode(params)?, context).await?)

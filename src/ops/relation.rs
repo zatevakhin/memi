@@ -301,7 +301,7 @@ pub(crate) fn change_in(
         };
     }
     if add {
-        add_relation(tx, outbox, &now, policy, &request, role, &scope, from, to)
+        add_relation(tx, outbox, &now, server, &request, role, &scope, from, to)
     } else {
         remove_relation(tx, outbox, &now, &request.relation, role, &scope, from, to)
     }
@@ -312,7 +312,7 @@ fn add_relation(
     tx: &Transaction<'_>,
     outbox: &mut crate::store::events::Outbox,
     now: &str,
-    policy: &ScopePolicy,
+    server: &Server,
     request: &LinkRequest,
     role: &str,
     scope: &str,
@@ -334,7 +334,7 @@ fn add_relation(
             let stored = records::by_id(tx, id.trim(), now)?
                 .filter(|stored| stored.memory.state != "forgotten")
                 .ok_or_else(|| Error::new("not_found", "evidence memory not found"))?;
-            policy.check(&stored.memory.scope)?;
+            server.policy.check(&stored.memory.scope)?;
             Some(stored.memory.id)
         }
         None => None,
@@ -391,10 +391,12 @@ fn add_relation(
         }
         // To change a relation, remove and add it. Evidence is shown only when visible (D15).
         let mut details = json!({"scope": scope, "since": stored.since, "until": stored.until});
-        if let Some(evidence) = &stored.evidence
-            && evidence_visible(tx, evidence, policy)?
-        {
-            details["evidence"] = json!(evidence);
+        if let Some(evidence) = &stored.evidence {
+            let selection = crate::retrieval::ScopeSelection::literal(server, scope)?;
+            let (visible, _) = selection.neighbours(tx)?;
+            if evidence_visible(tx, evidence, &visible)? {
+                details["evidence"] = json!(evidence);
+            }
         }
         return Err(Error::new(
             "conflict",

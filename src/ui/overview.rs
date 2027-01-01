@@ -24,6 +24,8 @@ use super::{
 use crate::{
     error::{Error, Result},
     model,
+    ops::read::Warning,
+    retrieval::Privacy,
     server::{ScopePolicy, Server},
     store,
     vocab::Catalog,
@@ -41,6 +43,9 @@ pub(super) struct OverviewRequest {
     /// Scopes or patterns; empty means every allowed scope.
     #[serde(default)]
     scopes: Vec<String>,
+    #[serde(default)]
+    exclude_scopes: Vec<String>,
+    privacy: Option<Privacy>,
     /// A topic whose pairs are all listed.
     topic: Option<String>,
 }
@@ -58,6 +63,8 @@ pub(super) struct Overview {
     connections: List<Connected>,
     /// Pairs of topics on the same record.
     topic_connections: List<TopicPair>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warnings: Option<[Warning; 1]>,
 }
 
 #[derive(Serialize)]
@@ -119,6 +126,8 @@ struct Member {
     /// The `type:key` of an entity.
     #[serde(skip_serializing_if = "Option::is_none")]
     key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
     label: String,
     #[serde(flatten)]
     untitled: Untitled,
@@ -185,23 +194,30 @@ pub(super) async fn read(
 }
 
 async fn run(server: &Server, request: OverviewRequest) -> Result<Overview> {
-    let selection = selection(server, &request.scopes)?;
-    let every = request.scopes.is_empty();
+    let reader = super::excluding(server, &request.exclude_scopes).await?;
+    let server = reader.as_ref().unwrap_or(server);
+    let selection = selection(server, &request.scopes)?
+        .with_privacy(request.privacy.unwrap_or(server.default_privacy));
+    let every = request.scopes.is_empty() || request.scopes == ["*"];
     let policy = server.policy.clone();
     let now = model::timestamp(model::now());
     server
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
-            let selected = Selected::resolve(&tx, &selection, &policy)?;
-            overview(
+            let eligible = selection.eligible(&tx)?;
+            let policy = policy.intersect_literals(&eligible.names);
+            let selected = Selected::from_names(&tx, &eligible.names, &policy)?;
+            let mut answer = overview(
                 &tx,
                 &selected,
                 every,
                 &policy,
                 &now,
                 request.topic.as_deref(),
-            )
+            )?;
+            answer.warnings = eligible.warning().map(|warning| [warning]);
+            Ok(answer)
         })
         .await
 }
@@ -458,6 +474,7 @@ fn overview(
         topics,
         connections,
         topic_connections,
+        warnings: None,
     })
 }
 
@@ -610,7 +627,7 @@ fn members(
     links: &[Link],
 ) -> Result<HashMap<usize, Vec<Member>>> {
     let mut summary = conn.prepare_cached(&format!(
-        "SELECT m.summary,{} FROM memories m WHERE m.id=?1",
+        "SELECT m.summary,s.name,{} FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.id=?1",
         title::COLUMNS
     ))?;
     let mut members: HashMap<usize, Vec<Member>> = HashMap::new();
@@ -627,8 +644,9 @@ fn members(
                 Member {
                     id: id.clone(),
                     key: None,
+                    scope: Some(row.get(1)?),
                     label: model::default_summary(&row.get::<_, String>(0)?),
-                    untitled: Untitled::read(row, 1)?,
+                    untitled: Untitled::read(row, 2)?,
                     connections,
                     past: false,
                 }
@@ -636,6 +654,7 @@ fn members(
             Some(entity) => Member {
                 id: entity.id.clone(),
                 key: Some(entity.key.clone()),
+                scope: None,
                 label: entity.name.clone().unwrap_or_else(|| entity.key.clone()),
                 untitled: Untitled::default(),
                 connections,

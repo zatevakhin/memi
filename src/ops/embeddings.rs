@@ -103,6 +103,8 @@ pub struct StatusResult {
     pub last_error: Option<model::EmbeddingError>,
     pub consecutive_failures: u32,
     pub circuit: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<super::read::Warning>,
 }
 
 impl Operation for StatusRequest {
@@ -119,27 +121,39 @@ pub(crate) async fn status(server: &Server, _: StatusRequest) -> Result<StatusRe
     use crate::embed::worker::meta;
     let embed = server.embed.as_ref();
     let health = embed.map(|e| e.health()).unwrap_or_default();
-    let (dims, rebuilding) = if embed.is_some() {
-        server
-            .store
-            .read(|conn| {
-                Ok((
-                    meta(conn, "embedding.dims")?.and_then(|d| d.parse().ok()),
-                    meta(conn, "embedding.reembedding")?.as_deref() == Some("true"),
-                ))
-            })
-            .await?
-    } else {
-        (None, false)
-    };
-    let counts = if embed.is_some() {
-        super::read::stats(server, super::StatsRequest { scope: None })
-            .await?
-            .counts
-            .embedding
-    } else {
-        Default::default()
-    };
+    let configured = embed.is_some();
+    let policy = server.policy.clone();
+    let selection = crate::retrieval::ScopeSelection::broad(server);
+    let last_error = health.last_error.clone();
+    let (dims, rebuilding, stats, error_visible) = server
+        .store
+        .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let (dims, rebuilding) = if configured {
+                (
+                    meta(&tx, "embedding.dims")?.and_then(|d| d.parse().ok()),
+                    meta(&tx, "embedding.reembedding")?.as_deref() == Some("true"),
+                )
+            } else {
+                (None, false)
+            };
+            let stats = super::read::stats_on(&tx, &policy, Some(selection))?;
+            let mut error_visible = true;
+            if let Some(error) = last_error
+                && (policy.restricted() || !stats.warnings.is_empty())
+            {
+                let scopes = serde_json::json!(stats.scopes.keys().collect::<Vec<_>>()).to_string();
+                error_visible = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM memory_embeddings e JOIN memories m ON m.id=e.memory_id
+                 JOIN scopes s ON s.id=m.scope_id WHERE e.error_code=?1 AND e.error_message=?2
+                 AND s.name IN (SELECT value FROM json_each(?3)))",
+                rusqlite::params![error.code, error.message, scopes], |r| r.get(0),
+            )?;
+            }
+            Ok((dims, rebuilding, stats, error_visible))
+        })
+        .await?;
+    let counts = stats.counts.embedding;
     let pending = counts.get("pending").copied().unwrap_or_default();
     Ok(StatusResult {
         model: embed.map(|e| e.settings.model.clone()),
@@ -159,11 +173,15 @@ pub(crate) async fn status(server: &Server, _: StatusRequest) -> Result<StatusRe
         }
         .into(),
         last_success: health.last_success,
-        last_error: health.last_error.map(|e| model::EmbeddingError {
-            code: e.code.into(),
-            message: e.message,
-        }),
+        last_error: health
+            .last_error
+            .filter(|_| error_visible)
+            .map(|e| model::EmbeddingError {
+                code: e.code.into(),
+                message: e.message,
+            }),
         consecutive_failures: health.consecutive_failures,
+        warnings: stats.warnings,
     })
 }
 

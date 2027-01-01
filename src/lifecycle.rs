@@ -17,19 +17,20 @@ use crate::{
     error::{Error, Result},
     paths::{Paths, create_private_dir},
     protocol,
+    retrieval::Privacy,
 };
 
 pub async fn status(paths: &Paths, bound: Duration) -> Result<Value> {
-    match client::call(
-        &paths.socket,
-        "server.status",
-        json!({}),
-        bound,
-        false,
-        false,
-    )
-    .await
-    {
+    status_with_privacy(paths, bound, None).await
+}
+
+pub(crate) async fn status_with_privacy(
+    paths: &Paths,
+    bound: Duration,
+    privacy: Option<Privacy>,
+) -> Result<Value> {
+    let params = privacy.map_or_else(|| json!({}), |privacy| json!({"privacy":privacy}));
+    match client::call(&paths.socket, "server.status", params, bound, false, false).await {
         Ok(result) => Ok(result),
         Err(error) if error.code == "daemon_unavailable" => {
             Ok(json!({"state":"stopped","socket":paths.socket, "stale": stale_hints(paths)}))

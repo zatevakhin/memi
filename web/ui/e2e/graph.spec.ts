@@ -142,6 +142,46 @@ test('What is not current stands apart from the neighbours', async ({ page, memi
   await expect(ties.getByRole('button')).toHaveText(['1 superseded']);
 });
 
+test('Exact scope retains Graph overflow and replacement detail at normal', async ({ page, memi }) => {
+  const entities = ['person:artist'];
+  const first = await memi.write({ scope: 'drawer', text: 'First sketch', entities });
+  await memi.run('write', '--scope', 'drawer', '--entity', 'person:artist', '--supersede', first, 'Final sketch');
+  await memi.batch(Array.from({ length: 100 }, (_, n) => ({ text: `Tile ${n}`, entities })));
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'confidential');
+  await open(page, memi, 'graph/entity/person:artist');
+  const side = page.getByRole('complementary', { name: 'Details' });
+  await expect(side.getByRole('link', { name: /100 records/ })).toBeVisible();
+  await page.getByRole('button', { name: /^Scopes/ }).click();
+  await page.getByRole('dialog', { name: 'Scopes' }).getByRole('checkbox', { name: /drawer confidential/ }).check();
+  await page.keyboard.press('Escape');
+  await side.getByRole('button', { name: /^superseded/ }).click();
+  await expect(side.getByRole('link', { name: /First sketch/ }).locator('.privacy-label')).toHaveText('confidential');
+  await expect(side.locator('.now')).toHaveText(/replaced by Final sketch\s*confidential/);
+  await expect(page.getByRole('button', { name: 'Privacy', exact: true })).not.toHaveClass(/active/);
+});
+
+test('Graph forgets private breadcrumbs even when privacy changes on another page', async ({ page, memi }) => {
+  const hidden = await memi.write({ scope: 'drawer', text: 'Unseen sketch' });
+  const visible = await memi.write({ text: 'Open sketch' });
+  await memi.run('link', 'add', hidden, visible, '--relation', 'related');
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
+  await open(page, memi, `graph/record/${hidden}`);
+  const privacy = page.getByRole('button', { name: 'Privacy', exact: true });
+  const trail = page.getByRole('navigation', { name: 'The way here' }).getByRole('listitem');
+  await privacy.click();
+  await page.getByRole('checkbox', { name: 'Show private' }).check();
+  await page.keyboard.press('Escape');
+  await expect(trail.last()).toHaveText('Unseen sketch');
+  await page.getByRole('group', { name: 'What this is connected with' }).getByRole('link', { name: /^Open sketch/ }).click();
+  await expect(trail).toHaveText([/^All /, 'Unseen sketch', 'Open sketch']);
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await privacy.click();
+  await page.getByRole('checkbox', { name: 'Show private' }).uncheck();
+  await page.keyboard.press('Escape');
+  await page.goBack();
+  await expect(trail).toHaveText([/^All /, 'Open sketch']);
+});
+
 test('More records in a state than the graph holds', async ({ page, memi }) => {
   await memi.batch(Array.from({ length: 100 }, (_, n) => ({ text: `Kept ${n}`, entities: ['person:mirela'] })));
   await memi.batch(Array.from({ length: 80 }, (_, n) => ({ text: `Brief ${n}`, entities: ['person:mirela'], ttl: '1s' })), 'attic');
@@ -197,17 +237,17 @@ test('Group selection sends a pattern', async ({ page, memi }) => {
   for (const scope of ['fleet:a', 'fleet:b', 'global', 'lone:one']) await memi.write({ text: `In ${scope}`, scope });
   await open(page, memi, 'graph/scopes');
   const asked: string[] = [];
-  page.on('request', (request) => { if (request.url().endsWith('/overview')) asked.push(JSON.stringify(request.postDataJSON().scopes)); });
+  page.on('request', (request) => { if (request.url().endsWith('/overview')) asked.push(JSON.stringify([request.postDataJSON().scopes, request.postDataJSON().exclude_scopes])); });
   await page.getByRole('button', { name: /^Scopes/ }).click();
   const picker = page.getByRole('dialog', { name: 'Scopes' });
   // A prefix that one scope has is no group.
   await expect(picker.getByRole('checkbox')).toHaveCount(4);
   await picker.getByRole('checkbox', { name: /^All scopes/ }).focus();
   await picker.getByRole('checkbox', { name: 'lone:one' }).click();
-  await expect.poll(() => asked.at(-1)).toBe('["fleet:*","global"]');
+  await expect.poll(() => asked.at(-1)).toBe('[["*"],["lone:one"]]');
   await picker.getByRole('button', { name: 'Scopes in fleet:' }).click();
   await picker.getByRole('checkbox', { name: 'fleet:b' }).click();
-  await expect.poll(() => asked.at(-1)).toBe('["fleet:a","global"]');
+  await expect.poll(() => asked.at(-1)).toBe('[["*"],["fleet:b","lone:one"]]');
   await picker.getByRole('searchbox').fill('EET:B');
   await expect(picker.getByRole('checkbox')).toHaveCount(2);
   await page.keyboard.press('Escape');

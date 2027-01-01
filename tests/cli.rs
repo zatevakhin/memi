@@ -38,11 +38,12 @@ fn okf_requires_one_explicit_literal_scope_and_a_folder() {
 
 #[test]
 fn okf_interrupted_stream_leaves_destination_untouched() {
-    incomplete_export(false);
-    incomplete_export(true);
+    incomplete_export(true, false);
+    incomplete_export(true, true);
+    incomplete_export(false, false);
 }
 
-fn incomplete_export(early_success: bool) {
+fn incomplete_export(supports_selection: bool, early_success: bool) {
     use std::{
         io::{BufRead, BufReader, Write},
         os::unix::net::UnixListener,
@@ -67,15 +68,19 @@ fn incomplete_export(early_success: bool) {
         );
         writeln!(
             stream.get_mut(),
-            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2}}}}"#
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2,"features":{{"export_selection":{supports_selection}}}}}}}"#
         )
         .unwrap();
         line.clear();
-        stream.read_line(&mut line).unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&line).unwrap()["method"],
-            "export"
-        );
+        let read = stream.read_line(&mut line).unwrap();
+        if !supports_selection {
+            assert_eq!(read, 0, "legacy peer must not receive the export request");
+            return;
+        }
+        let export: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(export["method"], "export");
+        assert_eq!(export["params"]["scope"], "demo");
+        assert_eq!(export["params"]["privacy"], "normal");
         writeln!(stream.get_mut(), r#"{{"jsonrpc":"2.0","method":"stream","params":{{"id":2,"item":{{"type":"memory","scope":"demo","state":"live","kind":"note","id":"01940000-0000-7000-8000-000000000001","summary":"Incomplete"}}}}}}"#).unwrap();
         if early_success {
             writeln!(
@@ -97,8 +102,11 @@ fn incomplete_export(early_success: bool) {
         folder.to_str().unwrap(),
     ]);
     worker.join().unwrap();
-    if early_success {
-        fault(&output, 2, "protocol_mismatch");
+    if !supports_selection || early_success {
+        let error = fault(&output, 2, "protocol_mismatch");
+        if !supports_selection {
+            assert!(error["message"].as_str().unwrap().contains("upgrade"));
+        }
     } else {
         fault(&output, 2, "connection_lost");
     }
@@ -411,7 +419,7 @@ fn version_in_an_empty_home() {
     assert!(version.status.success());
     let output = String::from_utf8(version.stdout).unwrap();
     let git = output
-        .strip_prefix("memi 0.5.0 (")
+        .strip_prefix("memi 0.6.0 (")
         .unwrap()
         .strip_suffix(")\n")
         .unwrap();
@@ -451,6 +459,20 @@ fn unknown_flag() {
 fn help_without_a_server() {
     let home = TestHome::new();
     fs::write(home.path().join("config.toml"), "not valid TOML").unwrap();
+    for command in [
+        "recall", "get", "query", "context", "catalog", "stats", "events", "graph",
+    ] {
+        let help = home.run(&[command, "--help"]);
+        assert!(help.status.success(), "{command}");
+        let help = String::from_utf8(help.stdout).unwrap();
+        assert!(!help.contains("--exclude-scopes"), "{command}");
+        if command == "get" {
+            assert!(!help.contains("--scopes"));
+        }
+        if command == "query" {
+            assert!(!help.split_whitespace().any(|word| word == "--pin"));
+        }
+    }
     let help = home.run(&["recall", "--help"]);
     assert!(help.status.success());
     assert!(
@@ -458,6 +480,96 @@ fn help_without_a_server() {
             .unwrap()
             .contains("Requires a running memi server")
     );
+}
+
+#[test]
+fn privacy_help_distinguishes_scope_edits_from_reads() {
+    let home = TestHome::new();
+    let help = |args: &[&str]| {
+        let output = home.run(&[args, &["--help"]].concat());
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let describe = help(&["maintenance", "describe-scope"]);
+    let words = describe.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("Set the scope's stored privacy level"),
+        "{describe}"
+    );
+    assert!(words.contains("normal clears the override"), "{describe}");
+    assert!(!words.contains("for this read"), "{describe}");
+
+    let write = help(&["write"]);
+    assert!(
+        write.contains("Only applies to reads inside a named operation"),
+        "{write}"
+    );
+    let lua = help(&["lua", "eval"]);
+    assert!(lua.contains("for reads inside the program"), "{lua}");
+    for command in [
+        &["maintenance", "consolidate"][..],
+        &["maintenance", "forget"],
+        &["sources", "sync"],
+        &["embeddings", "reindex"],
+        &["package", "bind"],
+        &["saved", "add"],
+        &["link", "add"],
+        &["entity", "set"],
+    ] {
+        let help = help(command);
+        assert!(!help.contains("--privacy"), "{help}");
+    }
+    for command in [&["recall"][..], &["package", "check"], &["sources", "list"]] {
+        let help = help(command);
+        assert!(help.contains("for this read"), "{help}");
+    }
+}
+
+#[test]
+fn transfer_help_and_import_selector_rejection() {
+    let home = TestHome::new();
+    let help = |args: &[&str]| {
+        let output = home.run(args);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    for (command, export) in [("export", true), ("import", false)] {
+        let help = help(&[command, "--help"]);
+        for selector in ["--scope", "--privacy"] {
+            assert_eq!(
+                help.lines()
+                    .any(|line| line.trim_start().starts_with(selector)),
+                export,
+                "{help}"
+            );
+        }
+        let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in [
+            "all allowed scopes",
+            "forgotten records",
+            "stored vectors",
+            "partial",
+            "0.5.0 and older ignore privacy",
+            "empty store",
+            "overwrites included records",
+            "committed batches",
+        ] {
+            assert!(words.to_lowercase().contains(phrase), "{phrase}: {help}");
+        }
+        if !export {
+            assert!(words.contains("memi maintenance describe-scope SCOPE --privacy normal"));
+            assert!(words.contains("never lowers scope privacy"));
+        }
+    }
+    let exec = help(&["exec", "--help"]);
+    assert!(exec.contains("export selectors must be explicit"), "{exec}");
+    for (flag, value) in [("--scope", "orchard"), ("--privacy", "normal")] {
+        for args in [[flag, value, "import"], ["import", flag, value]] {
+            let output = home.run(&args);
+            let error = fault(&output, 1, "invalid_argument");
+            assert!(error.to_string().contains("import takes the whole file"));
+        }
+    }
 }
 
 #[test]
@@ -768,6 +880,176 @@ fn export_file_is_written_by_the_cli() {
     assert!(content.contains("exported memory"));
 }
 
+#[test]
+fn export_preserves_file_on_write_failure() {
+    use std::{os::unix::process::CommandExt, process::Stdio};
+
+    let server = TestServer::new();
+    server.ok(&["write", &"fixture text ".repeat(300)]);
+    let path = server.home.path().join("backup.jsonl");
+    fs::write(&path, "previous backup").unwrap();
+    let mut command = server.home.command(&["export", "--out", "backup.jsonl"]);
+    // Set the limit in the child only. Ignore SIGXFSZ so the write returns EFBIG.
+    unsafe {
+        command.pre_exec(|| {
+            let limit = libc::rlimit {
+                rlim_cur: 512,
+                rlim_max: 512,
+            };
+            if libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                || libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    fault(&output, 3, "io_error");
+    assert_eq!(fs::read(path).unwrap(), b"previous backup");
+    assert!(!export_temp_exists(&server.home));
+}
+
+fn export_temp_exists(home: &TestHome) -> bool {
+    fs::read_dir(home.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".memi-export-")
+    })
+}
+
+#[test]
+fn selected_export_requires_advertised_support() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixListener,
+        time::Duration,
+    };
+
+    let home = TestHome::new().with_socket("legacy.sock");
+    let path = home.path().join("backup.jsonl");
+    fs::write(&path, "previous backup").unwrap();
+    let listener = UnixListener::bind(home.socket()).unwrap();
+    let worker = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            stream.read_line(&mut line).unwrap();
+            assert!(line.contains("hello"));
+            writeln!(
+                stream.get_mut(),
+                r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2}}}}"#
+            )
+            .unwrap();
+            line.clear();
+            assert_eq!(stream.read_line(&mut line).unwrap(), 0, "{line}");
+        }
+    });
+    for args in [
+        &["export", "--privacy", "normal"][..],
+        &["export", "--scope", "orchard", "--out", "backup.jsonl"],
+    ] {
+        let result = home.run(args);
+        assert!(result.stdout.is_empty());
+        let error = fault(&result, 2, "protocol_mismatch");
+        assert!(error["message"].as_str().unwrap().contains("upgrade"));
+    }
+    assert_eq!(fs::read(path).unwrap(), b"previous backup");
+    worker.join().unwrap();
+}
+
+#[test]
+fn export_interrupt_removes_temporary_file() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::unix::net::UnixListener,
+        process::Stdio,
+        time::{Duration, Instant},
+    };
+    use support::server::wait_bounded;
+
+    let home = TestHome::new().with_socket("export.sock");
+    let path = home.path().join("backup.jsonl");
+    fs::write(&path, "previous backup").unwrap();
+    let listener = UnixListener::bind(home.socket()).unwrap();
+    let peer = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(8)))
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut line = String::new();
+        stream.read_line(&mut line).unwrap();
+        writeln!(
+            stream.get_mut(),
+            r#"{{"jsonrpc":"2.0","id":1,"result":{{"protocol":2}}}}"#
+        )
+        .unwrap();
+        line.clear();
+        stream.read_line(&mut line).unwrap();
+        assert!(line.contains("export"));
+        writeln!(stream.get_mut(), r#"{{"jsonrpc":"2.0","method":"stream","params":{{"id":2,"item":{{"type":"header"}}}}}}"#).unwrap();
+        line.clear();
+        assert_eq!(stream.read_line(&mut line).unwrap(), 0);
+    });
+    let mut child = home
+        .command(&["--deadline", "6s", "export", "--out", "backup.jsonl"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(4);
+    while !export_temp_exists(&home) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let created = export_temp_exists(&home);
+    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGTERM) }, 0);
+    if wait_bounded(&mut child, Duration::from_secs(4)).is_none() {
+        let _ = child.kill();
+        panic!("interrupted export did not exit");
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(created);
+    fault(&output, 4, "interrupted");
+    assert_eq!(fs::read(path).unwrap(), b"previous backup");
+    assert!(!export_temp_exists(&home));
+    peer.join().unwrap();
+}
+
+#[test]
+fn export_preserves_file_on_frame_overflow() {
+    let server = TestServer::new();
+    let record = server.ok(&["write", "before edit"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    server.ok(&["write", "after edit", "--id", id]);
+    let db = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE memory_versions SET snapshot_json=json_set(snapshot_json, '$.text', ?1)",
+            ["x".repeat(8 * 1024 * 1024)]
+        )
+        .unwrap(),
+        1
+    );
+    let path = server.home.path().join("backup.jsonl");
+    fs::write(&path, "previous backup").unwrap();
+    let result = server.run(&["export", "--out", "backup.jsonl"]);
+    let error = fault(&result, 1, "invalid_argument");
+    assert!(error["message"].as_str().unwrap().contains("8 MiB"));
+    assert_eq!(fs::read(path).unwrap(), b"previous backup");
+    assert!(!export_temp_exists(&server.home));
+}
+
 #[cfg(feature = "test-hooks")]
 #[test]
 fn interrupted_import_keeps_committed_batches() {
@@ -781,25 +1063,27 @@ fn interrupted_import_keeps_committed_batches() {
 
     let server = TestServer::new();
     let file = server.home.path().join("big.jsonl");
-    let header = json!({"type":"header","format":"memi-export","version":4,"schema":4,"exported_at":"2025-01-01T00:00:00Z"});
+    let header = json!({"type":"header","format":"memi-export","version":4,"schema":4,"partial":true,"exported_at":"2025-01-01T00:00:00Z"});
     let mut jsonl = format!("{header}\n");
     for i in 0..5000 {
         let record = json!({"type":"memory","id":format!("01940000-0000-7000-8000-{i:012x}"),"scope":"s","text":"x","created_at":"2025-01-01T00:00:00Z"});
         jsonl.push_str(&format!("{record}\n"));
     }
+    let scope = json!({"type":"scope","name":"s","privacy":"confidential","created_at":"2025-01-01T00:00:00Z"});
+    jsonl.push_str(&scope.to_string());
     fs::write(file, jsonl).unwrap();
     let mut child = server
         .home
         .command(&["import", "--in", "big.jsonl"])
-        .env("MEMI_TEST_FAULT", "pause_after_3000:import")
+        .env("MEMI_TEST_FAULT", "pause_after_first_batch:import")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let until = Instant::now() + Duration::from_secs(25);
     loop {
-        let stats = server.ok(&["stats"]);
-        if stats["total"] == 3000 {
+        let stats = server.ok(&["stats", "--privacy", "confidential"]);
+        if stats["total"].as_u64().unwrap() >= 999 {
             break;
         }
         if child.try_wait().unwrap().is_some() {
@@ -810,7 +1094,7 @@ fn interrupted_import_keeps_committed_batches() {
         }
         if Instant::now() >= until {
             let _ = child.kill();
-            panic!("the third import batch did not commit: {stats}");
+            panic!("the first import batch did not commit: {stats}");
         }
         thread::sleep(Duration::from_millis(5));
     }
@@ -822,17 +1106,24 @@ fn interrupted_import_keeps_committed_batches() {
     let output = child.wait_with_output().unwrap();
     assert_eq!(
         fault(&output, 4, "interrupted")["recovery"]["committed"],
-        3000
+        1000
     );
-    assert_eq!(server.ok(&["stats"])["total"], 3000);
+    assert_eq!(server.ok(&["stats"])["total"], 0);
+    assert_eq!(
+        server.ok(&["stats", "--privacy", "confidential"])["total"],
+        999
+    );
     let replay = server
         .home
         .run_bounded(&["import", "--in", "big.jsonl"], Duration::from_secs(25))
         .expect("import replay timed out");
     let result = ok(&replay);
-    assert_eq!(result["skipped"], 3000);
-    assert_eq!(result["imported"], 2000);
-    assert_eq!(server.ok(&["stats"])["total"], 5000);
+    assert_eq!(result["skipped"], 999);
+    assert_eq!(result["imported"], 4001);
+    assert_eq!(
+        server.ok(&["stats", "--privacy", "confidential"])["total"],
+        5000
+    );
 }
 
 #[test]
@@ -1040,6 +1331,25 @@ fn machine_readable_success() {
 }
 
 #[test]
+fn web_snapshot_fields_are_not_in_cli_output() {
+    let server = TestServer::new();
+    let record = server.ok(&["write", "--entity", "person:sculptor", "A clay tile"]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    let graph = server.ok(&["graph", "person:sculptor"]);
+    assert_eq!(graph.as_object().unwrap().len(), 4, "{graph}");
+    assert!(graph.get("memories").is_none());
+    assert_eq!(graph["nodes"][0]["memories"], 1); // The existing entity count stays.
+    assert_eq!(graph["nodes"][1]["id"], id);
+    assert_eq!(graph["nodes"][1]["scope"], "global"); // Existing graph node field.
+    assert_eq!(graph["edges"].as_array().unwrap().len(), 1);
+    assert_eq!(graph["truncated"], false);
+
+    let stats = server.ok(&["stats"]);
+    assert!(stats["scopes"]["global"].is_object());
+    assert!(stats.get("record_types").is_none()); // Overview members are web-only.
+}
+
+#[test]
 fn hung_server() {
     use std::{
         os::unix::net::UnixListener,
@@ -1228,6 +1538,132 @@ EOF"#,
     assert_eq!(lines[2]["total"], 1);
     assert_eq!(lines[3]["type"], "done");
     assert_eq!(lines[3]["succeeded"], 3);
+}
+
+fn hidden_orchard_view() -> TestServer {
+    use serde_json::json;
+
+    let server = TestServer::new();
+    let view = json!({"description":"orchard-view-canary","query":{}});
+    let definition =
+        json!({"name":"orchard","description":"Invented package","views":{"rows":view}});
+    fs::write(
+        server.home.path().join("orchard.json"),
+        definition.to_string(),
+    )
+    .unwrap();
+    server.ok(&["write", "orchard fixture", "--scope", "trees:a"]);
+    server.ok(&["write", "unbound fixture", "--scope", "fields"]);
+    server.ok(&["package", "apply", "--in", "orchard.json"]);
+    server.ok(&["package", "bind", "orchard", "trees:*"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "trees:a",
+        "--privacy",
+        "confidential",
+    ]);
+    server
+}
+
+#[test]
+fn cli_catalog_rejects_absent_scope_pattern_without_view_metadata() {
+    let server = hidden_orchard_view();
+    for name in ["orchard.rows", "orchard.missing"] {
+        let error = fault(
+            &server.run(&["catalog", "--scope", "absent*", "--view", name]),
+            1,
+            "invalid_argument",
+        );
+        assert_eq!(
+            error["message"],
+            "catalog takes a literal scope, not a pattern"
+        );
+        assert!(!error.to_string().contains(name), "{error}");
+    }
+}
+
+#[test]
+fn ineligible_declarative_views_are_not_resolved_by_query_or_exec() {
+    let server = hidden_orchard_view();
+    let unknown = fault(
+        &server.run(&["query", "--scope", "trees:a", "--view", "orchard.missing"]),
+        3,
+        "not_found",
+    );
+    assert_eq!(
+        unknown["message"],
+        "view `orchard.missing` not found in the selected scopes; check --scope, or --privacy if the task needs a higher level"
+    );
+    for scope in ["absent*", "*", "fields"] {
+        let error = fault(
+            &server.run(&["query", "--scope", scope, "--view", "orchard.rows"]),
+            3,
+            "not_found",
+        );
+        let missing = fault(
+            &server.run(&["query", "--scope", scope, "--view", "orchard.missing"]),
+            3,
+            "not_found",
+        );
+        assert_eq!(missing, unknown);
+        assert_eq!(
+            error.to_string().replace("orchard.rows", "orchard.missing"),
+            missing.to_string()
+        );
+    }
+    let exact = server.ok(&["query", "--scope", "trees:a", "--view", "orchard.rows"]);
+    assert_eq!(exact["view"]["name"], "orchard.rows");
+    assert_eq!(exact["view"]["version"], 1);
+    let list = server.ok(&["catalog", "--search", "orchard-view-canary"]);
+    assert!(list["views"].as_array().is_none_or(Vec::is_empty), "{list}");
+    let exact = server.ok(&["catalog", "--scope", "trees:a", "--view", "orchard.rows"]);
+    assert_eq!(exact["views"][0]["description"], "orchard-view-canary");
+    let output = server.home.run_script(
+        r#""$MEMI_BIN" exec <<'EOF'
+query --scope 'absent*' --view orchard.rows
+query --scope 'absent*' --view orchard.missing
+EOF"#,
+    );
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let rows = lines(&output);
+    assert_eq!(
+        rows[0]["error"]
+            .to_string()
+            .replace("orchard.rows", "orchard.missing"),
+        rows[1]["error"].to_string()
+    );
+    assert_eq!(rows[0]["error"]["code"], "not_found");
+}
+
+#[test]
+fn view_eligibility_precedes_definition_loading() {
+    let server = hidden_orchard_view();
+    // Invalid stored JSON would fail even generic catalog loading. A request with
+    // no eligible binding must fail before loading it, not just before binding args.
+    let db = rusqlite::Connection::open(server.home.path().join("memi.db")).unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE package_views SET definition_json='{' WHERE package='orchard' AND name='rows'",
+            []
+        )
+        .unwrap(),
+        1
+    );
+    for scope in ["fields", "*"] {
+        let result = server.ok(&["query", "--scope", scope]);
+        assert_eq!(result["items"].as_array().unwrap().len(), 1);
+    }
+    for name in ["orchard.rows", "orchard.missing"] {
+        fault(
+            &server.run(&["query", "--scope", "absent*", "--view", name]),
+            3,
+            "not_found",
+        );
+        fault(&server.run(&["catalog", "--view", name]), 3, "not_found");
+    }
+    let list = server.ok(&["catalog", "--search", "orchard-view-canary"]);
+    assert!(list["views"].as_array().is_none_or(Vec::is_empty), "{list}");
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use schemars::JsonSchema;
@@ -6,13 +6,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{Metadata, Operation, Toolset, read::read_meta};
+use super::{
+    Metadata, Operation, Toolset,
+    read::{Warning, read_meta},
+};
 use crate::{
     error::{Error, Result},
     model,
     protocol::RequestContext,
+    retrieval::{EligibleScopes, Privacy},
     server::{ScopePolicy, Server},
-    store::{Store, events::Event},
+    store::{self, Store, events::Event},
 };
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -48,6 +52,8 @@ pub struct EventsRequest {
 pub struct EventsResult {
     pub events: Vec<Event>,
     pub next_since: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Warning>,
 }
 
 impl Operation for EventsRequest {
@@ -73,6 +79,8 @@ pub struct FollowResult {
     pub reason: String,
     pub next_since: i64,
     pub count: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Warning>,
 }
 
 impl Operation for FollowRequest {
@@ -110,23 +118,110 @@ impl EventsRequest {
     }
 }
 
-fn can_cross_scopes(kind: &str) -> bool {
-    matches!(kind, "memory.superseded" | "link.added" | "link.removed")
-}
+pub(crate) type Omissions = BTreeMap<String, Privacy>;
 
-fn all_ids_visible(conn: &Connection, ids: &[String], policy: &ScopePolicy) -> Result<bool> {
-    let mut query = conn.prepare_cached(
-        "SELECT s.name FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.public_id=?1",
-    )?;
-    for id in ids {
-        let scope = query
-            .query_row([id], |r| r.get::<_, String>(0))
-            .optional()?;
-        if !scope.is_some_and(|scope| policy.allows(&scope)) {
-            return Ok(false);
+pub(crate) fn warnings(omitted: &Omissions, includes: impl Fn(&str) -> bool) -> Vec<Warning> {
+    let mut levels = BTreeMap::new();
+    for (name, level) in omitted {
+        if includes(name) {
+            *levels.entry(*level).or_default() += 1;
         }
     }
-    Ok(true)
+    EligibleScopes {
+        names: Vec::new(),
+        omitted: levels,
+    }
+    .warning()
+    .into_iter()
+    .collect()
+}
+
+/// The same snapshot governs the event's scope, participants and any enrichment.
+pub(crate) struct Visibility {
+    pub(crate) policy: ScopePolicy,
+    pub(crate) omitted: Omissions,
+    restricted: bool,
+    filtered: bool,
+}
+
+impl Visibility {
+    pub(crate) fn new(
+        conn: &Connection,
+        policy: &ScopePolicy,
+        ceiling: Privacy,
+        literals: &[String],
+    ) -> Result<Self> {
+        let mut omitted = Omissions::new();
+        if ceiling != Privacy::Confidential {
+            let mut query = conn.prepare_cached(
+                "SELECT s.name,p.privacy FROM scope_privacy p JOIN scopes s ON s.id=p.scope_id",
+            )?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(0)?;
+                if !policy.allows(&name) {
+                    continue;
+                }
+                let level = Privacy::parse(&row.get::<_, String>(1)?)
+                    .ok_or_else(|| Error::new("internal_error", "invalid stored scope privacy"))?;
+                if level > ceiling && !literals.contains(&name) {
+                    omitted.insert(name, level);
+                }
+            }
+        }
+        let restricted = policy.restricted();
+        let filtered = ceiling != Privacy::Confidential || restricted;
+        let policy = if omitted.is_empty() {
+            policy.clone()
+        } else {
+            let mut query = conn.prepare_cached("SELECT name FROM scopes")?;
+            let eligible = query
+                .query_map([], |row| row.get::<_, String>(0))?
+                .filter(|name| !name.as_ref().is_ok_and(|name| omitted.contains_key(name)))
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            policy.intersect_literals(&eligible)
+        };
+        Ok(Self {
+            policy,
+            omitted,
+            restricted,
+            filtered,
+        })
+    }
+
+    fn all_ids_visible<'a>(
+        &self,
+        conn: &Connection,
+        ids: impl IntoIterator<Item = &'a str>,
+        allow_entities: bool,
+    ) -> Result<bool> {
+        let mut memory = conn.prepare_cached(
+            "SELECT s.name FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.public_id=?1",
+        )?;
+        let mut entity =
+            conn.prepare_cached("SELECT id,curated FROM entities WHERE public_id=?1")?;
+        for id in ids {
+            if let Some(scope) = memory
+                .query_row([id], |r| r.get::<_, String>(0))
+                .optional()?
+            {
+                if !self.policy.allows(&scope) {
+                    return Ok(false);
+                }
+            } else if allow_entities
+                && let Some((row, curated)) = entity
+                    .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?
+            {
+                if !store::entities::visible(conn, row, id, curated, &self.policy)? {
+                    return Ok(false);
+                }
+            } else {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// The oldest retained and the newest assigned sequence number.
@@ -140,18 +235,19 @@ pub(crate) const SELECT_EVENT: &str =
     "SELECT e.seq,e.time,e.kind,s.name,e.ids_json,e.data_json FROM events e
     LEFT JOIN scopes s ON s.id=e.scope_id";
 
-/// The event of a `SELECT_EVENT` row, when `wanted` accepts its kind and scope and the policy
-/// allows it. An event that can name records of several scopes is hidden from a restricted
-/// session unless every ID is a record it may read.
+/// Scoped events with only same-scope participants can use the durable scope, even after purge.
+/// Cross-scope or unscoped participants must be provably visible on filtered reads.
 pub(crate) fn visible_event(
     conn: &Connection,
-    policy: &ScopePolicy,
+    visibility: &Visibility,
     row: &Row<'_>,
     wanted: impl Fn(&str, Option<&str>) -> bool,
 ) -> Result<Option<Event>> {
     let kind: String = row.get(2)?;
     let scope: Option<String> = row.get(3)?;
-    if scope.as_deref().is_some_and(|scope| !policy.allows(scope))
+    if scope
+        .as_deref()
+        .is_some_and(|scope| !visibility.policy.allows(scope))
         || !wanted(&kind, scope.as_deref())
     {
         return Ok(None);
@@ -161,8 +257,31 @@ pub(crate) fn visible_event(
         Error::new("store_unavailable", "invalid event payload")
     };
     let ids: Vec<String> = serde_json::from_str(&row.get::<_, String>(4)?).map_err(decode)?;
-    if policy.restricted() && can_cross_scopes(&kind) && !all_ids_visible(conn, &ids, policy)? {
-        return Ok(None);
+    let data: serde_json::Value =
+        serde_json::from_str(&row.get::<_, String>(5)?).map_err(decode)?;
+    if visibility.filtered {
+        let cross_scope = matches!(
+            kind.as_str(),
+            "memory.superseded" | "link.added" | "link.removed"
+        );
+        // A hard-restricted session still needs a record scope for each cross-scope endpoint.
+        if (scope.is_none() || cross_scope)
+            && !visibility.all_ids_visible(
+                conn,
+                ids.iter().map(String::as_str),
+                !cross_scope || !visibility.restricted,
+            )?
+        {
+            return Ok(None);
+        }
+        if kind == "insight.created"
+            && let Some(sources) = data["derived_from"].as_array()
+        {
+            let sources = sources.iter().map(|id| id.as_str().unwrap_or(""));
+            if !visibility.all_ids_visible(conn, sources, false)? {
+                return Ok(None);
+            }
+        }
     }
     Ok(Some(Event {
         seq: row.get(0)?,
@@ -170,7 +289,7 @@ pub(crate) fn visible_event(
         kind,
         scope,
         ids,
-        data: serde_json::from_str(&row.get::<_, String>(5)?).map_err(decode)?,
+        data,
     }))
 }
 
@@ -178,43 +297,53 @@ fn page(
     conn: &Connection,
     request: &EventsRequest,
     policy: &ScopePolicy,
+    privacy: Privacy,
     limit: u32,
     stop: Option<i64>,
-) -> Result<EventsResult> {
+) -> Result<(EventsResult, Omissions)> {
     let (oldest, newest) = bounds(conn)?;
     let since = request.since.unwrap_or(oldest.saturating_sub(1));
     check_cursor(since, oldest)?;
     let end = stop.unwrap_or(newest);
+    let visibility = Visibility::new(conn, policy, privacy, request.scope.as_slice())?;
     let mut result = EventsResult {
         events: Vec::new(),
         next_since: since,
+        warnings: Vec::new(),
     };
+    // Stored event kinds are nonempty; an empty kind alone is a cursor-only read.
+    if request.kinds.as_slice() == [""] {
+        result.next_since = since.max(end);
+        return Ok((result, visibility.omitted));
+    }
     let mut stmt = conn.prepare_cached(&format!(
         "{SELECT_EVENT} WHERE e.seq>?1 AND e.seq<=?2 ORDER BY e.seq"
     ))?;
     let mut rows = stmt.query(params![since, end])?;
     while let Some(row) = rows.next()? {
         let wanted = |kind: &str, scope: Option<&str>| request.matches(policy, kind, scope);
-        if let Some(event) = visible_event(conn, policy, row, wanted)? {
+        if let Some(event) = visible_event(conn, &visibility, row, wanted)? {
             if result.events.len() == limit as usize {
-                return Ok(result);
+                return Ok((result, visibility.omitted));
             }
             result.events.push(event);
         }
         result.next_since = row.get(0)?;
     }
     result.next_since = result.next_since.max(end);
-    Ok(result)
+    Ok((result, visibility.omitted))
 }
 
 pub(crate) async fn events(server: &Server, request: EventsRequest) -> Result<EventsResult> {
     let limit = request.check(&server.policy)?;
-    let policy = server.policy.clone();
+    let (policy, privacy) = (server.policy.clone(), server.default_privacy);
     server
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
-            page(&tx, &request, &policy, limit, None)
+            let (mut result, omitted) = page(&tx, &request, &policy, privacy, limit, None)?;
+            result.warnings = warnings(&omitted, |_| request.scope.is_none());
+            Ok(result)
         })
         .await
 }
@@ -236,113 +365,93 @@ pub(crate) async fn follow(
     context: RequestContext,
 ) -> Result<FollowResult> {
     let mut stopping = context.stopping.clone();
-    let send = |event: &Event| Ok::<_, Error>(context.try_stream(super::encode(event)?));
-    let limit = request.events.check(&server.policy)?;
+    request.events.check(&server.policy)?;
     if request.until_count == Some(0) {
         return Err(Error::usage("until_count must be positive"));
     }
     let timeout = request.timeout_ms.unwrap_or(120_000);
-    let start = tokio::time::Instant::now();
     let deadline = if timeout == 0 {
         None
     } else {
         Some(
-            start
+            tokio::time::Instant::now()
                 .checked_add(Duration::from_millis(timeout))
                 .ok_or_else(|| Error::usage("event timeout is out of range"))?,
         )
     };
-    // Subscribe before taking the high-water mark, then suppress overlapping notifications.
+    // Broadcasts supply watermarks; both backlog and live events use the durable feed.
     let mut subscription = server.store.subscribe();
-    let (oldest, high) = server.store.read(bounds).await?;
+    let (policy, privacy) = (server.policy.clone(), server.default_privacy);
+    let exact = request.events.scope.clone();
+    let ((oldest, mut high), mut omitted) = server
+        .store
+        .read(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let visibility = Visibility::new(&tx, &policy, privacy, exact.as_slice())?;
+            Ok((bounds(&tx)?, visibility.omitted))
+        })
+        .await?;
     let mut cursor = request.events.since.unwrap_or(high);
     check_cursor(cursor, oldest)?;
     let mut count = 0;
-    let reason = 'stream: loop {
+    let reason = loop {
         if *stopping.borrow() {
             break "server_stopping";
         }
-        if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
+        if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
             break "timeout";
         }
         if cursor < high {
             request.events.since = Some(cursor);
             let options = request.events.clone();
             let policy = server.policy.clone();
-            let page = server
+            let (page, current) = server
                 .store
                 .read(move |conn| {
                     let tx = conn.unchecked_transaction()?;
-                    page(&tx, &options, &policy, limit, Some(high))
+                    // Recheck each item rather than handing a buffered replay page to the stream.
+                    page(&tx, &options, &policy, privacy, 1, Some(high))
                 })
                 .await?;
-            for event in page.events {
+            omitted.extend(current);
+            if let Some(event) = page.events.first() {
+                cursor = event.seq - 1;
                 if *stopping.borrow() {
-                    break 'stream "server_stopping";
+                    break "server_stopping";
                 }
-                if deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
-                    break 'stream "timeout";
+                if deadline.is_some_and(|at| tokio::time::Instant::now() >= at) {
+                    break "timeout";
                 }
-                if !send(&event)? {
-                    break 'stream "lagged";
+                if !context.try_stream(super::encode(event)?) {
+                    break "lagged";
                 }
-                cursor = event.seq;
                 count += 1;
                 if Some(count) == request.until_count {
-                    break 'stream "count";
+                    cursor = page.next_since;
+                    break "count";
                 }
                 tokio::task::yield_now().await;
             }
             cursor = page.next_since;
             continue;
         }
-        let event = tokio::select! {
+        high = tokio::select! {
             biased;
             _ = stopping.changed() => break "server_stopping",
             _ = async { if let Some(at) = deadline { tokio::time::sleep_until(at).await; } else { std::future::pending::<()>().await; } } => break "timeout",
             received = subscription.recv() => match received {
-                Ok(event) => event,
+                Ok(event) => high.max(event.seq),
                 Err(RecvError::Lagged(_)) => break "lagged",
                 Err(RecvError::Closed) => break "server_stopping",
             },
         };
-        if event.seq <= cursor {
-            continue;
-        }
-        if request
-            .events
-            .matches(&server.policy, &event.kind, event.scope.as_deref())
-        {
-            if server.policy.restricted() && can_cross_scopes(&event.kind) {
-                let ids = event.ids.clone();
-                let policy = server.policy.clone();
-                if !server
-                    .store
-                    .read(move |conn| all_ids_visible(conn, &ids, &policy))
-                    .await?
-                {
-                    cursor = event.seq;
-                    continue;
-                }
-            }
-            if !send(&event)? {
-                break "lagged";
-            }
-            count += 1;
-            cursor = event.seq;
-            if Some(count) == request.until_count {
-                break "count";
-            }
-            tokio::task::yield_now().await;
-        } else {
-            cursor = event.seq;
-        }
     };
     Ok(FollowResult {
         kind: "done".into(),
         reason: reason.into(),
         next_since: cursor,
         count,
+        warnings: warnings(&omitted, |_| request.events.scope.is_none()),
     })
 }
 

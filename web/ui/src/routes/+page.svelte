@@ -9,6 +9,7 @@
   import { live } from '../lib/live.svelte';
   import { palette } from '../lib/palette.svelte';
   import Icon from '../lib/parts/Icon.svelte';
+  import PrivacyNotice from '../lib/parts/PrivacyNotice.svelte';
   import Trouble from '../lib/parts/Trouble.svelte';
   import { pins } from '../lib/pins.svelte';
   import ServerSection from '../lib/status/ServerSection.svelte';
@@ -30,6 +31,7 @@
 {:else}
   <h1 class="unseen">Home</h1>
   <button class="search" onclick={() => { palette.open = true; }}><Icon name="search" size={18} /><span class="trunc">Search records, entities, types and views</span><kbd>{apple ? '⌘K' : 'Ctrl K'}</kbd></button>
+  <PrivacyNotice warnings={overview.value.warnings} row />
   <div class="narrow"><ServerSection brief /></div>
   <div class="columns">
     <div class="main" {@attach main.guard}>

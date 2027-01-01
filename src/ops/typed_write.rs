@@ -62,16 +62,22 @@ pub(crate) fn check_kind(conn: &rusqlite::Connection, scope: &str, kind: &str) -
 /// added after the last write makes it incomplete, without a new version. A type that is no
 /// longer active leaves the stored issues as they are.
 pub(crate) fn revalidate(conn: &rusqlite::Connection, memory: &mut Memory) -> Result<()> {
-    let Some(name) = memory.type_name.clone() else {
+    if memory.type_name.is_none() {
         return Ok(());
-    };
+    }
     entities::with_resolver(conn, |resolver| {
-        if let Some((_, ty)) = resolver.catalog.memory_type(&memory.scope, &name) {
-            let issues = typed::current_issues(ty, &memory.fields, &memory.validation.issues);
-            memory.validation = crate::model::Validation::of(issues);
-        }
+        revalidate_with_catalog(&resolver.catalog, memory);
         Ok(())
     })
+}
+
+pub(super) fn revalidate_with_catalog(catalog: &crate::vocab::Catalog, memory: &mut Memory) {
+    if let Some(name) = &memory.type_name
+        && let Some((_, ty)) = catalog.memory_type(&memory.scope, name)
+    {
+        let issues = typed::current_issues(ty, &memory.fields, &memory.validation.issues);
+        memory.validation = crate::model::Validation::of(issues);
+    }
 }
 
 /// Merges supplied field values (see `typed::merge`), resolving entity references under the

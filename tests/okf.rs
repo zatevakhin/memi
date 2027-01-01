@@ -275,6 +275,100 @@ fn official_scanner_agrees_on_sync_paths() {
 }
 
 #[test]
+fn okf_refuses_accidental_publication_without_changing_destination() {
+    fn files(path: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut files = fs::read_dir(path)
+            .unwrap()
+            .flat_map(|entry| {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files(&path)
+                } else {
+                    let content = fs::read(&path).unwrap();
+                    vec![(path, content)]
+                }
+            })
+            .collect::<Vec<_>>();
+        files.sort();
+        files
+    }
+    let server = TestServer::new();
+    let out = server.home.path().join("published");
+    let write = |text| server.ok(&["write", "--scope", "diary", text]);
+    let old = write("Earlier public page");
+    let run = |scope, privacy: &[&str]| {
+        let mut args = vec![
+            "export",
+            "--format",
+            "okf",
+            "--scope",
+            scope,
+            "--out",
+            out.to_str().unwrap(),
+        ];
+        args.extend_from_slice(privacy);
+        server.run(&args)
+    };
+    let normal = run("diary", &[]);
+    assert_eq!(support::server::ok(&normal)["memories"], 1);
+    assert!(normal.stderr.is_empty());
+    let original = files(&out);
+    assert!(
+        original
+            .iter()
+            .any(|(path, _)| path.ends_with(".memi-pages.json"))
+    );
+    server.ok(&[
+        "maintenance",
+        "forget",
+        old["memory"]["id"].as_str().unwrap(),
+    ]);
+    let new = write("sealcanary-new-publication");
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "diary",
+        "--privacy",
+        "confidential",
+    ]);
+    server.ok(&["write", "sealcanary-other-scope", "--scope", "other"]);
+    for privacy in [vec![], vec!["--privacy", "private"]] {
+        let refusal = run("diary", &privacy);
+        let error = support::server::fault(&refusal, 1, "invalid_argument");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("--privacy confidential") && message.contains("public copy"));
+        for bytes in [&refusal.stdout, &refusal.stderr] {
+            let text = std::str::from_utf8(bytes).unwrap();
+            assert!(!text.contains("sealcanary"));
+            assert!(!text.contains(new["memory"]["id"].as_str().unwrap()));
+        }
+        assert_eq!(files(&out), original);
+    }
+    let missing = run("absent", &["--privacy", "confidential"]);
+    let error = support::server::fault(&missing, 1, "invalid_argument");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not exist")
+    );
+    support::server::fault(&run("other", &[]), 3, "conflict");
+    assert_eq!(files(&out), original);
+    let allowed = run("diary", &["--privacy", "confidential"]);
+    assert_eq!(support::server::ok(&allowed)["memories"], 1);
+    assert!(
+        String::from_utf8_lossy(&allowed.stderr)
+            .contains("public copy without privacy enforcement")
+    );
+    let pages = files(&out);
+    assert!(pages.iter().any(|(_, bytes)| String::from_utf8_lossy(bytes).contains("sealcanary-new-publication")));
+    assert!(!pages.iter().any(|(_, bytes)| {
+        let text = String::from_utf8_lossy(bytes);
+        text.contains("Earlier public page") || text.contains("sealcanary-other-scope")
+    }));
+}
+
+#[test]
 #[ignore = "requires the pinned official tools and Python with PyYAML; run in the OKF CI job"]
 fn official_validator_accepts_real_markdown_exports() {
     let tools = std::path::PathBuf::from(
