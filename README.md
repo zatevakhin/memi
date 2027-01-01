@@ -13,7 +13,7 @@ memi is a memory for your AI agents: they save what you tell them once, and find
 - **You see what they remember**, what changed and why a search found it. One command in the terminal corrects a memory, another removes it.
 - **It stays with you.** One program and one file on your machine. No account, and no AI model inside.
 
-memi 0.6 is young: commands and settings can still change. Before an update, [make a backup](docs/guides/back-up-and-import.md) and read the [changelog](CHANGELOG.md).
+memi 0.7 is young: commands and settings can still change. Before an update, [make a backup](docs/guides/back-up-and-import.md) and read the [changelog](CHANGELOG.md).
 
 ## Quick start
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
 - Types can set character limits for written summaries and declared string fields. Warnings leave values intact; refusals leave the write unchanged. Automatic summaries fit the configured limit.
 - Types can opt out of embeddings with `embed = false`. Keyword and structured reads continue to work. Records show `embedding.reason: type`; status counts excluded records separately.
