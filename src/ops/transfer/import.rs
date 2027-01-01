@@ -900,6 +900,9 @@ impl Batch<'_, '_> {
                     return Ok(());
                 }
                 let (rowid, scope_id) = self.require_id(&id)?;
+                if queue::type_excluded(tx, rowid)? {
+                    return Ok(());
+                }
                 if let Some(embed) = self.embed
                     && identity(tx)?.as_ref() == Some(&embedding)
                 {

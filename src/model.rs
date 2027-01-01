@@ -414,6 +414,8 @@ pub struct Managed {
 pub struct Embedding {
     pub state: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub chunks: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,

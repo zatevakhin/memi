@@ -1014,6 +1014,52 @@ fn a_stricter_length_limit_does_not_refuse_or_trim_a_backup_record() {
 }
 
 #[test]
+fn restore_discards_vectors_excluded_by_the_installed_type() {
+    let fake = FakeEmbedder::start();
+    let create = |embed| {
+        let home = TestHome::new();
+        home.embedding_config(&fake.url, "");
+        let server = TestServer::start(home, &[], &[]);
+        let pkg = server.home.path().join("embed.toml");
+        fs::write(&pkg, format!("name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\nembed = {embed}\n")).unwrap();
+        server.ok(&["package", "apply", "--in", pkg.to_str().unwrap()]);
+        server.ok(&["package", "bind", "samples", "myapp"]);
+        server
+    };
+    let from = create(true);
+    let record = from.ok(&[
+        "write",
+        "--scope",
+        "myapp",
+        "--type",
+        "sample_note",
+        "Synthetic receipt",
+    ]);
+    let id = record["memory"]["id"].as_str().unwrap();
+    from.wait_embedding(id, "embedded");
+    let rows = export_all(&from, &["--include-vectors"]);
+    assert!(rows.iter().any(|row| row["type"] == "vectors"));
+    let to = create(false);
+    let count = fake.requests().len();
+    let outcome = restore_rows(&to, "skip", &rows);
+    assert_eq!(
+        support::server::ok(&outcome)["packages_differ"],
+        json!(["samples"])
+    );
+    let got = to.ok(&["get", id]);
+    assert_eq!(
+        got["memories"][0]["embedding"],
+        json!({"state":"disabled","reason":"type"})
+    );
+    assert!(
+        !export_all(&to, &["--include-vectors"])
+            .iter()
+            .any(|row| row["type"] == "vectors")
+    );
+    assert_eq!(fake.requests().len(), count);
+}
+
+#[test]
 fn export_preserves_literal_metadata_and_integer_tokens() {
     let from = TestServer::new();
     let to = TestServer::new();

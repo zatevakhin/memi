@@ -5,7 +5,7 @@
 
 ## 2. Embedding switch
 
-- [ ] 3. Gate queue, completion, retries, reindex, restore and imported embeddings. Exercise An excluded note still works by words, Explain the missing signal once, Turn off during indexing and back on, Coverage during a provider switch and An unchanged definition stays unchanged in `tests/embedding.rs`, `tests/retrieval.rs`, `tests/sync.rs`, `tests/graph.rs`, `tests/vocab.rs` and `tests/mcp.rs`. Use the fake HTTP endpoint and a controlled local provider. Document `embedding.reason` and counts in `docs/reference/embeddings.md`.
+- [x] 3. Gate queue, completion, retries, reindex, restore and imported embeddings. Exercise An excluded note still works by words, Explain the missing signal once, Turn off during indexing and back on, Coverage during a provider switch and An unchanged definition stays unchanged in `tests/embedding.rs`, `tests/retrieval.rs`, `tests/sync.rs`, `tests/graph.rs`, `tests/vocab.rs` and `tests/mcp.rs`. Use the fake HTTP endpoint and a controlled local provider. Document `embedding.reason` and counts in `docs/reference/embeddings.md`.
 
 ## 3. Expiry and evidence
 

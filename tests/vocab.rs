@@ -1344,6 +1344,17 @@ fn invalid_type_limits_leave_definition_binding_records_and_events_unchanged() {
     let events = || server.ok(&["events", "--limit", "20"]);
     let before = (catalog(), get(), events());
     assert!(before.0["types"][0].get("limits").is_none());
+    assert!(before.0["types"][0].get("embed").is_none());
+    let mut invalid = definition.clone();
+    invalid["types"]["sample_note"]["embed"] = json!("false");
+    let error = fault(&ok_or_fault(&server, &invalid), 1, "invalid_argument");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("types.sample_note.embed")
+    );
+    assert_eq!((catalog(), get(), events()), before);
     for (limits, path) in [
         (json!({}), "types.sample_note.limits"),
         (json!({"summary":{}}), "types.sample_note.limits.summary"),

@@ -534,6 +534,10 @@ pub struct Counts {
     pub states: std::collections::BTreeMap<String, i64>,
     pub kinds: std::collections::BTreeMap<String, i64>,
     pub embedding: std::collections::BTreeMap<String, i64>,
+    #[serde(default)]
+    pub embedding_excluded: i64,
+    #[serde(default)]
+    pub embedding_eligible: i64,
     pub unconsolidated: i64,
     pub insights: i64,
     pub pinned: i64,
@@ -564,6 +568,8 @@ impl Default for Counts {
                 "insight",
             ]),
             embedding: zeros(&["embedded", "pending", "failed"]),
+            embedding_excluded: 0,
+            embedding_eligible: 0,
             unconsolidated: 0,
             insights: 0,
             pinned: 0,
@@ -580,6 +586,7 @@ struct CountGroup {
     state: String,
     kind: String,
     embedding: Option<String>,
+    embedding_excluded: bool,
     count: i64,
     unconsolidated: i64,
     pinned: i64,
@@ -606,6 +613,13 @@ impl Counts {
         }
         self.total += group.count;
         *self.kinds.entry(group.kind.clone()).or_default() += group.count;
+        if group.state == "live" {
+            if group.embedding_excluded {
+                self.embedding_excluded += group.count;
+            } else {
+                self.embedding_eligible += group.count;
+            }
+        }
         if let Some(state) = &group.embedding {
             *self.embedding.entry(state.clone()).or_default() += group.count;
         }
@@ -680,12 +694,12 @@ pub(crate) fn stats_on(
         })?
         .collect::<rusqlite::Result<std::collections::BTreeMap<_, _>>>()?;
     let mut counts = Counts::default();
-    let mut stmt = conn.prepare("SELECT s.name, CASE WHEN m.status='live' AND m.expires_at <= ?1 THEN 'expired' ELSE m.status END AS effective_state,
+    let mut stmt = conn.prepare(concat!("SELECT s.name, CASE WHEN m.status='live' AND m.expires_at <= ?1 THEN 'expired' ELSE m.status END AS effective_state,
             m.kind,e.state,count(*),sum(CASE WHEN m.kind <> 'insight' AND m.consolidated_at IS NULL AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1) THEN 1 ELSE 0 END),
-            sum(m.pinned),sum(CASE WHEN m.access_count=0 AND m.use_count=0 THEN 1 ELSE 0 END),max(m.created_at)
+            sum(m.pinned),sum(CASE WHEN m.access_count=0 AND m.use_count=0 THEN 1 ELSE 0 END),max(m.created_at), ", crate::embed::queue::type_excluded_sql!(), " AS embedding_excluded
             FROM memories m JOIN scopes s ON s.id=m.scope_id LEFT JOIN memory_embeddings e ON e.memory_id=m.id
               AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'
-            WHERE s.name IN (SELECT value FROM json_each(?2)) GROUP BY s.name,effective_state,m.kind,e.state")?;
+            WHERE s.name IN (SELECT value FROM json_each(?2)) GROUP BY s.name,effective_state,m.kind,e.state,embedding_excluded"))?;
     for group in stmt.query_map(rusqlite::params![now, scope_json], |r| {
         Ok(CountGroup {
             scope: r.get(0)?,
@@ -697,6 +711,7 @@ pub(crate) fn stats_on(
             pinned: r.get(6)?,
             never_used: r.get(7)?,
             latest: r.get(8)?,
+            embedding_excluded: r.get(9)?,
         })
     })? {
         let group = group?;

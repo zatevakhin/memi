@@ -7,6 +7,54 @@ use crate::{
 
 use super::{Settings, chunk, fingerprint};
 
+// Refer to the memory and scope as m and s in callers. Prefix bindings are literal,
+// including embedded wildcard characters (only the final star is special).
+macro_rules! type_excluded_sql {
+    () => {
+        "EXISTS(SELECT 1 FROM package_types pt JOIN package_bindings pb ON pb.package=pt.package
+           WHERE pt.name=m.type AND json_type(pt.definition_json,'$.embed')='false'
+           AND (CASE WHEN substr(pb.pattern,-1)='*'
+             THEN substr(s.name,1,length(pb.pattern)-1)=substr(pb.pattern,1,length(pb.pattern)-1)
+             ELSE s.name=pb.pattern END))"
+    };
+}
+pub(crate) use type_excluded_sql;
+
+pub(crate) fn type_excluded(conn: &Connection, rowid: i64) -> Result<bool> {
+    Ok(conn.query_row(
+        concat!(
+            "SELECT ",
+            type_excluded_sql!(),
+            " FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE m.id=?1"
+        ),
+        [rowid],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) fn drop_work(tx: &Transaction<'_>, rowid: i64, id: &str) -> Result<()> {
+    let state = tx
+        .query_row(
+            "DELETE FROM memory_embeddings WHERE memory_id=?1 RETURNING state",
+            [rowid],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?;
+    if state.as_deref() == Some("embedded") {
+        delete_vectors(tx, rowid)?;
+    }
+    tx.execute("DELETE FROM near_duplicates WHERE a_id=?1 OR b_id=?1", [id])?;
+    if state.as_deref() == Some("pending") {
+        // A later enqueue may have exactly the same content and attempts as this job.
+        super::worker::set_meta(
+            tx,
+            "embedding.generation",
+            &uuid::Uuid::now_v7().to_string(),
+        )?;
+    }
+    Ok(())
+}
+
 pub(crate) struct Inputs {
     pub items: Vec<String>,
     pub truncated: bool,
@@ -32,6 +80,14 @@ pub(crate) fn enqueue(
     summary_defaulted: bool,
     settings: &Settings,
 ) -> Result<()> {
+    if type_excluded(tx, rowid)? {
+        memory.embedding = Embedding {
+            state: "disabled".into(),
+            reason: Some("type".into()),
+            ..Default::default()
+        };
+        return Ok(());
+    }
     let current: Option<(Option<String>, Option<i64>)> = tx
         .query_row(
             "SELECT input_fingerprint,chunk_chars FROM memory_embeddings WHERE memory_id=?1",

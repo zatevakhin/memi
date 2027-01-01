@@ -96,6 +96,8 @@ pub struct StatusResult {
     pub endpoint: Option<String>,
     pub worker: String,
     pub embedded: i64,
+    pub excluded: i64,
+    pub eligible: i64,
     pub pending: i64,
     pub failed: i64,
     pub reembedding: bool,
@@ -154,6 +156,15 @@ pub(crate) async fn status(server: &Server, _: StatusRequest) -> Result<StatusRe
         })
         .await?;
     let counts = stats.counts.embedding;
+    let mut warnings = stats.warnings;
+    if stats.counts.embedding_eligible == 0 && stats.counts.embedding_excluded > 0 {
+        warnings.push(super::read::Warning {
+            code: "embedding_excluded".into(),
+            message: "All visible live records are excluded by type.".into(),
+            qualification: None,
+            counts: Default::default(),
+        });
+    }
     let pending = counts.get("pending").copied().unwrap_or_default();
     Ok(StatusResult {
         model: embed.map(|e| e.settings.model.clone()),
@@ -163,6 +174,8 @@ pub(crate) async fn status(server: &Server, _: StatusRequest) -> Result<StatusRe
             .map_or("disabled", |_| server.embedding_worker.state())
             .into(),
         embedded: counts.get("embedded").copied().unwrap_or_default(),
+        excluded: stats.counts.embedding_excluded,
+        eligible: stats.counts.embedding_eligible,
         pending,
         failed: counts.get("failed").copied().unwrap_or_default(),
         reembedding: rebuilding && pending > 0,
@@ -181,7 +194,7 @@ pub(crate) async fn status(server: &Server, _: StatusRequest) -> Result<StatusRe
                 message: e.message,
             }),
         consecutive_failures: health.consecutive_failures,
-        warnings: stats.warnings,
+        warnings,
     })
 }
 
@@ -207,11 +220,14 @@ pub(crate) async fn retry(server: &Server, request: RetryRequest) -> Result<Queu
             let candidates = query.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for (id, scope) in candidates {
-                if policy.allows(&scope) { queued += update.execute(params![id, now])?; }
+                if policy.allows(&scope) && !crate::embed::queue::type_excluded(tx, id)? {
+                    queued += update.execute(params![id, now])?;
+                }
             }
         } else {
             for id in request.ids {
-                super::changes::get_required(tx, &id, &now, &policy)?;
+                let memory = super::changes::get_required(tx, &id, &now, &policy)?;
+                if memory.embedding.reason.as_deref() == Some("type") { continue; }
                 queued += update.execute(params![tx.query_row("SELECT id FROM memories WHERE public_id=?1", [&id], |r| r.get::<_, i64>(0))?, now])?;
             }
         }

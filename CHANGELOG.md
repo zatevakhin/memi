@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Types can set character limits for written summaries and declared string fields. Warnings leave values intact; refusals leave the write unchanged. Automatic summaries fit the configured limit.
+- Types can opt out of embeddings with `embed = false`. Keyword and structured reads continue to work. Records show `embedding.reason: type`; status counts excluded records separately.
 - Before returning to 0.6.0 or older, reapply definitions without the new type setting keys using the newer server, or restore the pre-update backup. Unknown type keys can cause `store_unavailable` at startup. Without the new keys, 0.6.0 can open otherwise compatible stores. Removing settings does not recover forgotten records.
 
 ## 0.6.0

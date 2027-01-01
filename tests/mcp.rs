@@ -3137,6 +3137,44 @@ async fn disallowed_scope() {
 }
 
 #[tokio::test]
+async fn mcp_embedding_coverage_excludes_visible_types_only() {
+    let home = TestHome::new();
+    let fake = fake_embedder::FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = TestServer::start(home, &["--mcp"], &[]);
+    let file = server.home.path().join("embed.toml");
+    fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\nembed = false\n").unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "*"]);
+    for scope in ["open", "hidden"] {
+        server.ok(&[
+            "write",
+            "--scope",
+            scope,
+            "--type",
+            "sample_note",
+            "Synthetic note",
+        ]);
+    }
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "confidential",
+    ]);
+    let client = unix(&server.home, "/mcp").await;
+    let (body, _) = read_resource(&client, "memi://health").await;
+    let health: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(health["embedding"]["excluded"], 1);
+    assert_eq!(health["embedding"]["eligible"], 0);
+    assert_eq!(health["embedding"]["failed"], 0);
+    assert_eq!(health["embedding"]["pending"], 0);
+    assert!(!body.contains("hidden"));
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn health_resource() {
     let home = TestHome::new();
     let fake = fake_embedder::FakeEmbedder::start();

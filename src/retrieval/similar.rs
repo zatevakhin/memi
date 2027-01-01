@@ -141,6 +141,12 @@ pub(crate) fn similar_on(
             .ok_or_else(|| Error::usage("provide either a memory ID or --query"))?;
         validate_ids(std::slice::from_ref(id))?;
         let anchor = crate::ops::changes::get_required(conn, id, &now, policy)?;
+        if anchor.embedding.reason.as_deref() == Some("type") {
+            return Err(
+                Error::new("embedding_unavailable", "this type is not embedded")
+                    .with_details(serde_json::json!({"reason":"type"})),
+            );
+        }
         if anchor.embedding.state != "embedded" {
             return Err(Error::new("embedding_pending", "memory is not embedded"));
         }

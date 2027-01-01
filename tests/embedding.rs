@@ -1072,6 +1072,80 @@ fn applying_summary_limits_does_not_send_new_embedding_work() {
 }
 
 #[test]
+fn type_embedding_switch_discards_delayed_work_and_preserves_word_search() {
+    use serde_json::json;
+    use std::time::{Duration, Instant};
+
+    let home = TestHome::new();
+    let fake = FakeEmbedder::start();
+    home.embedding_config(&fake.url, "");
+    let server = server::TestServer::start(home, &[], &[]);
+    let file = server.home.path().join("embed.toml");
+    let apply = |embed| {
+        std::fs::write(&file, format!("name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\nembed = {embed}\n")).unwrap();
+        server.ok(&["package", "apply", "--in", file.to_str().unwrap()])
+    };
+    apply(true);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let typed = |text| server.ok(&["write", "--type", "sample_note", text]);
+    let first = typed("Keep the receipt from the bookshop");
+    let id = first["memory"]["id"].as_str().unwrap();
+    server.wait_embedding(id, "embedded");
+    let unrelated = remember(&server, "Other record eligible for embedding");
+    server.wait_embedding(&unrelated, "embedded");
+    let gate = tokio_util::sync::CancellationToken::new();
+    fake.configure(|b| b.response_gate = Some(gate.clone()));
+    let pending = typed("Delayed document fixture");
+    let pending_id = pending["memory"]["id"].as_str().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !fake.requests().iter().any(|r| {
+        r.input
+            .iter()
+            .any(|s| s.contains("Delayed document fixture"))
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "worker did not send delayed document"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    apply(false);
+    assert_eq!(apply(false)["changed"], false);
+    fake.configure(|b| b.response_gate = None);
+    gate.cancel();
+    for id in [id, pending_id] {
+        let get = server.ok(&["get", id]);
+        assert_eq!(
+            get["memories"][0]["embedding"],
+            json!({"state":"disabled","reason":"type"})
+        );
+    }
+    let found = server.ok(&["recall", "receipt", "--mode", "keyword"]);
+    assert_eq!(found["results"][0]["id"], id);
+    let counts = server.ok(&["embeddings", "status"]);
+    assert_eq!(counts["eligible"], 1);
+    assert_eq!(counts["excluded"], 2);
+    assert_eq!(counts["embedded"], 1);
+    assert_eq!(server.ok(&["server", "status"])["embedding"]["excluded"], 2);
+    assert_eq!(server.ok(&["stats"])["embedding_excluded"], 2);
+    let error = server::fault(&server.run(&["similar", id]), 2, "embedding_unavailable");
+    assert_eq!(error["details"]["reason"], "type");
+    assert_eq!(server.ok(&["embeddings", "retry", id])["queued"], 0);
+    server.ok(&["wait", "--ids", id]);
+    server.ok(&["maintenance", "forget", pending_id]);
+    server.ok(&["maintenance", "restore", pending_id]);
+    assert_eq!(
+        server.ok(&["get", pending_id])["memories"][0]["embedding"]["reason"],
+        "type"
+    );
+    assert_eq!(server.ok(&["embeddings", "reindex"])["queued"], 1);
+    server.wait_embedding(&unrelated, "embedded");
+    apply(true);
+    server.wait_embedding(id, "embedded");
+    server.wait_embedding(pending_id, "embedded");
+}
+
+#[test]
 fn only_changed_typed_inputs_are_embedded_again() {
     let home = TestHome::new();
     let fake = FakeEmbedder::start();
