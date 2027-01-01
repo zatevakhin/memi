@@ -242,6 +242,63 @@ impl TypeLimits {
     }
 }
 
+/// An optional lifetime for records whose resulting fields match every condition.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TypeExpiry {
+    /// A positive duration such as 7d.
+    pub after: String,
+    /// One scalar or a nonempty list of alternatives per declared field.
+    #[serde(
+        default,
+        deserialize_with = "unique_keys",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub when: BTreeMap<String, Value>,
+}
+
+impl TypeExpiry {
+    pub(crate) fn duration(after: &str, path: &str) -> Result<chrono::Duration> {
+        crate::config::parse_duration(after)
+            .ok()
+            .and_then(|d| chrono::Duration::from_std(d).ok())
+            .filter(|&d| {
+                d > chrono::Duration::zero() && chrono::Utc::now().checked_add_signed(d).is_some()
+            })
+            .ok_or_else(|| Error::usage(format!("{path}: use a positive duration such as 7d")))
+    }
+
+    fn validate(&self, path: &str, fields: &BTreeMap<String, FieldDef>) -> Result<()> {
+        Self::duration(&self.after, &format!("{path}.after"))?;
+        for (name, value) in &self.when {
+            let path = format!("{path}.when.{name}");
+            let field = fields.get(name).ok_or_else(|| {
+                Error::usage(format!(
+                    "{path}: choose a declared field: {}",
+                    fields
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+            })?;
+            let alternatives = value
+                .as_array()
+                .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+            if alternatives.is_empty() {
+                return Err(Error::usage(format!(
+                    "{path}: supply a scalar or a nonempty list of alternatives"
+                )));
+            }
+            for value in alternatives {
+                crate::typed::check_value(field, value)
+                    .map_err(|why| Error::usage(format!("{path}: {why}")))?;
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A memory type: a kind, a behavior and named fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -270,6 +327,9 @@ pub struct MemoryType {
     /// Whether this type can enter the embedding pipeline (defaults to true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embed: Option<bool>,
+    /// End unpinned records of this type after the configured lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expire: Option<TypeExpiry>,
 }
 
 /// Name the setting's full path before the generic request decoder handles field types.
@@ -311,6 +371,36 @@ pub(crate) fn check_settings_shape(definition: &Value) -> Result<()> {
         Ok(())
     }
     for (name, ty) in types {
+        if let Some(value) = ty.get("expire") {
+            let path = format!("types.{name}.expire");
+            let expire = settings_object(
+                value,
+                &path,
+                "set after to a positive duration or omit expire",
+            )?;
+            for key in expire.keys() {
+                if key != "after" && key != "when" {
+                    return Err(Error::usage(format!("{path}.{key}: use after or when")));
+                }
+            }
+            let duration = expire
+                .get("after")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            TypeExpiry::duration(duration, &format!("{path}.after"))?;
+            if let Some(when) = expire.get("when")
+                && settings_object(
+                    when,
+                    &format!("{path}.when"),
+                    "use a map of declared fields",
+                )?
+                .is_empty()
+            {
+                return Err(Error::usage(format!(
+                    "{path}.when: supply at least one field, or omit when"
+                )));
+            }
+        }
         if ty.get("embed").is_some_and(|value| !value.is_boolean()) {
             return Err(Error::usage(format!(
                 "types.{name}.embed: use true or false, or omit embed"
@@ -884,6 +974,9 @@ impl Catalog {
             }
             if let Some(limits) = &ty.limits {
                 limits.validate(&format!("{path}.limits"), &ty.fields)?;
+            }
+            if let Some(expire) = &ty.expire {
+                expire.validate(&format!("{path}.expire"), &ty.fields)?;
             }
             if ty.behavior == "current" {
                 if ty.identity.is_empty() {

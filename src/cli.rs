@@ -461,11 +461,42 @@ enum PackageAction {
     Apply {
         #[arg(long = "in")]
         input: PathBuf,
+        #[command(flatten)]
+        preview: PackagePreviewArgs,
     },
     /// Bind a package to a scope pattern (an exact scope, `*` or `prefix*`).
-    Bind { package: String, pattern: String },
+    Bind {
+        package: String,
+        pattern: String,
+        #[command(flatten)]
+        preview: PackagePreviewArgs,
+    },
     /// Remove a binding; refused while stored data would break.
     Unbind { package: String, pattern: String },
+}
+
+#[derive(Args, Clone)]
+struct PackagePreviewArgs {
+    /// Check the change and show affected records without applying it.
+    #[arg(long, conflicts_with = "yes")]
+    dry_run: bool,
+    /// Confirm changes to retention for existing records.
+    #[arg(long)]
+    yes: bool,
+    /// Maximum number of visible scope and type groups.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=1000))]
+    limit: Option<u32>,
+}
+
+impl PackagePreviewArgs {
+    fn request(&self, scopes: &[String]) -> ops::vocab::PreviewOptions {
+        ops::vocab::PreviewOptions {
+            dry_run: self.dry_run,
+            confirm: self.yes,
+            limit: self.limit,
+            scopes: scopes.to_vec(),
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -2475,7 +2506,7 @@ impl Cli {
                     self.operation(config, request).await?,
                 )
             }
-            PackageAction::Apply { input } => {
+            PackageAction::Apply { input, preview } => {
                 // memory-cli: the CLI reads the package file itself (JSON, YAML or TOML by
                 // extension) and sends the definition as a JSON object.
                 let (mut value, lua_paths) = crate::package_file::load_with_paths(input)?;
@@ -2493,27 +2524,39 @@ impl Cli {
                 })?;
                 (
                     PackageApplyRequest::META.method,
-                    self.operation(config, PackageApplyRequest { definition, lua })
-                        .await
-                        .map_err(|mut error| {
-                            // Only the CLI has the original paths; the server reports source indices.
-                            if let Some((index, message)) = error
-                                .message
-                                .strip_prefix("lua[")
-                                .and_then(|message| message.split_once("]: "))
-                                && let Ok(index) = index.parse::<usize>()
-                                && let Some(path) = lua_paths.get(index)
-                            {
-                                error.message = format!("{path}: {message}");
-                            }
-                            error
-                        })?,
+                    self.operation(
+                        config,
+                        PackageApplyRequest {
+                            definition,
+                            lua,
+                            preview: preview.request(&self.scope),
+                        },
+                    )
+                    .await
+                    .map_err(|mut error| {
+                        // Only the CLI has the original paths; the server reports source indices.
+                        if let Some((index, message)) = error
+                            .message
+                            .strip_prefix("lua[")
+                            .and_then(|message| message.split_once("]: "))
+                            && let Ok(index) = index.parse::<usize>()
+                            && let Some(path) = lua_paths.get(index)
+                        {
+                            error.message = format!("{path}: {message}");
+                        }
+                        error
+                    })?,
                 )
             }
-            PackageAction::Bind { package, pattern } => {
+            PackageAction::Bind {
+                package,
+                pattern,
+                preview,
+            } => {
                 let request = PackageBindRequest {
                     package: package.clone(),
                     pattern: pattern.clone(),
+                    preview: preview.request(&self.scope),
                 };
                 (
                     PackageBindRequest::META.method,

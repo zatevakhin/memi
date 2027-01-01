@@ -103,7 +103,7 @@ Lists and searches show live records, unless you ask for others with `query --st
 | `live` | In use |
 | `superseded` | Replaced by a newer record |
 | `invalidated` | Marked as wrong |
-| `expired` | Its time (`--ttl`, `--expires-at`) is over |
+| `expired` | Its end (`--ttl`, `--expires-at`, or the type's `expire` setting) passed |
 | `inactive` | A synced document no longer has it; only for managed sources |
 | `forgotten` | Hidden unless you ask for this state or, with `get --include-forgotten`, for the ID. `maintenance purge` deletes it for good. Its text can stay in memi's own database (`memi.db` and `memi.db-wal`) for a while; `--vacuum` cleans it out of there at once, and changes no other file. |
 

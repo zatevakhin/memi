@@ -338,6 +338,9 @@ pub(crate) fn prepare_memory_with(
         updated_at: now,
         consolidated_at: None,
         expires_at,
+        expires_at_source: (fields.ttl.is_some() || fields.expires_at.is_some())
+            .then_some(model::ExpirySource::Manual),
+        snapshot_summary_defaulted: None,
         invalidated_at: None,
         forgotten_at: None,
         type_name: None,
@@ -781,6 +784,7 @@ fn write_one(
         prepared.fields = merged.fields;
         prepared.validation = model::Validation::of(merged.issues);
         prepared.rendered_text = Some(rendered);
+        super::retention::apply_type_expiry(tx, &mut prepared, Some(&typed.ty), ctx.instant, &now)?;
         key = crate::typed::identity_key(&typed.ty, &prepared.fields);
     }
     prepared.entities = match &typed {

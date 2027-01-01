@@ -17,6 +17,86 @@ use crate::{
     server::Server,
 };
 
+/// Recompute the end from the resulting fields without overriding a manual choice.
+pub(crate) fn apply_type_expiry(
+    conn: &rusqlite::Connection,
+    memory: &mut model::Memory,
+    ty: Option<&crate::vocab::MemoryType>,
+    start: chrono::DateTime<chrono::Utc>,
+    now: &str,
+) -> Result<()> {
+    use model::ExpirySource;
+    if memory.expires_at_source == Some(ExpirySource::Manual) {
+        return Ok(());
+    }
+    let mut end = None;
+    if let Some(ty) = ty
+        && let Some(expire) = &ty.expire
+        && !memory.pinned
+    {
+        let matches = crate::store::entities::with_resolver(conn, |resolver| {
+            for (name, value) in &expire.when {
+                if memory
+                    .validation
+                    .issues
+                    .iter()
+                    .any(|issue| issue.field == *name)
+                {
+                    return Ok(false);
+                }
+                let Some(actual) = memory.fields.get(name) else {
+                    return Ok(false);
+                };
+                let Some(field) = ty.fields.get(name) else {
+                    return Ok(false);
+                };
+                let alternatives = value
+                    .as_array()
+                    .map_or_else(|| std::slice::from_ref(value), Vec::as_slice);
+                let mut matched = false;
+                for choice in alternatives {
+                    let Ok(mut expected) = crate::typed::check_value(field, choice) else {
+                        continue;
+                    };
+                    if field.field_type == "entity" {
+                        let Some(entity) = expected.as_str() else {
+                            continue;
+                        };
+                        let Ok(canonical) = resolver.resolve(&memory.scope, entity)? else {
+                            continue;
+                        };
+                        expected = json!(canonical);
+                    }
+                    if actual == &expected {
+                        matched = true;
+                        break;
+                    }
+                }
+                if !matched {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })?;
+        if matches {
+            let delay = crate::vocab::TypeExpiry::duration(&expire.after, "expire.after")?;
+            end = Some(model::timestamp(
+                start.checked_add_signed(delay).ok_or_else(|| {
+                    Error::usage(
+                        "expire.after overflows the record timestamp; use a shorter duration",
+                    )
+                })?,
+            ));
+        }
+    }
+    memory.expires_at_source = end.as_ref().map(|_| ExpirySource::Type);
+    memory.expires_at = end;
+    if matches!(memory.state.as_str(), "live" | "expired") {
+        memory.state = model::effective_state("live", memory.expires_at.as_deref(), now);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 pub struct ForgetRequest {
     /// IDs of memories to hide from retrieval.

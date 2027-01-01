@@ -23,7 +23,9 @@ pub(crate) const SELECT_MEMORY: &str = concat!(
     m.authority, m.authority_locator,
     (SELECT json_group_array(json_object('locator', r.locator, 'description', a.description) ORDER BY a.position)
         FROM memory_attachments a JOIN scope_references r ON r.id=a.reference_id AND r.scope_id=m.scope_id
-        WHERE a.memory_id=m.id) AS references_json, ", crate::embed::queue::type_excluded_sql!(), " AS type_excluded
+        WHERE a.memory_id=m.id) AS references_json, ", crate::embed::queue::type_excluded_sql!(), " AS type_excluded,
+      COALESCE((SELECT expires_at_source FROM memory_retention WHERE memory_id=m.id),
+               CASE WHEN m.expires_at IS NOT NULL THEN 'manual' END) AS expires_at_source
     FROM memories m JOIN scopes s ON s.id=m.scope_id
     LEFT JOIN memory_embeddings e ON e.memory_id=m.id
         AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'");
@@ -96,6 +98,8 @@ impl Stored {
                 updated_at: row.get(21)?,
                 consolidated_at: row.get(22)?,
                 expires_at,
+                expires_at_source: enum_column(row, "expires_at_source")?,
+                snapshot_summary_defaulted: None,
                 invalidated_at: row.get(24)?,
                 forgotten_at: row.get(25)?,
                 type_name: row.get("type_name")?,
@@ -199,6 +203,7 @@ pub(crate) fn insert(
         )?;
     }
     update_typed(tx, rowid, memory)?;
+    save_expiry_source(tx, rowid, memory.expires_at_source)?;
     insert_references(tx, rowid, scope_id, &memory.references)?;
     write_index(tx, rowid, memory)?;
     if memory.type_name.is_some() && crate::embed::queue::type_excluded(tx, rowid)? {
@@ -207,6 +212,23 @@ pub(crate) fn insert(
         crate::embed::queue::enqueue(tx, rowid, memory, summary_defaulted, &embed.settings)?;
     }
     Ok(scope_id)
+}
+
+pub(crate) fn save_expiry_source(
+    tx: &Transaction<'_>,
+    rowid: i64,
+    source: Option<model::ExpirySource>,
+) -> Result<()> {
+    if let Some(source) = source {
+        tx.execute(
+            "INSERT INTO memory_retention(memory_id,expires_at_source) VALUES (?1,?2)
+            ON CONFLICT(memory_id) DO UPDATE SET expires_at_source=excluded.expires_at_source",
+            params![rowid, source.as_str()],
+        )?;
+    } else {
+        tx.execute("DELETE FROM memory_retention WHERE memory_id=?1", [rowid])?;
+    }
+    Ok(())
 }
 
 pub(crate) fn insert_references(

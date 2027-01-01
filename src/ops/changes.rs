@@ -280,8 +280,12 @@ pub(crate) fn update_in(
     if evidence.iter().any(|(id, _)| *id == memory.id) {
         return Err(Error::usage("a memory cannot be its own evidence"));
     }
+    let mut snapshot = json!(memory);
+    if summary_defaulted {
+        snapshot["snapshot_summary_defaulted"] = json!(true);
+    }
     tx.execute("INSERT INTO memory_versions (memory_id,version,snapshot_json,replaced_at) VALUES (?1,?2,?3,?4)",
-        params![rowid, memory.version, json!(memory).to_string(), now])?;
+        params![rowid, memory.version, snapshot.to_string(), now])?;
     let promote = target.is_some() && memory.type_name.is_none();
     let explicit = match (&target, request.fields.entities.clone()) {
         (_, Some(values)) => values,
@@ -354,6 +358,7 @@ pub(crate) fn update_in(
     }
     if expiry.is_some() || clear_expiry {
         memory.expires_at = expiry;
+        memory.expires_at_source = Some(model::ExpirySource::Manual);
         if memory.state == "expired" {
             memory.state = "live".into();
         }
@@ -375,6 +380,7 @@ pub(crate) fn update_in(
         content_changed |= old_rendered.as_deref() != Some(rendered.as_str());
         memory.rendered_text = Some(rendered);
         memory.entities = typed_write::mentions(&explicit, &typed.ty, &memory.fields);
+        super::retention::apply_type_expiry(tx, &mut memory, Some(&typed.ty), instant, &now)?;
         identity_key = crate::typed::identity_key(&typed.ty, &memory.fields);
         if let Some(key) = &identity_key
             && memory.state == "live"
@@ -401,6 +407,14 @@ pub(crate) fn update_in(
         memory.importance, memory.pinned, now, memory.expires_at, memory.version, rowid,
         memory.attribution.recorded_by, memory.attribution.origin.map(model::Origin::as_str),
         memory.attribution.observed_at])?;
+    records::save_expiry_source(tx, rowid, memory.expires_at_source)?;
+    if crate::embed::queue::type_excluded(tx, rowid)? {
+        memory.embedding = model::Embedding {
+            state: "disabled".into(),
+            reason: Some("type".into()),
+            ..Default::default()
+        };
+    }
     if let Some(typed) = &target {
         records::update_typed(tx, rowid, &memory)?;
         typed_write::save_state(tx, rowid, identity_key.as_deref(), &explicit)?;
@@ -836,7 +850,8 @@ pub(crate) async fn transition(
 ) -> Result<MemoriesResult> {
     super::read::validate_ids(&ids)?;
     let policy = server.policy.clone();
-    let now = model::timestamp(model::now());
+    let instant = model::now();
+    let now = model::timestamp(instant);
     let embedding = server.embed.is_some();
     // A reset (D10) queues only live memories; queue a restored memory that has no queue row.
     let queue = move |tx: &rusqlite::Transaction<'_>, id: &str, now: &str| -> Result<()> {
@@ -857,7 +872,7 @@ pub(crate) async fn transition(
             let mut seen = std::collections::HashSet::new();
             let mut memories = Vec::new();
             for id in ids.into_iter().filter(|id| seen.insert(id.clone())) {
-                let memory = get_required(tx, &id, &now, &policy)?;
+                let mut memory = get_required(tx, &id, &now, &policy)?;
                 if invalidate {
                     check_managed(&memory, force)?;
                 }
@@ -868,15 +883,21 @@ pub(crate) async fn transition(
                         |r| r.get(0),
                     )?;
                     if before.as_deref().is_none_or(|s| s == "live") {
-                        typed_write::ensure_unowned(tx, &id, &now)?;
+                        let ty = memory.type_name.as_deref()
+                            .map(|name| typed_write::lookup(tx, &memory.scope, name)).transpose()?;
+                        super::retention::apply_type_expiry(tx, &mut memory, ty.as_ref().map(|typed| &typed.ty), instant, &now)?;
+                        if memory.expires_at.as_deref().is_none_or(|date| date > now.as_str()) {
+                            typed_write::ensure_unowned(tx, &id, &now)?;
+                        }
                     }
-                    let scope = tx.query_row(
+                    let (scope, rowid) = tx.query_row(
                         "UPDATE memories SET status=COALESCE(status_before_forget,'live'),
-                        status_before_forget=NULL,forgotten_at=NULL,status_reason=NULL,updated_at=?2
-                        WHERE public_id=?1 RETURNING scope_id",
-                        params![id, now],
-                        |r| r.get::<_, i64>(0),
+                        status_before_forget=NULL,forgotten_at=NULL,status_reason=NULL,updated_at=?2,expires_at=?3
+                        WHERE public_id=?1 RETURNING scope_id,id",
+                        params![id, now, memory.expires_at],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
                     )?;
+                    records::save_expiry_source(tx, rowid, memory.expires_at_source)?;
                     tx.execute(
                         "UPDATE scopes SET updated_at=?2 WHERE id=?1",
                         params![scope, now],

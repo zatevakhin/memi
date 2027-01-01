@@ -1745,7 +1745,7 @@ pub(crate) struct SupportReader<'a> {
 
 struct SupportFrame {
     id: String,
-    sources: Vec<(Source, bool)>,
+    sources: Vec<(Source, bool, bool)>,
     next: usize,
     omitted: bool,
 }
@@ -1818,7 +1818,7 @@ impl<'a> SupportReader<'a> {
         let mut visiting = HashSet::from([id.to_owned()]);
         let mut stack = vec![self.frame(id.to_owned())?];
         while let Some(frame) = stack.last_mut() {
-            if let Some((source, derivative)) = frame.sources.get_mut(frame.next) {
+            if let Some((source, derivative, _)) = frame.sources.get_mut(frame.next) {
                 if *derivative && source.reason.is_none() {
                     if let Some(result) = self.memo.get(&source.id) {
                         if result.support != SupportStatus::Supported {
@@ -1836,12 +1836,13 @@ impl<'a> SupportReader<'a> {
                 continue;
             }
             let frame = stack.pop().expect("visited frame");
+            let any_available = frame.sources.iter().any(|(_, _, available)| *available);
             let derived_from = frame
                 .sources
                 .into_iter()
-                .map(|(source, _)| source)
+                .map(|(source, _, _)| source)
                 .collect::<Vec<_>>();
-            let support = if !derived_from.iter().any(|source| source.state == "live") {
+            let support = if !any_available {
                 SupportStatus::Unsupported
             } else if frame.omitted || derived_from.iter().any(|source| source.reason.is_some()) {
                 SupportStatus::NeedsReview
@@ -1904,13 +1905,14 @@ impl<'a> SupportReader<'a> {
             } else {
                 false
             };
+            let available = source.as_ref().is_some_and(|memory| {
+                memory.state == "live"
+                    || (memory.state == "expired"
+                        && memory.expires_at_source == Some(model::ExpirySource::Type))
+            });
             let reason = match (source.as_ref(), captured_version) {
-                (Some(memory), Some(version)) if memory.state == "live" => {
-                    self.compare(memory, version)?
-                }
-                (Some(memory), None) if memory.state == "live" => {
-                    Some(SupportReason::UnknownBaseline)
-                }
+                (Some(memory), Some(version)) if available => self.compare(memory, version)?,
+                (Some(_), None) if available => Some(SupportReason::UnknownBaseline),
                 _ => Some(SupportReason::Unavailable),
             };
             sources.push((
@@ -1921,6 +1923,7 @@ impl<'a> SupportReader<'a> {
                     reason,
                 },
                 derivative,
+                available,
             ));
         }
         Ok(SupportFrame {
@@ -1945,12 +1948,21 @@ impl<'a> SupportReader<'a> {
                 |row| row.get(0),
             )
             .optional()?;
-        let Some(old) = snapshot
+        let Some(mut old) = snapshot
             .as_ref()
-            .and_then(|json| serde_json::from_str::<Memory>(json).ok())
+            .and_then(|json| Memory::from_snapshot(json).ok())
         else {
             return Ok(Some(SupportReason::UnknownBaseline));
         };
+        if old.snapshot_summary_defaulted == Some(true)
+            && self.conn.query_row(
+                "SELECT summary_defaulted FROM memories WHERE public_id=?1",
+                [&memory.id],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            old.summary.clone_from(&memory.summary);
+        }
         Ok((!old.same_evidence(memory)).then_some(SupportReason::EvidenceEdited))
     }
 }

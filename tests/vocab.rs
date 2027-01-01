@@ -1323,6 +1323,79 @@ fn apply_text(server: &TestServer, name: &str, text: &str) -> std::process::Outp
 }
 
 #[test]
+fn type_expiry_preview_limits_visible_groups_not_changes() {
+    let server = TestServer::new();
+    let definition = json!({"name":"samples","description":"Synthetic","types":{"sample_note":{
+        "kind":"note","description":"Sample","behavior":"record",
+        "fields":{"status":{"type":"enum","values":["open","closed"]}}}}});
+    apply(&server, &definition);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let ids = ["a", "b", "hidden"].map(|scope| {
+        server.ok(&[
+            "write",
+            "--scope",
+            scope,
+            "--type",
+            "sample_note",
+            "--fields",
+            r#"{"status":"closed"}"#,
+        ])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "hidden",
+        "--privacy",
+        "confidential",
+    ]);
+    let file = server.home.path().join("preview.json");
+    let mut definition = definition;
+    for (field, state) in [("statuz", "closed"), ("status", "closd")] {
+        definition["types"]["sample_note"]["expire"] = json!({"after":"1d","when":{field:state}});
+        fs::write(&file, definition.to_string()).unwrap();
+        let error = fault(
+            &server.run(&[
+                "package",
+                "apply",
+                "--in",
+                file.to_str().unwrap(),
+                "--dry-run",
+            ]),
+            1,
+            "invalid_argument",
+        );
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains(&format!("expire.when.{field}")) && message.contains("status"),
+            "{error}"
+        );
+    }
+    definition["types"]["sample_note"]["expire"] = json!({"after":"1d","when":{"status":"closed"}});
+    fs::write(&file, definition.to_string()).unwrap();
+    let before = server.ok(&["events"]);
+    let args = ["package", "apply", "--in", file.to_str().unwrap()];
+    let result = server.ok(&[args.as_slice(), &["--dry-run", "--limit", "1"]].concat());
+    assert_eq!(result["preview"]["total"], 2);
+    assert_eq!(result["preview"]["groups"].as_array().unwrap().len(), 1);
+    assert_eq!(result["preview"]["groups"][0]["scope"], "a");
+    assert_eq!(result["preview"]["omitted"], true);
+    assert_eq!(result["preview"]["truncated"], true);
+    assert_eq!(server.ok(&["events"]), before);
+    fault(&server.run(&args), 1, "confirmation_required");
+    server.ok(&[args.as_slice(), &["--yes"]].concat());
+    for id in ids {
+        assert_eq!(
+            server.ok(&["get", &id])["memories"][0]["expires_at_source"],
+            "type"
+        );
+    }
+    assert_eq!(server.ok(&args)["changed"], false);
+}
+
+#[test]
 fn invalid_type_limits_leave_definition_binding_records_and_events_unchanged() {
     let server = TestServer::new();
     let definition = json!({"name":"testlimits", "description":"Synthetic limits",

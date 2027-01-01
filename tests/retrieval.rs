@@ -2360,6 +2360,54 @@ fn shortened_automatic_summary_preserves_keyword_matches_and_evidence() {
     assert_eq!(server.ok(&["get", id])["memories"][0]["support"], before);
 }
 
+#[cfg(feature = "test-hooks")]
+#[test]
+fn type_expired_evidence_counts_but_a_manual_end_does_not() {
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let mut before = at(&db, "2026-05-01T00:00:00Z");
+    let file = home.path().join("age.toml");
+    std::fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.expire]\nafter = '1d'\n").unwrap();
+    before.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    before.ok(&["package", "bind", "samples", "*"]);
+    let type_end = remember(
+        &before,
+        "Synthetic type premise",
+        &["--type", "sample_note"],
+    );
+    let manual_end = remember(
+        &before,
+        "Synthetic manual premise",
+        &["--type", "sample_note", "--ttl", "1d"],
+    );
+    let insight = |source| {
+        before.ok(&[
+            "maintenance",
+            "consolidate",
+            "--pin",
+            "--source",
+            source,
+            "--summary",
+            "Synthetic conclusion",
+            "--insight",
+            "Synthetic conclusion",
+        ])["memory"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let kept = insight(&type_end);
+    let gone = insight(&manual_end);
+    assert!(before.stop().success());
+    let after = at(&db, "2026-05-03T00:00:00Z");
+    let read = |id| after.ok(&["get", id])["memories"][0].clone();
+    assert_eq!(read(&kept)["support"], "supported");
+    assert_eq!(read(&kept)["derived_from"][0]["state"], "expired");
+    assert_eq!(read(&gone)["support"], "unsupported");
+    let recall = recall(&after, "Synthetic conclusion", &[]);
+    assert!(!ids(&recall).contains(&type_end.as_str()));
+}
+
 #[test]
 fn semantic_recall_explains_type_exclusion_once_without_word_matches() {
     let (server, _fake) = semantic_fixture();
