@@ -1,5 +1,5 @@
 import type { Locator } from '@playwright/test';
-import { expect, open, test } from './fixture';
+import { expect, leftOut, open, privacyButton, showLeftOut, test } from './fixture';
 
 test('A burst of changes', async ({ page, memi }) => {
   test.setTimeout(120_000);
@@ -76,7 +76,8 @@ test.describe('on a phone', () => {
     await open(page, memi, 'activity');
     const titles = page.locator('main .event .title');
     await expect(titles).toHaveText(['Table sketch']);
-    await page.getByRole('button', { name: /1 private scope not searched/ }).tap();
+    await privacyButton(page).tap();
+    await page.getByRole('button', { name: /^1 private scope not searched/ }).tap();
     await expect(titles.filter({ hasText: 'Drawer sketch' })).toBeVisible();
     await memi.write({ text: 'Held draft', scope: 'drawer' });
     const pending = page.getByRole('button', { name: '1 new', exact: true });
@@ -147,7 +148,7 @@ test('A reconnect does not replay skipped Activity sequences after a level chang
   await memi.write({ text: 'Eligible after reconnect', scope: 'sample' });
   await page.unroute(requests);
   await expect(titles).toHaveText(['Eligible after reconnect', 'Scope sample', 'Initial normal record'], { timeout: 15_000 });
-  await expect(page.getByText(/^1 private scope not searched/)).toHaveCount(0);
+  await leftOut(page, '');
 });
 
 test('A new tab privacy level clears pending Activity and opens a fresh snapshot', async ({ page, memi }) => {
@@ -159,7 +160,7 @@ test('A new tab privacy level clears pending Activity and opens a fresh snapshot
   await open(page, memi, 'activity');
   const titles = page.locator('main .event .title');
   await expect(titles).toHaveText(['Sketch on the table']);
-  await page.getByRole('button', { name: /1 private scope not searched/ }).click();
+  await showLeftOut(page);
   await expect(titles.filter({ hasText: 'Sketch in the drawer' })).toBeVisible();
   expect(streams.at(-1)?.searchParams.get('privacy')).toBe('private');
   expect(streams.at(-1)?.searchParams.has('resume')).toBe(false);

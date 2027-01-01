@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, kept, noSideways, open, panel, pick, test, visiblePrivacyLabel, type Memi } from './fixture';
+import { type Memi, expect, kept, leftOut, noSideways, open, panel, pick, showLeftOut, test, visiblePrivacyLabel } from './fixture';
 
 const rows = (page: Page) => page.locator('main .rows .line > a');
 const ids = (page: Page) => rows(page).evaluateAll((links) => links.map((link) => new URLSearchParams(link.getAttribute('href')!.split('?')[1]).get('record')));
@@ -209,7 +209,7 @@ test('Failed search discovers an exact confidential choice without raising tab p
 
   await open(page, memi, 'search/check/embedding');
   await expect(rows(page)).toHaveText([/Failed tart/]);
-  await expect(page.getByRole('button', { name: /1 confidential scope not searched/ })).toHaveCount(1);
+  await leftOut(page, '1 confidential scope');
   await page.getByRole('button', { name: /^Scopes/ }).click();
   const picker = page.getByRole('dialog', { name: 'Scopes' });
   const exact = page.waitForResponse('**/ui/api/failed');
@@ -227,7 +227,7 @@ test('Failed search discovers an exact confidential choice without raising tab p
   expect(selected.request().postDataJSON()).toEqual({ scopes: ['*', 'spare'], exclude_scopes: ['home'], privacy: 'normal' });
   expect(await selected.json()).toEqual({ ids: [confidential], total: 1 });
   await expect(rows(page)).toHaveText([/Failed pie/]);
-  await expect(page.getByRole('button', { name: /not searched/ })).toHaveCount(0);
+  await leftOut(page, '');
   await expect(page.getByRole('button', { name: 'Privacy', exact: true })).not.toHaveClass(/active/);
 });
 
@@ -237,7 +237,7 @@ test('Search near-duplicate pairs label both higher-privacy records', async ({ p
   await memi.run('wait', '--pending');
   await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'confidential');
   await open(page, memi, 'search/check/near-duplicates');
-  await expect(page.getByRole('button', { name: /not searched\. Show them/ })).toBeVisible();
+  await leftOut(page, '1 confidential scope');
   const pairs = page.getByRole('group', { name: 'Nearly the same' });
   await expect(pairs).toHaveCount(0);
   await page.getByRole('button', { name: /^Scopes/ }).click();
@@ -251,7 +251,7 @@ test('Long RecordLine titles leave privacy labels on screen', async ({ page, mem
   await memi.write({ text: `Bramble ${'meringue '.repeat(24)}`, scope: 'drawer' });
   await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'confidential');
   await open(page, memi, 'search');
-  await page.getByRole('button', { name: /not searched\. Show them/ }).click();
+  await showLeftOut(page);
   for (const width of [390, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await visiblePrivacyLabel(rows(page).filter({ hasText: /Bramble/ }), 'confidential');
@@ -399,7 +399,7 @@ test('An expired record says what it waits for and who set its end', async ({ pa
   await page.setViewportSize({ width: 1440, height: 900 });
   // The reader's level decides, and the notice counts scopes, not records.
   await expect(page.getByText('cellar')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /^1 private scope not searched/ })).toHaveCount(1);
+  await leftOut(page, '1 private scope');
 
   await row('kiln').focus();
   await page.keyboard.press('Enter');
@@ -421,10 +421,10 @@ test('An expired record says what it waits for and who set its end', async ({ pa
 
   // Who asks for the private scope sees its records and links, and is told of no omission.
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: /^1 private scope not searched/ }).click();
+  await showLeftOut(page);
   await expect(rows(page)).toHaveCount(6);
   await expect(row('cellar')).toContainText('expired');
-  await expect(page.getByText(/not searched/)).toHaveCount(0);
+  await leftOut(page, '');
   await row('kiln').click();
   await expect(panel(page).getByRole('link', { name: /The secret plan/ })).toBeVisible();
   await page.getByRole('button', { name: 'Privacy', exact: true }).click();
@@ -612,10 +612,10 @@ test('A link that is too private is explained only to who may see all of it', as
   await start();
   await expect(rows(page)).toHaveCount(2);
   await expect(page.getByText(/secret|origin|links/)).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '1 private scope and 1 confidential scope not searched. Show them' })).toHaveCount(1);
+  await leftOut(page, '1 private scope and 1 confidential scope');
   // The origin alone is not enough: the link is in a scope that is more private still.
   await level('private', true);
-  await expect(page.getByRole('button', { name: /^1 confidential scope not searched/ })).toHaveCount(1);
+  await leftOut(page, '1 confidential scope');
   await both(false);
   expect(told).toEqual([]);
   await level('confidential', true);
@@ -662,7 +662,7 @@ test('A link that is too private is explained only to who may see all of it', as
     await start();
     told.length = 0;
     await level(scope === 'origin' ? 'private' : 'confidential', true);
-    await expect(page.getByText(/not searched/)).toHaveCount(0);
+    await leftOut(page, '');
     await both(false);
     expect(told).toEqual([]);
   }
@@ -674,7 +674,7 @@ test('A search still answers what is chosen after the privacy level changed', as
   await memi.write({ text: 'In the drawer', scope: 'drawer' });
   await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
   await open(page, memi, 'search');
-  await page.getByRole('button', { name: /^1 private scope not searched/ }).click();
+  await showLeftOut(page);
   await expect(rows(page)).toHaveCount(3);
   await page.getByRole('button', { name: /^Scopes/ }).click();
   const box = (name: RegExp) => page.getByRole('dialog', { name: 'Scopes' }).getByRole('checkbox', { name });

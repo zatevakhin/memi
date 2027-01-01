@@ -130,6 +130,17 @@ export async function markOf(page: Page, row: string, text: string) {
 }
 export const noSideways = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 
+export const privacyButton = (page: Page) => page.getByRole('button', { name: 'Privacy', exact: true });
+/** Privacy in the top bar says what the page left out, such as `1 private scope`; empty for nothing. The page itself does not. */
+export async function leftOut(page: Page, scopes: string, message?: string) {
+  await expect(privacyButton(page), message).toHaveAccessibleDescription(scopes && `${scopes} not searched`);
+  await expect(page.locator('main').getByText(/not searched/), message).toHaveCount(0);
+}
+export async function showLeftOut(page: Page) {
+  await privacyButton(page).click();
+  await page.getByRole('dialog', { name: 'Privacy' }).getByRole('button', { name: /not searched\. Show them$/ }).click();
+}
+
 /** A clipped badge can have a bounding box and pass Playwright's visibility check. */
 export async function visiblePrivacyLabel(row: Locator, level: string) {
   const badge = row.locator('.privacy-label');
