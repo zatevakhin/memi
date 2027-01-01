@@ -12,6 +12,97 @@ use crate::{
     vocab::{FieldDef, MemoryType},
 };
 
+/// A length diagnostic describes the input without returning its contents.
+#[derive(
+    Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+pub struct LengthDiagnostic {
+    pub path: String,
+    pub length: usize,
+    pub threshold: usize,
+    pub code: String,
+    pub message: String,
+}
+
+/// Test only supplied values. For package checks, pass the stored written values instead.
+pub fn length_diagnostics<'a>(
+    ty: &MemoryType,
+    summary: Option<&str>,
+    field: impl Fn(&str) -> Option<&'a Value>,
+) -> Vec<LengthDiagnostic> {
+    let Some(limits) = &ty.limits else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    let mut check = |path: String, value: &str, limit: &crate::vocab::LengthLimit| {
+        let length = value.chars().count();
+        let (threshold, code, verb) = if let Some(max) = limit.refuse_above.filter(|&n| length > n)
+        {
+            (max, "refuse_above", "refusal")
+        } else if let Some(max) = limit.warn_above.filter(|&n| length > n) {
+            (max, "warn_above", "warning")
+        } else {
+            return;
+        };
+        let message = format!(
+            "{path} has {length} characters; {verb} above {threshold}. Shorten {path} to at most {threshold} characters."
+        );
+        found.push(LengthDiagnostic {
+            path,
+            length,
+            threshold,
+            code: code.into(),
+            message,
+        });
+    };
+    if let (Some(value), Some(limit)) = (summary, &limits.summary) {
+        check("summary".into(), value, limit);
+    }
+    for (name, limit) in &limits.fields {
+        if let Some(value) = field(name).and_then(Value::as_str) {
+            check(format!("fields.{name}"), value, limit);
+        }
+    }
+    found
+}
+
+pub(crate) fn check_lengths<'a>(
+    ty: &MemoryType,
+    summary: Option<&str>,
+    field: impl Fn(&str) -> Option<&'a Value>,
+) -> Result<Vec<LengthDiagnostic>> {
+    let diagnostics = length_diagnostics(ty, summary, field);
+    if let Some(refusal) = diagnostics.iter().find(|item| item.code == "refuse_above") {
+        return Err(Error::usage(&refusal.message).with_details(json!(refusal)));
+    }
+    Ok(diagnostics)
+}
+
+/// Keep the usual 201-character maximum, with the ellipsis inside the configured limit.
+pub(crate) fn generated_summary(ty: &MemoryType, rendered: &str) -> String {
+    let Some(limit) = ty
+        .limits
+        .as_ref()
+        .and_then(|limits| limits.summary.as_ref())
+    else {
+        return crate::model::default_summary(rendered);
+    };
+    let max = limit
+        .warn_above
+        .into_iter()
+        .chain(limit.refuse_above)
+        .min()
+        .unwrap_or(201)
+        .min(201);
+    let Some((end, _)) = rendered.char_indices().nth(max) else {
+        return rendered.to_owned();
+    };
+    let mut prefix = rendered[..end].to_owned();
+    prefix.pop();
+    prefix.push('\u{2026}');
+    prefix
+}
+
 /// Validates one value against a field definition and returns its canonical form.
 /// Entity values are only checked to be strings here; the write path resolves them.
 pub fn check_value(def: &FieldDef, value: &Value) -> std::result::Result<Value, String> {

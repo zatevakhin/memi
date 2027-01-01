@@ -360,6 +360,34 @@ fn fresh_store_starts_at_schema_4() {
 }
 
 #[test]
+fn type_limits_can_be_removed_before_a_downgrade_without_changing_schema() {
+    let home = TestHome::new();
+    let mut server = TestServer::start(home.clone(), &[], &[]);
+    let file = home.path().join("limits.toml");
+    let plain = "name = 'samples'\ndescription = 'Synthetic package'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n";
+    std::fs::write(
+        &file,
+        format!("{plain}[types.sample_note.limits]\nsummary = {{ warn_above = 100 }}\n"),
+    )
+    .unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    assert_eq!(
+        server.ok(&["catalog", "--type", "sample_note"])["types"][0]["limits"]["summary"]["warn_above"],
+        100
+    );
+    std::fs::write(&file, plain).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    assert!(server.stop().success());
+    let server = TestServer::start(home, &[], &[]);
+    assert_eq!(server.ok(&["server", "status"])["store"]["schema"], 4);
+    assert!(
+        server.ok(&["catalog", "--type", "sample_note"])["types"][0]
+            .get("limits")
+            .is_none()
+    );
+}
+
+#[test]
 fn runs_until_stopped() {
     let mut server = TestServer::new();
     let socket = server.home.socket();

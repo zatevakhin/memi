@@ -4925,6 +4925,43 @@ async fn grouped_tool_rejects_a_call_missing_an_action_argument() {
 }
 
 #[tokio::test]
+async fn type_limit_diagnostics_are_structured_and_readable_over_mcp() {
+    let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
+    let file = server.home.path().join("limits.json");
+    let definition = json!({"name":"samples","description":"Synthetic","types":{"sample_note":{
+        "kind":"note","description":"Sample","behavior":"record",
+        "fields":{"label":{"type":"string"}},
+        "limits":{"summary":{"warn_above":100},"fields":{"label":{"refuse_above":2}}}}}});
+    fs::write(&file, definition.to_string()).unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "test"]);
+    let client = unix(&server.home, "/mcp/default").await;
+    let summary = "Books to return before the library closes on Friday, including the field guide and the illustrated atlas";
+    let valid = call(
+        &client,
+        "memory_write",
+        json!({"scope":"test","type":"sample_note","text":"fixture","summary":summary}),
+    )
+    .await;
+    let structured = valid.structured_content.as_ref().unwrap();
+    assert_eq!(structured["memory"]["summary"], summary);
+    assert_eq!(structured["warnings"][0]["threshold"], 100);
+    assert_eq!(structured["warnings"][0]["length"], 104);
+    let text = text_block(&valid);
+    assert!(text.contains("summary has 104 characters; warning above 100"));
+    assert_eq!(text.matches(summary).count(), 1);
+    let refused = call(
+        &client,
+        "memory_write",
+        json!({"scope":"test","type":"sample_note","fields":{"label":"three"}}),
+    )
+    .await;
+    assert!(error_text(&refused).contains("fields.label has 5 characters; refusal above 2"));
+    assert_eq!(server.ok(&["stats"])["total"], 1);
+    cancel(client).await;
+}
+
+#[tokio::test]
 async fn typed_writes_through_the_agent_tools() {
     let server = TestServer::start(TestHome::new(), &["--mcp"], &[]);
     let file = format!(

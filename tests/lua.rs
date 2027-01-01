@@ -1669,6 +1669,35 @@ fn lua_open_iterator_keeps_its_order_when_the_sort_key_changes() {
 }
 
 #[cfg(feature = "lua")]
+#[test]
+fn typed_length_refusal_rolls_back_a_lua_write() {
+    let server = server(true);
+    let file = server.home.path().join("samples.toml");
+    std::fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.fields.label]\ntype = 'string'\n[types.sample_note.limits.fields]\nlabel = { refuse_above = 2 }\n").unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "test"]);
+    let before = server.ok(&["events"]);
+    let mut socket = connect(&server);
+    let response = request(
+        &mut socket,
+        "lua.write",
+        json!({"scopes":["test"],"lua":
+        "memi.write({text='staged'})\nmemi.write({type='sample_note',fields={label='abc'}})"}),
+    );
+    assert_eq!(
+        response["error"]["data"]["code"], "invalid_argument",
+        "{response}"
+    );
+    assert!(
+        response
+            .to_string()
+            .contains("fields.label has 3 characters")
+    );
+    assert_eq!(server.ok(&["--scope", "test", "query"])["items"], json!([]));
+    assert_eq!(server.ok(&["events"]), before);
+}
+
+#[cfg(feature = "lua")]
 fn check_write_rolled_back(script: &str, code: &str, phase: Option<&str>) {
     let server = server(true);
     let mut socket = connect(&server);

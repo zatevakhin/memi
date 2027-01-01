@@ -52,6 +52,32 @@ fn page(path: &str) -> String {
     std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).unwrap()
 }
 
+#[test]
+fn packages_explain_type_settings_and_downgrade() {
+    let packages = page("docs/reference/packages.md");
+    for part in [
+        "| Record properties |",
+        "| Declared fields |",
+        "| Optional type settings |",
+        "`fields.status`",
+        "`state`",
+    ] {
+        assert!(packages.contains(part), "missing {part}");
+    }
+    for path in ["docs/guides/keep-it-running.md", "CHANGELOG.md"] {
+        let docs = page(path);
+        for detail in [
+            "0.5.0",
+            "store_unavailable",
+            "reapply definitions",
+            "pre-update backup",
+            "does not recover forgotten records",
+        ] {
+            assert!(docs.contains(detail), "{path}: missing {detail}");
+        }
+    }
+}
+
 /// The code blocks of a page that follow `<!-- tested: NAME -->`, or `<!-- tested -->` without a name.
 fn tested(path: &str, name: &str) -> String {
     let marker = match name {

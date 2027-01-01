@@ -66,3 +66,5 @@ systemctl --user restart memi.service
 ```
 
 Without the service, the second command is `memi server restart`.
+
+Before returning to 0.6.0 or older (including 0.5.0), reapply definitions without the new type setting keys using the newer server, or restore your pre-update backup. The old server can refuse startup with `store_unavailable` if it finds an unknown type key. Without the new keys, 0.6.0 can open otherwise compatible stores. Removing settings does not recover forgotten records.

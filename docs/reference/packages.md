@@ -75,7 +75,15 @@ Only an admin changes packages: the command line, or the MCP tool `memory_packag
 
 ## Types and fields
 
-A type belongs to a kind and adds fields with simple values. It has a `kind`, a `description`, a `behavior` and `fields`; the first three are required.
+A type belongs to a kind and adds fields with simple values. It has a `kind`, a `description`, a `behavior` and `fields`; the first three are required. The description explains the type, not an individual record.
+
+| Part | Where it comes from | Examples |
+| --- | --- | --- |
+| Record properties | Already available on records; inspect with `memi get ID`. | `id`, `scope`, `kind`, `summary`, `text`, `topics`, `entities`, `source`, `importance`, links, `state`, `pinned`, `expires_at`, timestamps and `version` |
+| Declared fields | The type defines them; supply them inside `fields`. | `commitment` declares `responsible`, `beneficiary`, `status` and `due`. Its `fields.status` (such as `done`) is not the record's `state` (such as `live`). |
+| Optional type settings | Set on the type, not on a record. Unset keys do not appear in the catalog. | `limits`: warn or refuse above a character threshold for `summary` or declared string fields. |
+
+For example, `limits.summary = { warn_above = 120 }` under a type warns without cutting a written summary. `limits.fields.summary = { warn_above = 40, refuse_above = 80 }` requires a declared string field called `summary` and applies independently. The body is not limited. Length counts Unicode scalar values, not bytes. Automatic summaries fit the smaller configured threshold. Applying a limit preserves earlier written values; check them with `memi package check`.
 
 | Field type | Value |
 | --- | --- |

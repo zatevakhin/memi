@@ -1146,6 +1146,41 @@ fn sync_from_another_directory() {
 }
 
 #[test]
+fn cli_type_limit_warns_but_preserves_the_full_summary() {
+    let server = TestServer::new();
+    let file = server.home.path().join("limits.toml");
+    fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n[types.sample_note.limits]\nsummary = { warn_above = 100 }\n").unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let summary = "Books to return before the library closes on Friday, including the field guide and the illustrated atlas";
+    let report = server.ok(&[
+        "write",
+        "--type",
+        "sample_note",
+        "--summary",
+        summary,
+        "Keep the receipt",
+    ]);
+    assert_eq!(report["memory"]["summary"], summary);
+    assert_eq!(report["warnings"][0]["length"], 104);
+    assert_eq!(report["warnings"][0]["threshold"], 100);
+    let text = server.run(&[
+        "--text",
+        "write",
+        "--type",
+        "sample_note",
+        "--summary",
+        summary,
+        "A different fixture",
+    ]);
+    assert!(text.status.success(), "{text:?}");
+    assert!(
+        String::from_utf8_lossy(&text.stdout)
+            .contains("summary has 104 characters; warning above 100")
+    );
+}
+
+#[test]
 fn vocabulary_file_is_read_by_the_cli() {
     let server = TestServer::new();
     let out = server.home.run_script(

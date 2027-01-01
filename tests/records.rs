@@ -2110,6 +2110,32 @@ fn starter(server: &TestServer, name: &str) {
 }
 
 #[test]
+fn generated_type_summary_at_one_character_keeps_the_body_and_field() {
+    let server = TestServer::new();
+    bind_package(
+        &server,
+        serde_json::json!({"name":"limits","description":"Synthetic limits",
+        "types":{"sample_note":{"kind":"note","description":"Sample","behavior":"record",
+          "fields":{"label":{"type":"string"}},"limits":{"summary":{"refuse_above":1}}}}}),
+    );
+    let response = server.ok(&[
+        "write",
+        "--type",
+        "sample_note",
+        "--fields",
+        r#"{"label":"example"}"#,
+        "Untruncated body",
+    ]);
+    assert_eq!(response["memory"]["summary"], "\u{2026}");
+    assert!(response.get("warnings").is_none());
+    let id = response["memory"]["id"].as_str().unwrap();
+    let record = server.ok(&["get", id]);
+    assert_eq!(record["memories"][0]["text"], "Untruncated body");
+    let queried = server.ok(&["query", "--type", "sample_note"]);
+    assert_eq!(queried["items"][0]["fields"]["label"], "example");
+}
+
+#[test]
 fn two_identical_visits_and_a_retry() {
     let server = TestServer::new();
     bind_package(
