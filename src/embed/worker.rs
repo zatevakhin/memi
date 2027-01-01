@@ -194,9 +194,10 @@ async fn batch(
             Ok(native) => {
                 let dims = client.settings.dims.unwrap_or(dims.unwrap_or(native));
                 if !store.read(queue::table_exists).await? {
+                    let probe_generation = generation.clone();
                     let current = store
                         .write(move |tx, _| {
-                            if meta(tx, "embedding.generation")? != generation {
+                            if meta(tx, "embedding.generation")? != probe_generation {
                                 return Ok(false);
                             }
                             create_table(tx, dims)?;
@@ -218,6 +219,9 @@ async fn batch(
             }
         }
     };
+    if !current_generation(store, &generation).await? {
+        return Ok(Vec::new());
+    }
     let prepared: Vec<_> = jobs
         .iter()
         .map(|job| job_inputs(&client.settings, job, job.size))
@@ -240,6 +244,9 @@ async fn batch(
             // Isolate an oversized input from the other memories in the batch.
             let single = items.len() == 1;
             for job in jobs {
+                if !current_generation(store, &generation).await? {
+                    return Ok(Vec::new());
+                }
                 let result = resize(client, &job, dims, single).await;
                 output.push((job, result));
             }
@@ -247,6 +254,13 @@ async fn batch(
         Err(error) => output.extend(jobs.into_iter().map(|job| (job, Err(error.clone())))),
     }
     Ok(output)
+}
+
+async fn current_generation(store: &Store, generation: &Option<String>) -> Result<bool> {
+    let actual = store
+        .read(|conn| meta(conn, "embedding.generation"))
+        .await?;
+    Ok(&actual == generation)
 }
 
 fn job_inputs(settings: &Settings, job: &Job, size: usize) -> queue::Inputs {
@@ -500,8 +514,15 @@ pub(crate) fn reset(tx: &Transaction<'_>, dims: Option<usize>, now: &str) -> Res
 }
 
 fn queue_missing(tx: &Transaction<'_>, now: &str) -> Result<usize> {
-    Ok(tx.execute("INSERT OR IGNORE INTO memory_embeddings(memory_id,state,updated_at)
-        SELECT id,'pending',?1 FROM memories WHERE status='live' AND (expires_at IS NULL OR expires_at>?1)", [now])?)
+    Ok(tx.execute(
+        concat!(
+            "INSERT OR IGNORE INTO memory_embeddings(memory_id,state,updated_at)
+        SELECT m.id,'pending',?1 FROM memories m JOIN scopes s ON s.id=m.scope_id
+        WHERE m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?1) AND NOT ",
+            queue::type_excluded_sql!()
+        ),
+        [now],
+    )?)
 }
 
 fn create_table(tx: &Transaction<'_>, dims: usize) -> Result<()> {

@@ -772,6 +772,68 @@ fn regenerate_summaries(
     Ok(())
 }
 
+fn reconcile_embedding(
+    tx: &Transaction<'_>,
+    before: &Catalog,
+    after: &Catalog,
+    package: &str,
+    now: &str,
+    embed: Option<&crate::embed::EmbedClient>,
+) -> Result<()> {
+    use crate::{embed::queue, store::records};
+    let excluded_types: std::collections::BTreeSet<_> = [before, after]
+        .into_iter()
+        .flat_map(|catalog| catalog.get(package))
+        .flat_map(|entry| &entry.definition.types)
+        .filter_map(|(name, ty)| (ty.embed == Some(false)).then_some(name))
+        .collect();
+    if excluded_types.is_empty() {
+        return Ok(());
+    }
+    let mut stmt = tx.prepare(
+        "SELECT m.id,m.public_id,m.type,s.name,m.summary_defaulted
+        FROM memories m JOIN scopes s ON s.id=m.scope_id
+        WHERE m.type IN (SELECT value FROM json_each(?1))",
+    )?;
+    let rows = stmt
+        .query_map([json!(excluded_types).to_string()], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, bool>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (rowid, id, name, scope, summary_defaulted) in rows {
+        let excluded = |catalog: &Catalog| {
+            catalog
+                .memory_type(&scope, &name)
+                .is_some_and(|(_, ty)| ty.embed == Some(false))
+        };
+        match (excluded(before), excluded(after)) {
+            (false, true) => queue::drop_work(tx, rowid, &id)?,
+            (true, false) => {
+                if let Some(embed) = embed
+                    && let Some(mut stored) = records::find(tx, now, "WHERE m.id=?1", [rowid])?
+                    && stored.memory.state == "live"
+                {
+                    queue::enqueue(
+                        tx,
+                        rowid,
+                        &mut stored.memory,
+                        summary_defaulted,
+                        &embed.settings,
+                    )?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn apply(
     server: &Server,
     request: PackageApplyRequest,
@@ -803,7 +865,8 @@ pub(crate) async fn apply(
         }
     }
     let now = model::timestamp(model::now());
-    server
+    let embed = server.embed.clone();
+    let result = server
         .store
         .write(move |tx, outbox| {
             let catalog = Catalog::load(tx)?;
@@ -869,10 +932,15 @@ pub(crate) async fn apply(
                 || existing.as_ref().is_some_and(|p| p.definition.types.values().any(|ty| ty.limits.as_ref().is_some_and(|l| l.summary.is_some()))) {
                 regenerate_summaries(tx, &catalog, &Catalog::load(tx)?, &now)?;
             }
+            reconcile_embedding(tx, &catalog, &Catalog::load(tx)?, &name, &now, embed.as_deref())?;
             crate::store::entities::reindex(tx)?;
             Ok(PackageChangeResult { package: name, version, changed: true })
         })
-        .await
+        .await?;
+    if result.changed {
+        server.embedding_worker.wake.notify_one();
+    }
+    Ok(result)
 }
 
 fn existing(catalog: &Catalog, package: &str) -> Result<vocab::Stored> {
@@ -897,7 +965,8 @@ pub(crate) async fn bind(
     model::validate_scope_pattern(&request.pattern)?;
     let now = model::timestamp(model::now());
     let PackageBindRequest { package, pattern } = request;
-    server
+    let embed = server.embed.clone();
+    let result = server
         .store
         .write(move |tx, outbox| {
             let catalog = Catalog::load(tx)?;
@@ -940,6 +1009,14 @@ pub(crate) async fn bind(
                     params![package, pattern],
                 )?;
             }
+            reconcile_embedding(
+                tx,
+                &catalog,
+                &Catalog::load(tx)?,
+                &package,
+                &now,
+                embed.as_deref(),
+            )?;
             crate::store::entities::reindex(tx)?;
             let action = if add { "bind" } else { "unbind" };
             record(
@@ -953,5 +1030,9 @@ pub(crate) async fn bind(
             )?;
             Ok(result(true))
         })
-        .await
+        .await?;
+    if result.changed {
+        server.embedding_worker.wake.notify_one();
+    }
+    Ok(result)
 }

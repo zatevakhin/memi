@@ -575,6 +575,23 @@ fn hidden_or_expired_evidence_cannot_influence_a_suggestion() {
 }
 
 #[test]
+fn type_embedding_exclusion_keeps_explicit_links() {
+    let server = TestServer::new();
+    let file = server.home.path().join("embed.toml");
+    std::fs::write(&file, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\nembed = false\n").unwrap();
+    server.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "*"]);
+    let source = remember(&server, &["--type", "sample_note", "Synthetic receipt"]);
+    let target = remember(&server, &["Unrelated fixture"]);
+    let from = source["id"].as_str().unwrap();
+    let to = target["id"].as_str().unwrap();
+    assert_eq!(source["embedding"]["reason"], "type");
+    server.ok(&["link", "add", from, to, "--relation", "elaborates"]);
+    let got = server.ok(&["get", from]);
+    assert!(got.to_string().contains(to), "{got}");
+}
+
+#[test]
 fn recall_warns_on_incoming_amendments_within_its_filters() {
     let server = TestServer::new();
     let rule = remember(&server, &["--kind", "procedure", "Release procedure"]);

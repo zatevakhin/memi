@@ -9,7 +9,7 @@ use crate::{
     text::{extract_keywords, normalize_entity, normalize_term, stem_keywords},
 };
 
-pub(crate) const SELECT_MEMORY: &str =
+pub(crate) const SELECT_MEMORY: &str = concat!(
     "SELECT m.id, m.public_id, s.name, m.kind, m.summary, m.text, m.source,
     m.entities_json, m.topics_json, m.connections_json, m.importance, m.pinned, m.status,
     m.status_reason, m.version, m.metadata_json, m.managed_source, m.managed_layer, m.managed_key,
@@ -23,10 +23,10 @@ pub(crate) const SELECT_MEMORY: &str =
     m.authority, m.authority_locator,
     (SELECT json_group_array(json_object('locator', r.locator, 'description', a.description) ORDER BY a.position)
         FROM memory_attachments a JOIN scope_references r ON r.id=a.reference_id AND r.scope_id=m.scope_id
-        WHERE a.memory_id=m.id) AS references_json
+        WHERE a.memory_id=m.id) AS references_json, ", crate::embed::queue::type_excluded_sql!(), " AS type_excluded
     FROM memories m JOIN scopes s ON s.id=m.scope_id
     LEFT JOIN memory_embeddings e ON e.memory_id=m.id
-        AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'";
+        AND (SELECT value FROM meta WHERE key='embedding.enabled')='true'");
 
 pub(crate) struct Stored {
     pub memory: Memory,
@@ -70,18 +70,27 @@ impl Stored {
                 version: row.get(14)?,
                 metadata: json_column::<crate::package_file::JsonValue>(row, 15)?.0,
                 managed,
-                embedding: Embedding {
-                    state: row.get(19)?,
-                    chunks: row.get(32)?,
-                    truncated: row.get(33)?,
-                    attempts: row.get(34)?,
-                    error: match row.get::<_, Option<String>>(35)? {
-                        Some(code) => Some(model::EmbeddingError {
-                            code,
-                            message: row.get(36)?,
-                        }),
-                        None => None,
-                    },
+                embedding: if row.get::<_, bool>("type_excluded")? {
+                    Embedding {
+                        state: "disabled".into(),
+                        reason: Some("type".into()),
+                        ..Default::default()
+                    }
+                } else {
+                    Embedding {
+                        state: row.get(19)?,
+                        reason: None,
+                        chunks: row.get(32)?,
+                        truncated: row.get(33)?,
+                        attempts: row.get(34)?,
+                        error: match row.get::<_, Option<String>>(35)? {
+                            Some(code) => Some(model::EmbeddingError {
+                                code,
+                                message: row.get(36)?,
+                            }),
+                            None => None,
+                        },
+                    }
                 },
                 created_at: row.get(20)?,
                 updated_at: row.get(21)?,
@@ -192,7 +201,9 @@ pub(crate) fn insert(
     update_typed(tx, rowid, memory)?;
     insert_references(tx, rowid, scope_id, &memory.references)?;
     write_index(tx, rowid, memory)?;
-    if let Some(embed) = embed {
+    if memory.type_name.is_some() && crate::embed::queue::type_excluded(tx, rowid)? {
+        memory.embedding.reason = Some("type".into());
+    } else if let Some(embed) = embed {
         crate::embed::queue::enqueue(tx, rowid, memory, summary_defaulted, &embed.settings)?;
     }
     Ok(scope_id)

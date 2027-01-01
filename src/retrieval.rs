@@ -84,6 +84,13 @@ pub struct RecallRequest {
     pub scopes: Vec<String>,
     #[serde(default, flatten)]
     pub filters: Filters,
+    /// Match only this record type.
+    #[serde(
+        rename = "type_filter",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub type_name: Option<String>,
     /// Also search expired, inactive, superseded, or invalidated memories.
     #[serde(default)]
     pub include: Vec<String>,
@@ -879,6 +886,9 @@ fn search_on(
         let (visible, filtered) = selection.neighbours(tx)?;
         let mut support = SupportReader::new(tx, &visible, &now).reject_unknown_sources(filtered);
         add_scopes(&mut conditions, &scope_names);
+        if let Some(name) = &request.type_name {
+            conditions.add("m.type=?", [name.clone().into()]);
+        }
         narrow.apply(tx, policy, &scope_names, &mut conditions)?;
         let (limit, lexical_ceiling) = match purpose {
             SearchFor::Recall(limit) => (limit, (limit * 4).max(40) as i64),
@@ -886,6 +896,22 @@ fn search_on(
         };
         let mut candidates = HashMap::<i64, Signals>::new();
         let base = conditions.where_sql();
+        if mode == Mode::Semantic && (request.type_name.is_some() || narrow.type_name.is_some()) {
+            let excluded = crate::embed::queue::type_excluded_sql!();
+            let sql = format!(
+                "SELECT EXISTS(SELECT 1 FROM memories m JOIN scopes s ON s.id=m.scope_id WHERE {base} AND {excluded})"
+            );
+            if tx.query_row(&sql, params_from_iter(conditions.values.iter()), |r| {
+                r.get::<_, bool>(0)
+            })? {
+                warnings.push(crate::ops::read::Warning {
+                    code: "embedding_excluded".into(),
+                    message: "This type is not embedded.".into(),
+                    qualification: None,
+                    counts: Default::default(),
+                });
+            }
+        }
         if mode != Mode::Semantic && !fts_terms.is_empty() && !scope_names.is_empty() {
             let query = fts_query(&fts_terms);
             // BM25 uses the shared corpus; eligible scopes and all record filters apply before the cut.

@@ -842,8 +842,10 @@ pub(crate) async fn transition(
     let queue = move |tx: &rusqlite::Transaction<'_>, id: &str, now: &str| -> Result<()> {
         if embedding {
             tx.execute(
-                "INSERT OR IGNORE INTO memory_embeddings(memory_id,state,updated_at)
-                SELECT id,'pending',?2 FROM memories WHERE public_id=?1 AND status='live'",
+                concat!("INSERT OR IGNORE INTO memory_embeddings(memory_id,state,updated_at)
+                SELECT m.id,'pending',?2 FROM memories m JOIN scopes s ON s.id=m.scope_id
+                WHERE m.public_id=?1 AND m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?2) AND NOT ",
+                    crate::embed::queue::type_excluded_sql!()),
                 params![id, now],
             )?;
         }

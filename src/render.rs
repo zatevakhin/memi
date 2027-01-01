@@ -116,6 +116,15 @@ pub(crate) fn mcp_text(method: &str, result: &Value) -> String {
                 .to_owned(),
         );
     }
+    if method == "get"
+        && result["memories"].as_array().is_some_and(|records| {
+            records
+                .iter()
+                .any(|record| record["embedding"]["reason"] == "type")
+        })
+    {
+        lines.push("Some requested records belong to types that are not embedded.".into());
+    }
     for warning in result["warnings"].as_array().into_iter().flatten() {
         let message = one_line(warning["message"].as_str().unwrap_or_default());
         if warning["code"] == "privacy" {

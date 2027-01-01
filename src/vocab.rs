@@ -267,6 +267,9 @@ pub struct MemoryType {
     /// Optional character thresholds for supplied text values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<TypeLimits>,
+    /// Whether this type can enter the embedding pipeline (defaults to true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed: Option<bool>,
 }
 
 /// Name the setting's full path before the generic request decoder handles field types.
@@ -308,6 +311,11 @@ pub(crate) fn check_settings_shape(definition: &Value) -> Result<()> {
         Ok(())
     }
     for (name, ty) in types {
+        if ty.get("embed").is_some_and(|value| !value.is_boolean()) {
+            return Err(Error::usage(format!(
+                "types.{name}.embed: use true or false, or omit embed"
+            )));
+        }
         if let Some(value) = ty.get("limits") {
             let path = format!("types.{name}.limits");
             for (key, value) in

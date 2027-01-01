@@ -391,6 +391,9 @@ struct RecallArgs {
     query: String,
     #[command(flatten)]
     filters: FilterArgs,
+    /// Match only this record type.
+    #[arg(long = "type")]
+    type_name: Option<String>,
     #[arg(long, value_enum, default_value = "hybrid")]
     mode: Mode,
     #[arg(long, value_delimiter = ',')]
@@ -1859,6 +1862,7 @@ impl Cli {
                             default_scope,
                             query: args.query.clone(),
                             filters: args.filters.clone().into(),
+                            type_name: args.type_name.clone(),
                             include: args.include.clone(),
                             min_importance: args.min_importance,
                             limit: args.limit,

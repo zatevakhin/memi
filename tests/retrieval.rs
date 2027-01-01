@@ -2361,6 +2361,36 @@ fn shortened_automatic_summary_preserves_keyword_matches_and_evidence() {
 }
 
 #[test]
+fn semantic_recall_explains_type_exclusion_once_without_word_matches() {
+    let (server, _fake) = semantic_fixture();
+    let pkg = server.home.path().join("embed.toml");
+    std::fs::write(&pkg, "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\nembed = false\n").unwrap();
+    server.ok(&["package", "apply", "--in", pkg.to_str().unwrap()]);
+    server.ok(&["package", "bind", "samples", "*"]);
+    for body in ["Synthetic receipt one", "Synthetic receipt two"] {
+        server.ok(&["write", "--type", "sample_note", body]);
+    }
+    let got = server.ok(&[
+        "recall",
+        "receipt",
+        "--type",
+        "sample_note",
+        "--mode",
+        "semantic",
+    ]);
+    assert_eq!(got["results"], json!([]));
+    assert_eq!(
+        got["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["code"] == "embedding_excluded")
+            .count(),
+        1
+    );
+}
+
+#[test]
 fn a_record_made_only_of_fields_is_searchable() {
     let server = TestServer::new();
     server.ok(&["package", "apply", "--in", &package("infrastructure")]);

@@ -12,6 +12,12 @@ An embedding is a list of numbers that stands for the meaning of a text. memi do
 
 We recommend EmbeddingGemma 2. A local service such as llama.cpp or Ollama is enough for everything memi does. [Search by meaning](../guides/search-by-meaning.md) shows the whole way, and [Settings](settings.md#embeddings) lists all keys.
 
+## Exclude a record type
+
+Set `embed = false` in a package type to keep its records out of document embedding, reindexing and similarity. Records still work in word search, structured queries and explicit links. Their `embedding` is `{"state":"disabled","reason":"type"}`. Turning the switch off removes existing chunks, queue entries and near-duplicate pairs for the type where it is bound. Turning it back on queues eligible live records if a provider is configured.
+
+The status and MCP health responses count visible live records separately as `eligible` and `excluded`. Statistics report these counts as `embedding_eligible` and `embedding_excluded`. Excluded records are not failed or pending.
+
 ## llama.cpp and EmbeddingGemma 2
 
 Start [llama-server](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md):
