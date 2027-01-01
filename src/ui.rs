@@ -22,6 +22,20 @@ use crate::{
     server::Server,
 };
 
+/// The state `get` gives a record at the time in `$now`: a record also ends when another one takes its
+/// identity, whatever the clock says later. Goes with `live_at_sql`, for reads without `Stored`.
+macro_rules! state_at_sql {
+    ($now:literal) => {
+        concat!(
+            "CASE WHEN m.status='live' AND (m.expires_at<=",
+            $now,
+            " OR ",
+            crate::store::records::identity_released_sql!(),
+            ") THEN 'expired' ELSE m.status END"
+        )
+    };
+}
+
 mod activity;
 mod entities;
 mod entity;
@@ -184,6 +198,7 @@ async fn read(
                 "graph" => {
                     let request: ops::graph::GraphRequest = ops::decode(params)?;
                     let include_forgotten = request.include_forgotten;
+                    let ceiling = server.default_privacy;
                     ops::graph::graph_with(server, request, move |conn, access, visible, graph| {
                         // Only hydrate nodes admitted by this walk, with the same neighbour policy.
                         let ids: Vec<_> = graph
@@ -195,11 +210,12 @@ async fn read(
                         let memories = if ids.is_empty() {
                             Vec::new()
                         } else {
-                            ops::read::get_filtered(
+                            ops::read::get_explained(
                                 conn,
                                 access,
                                 visible,
                                 true,
+                                ceiling,
                                 ops::read::GetRequest {
                                     ids,
                                     include_forgotten,
@@ -258,6 +274,7 @@ async fn read_ids(
         .map(|names| selected::selection(server, names))
         .transpose()?;
     let broad = ScopeSelection::broad(server);
+    let ceiling = server.default_privacy;
     let constrained = selection.is_some() || has_exclusions;
     server
         .store
@@ -268,7 +285,8 @@ async fn read_ids(
                 visible = visible.intersect_literals(&selection.resolve(&tx)?);
                 filtered = true;
             }
-            let result = ops::read::get_filtered(&tx, &access, &visible, filtered, request)?;
+            let result =
+                ops::read::get_explained(&tx, &access, &visible, filtered, ceiling, request)?;
             let mut missing = result.missing;
             let mut memories = Vec::new();
             for record in result.memories {

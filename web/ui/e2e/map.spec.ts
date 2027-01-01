@@ -215,3 +215,36 @@ test('Invalid map settings fall back', async ({ page, memi }) => {
   for (const name of ['PCA', 'Types']) await expect(page.getByRole('button', { name })).toHaveAttribute('aria-pressed', 'true');
   for (const name of ['Labels', 'Live']) await expect(page.getByRole('checkbox', { name })).toBeChecked();
 });
+
+test('Map leaves out a type without embeddings and says so once', async ({ page, memi }) => {
+  const types = (...without: string[]) => `
+name = "wabe"
+description = "Two types"
+${['borogove', 'rath'].map((name) => `[types.${name}]
+kind = "note"
+behavior = "record"
+description = "A ${name}"
+embed = ${!without.includes(name)}
+`).join('')}`;
+  await memi.define(types('borogove'));
+  for (const scope of ['home', 'drawer']) await memi.run('package', 'bind', 'wabe', scope);
+  await memi.batch(['One', 'Two'].map((text) => ({ type: 'borogove', text })));
+  await memi.batch([{ type: 'borogove', text: 'Three' }], 'drawer');
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
+  await memi.batch(['The moon is full', 'The moon is new', 'The tide is high', 'The tide is low'].map((text) => ({ type: 'rath', text })));
+  await memi.run('wait', '--pending');
+  await open(page, memi, 'map');
+  await expect(plot(page)).toHaveAccessibleName('Map of 4 records');
+  await expect(groups(page)).toHaveText([/rath\s*4/]);
+  await expect(legend(page).getByText('2 records have no point, because the type is not embedded: borogove.')).toBeVisible();
+  // A package can switch the embedding of a type off and on again, and the open page follows.
+  await memi.define(types('borogove', 'rath'));
+  await expect(plot(page)).toHaveCount(0, { timeout: 15_000 });
+  await expect(page.getByText('6 records have no point, because the type is not embedded: borogove, rath.')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/waiting to be embedded|could not be embedded/)).toHaveCount(0);
+  await memi.define(types());
+  await memi.run('wait', '--pending');
+  await page.reload();
+  await expect(plot(page)).toHaveAccessibleName('Map of 6 records');
+  await expect(page.getByText(/not embedded/)).toHaveCount(0);
+});

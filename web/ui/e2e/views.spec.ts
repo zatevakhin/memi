@@ -381,3 +381,76 @@ test('A late computed reply cannot replace a newer question', async ({ page, mem
   await done;
   await expect(result).toContainText('"second"');
 });
+
+test('The settings of a type', async ({ page, memi }) => {
+  await memi.define(`
+name = "brillig"
+description = "Things in the wabe"
+
+[types.gyre]
+kind = "note"
+behavior = "record"
+description = "What is known about one gyre"
+embed = false
+[types.gyre.fields]
+hue = { type = "string" }
+mood = { type = "enum", values = ["calm", "frumious", "gone"] }
+slithy = { type = "boolean" }
+[types.gyre.expire]
+after = "7d"
+when = { mood = ["frumious", "gone"], slithy = true }
+[types.gyre.forget]
+after = "30d"
+only_if_linked = true
+drop_embedding = true
+[types.gyre.limits]
+summary = { warn_above = 100, refuse_above = 200 }
+fields.hue = { refuse_above = 80 }
+
+[types.outgrabe]
+kind = "note"
+behavior = "record"
+description = "Embedded until it is forgotten"
+[types.outgrabe.forget]
+drop_embedding = true
+
+[types.rath]
+kind = "note"
+behavior = "record"
+description = "Has no settings"
+[types.rath.fields]
+hue = { type = "string" }
+`);
+  await memi.run('package', 'bind', 'brillig', 'home');
+  await memi.write({ type: 'rath', fields: { hue: 'One' } });
+  const asked = new Set<string>();
+  page.on('request', (request) => { if (request.url().includes('/ui/api/')) asked.add(new URL(request.url()).pathname.slice(8)); });
+  const type = (name: string) => page.locator(`[id="brillig/type/${name}"]`);
+  const settings = (name: string) => type(name).locator('dl', { has: page.locator('code', { hasText: /^(expire|forget|limits|embed)/ }) });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('about:blank');
+    await open(page, memi, 'reference/brillig/type/gyre');
+    // What the type is, its fields and its settings stand apart.
+    await expect(type('gyre')).toContainText('What is known about one gyre');
+    await expect(type('gyre').getByRole('heading', { level: 4 })).toHaveText(['Fields', 'Settings']);
+    await expect(settings('gyre').locator('dt')).toHaveText(['expire.after', 'expire.when', 'forget.after', 'forget.only_if_linked', 'forget.drop_embedding', 'limits.summary', 'limits.fields.hue', 'embed']);
+    await expect(settings('gyre')).toContainText(/expire\.after\s*7 days/);
+    await expect(settings('gyre')).toContainText('mood is frumious or gone, and slithy is yes');
+    await expect(settings('gyre')).toContainText('warns above 100 characters, refuses above 200 characters');
+    await expect(settings('gyre')).toContainText('Never embedded');
+    // By keyboard to a type that is embedded, and to one without settings.
+    await type('outgrabe').getByRole('button', { name: 'outgrabe' }).focus();
+    await page.keyboard.press('Enter');
+    await expect(settings('outgrabe').locator('dt')).toHaveText(['forget.drop_embedding']);
+    await expect(settings('outgrabe')).toContainText('Records are embedded. When one is forgotten, its embedding is dropped');
+    await expect(settings('outgrabe')).not.toContainText('Never embedded');
+    await type('rath').getByRole('button', { name: 'rath' }).click();
+    await expect(type('rath').getByRole('heading', { level: 4 })).toHaveText(['Fields']);
+    await expect(page.getByRole('main').getByRole('button', { name: /apply|preview|save|edit|restore/i })).toHaveCount(0);
+    await noSideways(page);
+  }
+  expect([...asked].filter((name) => !['activity', 'catalog', 'embeddings.status', 'overview', 'server.status', 'stats'].includes(name))).toEqual([]);
+  await page.getByRole('searchbox', { name: 'Find a definition' }).fill('only_if_linked');
+  await expect(page.locator('li[id^="brillig/"]')).toHaveCount(1);
+});

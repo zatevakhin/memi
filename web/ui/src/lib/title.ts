@@ -18,6 +18,16 @@ export function cut(text: string) {
   return characters.length > LIMIT ? `${characters.slice(0, LIMIT).join('')}\u2026` : text;
 }
 
+/**
+ * Whether an automatic summary was shortened to a limit of its type. Such a summary is the title: what the
+ * page makes of the fields would be longer than the type allows.
+ */
+function limited(summary: string, type?: TypeDef) {
+  const { warn_above = LIMIT + 1, refuse_above = LIMIT + 1 } = type?.limits?.summary ?? {};
+  const most = Math.min(warn_above, refuse_above);
+  return most <= LIMIT && summary.endsWith('\u2026') && Array.from(summary).length <= most;
+}
+
 /** A line of a note without the marks of a Markdown heading, list or quote. */
 const plain = (line: string) => line.replace(/^\s*(#{1,6}|[-*+>]|\d+[.)])\s+/, '').replace(/\s+/g, ' ').trim();
 
@@ -78,7 +88,7 @@ export function named(memory: Pick<Memory, 'summary' | 'type' | 'fields' | 'text
 
 /** `called` names the entities in the quiet rest; the title is the same on every page, whether it knows names or not. */
 export function titleOf(record: Named, type?: TypeDef, called?: Called): Title {
-  if (!record.fields) return lines(record.summary);
+  if (!record.fields || limited(record.summary, type)) return lines(record.summary);
   const { fields } = record;
   const text = (name: string) => plain(valueText(fields[name], type?.fields[name]).split('\n').find((line) => line.trim()) ?? '');
   const filled = Object.keys(type?.fields ?? fields).filter((name) => text(name));

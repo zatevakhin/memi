@@ -1355,6 +1355,628 @@ async fn search_ranks_and_tally_counts_within_a_filter() {
 }
 
 #[tokio::test]
+async fn a_forgotten_record_is_read_only_when_its_panel_asks() {
+    let home = TestHome::new();
+    let seed = TestServer::start(home.clone(), &[], &[]);
+    let gone = write(&seed, &["--scope", "tiles:open", "A chipped tile"]);
+    let live = write(&seed, &["--scope", "tiles:open", "A whole tile"]);
+    let vault = write(&seed, &["--scope", "tiles:vault", "A vaulted tile"]);
+    let denied = write(&seed, &["--scope", "locked:annex", "An annexed tile"]);
+    seed.ok(&["maintenance", "forget", &gone, &vault, &denied]);
+    seed.ok(&[
+        "maintenance",
+        "describe-scope",
+        "tiles:vault",
+        "--privacy",
+        "private",
+    ]);
+    drop(seed);
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "tiles:*"], &[]);
+    let url = server.ui_url();
+
+    // The list of forgotten records follows the reader's level, and every other list leaves them out.
+    let listed = read(
+        &url,
+        "records",
+        json!({"scopes":["*"],"state":"forgotten","privacy":"normal"}),
+    )
+    .await;
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["items"][0]["id"], json!(gone));
+    let ordinary = read(&url, "records", json!({"scopes":["*"],"privacy":"normal"})).await;
+    assert_eq!(ordinary["items"].as_array().unwrap().len(), 1, "{ordinary}");
+    assert_eq!(ordinary["items"][0]["id"], json!(live));
+
+    let (status, body) = call(&url, "get", json!({"ids":[gone],"privacy":"normal"})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    let asked = json!({"ids":[gone],"include_forgotten":true,"privacy":"normal"});
+    let found = read(&url, "get", asked).await;
+    assert_eq!(found["memories"][0]["state"], "forgotten");
+    assert_eq!(found["memories"][0]["text"], "A chipped tile");
+    assert!(found["memories"][0]["forgotten_at"].is_string(), "{found}");
+
+    // Asking for forgotten ones opens no scope that the server keeps closed.
+    let asked = json!({"ids":[denied],"include_forgotten":true,"privacy":"confidential"});
+    let (status, body) = call(&url, "get", asked).await;
+    assert_ne!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("annexed"), "{body}");
+}
+
+#[tokio::test]
+async fn type_settings_reach_the_page_without_widening_it() {
+    let endpoint = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&endpoint.url, "");
+    let package = home.path().join("glaze.toml");
+    std::fs::write(
+        &package,
+        r#"
+name = "glaze"
+description = "Invented"
+[types.shard]
+kind = "note"
+behavior = "record"
+description = "Goes at once"
+embed = false
+expire.after = "1s"
+forget.after = "1s"
+limits.summary = { warn_above = 12 }
+[types.tile]
+kind = "note"
+behavior = "record"
+description = "Waits for a lasting link"
+fields.look = { type = "enum", values = ["plain", "cracked"] }
+expire = { after = "1s", when = { look = ["cracked"] } }
+forget = { after = "1s", only_if_linked = true, drop_embedding = true }
+"#,
+    )
+    .unwrap();
+    let seed = TestServer::start(home.clone(), &[], &[]);
+    seed.ok(&["package", "apply", "--in", package.to_str().unwrap()]);
+    seed.ok(&["package", "bind", "glaze", "*"]);
+    let shard = |scope, text| write(&seed, &["--scope", scope, "--type", "shard", text]);
+    let open_shards = [
+        shard("kiln:open", "A shard of the blue bowl"),
+        shard("kiln:open", "Another"),
+    ];
+    let vault_shard = shard("kiln:vault", "A vaulted shard");
+    shard("locked:annex", "An annexed shard");
+    let cracked = typed(
+        &seed,
+        "kiln:open",
+        "tile",
+        json!({"look":"cracked"}),
+        "Blue tile",
+    );
+    let whole = typed(
+        &seed,
+        "kiln:open",
+        "tile",
+        json!({"look":"plain"}),
+        "Green tile",
+    );
+    // A lasting record that only some may see points to the cracked tile.
+    let keeper = write(&seed, &["--scope", "kiln:vault", "The secret ledger"]);
+    seed.ok(&["link", "add", &keeper, &cracked, "--relation", "elaborates"]);
+    for scope in ["kiln:vault", "locked:annex"] {
+        seed.ok(&[
+            "maintenance",
+            "describe-scope",
+            scope,
+            "--privacy",
+            "private",
+        ]);
+    }
+    seed.ok(&["wait", "--pending"]);
+    drop(seed);
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    // What is due goes when the server starts, in the closed scope only when that server may write there.
+    let server = TestServer::start(home, &["--ui", "--allow-scope", "kiln:*"], &[]);
+    let url = server.ui_url();
+    let calls = endpoint.requests().len();
+    let forgotten = json!({"scopes":["*"],"state":"forgotten","privacy":"private"});
+    for _ in 0..50 {
+        let listed = read(&url, "records", forgotten.clone()).await;
+        if listed["items"].as_array().unwrap().len() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let catalog = read(&url, "catalog", json!({"search":""})).await;
+    let of = |name: &str| {
+        let types = catalog["types"].as_array().unwrap();
+        types
+            .iter()
+            .find(|one| one["name"] == name)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(of("shard")["embed"], false);
+    assert_eq!(of("shard")["limits"], json!({"summary":{"warn_above":12}}));
+    assert_eq!(
+        of("tile")["expire"],
+        json!({"after":"1s","when":{"look":["cracked"]}})
+    );
+    assert_eq!(
+        of("tile")["forget"],
+        json!({"after":"1s","drop_embedding":true,"only_if_linked":true})
+    );
+    // What is not set does not look configured.
+    assert!(of("tile").get("embed").is_none() && of("tile").get("limits").is_none());
+
+    // A step counts what its reader may see, and another scope is another step.
+    for (privacy, counts) in [("normal", vec![2]), ("private", vec![2, 1])] {
+        let stream = recent(&url, &format!("?kind=memory.forgotten&privacy={privacy}")).await;
+        let steps = stream["events"].as_array().unwrap();
+        let seen: Vec<_> = steps
+            .iter()
+            .map(|step| {
+                assert_eq!(step["data"]["reason"], "type_cleanup");
+                assert_eq!(step["data"]["count"], step["ids"].as_array().unwrap().len());
+                step["data"]["count"].as_u64().unwrap()
+            })
+            .collect();
+        assert_eq!(seen, counts, "{privacy}: {stream}");
+        assert_eq!(stream.to_string().contains("vaulted"), privacy == "private");
+        assert!(!stream.to_string().contains("annexed"));
+    }
+
+    // Each read says the same of a record that waits, and tells nobody of a link they may not see.
+    let list = |state| json!({"scopes":["*"],"state":state,"privacy":"normal"});
+    let waiting = read(&url, "records", list("expired")).await;
+    let opened = read(&url, "get", json!({"ids":[cracked],"privacy":"normal"})).await;
+    for record in [&waiting["items"][0], &opened["memories"][0]] {
+        assert_eq!(record["id"], json!(cracked));
+        assert_eq!(record["expires_at_source"], "type");
+        assert_eq!(record["forget_wait"], "link");
+    }
+    assert_eq!(opened["memories"][0]["links"]["incoming"], json!([]));
+    assert!(!format!("{waiting}{opened}").contains(&keeper));
+
+    // So does each read of a forgotten one, whose summary stays within the limit of its type.
+    let gone = read(&url, "records", list("forgotten")).await;
+    let gone = gone["items"].as_array().unwrap();
+    assert_eq!(gone.len(), 2);
+    let asked = json!({"ids":[open_shards[0]],"include_forgotten":true,"privacy":"normal"});
+    let opened = read(&url, "get", asked).await;
+    let listed = gone.iter().find(|one| one["id"] == json!(open_shards[0]));
+    for record in [listed.unwrap(), &opened["memories"][0]] {
+        assert_eq!(record["forgotten_by"], "type");
+        assert_eq!(
+            record["embedding"],
+            json!({"state":"disabled","reason":"type"})
+        );
+        assert_eq!(record["summary"], "A shard of \u{2026}");
+    }
+    let (status, _) = call(&url, "get", json!({"ids":[vault_shard]})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Without a condition that matches there is no end.
+    let whole = read(&url, "get", json!({"ids":[whole]})).await;
+    assert!(whole["memories"][0]["expires_at"].is_null());
+    assert!(whole["memories"][0].get("expires_at_source").is_none());
+
+    // The page has no way to change any of this, and reading it asked the embedding service for nothing.
+    for operation in [
+        "package.apply",
+        "package.bind",
+        "forget",
+        "restore",
+        "write",
+    ] {
+        let (status, _) = call(&url, operation, json!({"ids":[open_shards[1]]})).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{operation}");
+    }
+    assert_eq!(endpoint.requests().len(), calls);
+}
+
+/// `records` and `get` say that a link is too private only to a reader who may see its origin and its scope.
+#[tokio::test]
+async fn a_link_that_is_too_private_is_told_only_within_the_effective_visibility() {
+    let home = TestHome::new();
+    let package = home.path().join("glaze.toml");
+    std::fs::write(
+        &package,
+        r#"
+name = "glaze"
+description = "Invented"
+[types.tile]
+kind = "note"
+behavior = "record"
+description = "Waits for a lasting link"
+expire.after = "1s"
+forget = { after = "1s", only_if_linked = true }
+"#,
+    )
+    .unwrap();
+    let mut seed = TestServer::start(home.clone(), &[], &[]);
+    seed.ok(&["package", "apply", "--in", package.to_str().unwrap()]);
+    seed.ok(&["package", "bind", "glaze", "*"]);
+    let tile = write(&seed, &["--scope", "open", "--type", "tile", "Blue tile"]);
+    let alone = write(&seed, &["--scope", "open", "--type", "tile", "Lone tile"]);
+    let origin = write(&seed, &["--scope", "origin", "The secret ledger"]);
+    write(&seed, &["--scope", "links", "Another matter"]);
+    seed.ok(&["link", "add", &origin, &tile, "--relation", "elaborates"]);
+    for (scope, privacy) in [("origin", "private"), ("links", "confidential")] {
+        seed.ok(&["maintenance", "describe-scope", scope, "--privacy", privacy]);
+    }
+    assert!(seed.stop().success());
+    // A link can have a scope of its own, as after an import.
+    let db = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    let moved = db.execute(
+        "UPDATE relations SET scope_id=(SELECT id FROM scopes WHERE name='links') WHERE from_id=?1",
+        [&origin],
+    );
+    assert_eq!(moved.unwrap(), 1);
+    drop(db);
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+
+    // The details of the reads that tell it, once for each body that narrows them.
+    async fn details(url: &str, tile: &str, more: Value) -> [Value; 3] {
+        let body = |own: Value| {
+            let mut body = own;
+            let object = body.as_object_mut().unwrap();
+            object.extend(more.as_object().unwrap().clone());
+            body
+        };
+        let list = json!({"scopes":["*"],"state":"expired"});
+        let listed = read(url, "records", body(list)).await;
+        let opened = read(url, "get", body(json!({"ids":[tile]}))).await;
+        let walked = read(url, "graph", body(json!({"node":tile,"scopes":["*"]}))).await;
+        let walked = walked["memories"].as_array().unwrap();
+        let root = walked.iter().find(|one| one["id"] == tile).unwrap();
+        let items = listed["items"].as_array().unwrap();
+        let row = items.iter().find(|one| one["id"] == tile).unwrap();
+        for one in items.iter().filter(|one| one["id"] != tile) {
+            assert!(one.get("forget_wait_detail").is_none(), "{one}");
+        }
+        [row, &opened["memories"][0], root].map(|record| {
+            assert_eq!(record["forget_wait"], "link", "{record}");
+            record["forget_wait_detail"].clone()
+        })
+    }
+    let told = [json!("privacy"), json!("privacy"), json!("privacy")];
+    let silent = [Value::Null, Value::Null, Value::Null];
+    let mut server = TestServer::start(home.clone(), &["--ui"], &[]);
+    let url = server.ui_url();
+    for (more, expected) in [
+        (json!({}), &silent),
+        (json!({"privacy":"normal"}), &silent),
+        (json!({"privacy":"private"}), &silent),
+        (json!({"privacy":"confidential"}), &told),
+        (
+            json!({"privacy":"confidential","exclude_scopes":["origin"]}),
+            &silent,
+        ),
+        (
+            json!({"privacy":"confidential","exclude_scopes":["links"]}),
+            &silent,
+        ),
+        (
+            json!({"privacy":"confidential","scopes":["open","origin","links"]}),
+            &told,
+        ),
+        (
+            json!({"privacy":"confidential","scopes":["open","origin"]}),
+            &silent,
+        ),
+        (
+            json!({"privacy":"confidential","scopes":["open","links"]}),
+            &silent,
+        ),
+        // To name a scope is not to be granted its level.
+        (
+            json!({"privacy":"normal","scopes":["*","origin","links"]}),
+            &silent,
+        ),
+    ] {
+        assert_eq!(
+            &details(&url, &tile, more.clone()).await,
+            expected,
+            "{more}"
+        );
+    }
+    // The panel reads within the scopes it is given, like its links.
+    let narrow = json!({"ids":[tile],"privacy":"confidential","scopes":["open"]});
+    let narrow = read(&url, "get", narrow).await;
+    assert!(narrow["memories"][0].get("forget_wait_detail").is_none());
+    assert_eq!(narrow["memories"][0]["links"]["incoming"], json!([]));
+
+    // An ordinary reader gets the same answers whether or not the link exists.
+    let ordinary = async |url: &str| {
+        let mut all = Vec::new();
+        for (operation, body) in [
+            (
+                "records",
+                json!({"scopes":["*"],"state":"expired","privacy":"normal"}),
+            ),
+            ("get", json!({"ids":[tile,alone],"privacy":"normal"})),
+            (
+                "graph",
+                json!({"node":tile,"scopes":["*"],"privacy":"normal"}),
+            ),
+            ("tally", json!({"privacy":"normal"})),
+            ("overview", json!({"privacy":"normal"})),
+            ("stats", json!({"privacy":"normal"})),
+        ] {
+            let mut answer = read(url, operation, body).await;
+            if let Some(stats) = answer.as_object_mut() {
+                // The file grows with every write, whoever may read it.
+                stats.remove("database_bytes");
+            }
+            all.push(answer);
+        }
+        let activity = recent(url, "?privacy=normal").await;
+        all.push(activity["events"].clone());
+        all
+    };
+    let with_link = ordinary(&url).await;
+    // The CLI removes a link only in the scope of its origin.
+    let db = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    let removed = db.execute("DELETE FROM relations WHERE from_id=?1", [&origin]);
+    assert_eq!(removed.unwrap(), 1);
+    drop(db);
+    assert_eq!(ordinary(&url).await, with_link);
+    let gone = details(&url, &tile, json!({"privacy":"confidential"})).await;
+    assert_eq!(gone, silent);
+    server.ok(&["link", "add", &origin, &tile, "--relation", "elaborates"]);
+    assert!(server.stop().success());
+
+    let db = rusqlite::Connection::open(home.path().join("memi.db")).unwrap();
+    db.execute(
+        "UPDATE relations SET scope_id=(SELECT id FROM scopes WHERE name='links') WHERE from_id=?1",
+        [&origin],
+    )
+    .unwrap();
+    drop(db);
+    for (allowed, expected) in [
+        (vec!["open", "origin"], &silent),
+        (vec!["open", "links"], &silent),
+        (vec!["open", "origin", "links"], &told),
+    ] {
+        let mut args = vec!["--ui"];
+        for scope in &allowed {
+            args.extend(["--allow-scope", scope]);
+        }
+        let mut server = TestServer::start(home.clone(), &args, &[]);
+        let found = details(&server.ui_url(), &tile, json!({"privacy":"confidential"})).await;
+        assert_eq!(&found, expected, "{allowed:?}");
+        assert!(server.stop().success());
+    }
+}
+
+#[tokio::test]
+async fn records_left_out_by_their_type_are_counted_apart() {
+    let endpoint = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&endpoint.url, "");
+    let package = home.path().join("glaze.toml");
+    std::fs::write(&package, "name = 'glaze'\ndescription = 'Invented'\n[types.shard]\nkind = 'note'\nbehavior = 'record'\ndescription = 'Words only'\nembed = false\n").unwrap();
+    let server = TestServer::start(home, &["--ui"], &[]);
+    server.ok(&["package", "apply", "--in", package.to_str().unwrap()]);
+    server.ok(&["package", "bind", "glaze", "*"]);
+    for (scope, text) in [("open", "One"), ("open", "Two"), ("vault", "Three")] {
+        write(&server, &["--scope", scope, "--type", "shard", text]);
+    }
+    write(&server, &["--scope", "open", "An ordinary note"]);
+    server.ok(&[
+        "maintenance",
+        "describe-scope",
+        "vault",
+        "--privacy",
+        "private",
+    ]);
+    server.ok(&["wait", "--pending"]);
+    let url = server.ui_url();
+    for (privacy, excluded) in [("normal", 2), ("private", 3)] {
+        let status = read(&url, "server.status", json!({"privacy":privacy})).await;
+        let embeddings = read(&url, "embeddings.status", json!({"privacy":privacy})).await;
+        for counts in [&status["embedding"], &embeddings] {
+            let seen = ["excluded", "eligible", "embedded", "pending", "failed"]
+                .map(|name| counts[name].as_u64().unwrap());
+            assert_eq!(seen, [excluded, 1, 1, 0, 0], "{privacy}: {counts}");
+        }
+    }
+}
+
+/// A fast clock ends a record, another one takes its identity, and the clock is put right. The first
+/// stays expired although its date is ahead again; a record that nobody replaced follows the clock.
+#[cfg(feature = "test-hooks")]
+#[tokio::test]
+async fn a_record_that_lost_its_identity_stays_expired_when_the_clock_is_put_right() {
+    let endpoint = FakeEmbedder::start();
+    let home = TestHome::new();
+    home.embedding_config(&endpoint.url, "");
+    let package = home.path().join("shop.toml");
+    std::fs::write(
+        &package,
+        r#"
+name = "shop"
+description = "Invented"
+relations = [{ name = "minds", from = ["person"], to = ["org"], description = "Looks after" }]
+[types.shift]
+kind = "note"
+behavior = "current"
+description = "Who has the shift"
+identity = ["day"]
+derive = [{ from = "who", relation = "minds", to = "place" }]
+expire.after = "1h"
+[types.shift.fields]
+day = { type = "string", required = true }
+who = { type = "entity", accepts = ["person"] }
+place = { type = "entity", accepts = ["org"] }
+"#,
+    )
+    .unwrap();
+    let start = |now| TestServer::start(home.clone(), &["--ui"], &[("MEMI_TEST_NOW", now)]);
+    let shift = |server: &TestServer, scope, day, who: &str| {
+        let fields =
+            json!({"day":day,"who":format!("person:{who}"),"place":format!("org:{who}-yard")})
+                .to_string();
+        let topic = format!("topic-{who}");
+        write(
+            server,
+            &[
+                "--scope", scope, "--type", "shift", "--fields", &fields, "--topic", &topic,
+                "--topic", "rota", who,
+            ],
+        )
+    };
+
+    let mut early = start("2026-05-01T09:00:00Z");
+    early.ok(&["package", "apply", "--in", package.to_str().unwrap()]);
+    early.ok(&["package", "bind", "shop", "*"]);
+    let over = shift(&early, "yard", "sunday", "gus");
+    assert!(early.stop().success());
+    let mut right = start("2026-05-01T12:00:00Z");
+    let replaced = shift(&right, "yard", "monday", "ada");
+    let kept = shift(&right, "yard", "tuesday", "cyd");
+    let hidden = shift(&right, "vault", "monday", "eve");
+    right.ok(&[
+        "maintenance",
+        "describe-scope",
+        "vault",
+        "--privacy",
+        "private",
+    ]);
+    assert!(right.stop().success());
+    let mut fast = start("2026-05-01T14:00:00Z");
+    let successor = shift(&fast, "yard", "monday", "ben");
+    let hidden_successor = shift(&fast, "vault", "monday", "fay");
+    fast.ok(&["wait", "--pending"]);
+    // By the fast clock nothing else is live, whether or not it was replaced.
+    let url = fast.ui_url();
+    let tally = read(&url, "tally", json!({"privacy":"private"})).await;
+    assert_eq!(tally["records"], 2, "{tally}");
+    assert!(fast.stop().success());
+
+    let server = start("2026-05-01T12:30:00Z");
+    let url = server.ui_url();
+    let private = [&hidden, &hidden_successor];
+    for (privacy, live, ended) in [
+        ("normal", vec![&kept, &successor], vec![&over, &replaced]),
+        (
+            "private",
+            vec![&kept, &successor, &hidden_successor],
+            vec![&over, &replaced, &hidden],
+        ),
+    ] {
+        let count = live.len();
+        let state = |id: &Value| {
+            let has = |ids: &[&String]| ids.iter().any(|one| *id == json!(one));
+            match (has(&live), has(&ended)) {
+                (true, false) => "live",
+                (false, true) => "expired",
+                _ => panic!("{privacy}: {id} is not for this reader"),
+            }
+        };
+        let body = |more: Value| {
+            let mut body = json!({"privacy":privacy});
+            body.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            body
+        };
+
+        // What `get` and `records` say is the measure for everything below.
+        for wanted in ["live", "expired"] {
+            let listed = read(
+                &url,
+                "records",
+                body(json!({"scopes":["*"],"state":wanted})),
+            )
+            .await;
+            let items = listed["items"].as_array().unwrap();
+            assert_eq!(
+                items.len(),
+                if wanted == "live" { count } else { ended.len() }
+            );
+            assert!(items.iter().all(|item| state(&item["id"]) == wanted));
+        }
+
+        let overview = read(&url, "overview", body(json!({}))).await;
+        assert_eq!(overview["records"], count, "{privacy}: {overview}");
+        assert_eq!(
+            overview["kinds"]["items"],
+            json!([{"kind":"note","records":count}])
+        );
+        assert_eq!(overview["record_types"]["items"][0]["records"], count);
+        let members = overview["record_types"]["items"][0]["members"]
+            .as_array()
+            .unwrap();
+        assert!(members.iter().all(|member| state(&member["id"]) == "live"));
+        let yard = json!({"scope":"yard","records":2});
+        assert!(
+            overview["scopes"]["items"]
+                .as_array()
+                .unwrap()
+                .contains(&yard)
+        );
+        let topics = overview["topics"]["items"].as_array().unwrap();
+        assert_eq!(topics[0], json!({"topic":"rota","records":count}));
+        assert!(!topics.iter().any(|one| one["topic"] == "topic-ada"));
+        // The relation that only the replaced record supports is gone with it.
+        let connections = overview["connections"]["items"].as_array().unwrap();
+        let derived = connections
+            .iter()
+            .find(|one| one["via"] == "derived")
+            .unwrap();
+        assert_eq!(derived["count"], count, "{privacy}: {connections:?}");
+
+        let tally = read(&url, "tally", body(json!({"type":"shift"}))).await;
+        assert_eq!(tally["records"], count);
+        assert_eq!(tally["groups"][0]["records"], count);
+        assert_eq!(tally["fields"]["who"], count);
+
+        let map = read(&url, "map", body(json!({}))).await;
+        let rows = map["rows"].as_array().unwrap();
+        // What ended is still on the Map, as before; only what it says is right.
+        assert_eq!(rows.len(), live.len() + ended.len());
+        for row in rows {
+            assert_eq!(row["state"], state(&row["id"]), "{privacy} map: {row}");
+        }
+
+        for order in ["use", "connections"] {
+            let listed = read(&url, "entities", body(json!({"order":order,"limit":100}))).await;
+            let entity = |key: &str| {
+                let all = listed["entities"].as_array().unwrap();
+                all.iter().find(|one| one["key"] == key).cloned()
+            };
+            for (key, now) in [("ada", 0), ("gus", 0), ("cyd", 1), ("ben", 1)] {
+                let one = entity(&format!("person:{key}")).unwrap();
+                let counts = (&one["live"], &one["memories"], &one["not_live"]);
+                let past = if now == 0 {
+                    json!({"expired":1})
+                } else {
+                    json!({})
+                };
+                assert_eq!(counts, (&json!(now), &json!(1), &past), "{order}: {one}");
+            }
+            assert_eq!(entity("person:eve").is_some(), privacy == "private");
+        }
+
+        let activity = recent(&url, &format!("?privacy={privacy}")).await;
+        let mut told = 0;
+        let changes = read(&url, "changes", body(json!({"entity":"person:ada"}))).await;
+        for event in [&activity, &changes]
+            .iter()
+            .flat_map(|stream| stream["events"].as_array().unwrap())
+        {
+            for record in event["records"].as_array().unwrap() {
+                assert_eq!(record["state"], state(&record["id"]), "{privacy}: {event}");
+                told += 1;
+            }
+        }
+        assert_eq!(told, live.len() + ended.len() + 1);
+        if privacy == "normal" {
+            let all = format!("{overview}{tally}{map}{activity}{changes}");
+            assert!(private.iter().all(|id| !all.contains(id.as_str())), "{all}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn failed_embeddings_are_listed() {
     let fake = FakeEmbedder::start();
     let home = TestHome::new();

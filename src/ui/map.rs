@@ -136,13 +136,15 @@ fn snapshot(
     let now = model::timestamp(model::now());
     let texts = string_fields(&Catalog::load(&tx)?.discoverable(&policy));
     let names = entity_names(&tx)?;
-    let mut stmt = tx.prepare(
-        "SELECT m.public_id,s.name,m.kind,m.status,m.expires_at,m.summary,v.embedding,
+    let mut stmt = tx.prepare(concat!(
+        "SELECT m.public_id,s.name,m.kind,",
+        state_at_sql!("?1"),
+        ",m.summary,v.embedding,
         m.topics_json,m.entities_json,m.type,m.summary_defaulted,m.fields_json,m.text
         FROM memory_vectors v JOIN memories m ON m.id=v.memory_id JOIN scopes s ON s.id=m.scope_id
         WHERE m.status<>'forgotten' ORDER BY m.public_id,v.chunk",
-    )?;
-    let mut rows = stmt.query([])?;
+    ))?;
+    let mut rows = stmt.query([now])?;
     let mut record: Option<(Row, RowText)> = None;
     let mut sum = vec![0.0; dims];
     while let Some(row) = rows.next()? {
@@ -155,24 +157,23 @@ fn snapshot(
             if let Some(record) = record.take() {
                 snapshot.push(record, &mut sum);
             }
-            let expires_at: Option<String> = row.get(4)?;
-            let summary = model::default_summary(&row.get::<_, String>(5)?);
+            let summary = model::default_summary(&row.get::<_, String>(4)?);
             let list = |index| -> Result<Vec<String>> {
                 Ok(serde_json::from_str(&row.get::<_, String>(index)?).unwrap_or_default())
             };
-            let type_name: Option<String> = row.get(9)?;
-            let entities = list(8)?;
+            let type_name: Option<String> = row.get(8)?;
+            let entities = list(7)?;
             let text = RowText {
                 text: match type_name.as_deref() {
                     None => summary.clone(),
                     Some(name) => typed_text(
-                        (!row.get::<_, bool>(10)?).then_some(summary.as_str()),
+                        (!row.get::<_, bool>(9)?).then_some(summary.as_str()),
                         texts.get(name).map_or(&[], Vec::as_slice),
+                        &row.get::<_, String>(10)?,
                         &row.get::<_, String>(11)?,
-                        &row.get::<_, String>(12)?,
                     ),
                 },
-                topics: list(7)?,
+                topics: list(6)?,
                 entities: entities
                     .iter()
                     .filter_map(|entity| names.get(entity).cloned())
@@ -190,17 +191,13 @@ fn snapshot(
                     scope,
                     kind: row.get(2)?,
                     type_name,
-                    state: model::effective_state(
-                        &row.get::<_, String>(3)?,
-                        expires_at.as_deref(),
-                        &now,
-                    ),
+                    state: row.get(3)?,
                     summary,
                 },
                 text,
             ));
         }
-        if let Some(vector) = decode(&row.get::<_, Vec<u8>>(6)?, dims) {
+        if let Some(vector) = decode(&row.get::<_, Vec<u8>>(5)?, dims) {
             for (sum, value) in sum.iter_mut().zip(vector) {
                 *sum += value;
             }

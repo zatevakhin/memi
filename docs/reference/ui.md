@@ -62,8 +62,8 @@ The Privacy boxes keep nobody out: they filter broad reads, not access. Text cop
 ## On every page
 
 - **Find anything**: Ctrl+K, or Cmd+K on macOS, finds records, things, types, views and pages. It searches by words only, so what you type is not sent to the embedding service. `All records for “…”` takes the words to Search. `first 6 of 130` means that more match. Enter opens the first result.
-- **A record** opens in a panel: first what it says and its fields, then things, relations, near-duplicates and evidence, then scope, type, state, dates, source and earlier versions. Its address (`?record=ID`) can be shared. Escape and Back close it. References are shown as text and never opened.
-- **Names**: a record is called by its summary. Without one, by its first required text field, the fields that identify it, its text, or the first field that says something.
+- **A record** opens in a panel: first what it says and its fields, then things, relations, near-duplicates and evidence, then scope, type, state, dates, source and earlier versions. See [Expired and forgotten records](#expired-and-forgotten-records). Its address (`?record=ID`) can be shared. Escape and Back close it. References are shown as text and never opened.
+- **Names**: a record is called by its summary. Without one, by its first required text field, the fields that identify it, its text, or the first field that says something. If its type limits the summary and memi shortened it, the shortened summary is the name.
 - **Colours and letters** stand for types, kinds and entity types. They are the same on every page. With more types than colours, a colour is used twice, with another letter. `untyped` stands beside a kind that has the name of a type.
 - **Times** are in your time zone. Exactly midnight UTC is a date without a time.
 - **Theme**: Auto, Light or Dark. Auto follows your system.
@@ -89,6 +89,7 @@ The list of changes starts with the last 200 events. If that is not enough, it s
 | --- | --- |
 | `Embeddings up to date` | Every record is embedded |
 | `Nothing to embed yet` | The store has no records to embed |
+| `Nothing to embed`, `3 left out by their type` | All records have a type that is not embedded. This is not a failure. |
 | `Embeddings: 5 waiting` | Five records are about to be embedded |
 | `Embeddings being redone` | The model or its settings changed, or somebody asked for it. Until it is done, search by meaning is incomplete. |
 | `Embeddings: 3 failed` | Three records could not be embedded. `Needs attention` lists them. |
@@ -97,7 +98,7 @@ The list of changes starts with the last 200 events. If that is not enough, it s
 | `Embeddings switched off` | No service is set |
 | `memi does not answer` | The values are the last ones, from the time shown |
 
-The header says `Embeddings down` while the last request failed. The status is read every 15 seconds while the page is visible. `Server` in Ctrl+K, or `?server` in the address, opens the details on any page: the parts of the server, the store, what can be reached and whether with a token, and the settings with their sources.
+The header says `Embeddings down` while the last request failed. The status is read every 15 seconds while the page is visible. `Server` in Ctrl+K, or `?server` in the address, opens the details on any page: the parts of the server, the store, what can be reached and whether with a token, and the settings with their sources. `Left out` counts the live records whose type is not embedded. They are not part of `Embedded`, `Waiting` or `Failed`. Below the number are the types that are not embedded.
 
 ## Search
 
@@ -105,16 +106,42 @@ Without a question, Search lists records, the last changed first. With one, it r
 
 - **Filters**: type or kind, the fields of a type, a thing, a topic, a state. Each field has a fitting control, and `not set` finds records without a value. The type or kind is part of the address.
 - **Why here** shows what the words, the meaning, the names, importance, use and a pin add to the score. `Numbers` has the values. `none` means that a signal took no part, which is not the same as 0.
+- **Types that are not embedded** are found by their words. If you search in one, the page says so once. `Why here` tells such a record from one that still waits for its embedding.
 - **Connected with these results** lists records that did not match but are related to one that did.
 - **Scopes** groups scopes that have the same part before a colon. A chosen group also takes in scopes that come later.
 
 The links under `Needs attention` on Home open Search with the reason beside each record: the missing fields, the source that changed, the error, or the records that are alike.
 
+### Expired and forgotten records
+
+Choose `Expired` or `Forgotten` under `State`. Each row says its state in words. An expired record that its type would forget also says why it is still there:
+
+| Row | Means |
+| --- | --- |
+| `waiting to be forgotten` | The time its type sets has not passed |
+| `waiting for a lasting link` | Its type forgets it only while a live record without an end points to it |
+| `Waiting for a lasting link: an existing link is more private than this record.` | A record in a more private scope points to it, which does not count. Only a reader who may see both is told, and the page does not name the link. |
+| `kept by its pin` | It is pinned |
+| `managed outside memi` | A synced source manages it, or it has an external authority |
+
+Open the record for the rest:
+
+- `Expires` has the date and who set it: `set by its type` or `set manually`. `Never, set manually` means that somebody ruled out an end.
+- `Forgetting` has the reason from the row in full.
+- `Forgotten` has the time, and `by its type` or `manually`.
+- `Embedding` says for a forgotten record whether its embedding is still stored. For a live one it says that the embedding is still to come, or that the type has none.
+- `Evidence` of another record lists a forgotten source as `Forgotten record` without its text; click it to read it. A source that ended because of its type still counts as evidence, so the page reports no problem.
+- `Restore it with` has the command for this record, `memi maintenance restore <id>`, to copy. The page does not run it.
+
+A record opened beside Search or a table keeps to the scopes chosen there: links, evidence and reasons from other scopes are not shown. If you leave out the scope of the record itself, the panel says so instead of showing it.
+
+Words typed into Search narrow the list of forgotten records. They are not ranked, and nothing goes to the embedding service. Apart from that list and the record you open, no page reads forgotten records.
+
 ## Views and tables
 
 - **A view** is a saved question, called by the first sentence of its description. Its parameters are a form. `Pin` puts it on Home.
 - **A table** exists for every type, with a column for each field that has a value or is required. A heading sorts. Fields that do not fit are named below. `Missing` is a required field without a value, `not accepted` a refused value, and `–` a field that is not set. `Search in these` takes the filters to Search.
-- **Packages** stand above the tables, and each leads to the page Packages. That page lists them all with their version, their scopes and their kinds, types, entity types, relations and views, and how often each is used. Unused ones are grey. `12 typed` beside a kind are records that have a type; you find them in the table of that type. A line with an arrow opens in place. `Get ready-made packages` leads to [files you can download](../packages/README.md) on GitHub. Nothing is asked of GitHub before you click, and the pages install nothing.
+- **Packages** stand above the tables, and each leads to the page Packages. That page lists them all with their version, their scopes and their kinds, types, entity types, relations and views, and how often each is used. Unused ones are grey. An opened type shows its fields and, below them, the [settings](packages.md) it has, by their names in the package file, such as `expire.when` or `limits.summary`. A setting that is not listed is not set. `embed` `no` means that the type is never embedded; `forget.drop_embedding` means that its records are, until they are forgotten. The page cannot apply, preview or change settings. `12 typed` beside a kind are records that have a type; you find them in the table of that type. A line with an arrow opens in place. `Get ready-made packages` leads to [files you can download](../packages/README.md) on GitHub. Nothing is asked of GitHub before you click, and the pages install nothing.
 
 ## Entity
 
@@ -145,7 +172,7 @@ Every embedded record is a point, and records that say similar things are close 
 
 - The last search is marked with rings. With `PCA` it has a place of its own. If a hidden record matches, the legend says so.
 - Drag to move, scroll to zoom, `Fit all` to see everything. Shift and an arrow key go to the next record, Enter opens it.
-- Forgotten records are never on the Map.
+- Forgotten records are never on the Map. Neither are records whose type is not embedded; the legend says how many and which type.
 
 ## Context
 
@@ -160,6 +187,8 @@ What an agent gets from `context` for a task, some scopes and a number of charac
 ## Activity
 
 The last 200 changes, and new ones as they happen: when, what, which record, which scope. An import is one line for each scope and each thousand records. `Scopes`, `Types` and `Changes` narrow the list. `Background work` adds embeddings and near-duplicates.
+
+When memi forgets records because their type says so, each step is one line, such as `forgotten by type`, `37 records`. It counts the records you can see at your privacy level and leads to the forgotten ones in Search. A step is at most 100 records of one scope. Home counts a step of several records on one line too.
 
 New lines wait while the pointer is on the list, while you have scrolled down, and always on a touch screen; `12 new` shows them. If the connection breaks, the list says so and goes on where it stopped. If it cannot, it says from when on changes may be missing.
 
@@ -192,10 +221,18 @@ What you type into searches, filters and views stays in the tab: Back finds it, 
 
 ## Requests
 
-The page is at `/`, its files at `/assets/`, its data at `/ui/api/<operation>`. The UI can use only these reads; everything else is 404. None of them records use, so looking at a record does not make it stronger. The browser never talks to the embedding service itself.
+The page is at `/`, its files at `/assets/`, its data at `/ui/api/<operation>`. The UI can use only these reads; everything else is 404. Only the panel of a record sends `include_forgotten: true`, for the one ID that is open. Beside Search or a table it also sends the chosen `scopes` and `exclude_scopes`. None of them records use, so looking at a record does not make it stronger. The browser never talks to the embedding service itself.
 
 - The same as the commands: `stats`, `catalog`, `query`, `get`, `history`, `recall`, `context`, `graph`, `entity.list`, `entity.show`, `embeddings.status`, `server.status`.
 - The UI's own, below. They may change with the page, so scripts should use the command line. All respect the allowed scopes. `scopes` takes names and patterns; without it, it means every allowed scope.
+
+`get`, `records` and the `memories` of `graph` can add `forget_wait_detail` to a record. It is optional and has one value, `privacy`. It is there only when all of this is true:
+
+- The record has `forget_wait: link`.
+- A link from a lasting record would let it go, if the scope of that record or of the link were not more private than the record.
+- Both scopes are allowed by the server, within the `privacy` of the request and among its `scopes` without its `exclude_scopes`. To name a scope does not raise the level.
+
+Otherwise the field is absent, and nothing says that something was left out. It never names or counts links, records or scopes. `query` has the field too, but as on the command line its `scopes` only choose the records and do not limit the reason.
 
 | `POST /ui/api/…` | Takes | Returns |
 | --- | --- | --- |

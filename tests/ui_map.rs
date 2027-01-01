@@ -114,6 +114,44 @@ async fn projection_leaves_out_forgotten_memories() {
 }
 
 #[tokio::test]
+async fn projection_leaves_out_types_that_are_not_embedded() {
+    let (home, endpoint) = fixture();
+    let package = home.path().join("glaze.toml");
+    let server = TestServer::start(home, &["--ui"], &[]);
+    let embed = |on: bool| {
+        std::fs::write(&package, format!("name = 'glaze'\ndescription = 'Invented'\n[types.shard]\nkind = 'note'\nbehavior = 'record'\ndescription = 'A shard'\nembed = {on}\n")).unwrap();
+        server.ok(&["package", "apply", "--in", package.to_str().unwrap()]);
+        server.ok(&["wait", "--pending"]);
+    };
+    embed(false);
+    server.ok(&["package", "bind", "glaze", "*"]);
+    let axes = seed_axes(&server, &endpoint);
+    let write = [
+        "write",
+        "--type",
+        "shard",
+        "--scope",
+        "work:test",
+        "A shard",
+    ];
+    let shard = server.ok(&write)["memory"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (on, points) in [(false, 3), (true, 4), (false, 3)] {
+        embed(on);
+        let response = project(&server, None).await;
+        let rows = response["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), points, "{response}");
+        assert_eq!(rows.iter().any(|row| row["id"] == json!(shard)), on);
+        assert!(
+            axes.iter()
+                .all(|id| rows.iter().any(|r| r["id"] == json!(id)))
+        );
+    }
+}
+
+#[tokio::test]
 async fn projection_is_deterministic_and_policy_filtered() {
     let (home, endpoint) = fixture();
     let seed = TestServer::start(home.clone(), &[], &[]);

@@ -4,9 +4,17 @@ export type FieldType = 'string' | 'integer' | 'number' | 'boolean' | 'enum' | '
 export type FieldDef = {
   type: FieldType; description?: string; required?: boolean; default?: unknown; values?: string[]; accepts?: string[];
 };
+/** Characters, not bytes. At least one of the two is there. */
+export type Limit = { warn_above?: number; refuse_above?: number };
+type Scalar = string | number | boolean;
 export type TypeDef = {
   name: string; package: string; kind: string; description: string; behavior: string;
   fields: Record<string, FieldDef>; identity?: string[];
+  /** The four settings. One that is not set is absent. */
+  expire?: { after: string; when?: Record<string, Scalar | Scalar[]> };
+  forget?: { after?: string; drop_embedding?: boolean; only_if_linked?: boolean };
+  limits?: { summary?: Limit; fields?: Record<string, Limit> };
+  embed?: boolean;
 };
 export type KindDef = { name: string; package: string; description: string };
 export type EntityTypeDef = { name: string; package: string; description: string; pattern?: string | null; case?: string; examples?: string[] };
@@ -78,8 +86,16 @@ export type Memory = {
   references?: { locator: string; description?: string }[];
   entities: string[]; topics: string[]; importance: number; pinned: boolean; state: string; status_reason: string | null;
   version: number; metadata: Record<string, unknown> | null;
-  embedding: { state: string; error?: { code: string; message: string } };
+  /** `reason` is there when the type is why there is no embedding: it has none, or forgetting dropped it. */
+  embedding: { state: string; reason?: 'type' | 'forgotten'; error?: { code: string; message: string } };
   created_at: string; updated_at: string; expires_at: string | null; invalidated_at: string | null; forgotten_at: string | null;
+  /** Who set the end, also an explicit "never". */
+  expires_at_source?: 'type' | 'manual';
+  /** Why an expired record is not forgotten yet, when its type forgets. */
+  forget_wait?: 'managed' | 'pinned' | 'delay' | 'link';
+  /** More about `link`, only for a reader who may know it. */
+  forget_wait_detail?: 'privacy';
+  forgotten_by?: 'type' | 'manual';
   fields: Record<string, unknown>;
   validation: { status: string; issues?: Issue[] };
   authority?: string; authority_locator?: string;
@@ -128,7 +144,10 @@ export type GraphEdge = { from: string; to: string; relation: string; role?: str
 export type GraphResult = { nodes: GraphNode[]; edges: GraphEdge[]; truncated: boolean; memories: MemoryDetails[] };
 
 export type EmbeddingStatus = {
-  embedded: number; pending: number; failed: number; last_error: { code: string; message: string } | null; circuit: string; worker: string; endpoint?: string | null;
+  embedded: number; pending: number; failed: number;
+  /** Live records whose type is not embedded, and all others. The first are in none of the numbers above. */
+  excluded: number; eligible: number;
+  last_error: { code: string; message: string } | null; circuit: string; worker: string; endpoint?: string | null;
   model: string | null; dims: number | null; reembedding: boolean; last_success: string | null; consecutive_failures: number;
 };
 export type ServerStatus = {

@@ -18,6 +18,7 @@ use crate::{
     error::{Error, Result},
     model,
     server::Server,
+    store::records::live_at_sql,
 };
 
 #[derive(Deserialize)]
@@ -119,12 +120,14 @@ pub(super) fn visible(
     every: bool,
     now: &str,
 ) -> Result<Vec<Entry>> {
-    let mut statement = conn.prepare_cached(
+    let mut statement = conn.prepare_cached(concat!(
         "WITH chosen AS MATERIALIZED (SELECT value AS id FROM json_each(?1)),
         allowed AS MATERIALIZED (SELECT value AS id FROM json_each(?2)),
         mentioned AS (
             SELECT me.entity_id, count(*) AS memories,
-                sum(m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?3)) AS live
+                sum(",
+        live_at_sql!("m", "?3"),
+        ") AS live
             FROM memories m JOIN memory_entities me ON me.memory_id=m.id
             WHERE m.status<>'forgotten' AND m.scope_id IN (SELECT id FROM chosen)
             GROUP BY me.entity_id),
@@ -148,7 +151,7 @@ pub(super) fn visible(
         LEFT JOIN related r ON r.end_id=e.public_id
         WHERE n.memories>0 OR r.relations>0 OR (?4 AND e.curated)
         ORDER BY live DESC,memories DESC,full_key",
-    )?;
+    ))?;
     Ok(statement
         .query_map(params![selected.ids, selected.allowed, now, every], |r| {
             Ok(Entry {
@@ -188,13 +191,14 @@ fn not_live(
     selected: &Selected,
     now: &str,
 ) -> Result<BTreeMap<String, i64>> {
-    let mut statement = conn.prepare_cached(
-        "SELECT CASE m.status WHEN 'live' THEN 'expired' ELSE m.status END AS state,count(*)
+    let mut statement = conn.prepare_cached(concat!(
+        "SELECT ",
+        state_at_sql!("?2"),
+        " AS state,count(*)
         FROM memory_entities me JOIN memories m ON m.id=me.memory_id
-        WHERE me.entity_id=?1 AND m.status<>'forgotten'
-        AND (m.status<>'live' OR m.expires_at<=?2)
+        WHERE me.entity_id=?1 AND state NOT IN ('live','forgotten')
         AND m.scope_id IN (SELECT value FROM json_each(?3)) GROUP BY state",
-    )?;
+    ))?;
     let rows = statement.query_map(params![entity, now, selected.ids], |r| {
         Ok((r.get(0)?, r.get(1)?))
     })?;

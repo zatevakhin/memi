@@ -37,6 +37,17 @@ describe('titles', () => {
     expect(named({ ...full, summary: 'Own words' }).fields).toBeUndefined();
   });
 
+  it('are an automatic summary when the type shortened it, and the fields when it did not', () => {
+    const limited = (limits: TypeDef['limits']) => ({ ...type({ what: { type: 'string', required: true } }), limits });
+    const short = { ...auto({ what: 'Seal the large vat' }), summary: 'what: Sea\u2026' };
+    expect(titleOf(short, limited({ summary: { warn_above: 10, refuse_above: 80 } })).title).toBe('what: Sea\u2026');
+    expect(titleOf(short, limited({ summary: { refuse_above: 5 } })).title).toBe('Seal the large vat');
+    expect(titleOf(short, limited({ fields: { what: { warn_above: 10 } } })).title).toBe('Seal the large vat');
+    expect(titleOf({ ...short, summary: 'what: Seal' }, limited({ summary: { warn_above: 10 } })).title).toBe('Seal the large vat');
+    // From a full record too: it is no longer the start of the rendering at its usual length.
+    expect(named({ ...short, fields: short.fields, rendered_text: 'what: Seal the large vat' }).fields).toBeUndefined();
+  });
+
   it('show date-times in the time of the reader, and midnight UTC as the date it stands for', () => {
     const zone = process.env.TZ;
     const at = (value: string) => valueText(value, { type: 'datetime' });

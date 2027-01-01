@@ -205,12 +205,7 @@ pub(crate) async fn get(server: &Server, request: GetRequest, no_touch: bool) ->
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
             let (visible, filtered) = selection.neighbours(&tx)?;
-            let mut result = get_filtered(&tx, &policy, &visible, filtered, request)?;
-            let now = model::timestamp(model::now());
-            for row in &mut result.memories {
-                super::retention::explain_link_wait(&tx, &mut row.memory, &now, &policy, privacy)?;
-            }
-            Ok(result)
+            get_explained(&tx, &policy, &visible, filtered, privacy, request)
         })
         .await?;
     if !no_touch {
@@ -229,6 +224,24 @@ pub(crate) fn get_on(
     request: GetRequest,
 ) -> Result<GetResult> {
     get_filtered(conn, policy, policy, policy.restricted(), request)
+}
+
+/// `get_filtered`, and why a record waits for a link, as far as the links in `visible` up to the level
+/// `privacy` tell.
+pub(crate) fn get_explained(
+    conn: &Connection,
+    access: &ScopePolicy,
+    visible: &ScopePolicy,
+    filtered: bool,
+    privacy: crate::retrieval::Privacy,
+    request: GetRequest,
+) -> Result<GetResult> {
+    let mut result = get_filtered(conn, access, visible, filtered, request)?;
+    let now = model::timestamp(model::now());
+    for row in &mut result.memories {
+        super::retention::explain_link_wait(conn, &mut row.memory, &now, visible, privacy)?;
+    }
+    Ok(result)
 }
 
 pub(crate) fn get_filtered(

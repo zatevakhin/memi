@@ -15,6 +15,7 @@
   const href = $derived.by(() => {
     if (event.record) return place.recordHref(event.record.id);
     if (event.entity) return to.entity(event.entity.key);
+    if (event.state) return to.list('state', event.state);
     const { sort, name } = event.definition ?? {};
     if (sort === 'package' && catalog.value?.packages?.some((one) => one.name === name)) return to.reference(name!);
     if (sort === 'view' && catalog.value?.views?.some((one) => one.name === name && one.scope === event.scope)) return to.view({ name: name!, scope: event.scope });
@@ -37,8 +38,8 @@
 <style>
   /* The list gives the times of all lines one column, as wide as the longest: 18:05 or 06:05 PM. */
   .event { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: 6px 12px; border-radius: var(--r); color: var(--text); }
-  .says { display: grid; grid-template-columns: 112px 18px minmax(0, 1fr); column-gap: 12px; align-items: baseline; }
-  .scoped .says { grid-template-columns: 112px 18px minmax(0, 1fr) auto; }
+  .says { display: grid; grid-template-columns: 124px 18px minmax(0, 1fr); column-gap: 12px; align-items: baseline; }
+  .scoped .says { grid-template-columns: 124px 18px minmax(0, 1fr) auto; }
   a.event:hover, .here { background: var(--hover); text-decoration: none; }
   time { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .what { font-size: 13px; }

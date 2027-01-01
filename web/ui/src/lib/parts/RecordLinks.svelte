@@ -6,7 +6,7 @@
   import Mark from './Mark.svelte';
   import PrivacyLabel from './PrivacyLabel.svelte';
   // Records another one points to, each opening in the panel.
-  type Item = { id: string; note?: string };
+  type Item = { id: string; note?: string; /** What the server says of it, also when no list has it. */ state?: string };
   let { items, known }: { items: Item[]; known: Map<string, Memory> | undefined } = $props();
   const FIRST = 6;
   let all = $state(false);
@@ -19,6 +19,7 @@
       {#if record}
         <a href={place.recordHref(item.id)} data-sveltekit-reset="false"><Mark name={record.type ?? record.kind} /><span class="trunc">{names.title(named(record)).title}</span><PrivacyLabel scope={record.scope} /></a>
         {#if record.state !== 'live'}<span class="quiet small">{record.state}</span>{/if}
+      {:else if known && item.state === 'forgotten'}<a href={place.recordHref(item.id)} data-sveltekit-reset="false"><span class="trunc">Forgotten record <code>{item.id.slice(-8)}</code></span></a>
       {:else if known}<span class="quiet">Unavailable <code>{item.id.slice(-8)}</code></span>
       {:else}<span class="quiet">&nbsp;</span>{/if}
       {#if item.note}<span class="quiet small note">{item.note}</span>{/if}

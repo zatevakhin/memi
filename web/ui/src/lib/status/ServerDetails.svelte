@@ -2,6 +2,7 @@
   import { to } from '../address';
   import Copy from '../parts/Copy.svelte';
   import Note from '../parts/Note.svelte';
+  import { notEmbedded } from '../store.svelte';
   import { clock, exact, lasting } from '../time.svelte';
   import { bytes, everywhere, moment, partName, settingsOf, type Setting } from './says';
   import Says from './Says.svelte';
@@ -76,6 +77,7 @@
           <dt>Embedded</dt><dd>{embedding.embedded}</dd>
           <dt>Waiting</dt><dd>{embedding.pending}</dd>
           <dt>Failed</dt><dd>{#if embedding.failed}<a href={to.list('check', 'embedding')}>{embedding.failed}</a>{:else}0{/if}</dd>
+          {#if embedding.excluded}<dt>Left out</dt><dd class="wrap">{embedding.excluded}<br /><span class="quiet small">Not embedded, as the type says: {#each notEmbedded() as { name, package: of }, n (name)}{n ? ', ' : ''}<a href={to.reference(of, 'type', name)}>{name}</a>{/each}</span></dd>{/if}
           <dt>Work</dt><dd>{#if embedding.circuit === 'open'}<Note tone="warn">Stopped trying for now, goes on by itself</Note>{:else}{work[embedding.worker] ?? embedding.worker}{/if}</dd>
           <dt>Last success</dt><dd>{embedding.last_success ? exact(embedding.last_success) : 'None since memi started'}</dd>
           <dt>Last error</dt><dd class="wrap">{#if embedding.last_error}{embedding.last_error.message} <span class="quiet small">{embedding.last_error.code}</span>{:else}None since memi started{/if}</dd>

@@ -13,8 +13,12 @@ const reasons: Record<string, string> = {
   unavailable: 'no longer available', unknown_baseline: 'may have changed: its earlier version is not known', evidence_edited: 'edited since',
   affected_insight: 'its own evidence has changed', cycle: 'rests on this record itself',
 };
-/** What happened to a source of a record, in words; empty when nothing did. */
+/**
+ * What happened to a source of a record, in words; empty when nothing did. A source that only ran out by its
+ * type still counts: it has another state, but no reason.
+ */
 export function sourceSays(source: { state: string; reason?: string }): string {
-  if (source.state !== 'live' && source.state !== 'unavailable') return source.state;
-  return source.reason ? reasons[source.reason] ?? source.reason.replace(/_/g, ' ') : '';
+  if (!source.reason) return '';
+  if (source.reason === 'unavailable' && source.state !== 'unavailable') return source.state;
+  return reasons[source.reason] ?? source.reason.replace(/_/g, ' ');
 }
