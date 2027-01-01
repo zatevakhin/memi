@@ -93,7 +93,7 @@ Open `published/index.md` to browse the Markdown. Use [JSONL](docs/reference/exp
 memi is one long-term memory that you share with all your agents. It keeps and finds; the thinking is yours and theirs. These are decisions, not bugs:
 
 - **It does not decide or guess.** Your agents choose what to keep, where it goes and what it means. memi never works out which project you are in.
-- **It does not clean up.** Nothing goes away because it is old or unused. What was replaced stays, so you can see what changed.
+- **It does not clean up on its own.** Nothing goes away because it is old or unused, unless you said how long to keep it. What was replaced stays, so you can see what changed.
 - **It takes things as they come.** Plain sentences are enough. If a field is missing, the memory is saved and marked. Order can come later.
 - **It points instead of copying.** It keeps what matters and where to find the rest.
 - **It is one memory, not many.** Work, home and projects overlap. Scopes keep order; they are not locks.

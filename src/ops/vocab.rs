@@ -448,6 +448,8 @@ pub struct PackageApplyRequest {
     /// Self-describing Lua file contents, not paths.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lua: Vec<String>,
+    #[serde(flatten)]
+    pub preview: PreviewOptions,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -456,6 +458,8 @@ pub struct PackageBindRequest {
     pub package: String,
     /// Exact scope, `*`, or `prefix*`.
     pub pattern: String,
+    #[serde(flatten)]
+    pub preview: PreviewOptions,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -471,6 +475,8 @@ pub struct PackageChangeResult {
     pub package: String,
     pub version: i64,
     pub changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<RetentionPreview>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -479,6 +485,66 @@ pub struct PackageBindResult {
     pub pattern: String,
     pub version: i64,
     pub changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<RetentionPreview>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PreviewOptions {
+    /// Preview this definition change without committing it or writing events.
+    #[serde(default)]
+    pub dry_run: bool,
+    /// Confirm changes to expiry dates or automatic forgetting.
+    #[serde(default)]
+    pub confirm: bool,
+    /// Maximum number of visible scope and type groups, from 1 to 1000.
+    pub limit: Option<u32>,
+    /// Exact scopes to include in the preview regardless of the read privacy level.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct RetentionPreview {
+    pub total: usize,
+    pub groups: Vec<RetentionGroup>,
+    pub truncated: bool,
+    pub confirmation_required: bool,
+    pub omitted: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
+pub struct RetentionGroup {
+    pub scope: String,
+    pub privacy: crate::retrieval::Privacy,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub expiring_now: usize,
+    pub expiring_later: usize,
+    pub returning_to_live: usize,
+}
+
+impl PreviewOptions {
+    fn validate(&self) -> Result<()> {
+        if self.dry_run && self.confirm {
+            return Err(Error::usage("use dry_run or confirm, not both"));
+        }
+        if self.limit.is_some_and(|n| !(1..=1000).contains(&n)) {
+            return Err(Error::usage("limit must be from 1 to 1000"));
+        }
+        for scope in &self.scopes {
+            model::validate_scope(scope)?;
+        }
+        Ok(())
+    }
+
+    fn require_confirmation(&self, preview: &RetentionPreview) -> Result<()> {
+        if preview.confirmation_required && !self.dry_run && !self.confirm {
+            return Err(Error::new("confirmation_required", "expiry changes need confirmation; preview with --dry-run or apply with --yes (MCP: dry_run or confirm)")
+                .with_details(json!({"preview": preview})));
+        }
+        Ok(())
+    }
 }
 
 impl Operation for PackageApplyRequest {
@@ -772,6 +838,125 @@ fn regenerate_summaries(
     Ok(())
 }
 
+fn reconcile_expiry(
+    tx: &Transaction<'_>,
+    before: &Catalog,
+    after: &Catalog,
+    package: &str,
+    now: &str,
+    options: &PreviewOptions,
+    visibility: (crate::retrieval::Privacy, Option<&str>),
+) -> Result<RetentionPreview> {
+    let (privacy, exact_binding) = visibility;
+    use crate::{ops::typed_write, store::records};
+    let configured: BTreeSet<_> = [before, after]
+        .into_iter()
+        .flat_map(|catalog| catalog.get(package))
+        .flat_map(|entry| &entry.definition.types)
+        .filter_map(|(name, ty)| ty.expire.is_some().then_some(name))
+        .collect();
+    if configured.is_empty() {
+        return Ok(RetentionPreview::default());
+    }
+    let mut groups = BTreeMap::new();
+    let mut preview = RetentionPreview::default();
+    let mut stmt = tx.prepare("SELECT id,name FROM scopes ORDER BY name")?;
+    for scope in stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))? {
+        let (scope_id, scope) = scope?;
+        let level = crate::retrieval::stored_privacy(tx, &scope)?;
+        let visible =
+            level <= privacy || options.scopes.contains(&scope) || exact_binding == Some(&scope);
+        for name in &configured {
+            let old = before
+                .memory_type(&scope, name)
+                .and_then(|(_, ty)| ty.expire.as_ref());
+            let ty = after.memory_type(&scope, name).map(|(_, ty)| ty);
+            let new = ty.and_then(|ty| ty.expire.as_ref());
+            if old == new {
+                continue;
+            }
+            if !visible {
+                preview.confirmation_required = true;
+                preview.omitted = true;
+            }
+            let mut rows = tx.prepare_cached(
+                "SELECT id FROM memories WHERE scope_id=?1 AND type=?2 ORDER BY id",
+            )?;
+            let ids = rows
+                .query_map(params![scope_id, name], |r| r.get::<_, i64>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for id in ids {
+                let Some(row) = records::find(tx, now, "WHERE m.id=?1", [id])? else {
+                    continue;
+                };
+                let mut memory = row.memory;
+                let old_end = memory.expires_at.clone();
+                let old_state = memory.state.clone();
+                let start = memory
+                    .updated_at
+                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .map_err(|_| Error::new("store_unavailable", "invalid record timestamp"))?;
+                super::retention::apply_type_expiry(tx, &mut memory, ty, start, now)?;
+                if old_end == memory.expires_at {
+                    continue;
+                }
+                preview.confirmation_required = true;
+                if visible {
+                    let group = groups
+                        .entry((scope.clone(), (*name).clone()))
+                        .or_insert_with(|| RetentionGroup {
+                            scope: scope.clone(),
+                            privacy: level,
+                            type_name: (*name).clone(),
+                            ..Default::default()
+                        });
+                    match (
+                        old_state.as_str(),
+                        memory.state.as_str(),
+                        memory.expires_at.is_some(),
+                    ) {
+                        ("expired", "live", _) => group.returning_to_live += 1,
+                        (_, "expired", _) => group.expiring_now += 1,
+                        (_, "live", true) => group.expiring_later += 1,
+                        _ => {}
+                    }
+                }
+                if old_state == "expired"
+                    && memory.state == "live"
+                    && let Some(key) =
+                        ty.and_then(|ty| crate::typed::identity_key(ty, &memory.fields))
+                {
+                    if let Some(owner) =
+                        typed_write::find_owner(tx, &scope, name, &key, Some(&memory.id), now)?
+                    {
+                        if visible {
+                            return Err(typed_write::conflict(&owner));
+                        }
+                        return Err(Error::new(
+                            "conflict",
+                            "retention change conflicts with a current record",
+                        ));
+                    }
+                    tx.execute(
+                        "UPDATE memories SET identity_key=?2 WHERE id=?1",
+                        params![id, key],
+                    )?;
+                }
+                tx.execute(
+                    "UPDATE memories SET expires_at=?2 WHERE id=?1",
+                    params![id, memory.expires_at],
+                )?;
+                records::save_expiry_source(tx, id, memory.expires_at_source)?;
+            }
+        }
+    }
+    preview.total = groups.len();
+    let limit = options.limit.unwrap_or(100) as usize;
+    preview.truncated = preview.total > limit;
+    preview.groups = groups.into_values().take(limit).collect();
+    Ok(preview)
+}
+
 fn reconcile_embedding(
     tx: &Transaction<'_>,
     before: &Catalog,
@@ -840,6 +1025,10 @@ pub(crate) async fn apply(
     _context: crate::protocol::RequestContext,
 ) -> Result<PackageChangeResult> {
     unrestricted(server)?;
+    let preview_options = request.preview;
+    preview_options.validate()?;
+    let dry_run = preview_options.dry_run;
+    let privacy = server.default_privacy;
     let definition = request.definition.normalized();
     #[cfg(feature = "lua")]
     let mut definition = definition;
@@ -868,7 +1057,7 @@ pub(crate) async fn apply(
     let embed = server.embed.clone();
     let result = server
         .store
-        .write(move |tx, outbox| {
+        .transaction(!dry_run, move |tx, outbox| {
             let catalog = Catalog::load(tx)?;
             let name = definition.name.clone();
             let existing = catalog.get(&name).cloned();
@@ -876,7 +1065,7 @@ pub(crate) async fn apply(
             if let Some(stored) = &existing
                 && stored.definition == definition
             {
-                return Ok(PackageChangeResult { package: name, version: stored.version, changed: false });
+                return Ok(PackageChangeResult { package: name, version: stored.version, changed: false, preview: dry_run.then(RetentionPreview::default) });
             }
             let version = if let Some(stored) = &existing {
                 let kept = definition.entities.iter().map(|t| t.name.as_str()).collect::<BTreeSet<_>>();
@@ -932,12 +1121,16 @@ pub(crate) async fn apply(
                 || existing.as_ref().is_some_and(|p| p.definition.types.values().any(|ty| ty.limits.as_ref().is_some_and(|l| l.summary.is_some()))) {
                 regenerate_summaries(tx, &catalog, &Catalog::load(tx)?, &now)?;
             }
-            reconcile_embedding(tx, &catalog, &Catalog::load(tx)?, &name, &now, embed.as_deref())?;
+            let after = Catalog::load(tx)?;
+            let preview = reconcile_expiry(tx, &catalog, &after, &name, &now, &preview_options, (privacy, None))?;
+            preview_options.require_confirmation(&preview)?;
+            reconcile_embedding(tx, &catalog, &after, &name, &now, embed.as_deref())?;
             crate::store::entities::reindex(tx)?;
-            Ok(PackageChangeResult { package: name, version, changed: true })
+            Ok(PackageChangeResult { package: name, version, changed: true,
+                preview: (dry_run || preview.confirmation_required).then_some(preview) })
         })
         .await?;
-    if result.changed {
+    if result.changed && !dry_run {
         server.embedding_worker.wake.notify_one();
     }
     Ok(result)
@@ -964,22 +1157,30 @@ pub(crate) async fn bind(
     }
     model::validate_scope_pattern(&request.pattern)?;
     let now = model::timestamp(model::now());
-    let PackageBindRequest { package, pattern } = request;
+    let PackageBindRequest {
+        package,
+        pattern,
+        preview: options,
+    } = request;
+    options.validate()?;
+    let dry_run = options.dry_run;
+    let privacy = server.default_privacy;
     let embed = server.embed.clone();
     let result = server
         .store
-        .write(move |tx, outbox| {
+        .transaction(!dry_run, move |tx, outbox| {
             let catalog = Catalog::load(tx)?;
             let stored = existing(&catalog, &package)?;
             let bound = stored.bindings.contains(&pattern);
-            let result = |changed| PackageBindResult {
+            let result = |changed, preview| PackageBindResult {
                 package: package.clone(),
                 pattern: pattern.clone(),
                 version: stored.version,
                 changed,
+                preview,
             };
             if bound == add {
-                return Ok(result(false));
+                return Ok(result(false, dry_run.then(RetentionPreview::default)));
             }
             if add {
                 tx.execute(
@@ -1009,14 +1210,18 @@ pub(crate) async fn bind(
                     params![package, pattern],
                 )?;
             }
-            reconcile_embedding(
+            let after = Catalog::load(tx)?;
+            let preview = reconcile_expiry(
                 tx,
                 &catalog,
-                &Catalog::load(tx)?,
+                &after,
                 &package,
                 &now,
-                embed.as_deref(),
+                &options,
+                (privacy, Some(&pattern)),
             )?;
+            options.require_confirmation(&preview)?;
+            reconcile_embedding(tx, &catalog, &after, &package, &now, embed.as_deref())?;
             crate::store::entities::reindex(tx)?;
             let action = if add { "bind" } else { "unbind" };
             record(
@@ -1028,10 +1233,13 @@ pub(crate) async fn bind(
                 action,
                 json!({"pattern": pattern}),
             )?;
-            Ok(result(true))
+            Ok(result(
+                true,
+                (dry_run || preview.confirmation_required).then_some(preview),
+            ))
         })
         .await?;
-    if result.changed {
+    if result.changed && !dry_run {
         server.embedding_worker.wake.notify_one();
     }
     Ok(result)

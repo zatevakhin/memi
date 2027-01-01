@@ -1136,6 +1136,9 @@ impl Batch<'_, '_> {
         });
         let memory = &mut portable.memory;
         memory.type_name = portable.memory_type.take();
+        if memory.expires_at_source.is_none() && memory.expires_at.is_some() {
+            memory.expires_at_source = Some(model::ExpirySource::Manual);
+        }
         model::validate_scope(&memory.scope)?;
         self.policy.check(&memory.scope)?;
         let existing = self.lookup_id(&memory.id)?;
@@ -1145,8 +1148,9 @@ impl Batch<'_, '_> {
         if let Some(journal) = self.journal {
             journal.execute("DELETE FROM owners WHERE id=?1", [&memory.id])?;
         }
-        let historical = is_historical(&memory.state, memory.expires_at.as_deref(), self.now);
-        if historical {
+        let incoming_historical =
+            is_historical(&memory.state, memory.expires_at.as_deref(), self.now);
+        if incoming_historical {
             for key in memory
                 .entities
                 .iter()
@@ -1208,6 +1212,35 @@ impl Batch<'_, '_> {
             }
             return Ok(());
         }
+        if memory.expires_at_source != Some(model::ExpirySource::Manual)
+            && let Some(name) = memory.type_name.as_deref()
+        {
+            let ty = entities::with_resolver(tx, |resolver| {
+                Ok(resolver
+                    .catalog
+                    .memory_type(&memory.scope, name)
+                    .map(|(_, ty)| ty.clone()))
+            })?;
+            if ty.as_ref().is_some_and(|ty| ty.expire.is_some())
+                || memory.expires_at_source == Some(model::ExpirySource::Type)
+            {
+                let start = memory
+                    .updated_at
+                    .parse::<chrono::DateTime<chrono::Utc>>()
+                    .map_err(|_| Error::usage("updated_at must be an RFC 3339 timestamp"))?;
+                super::super::retention::apply_type_expiry(
+                    tx,
+                    memory,
+                    ty.as_ref(),
+                    start,
+                    self.now,
+                )?;
+            }
+        }
+        let effective_historical =
+            is_historical(&memory.state, memory.expires_at.as_deref(), self.now);
+        // A newly imposed date cannot bypass validation of an incoming active record.
+        let historical = incoming_historical && effective_historical;
         if memory.type_name.is_some() {
             // A typed record may hold only fields.
             if memory.text.len() > self.max_text_bytes {
@@ -1503,7 +1536,8 @@ impl Batch<'_, '_> {
             }
             typed_write::project(tx, rowid, definition.as_ref(), &memory.fields, self.now)?;
         }
-        if historical {
+        records::save_expiry_source(tx, rowid, memory.expires_at_source)?;
+        if effective_historical {
             records::write_text_index(tx, rowid, memory)?;
             entities::index_imported_history(tx, rowid, &memory.entities)?;
             self.result.historical += 1;

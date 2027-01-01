@@ -56,7 +56,7 @@ To bring in data from another program, write such a file. You need no access to 
 - Times are RFC 3339. memi keeps them as they are, so write them in UTC, always with the same precision.
 - Keep this order: `header`, `package`, `binding`, `scope`, `saved_view`, `entity`, then each `memory` with its `version` and `vectors`, then `relation`. Put owners before dependents. For partial files, a local ID alone cannot stand in for a missing in-file owner.
 
-Import reads only version 4 with schema 4. It refuses other files with `invalid_argument` before it writes anything.
+Import reads only version 4 with schema 4. It refuses other files with `invalid_argument` before it writes anything. `expires_at_source` distinguishes a manual end or explicit no-end choice from a type-derived end. An older record with a date but no source marker is manual; an absent date alone does not establish a manual override. A merge keeps the destination settings; for a selective backup, differences only in valid length limits do not make a local definition incompatible.
 
 ## Lines
 

@@ -167,18 +167,18 @@ pub(crate) fn find_owner(
 /// Refuses with `conflict` when the stored record `id` would become a second live owner of its
 /// current identity (restore or reactivation).
 pub(crate) fn ensure_unowned(tx: &Transaction<'_>, id: &str, now: &str) -> Result<()> {
-    let row: Option<(String, String, String)> = tx
-        .query_row(
-            "SELECT s.name,m.type,m.identity_key FROM memories m JOIN scopes s ON s.id=m.scope_id
-            WHERE m.public_id=?1 AND m.type IS NOT NULL AND m.identity_key IS NOT NULL",
-            [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    if let Some((scope, ty, key)) = row
-        && let Some(owner) = find_owner(tx, &scope, &ty, &key, Some(id), now)?
+    if let Some(row) = crate::store::records::by_id(tx, id, now)?
+        && let Some(name) = row.memory.type_name.as_deref()
+        && let Ok(found) = lookup(tx, &row.memory.scope, name)
+        && let Some(key) = crate::typed::identity_key(&found.ty, &row.memory.fields)
     {
-        return Err(conflict(&owner));
+        if let Some(owner) = find_owner(tx, &row.memory.scope, name, &key, Some(id), now)? {
+            return Err(conflict(&owner));
+        }
+        tx.execute(
+            "UPDATE memories SET identity_key=?2 WHERE public_id=?1",
+            params![id, key],
+        )?;
     }
     Ok(())
 }

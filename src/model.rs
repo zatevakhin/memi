@@ -343,6 +343,10 @@ pub struct Memory {
     pub updated_at: String,
     pub consolidated_at: Option<String>,
     pub expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_source: Option<ExpirySource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) snapshot_summary_defaulted: Option<bool>,
     pub invalidated_at: Option<String>,
     pub forgotten_at: Option<String>,
     /// The memory type, or null for an untyped record.
@@ -408,6 +412,23 @@ pub struct Managed {
     pub source: String,
     pub layer: Option<String>,
     pub key: Option<String>,
+}
+
+/// Whether an end (including an explicit no-end choice) came from the writer or the type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExpirySource {
+    Manual,
+    Type,
+}
+
+impl ExpirySource {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Type => "type",
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, JsonSchema)]
@@ -477,6 +498,9 @@ impl Fields {
     }
 
     pub fn expiry(&self, now: DateTime<Utc>) -> Result<Option<String>> {
+        if self.expires_at.as_deref() == Some("none") {
+            return Ok(None);
+        }
         if let Some(ttl) = &self.ttl {
             let ttl = chrono::Duration::from_std(parse_duration(ttl)?)
                 .map_err(|_| Error::usage("ttl is too large"))?;

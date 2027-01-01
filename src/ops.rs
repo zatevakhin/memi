@@ -229,6 +229,8 @@ pub(crate) fn accepts_read_privacy(method: &str) -> bool {
             | "events.follow"
             | "lua.eval"
             | "lua.write"
+            | "package.apply"
+            | "package.bind"
     )
 }
 
@@ -440,6 +442,7 @@ pub async fn dispatch(
             let request = vocab::PackageBindRequest {
                 package: request.package,
                 pattern: request.pattern,
+                preview: Default::default(),
             };
             encode(vocab::bind(server, request, false).await?)
         }

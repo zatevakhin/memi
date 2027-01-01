@@ -495,6 +495,61 @@ fn short_lived_note() {
     );
 }
 
+#[cfg(feature = "test-hooks")]
+#[test]
+fn type_expiry_preview_and_manual_override_use_the_record_edit_time() {
+    let home = TestHome::new();
+    let db = home.path().join("memi.db");
+    let file = home.path().join("sample.toml");
+    let plain = "name = 'samples'\ndescription = 'Synthetic'\n[types.sample_note]\nkind = 'note'\ndescription = 'Sample'\nbehavior = 'record'\n";
+    std::fs::write(&file, plain).unwrap();
+    let mut before = at(&db, "2026-05-01T00:00:00Z");
+    before.ok(&["package", "apply", "--in", file.to_str().unwrap()]);
+    before.ok(&["package", "bind", "samples", "*"]);
+    let write = before.ok(&["write", "--type", "sample_note", "Synthetic note"]);
+    let id = write["memory"]["id"].as_str().unwrap();
+    assert!(before.stop().success());
+    let server = at(&db, "2026-05-10T00:00:00Z");
+    std::fs::write(
+        &file,
+        format!("{plain}[types.sample_note.expire]\nafter = '7d'\n"),
+    )
+    .unwrap();
+    let pkg = ["package", "apply", "--in", file.to_str().unwrap()];
+    let mut dry = pkg.to_vec();
+    dry.push("--dry-run");
+    let preview = server.ok(&dry);
+    assert_eq!(preview["preview"]["groups"][0]["expiring_now"], 1);
+    assert_eq!(server.ok(&["get", id])["memories"][0]["state"], "live");
+    fault(&server.run(&pkg), 1, "confirmation_required");
+    let mut yes = pkg.to_vec();
+    yes.push("--yes");
+    server.ok(&yes);
+    let row = server.ok(&["get", id]);
+    let row = &row["memories"][0];
+    assert_eq!(row["state"], "expired");
+    assert_eq!(row["expires_at_source"], "type");
+    assert_eq!(row["version"], 1);
+    assert_eq!(row["updated_at"], write["memory"]["updated_at"]);
+    server.ok(&["maintenance", "forget", id]);
+    let renewed = server.ok(&["maintenance", "restore", id]);
+    assert_eq!(renewed["memories"][0]["state"], "live");
+    assert_eq!(renewed["memories"][0]["expires_at_source"], "type");
+    assert!(
+        renewed["memories"][0]["expires_at"]
+            .as_str()
+            .unwrap()
+            .starts_with("2026-05-17T")
+    );
+    let patched = server.ok(&["write", "--id", id, "--expires-at", "none"]);
+    assert_eq!(patched["memory"]["state"], "live");
+    assert_eq!(patched["memory"]["expires_at_source"], "manual");
+    server.ok(&["maintenance", "forget", id]);
+    let restored = server.ok(&["maintenance", "restore", id]);
+    assert_eq!(restored["memories"][0]["expires_at_source"], "manual");
+    assert!(restored["memories"][0]["expires_at"].is_null());
+}
+
 #[test]
 fn expired_memories_can_be_cleaned_up() {
     let server = TestServer::new();

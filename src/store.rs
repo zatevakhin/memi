@@ -53,6 +53,11 @@ impl Store {
                 scope_id INTEGER PRIMARY KEY REFERENCES scopes(id) ON DELETE CASCADE,
                 privacy TEXT NOT NULL CHECK (privacy IN ('private', 'confidential')))",
         )?;
+        writer.execute_batch(
+            "CREATE TABLE IF NOT EXISTS memory_retention (
+                memory_id INTEGER PRIMARY KEY REFERENCES memories(id) ON DELETE CASCADE,
+                expires_at_source TEXT NOT NULL CHECK(expires_at_source IN ('manual','type')))",
+        )?;
         // Do not change the on-disk journal mode before the schema is known.
         writer.pragma_update(None, "journal_mode", "WAL")?;
         let (return_reader, readers) = mpsc::unbounded_channel();
@@ -123,7 +128,7 @@ impl Store {
         self.transaction(commit, action).await
     }
 
-    async fn transaction<T: Send + 'static>(
+    pub(crate) async fn transaction<T: Send + 'static>(
         &self,
         commit: bool,
         action: impl FnOnce(&Transaction<'_>, &mut Outbox) -> Result<T> + Send + 'static,
