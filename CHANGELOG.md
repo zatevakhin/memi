@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
 
 - The web UI now checks `Host` and `Origin` to protect against websites that point their names at memi. If you open it under another name, add it to `[server] ui_hosts` and restart. This is not a login; MCP and the CLI API are unchanged.
 - Scopes can be `normal`, `private`, or `confidential`. Broad reads omit private and confidential scopes by default.

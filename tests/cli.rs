@@ -419,7 +419,7 @@ fn version_in_an_empty_home() {
     assert!(version.status.success());
     let output = String::from_utf8(version.stdout).unwrap();
     let git = output
-        .strip_prefix("memi 0.5.0 (")
+        .strip_prefix("memi 0.6.0 (")
         .unwrap()
         .strip_suffix(")\n")
         .unwrap();
