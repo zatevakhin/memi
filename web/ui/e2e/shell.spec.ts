@@ -261,7 +261,8 @@ for (const width of [1280, 390]) test(`Mixed privacy drill-downs at ${width}px`,
   }
   await memi.run('wait', '--pending', '--privacy', 'confidential');
   await open(page, memi, 'search', new Date(Date.now() - 86_400_000).toISOString());
-  const notice = page.getByRole('button', { name: /not searched\. Show them/ });
+  // Home has a row of its own below its search.
+  const notice = page.getByRole('button', { name: /not (searched\. Show them|shown Show)$/ });
   const button = page.getByRole('button', { name: 'Privacy', exact: true });
   for (const i of [0, 1, 2, 0]) {
     await button.click();
@@ -276,7 +277,7 @@ for (const width of [1280, 390]) test(`Mixed privacy drill-downs at ${width}px`,
         await expect(page.getByText(`${i + 1} ${i === 0 ? 'scope' : 'scopes'} searched`, { exact: true })).toBeVisible();
       }
       if (i === 2) await expect(notice, path).toHaveCount(0);
-      else await expect(notice, path).toHaveText(i === 0 ? /1 private scope and 1 confidential scope not searched/ : /1 confidential scope not searched/);
+      else await expect(notice, path).toHaveAccessibleName(`${i === 0 ? '1 private scope and ' : ''}1 confidential scope not ${path === '' ? 'shown Show' : 'searched. Show them'}`);
       if (path === 'map') {
         const plot = page.getByRole('application', { name: `Map of ${i + 1} records` });
         await expect(plot).toBeVisible();

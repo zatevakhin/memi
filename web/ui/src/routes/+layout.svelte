@@ -87,7 +87,7 @@
 </header>
 
 <main id="main" tabindex="-1">
-  {#if !['/activity', '/search', '/context', '/graph', '/views/'].some((path) => place.path.startsWith(path))}<PrivacyNotice warnings={overview.value?.warnings} />{/if}
+  {#if place.path !== '/' && !['/activity', '/search', '/context', '/graph', '/views/'].some((path) => place.path.startsWith(path))}<PrivacyNotice warnings={overview.value?.warnings} />{/if}
   {#key place.path === '/activity' ? 0 : privacy.revision}{@render children()}{/key}
 </main>
 {#key privacy.revision}
