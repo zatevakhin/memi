@@ -137,6 +137,52 @@ test('Activity is limited to a type, a scope and what happened', async ({ page, 
   for (const width of [1024, 390]) { await page.setViewportSize({ width, height: 800 }); await noSideways(page); }
 });
 
+test('Automatic clean-up is one line for each step', async ({ page, memi }) => {
+  await memi.define(`
+name = "wabe"
+description = "Things that pass"
+[types.mimsy]
+kind = "note"
+behavior = "record"
+description = "Gone at once"
+embed = false
+expire.after = "1s"
+forget.after = "1s"
+limits.summary = { warn_above = 20 }
+`);
+  for (const scope of ['home', 'drawer', 'shelf']) await memi.run('package', 'bind', 'wabe', scope);
+  const notes = (count: number, name: string) => Array.from({ length: count }, (_, n) => ({ type: 'mimsy', text: `${name} ${n}` }));
+  await memi.batch(notes(100, 'Old note'));
+  await memi.batch(notes(3, 'Old note'));
+  await memi.batch(notes(2, 'Behind the door'), 'drawer');
+  await memi.write({ type: 'mimsy', text: 'A single note that is much too long', scope: 'shelf' });
+  await memi.run('maintenance', 'forget', await memi.write({ text: 'Put aside' }));
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
+  await page.waitForTimeout(2200);
+  await memi.cleanUp();
+  await open(page, memi, 'activity');
+  const steps = lines(page).filter({ hasText: 'forgotten by type' });
+  // At most a hundred records of one scope in each step, and nothing about the scope that is left out.
+  await expect(steps).toHaveCount(3);
+  for (const text of [/forgotten by type\s*100 records/, /forgotten by type\s*3 records/, /A single note that \u2026/]) await expect(steps.filter({ hasText: text })).toHaveCount(1);
+  await expect(lines(page).filter({ hasText: 'Put aside' }).first()).not.toContainText('by type');
+  await expect(page.getByText(/Behind the door|type_cleanup/)).toHaveCount(0);
+  await expect(page.getByText(/^1 private scope not searched/)).toHaveCount(1);
+  const many = steps.filter({ hasText: '100 records' });
+  for (const width of [1440, 390]) { await page.setViewportSize({ width, height: 800 }); await expect(many).toBeVisible(); expect(await many.locator('.what').evaluate((what) => what.scrollWidth - what.clientWidth), 'the reason is not cut').toBeLessThanOrEqual(0); await noSideways(page); }
+  await many.focus();
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/#\/search\/state\/forgotten$/);
+  // Home counts the step as well, instead of listing the part of it that is described.
+  await open(page, memi);
+  await expect(page.getByText('100 records', { exact: true })).toBeVisible();
+  // A reader who asks for the private scope sees its step too.
+  await open(page, memi, 'activity');
+  await page.getByText(/^1 private scope not searched/).click();
+  await expect(steps).toHaveCount(4);
+  await expect(steps.filter({ hasText: '2 records' })).toHaveCount(1);
+});
+
 for (const [locale, form] of [['en-US', /^\d\d:\d\d\s[AP]M$/], ['en-GB', /^\d\d:\d\d$/]] as const) test.describe(locale, () => {
   test.use({ locale });
   test('Times have room in front of what happened', async ({ page, memi }) => {

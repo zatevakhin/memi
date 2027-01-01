@@ -4,7 +4,7 @@ import { byEnds, definitionsOf, hasDetails, inDetails, matches, useOf, type Defi
 
 const catalog = {
   kinds: [{ name: 'k', package: 'p', description: 'A kind' }],
-  types: [{ name: 'glim', package: 'p', kind: 'k', description: 'Seen at night', fields: { level: { type: 'enum', values: ['low', 'high'] } } }, { name: 'other', package: 'q', fields: {} }],
+  types: [{ name: 'glim', package: 'p', kind: 'k', description: 'Seen at night', expire: { after: '7d' }, embed: false, fields: { level: { type: 'enum', values: ['low', 'high'] } } }, { name: 'other', package: 'q', fields: {} }],
   relations: [{ name: 'feeds', package: 'p', description: '', inverse: 'fed_by', roles: ['cook'] }],
   views: [{ name: 'local.mine', package: null, scope: 'home', description: '', parameters: {} }],
 } as unknown as CatalogResult;
@@ -13,7 +13,7 @@ it('definitions belong to their package and are found by description, value and 
   const all = definitionsOf(catalog, 'p');
   expect(all.map(({ sort, name }) => `${sort} ${name}`)).toEqual(['kind k', 'type glim', 'relation feeds']);
   const found = (...words: string[]) => all.filter((definition) => matches(definition, words)).map(({ name }) => name);
-  expect([found('high'), found('night', 'low'), found('fed_by'), found('cook'), found('nowhere')]).toEqual([['glim'], ['glim'], ['feeds'], ['feeds'], []]);
+  expect([found('high'), found('night', 'low'), found('fed_by'), found('cook'), found('expire'), found('nowhere')]).toEqual([['glim'], ['glim'], ['feeds'], ['feeds'], ['glim'], []]);
   // Found in the line itself, an entry need not open.
   expect([['high'], ['night'], ['night', 'low'], []].map((words) => inDetails(all[1], words))).toEqual([true, false, true, false]);
   expect(all.map((one) => hasDetails(one))).toEqual([false, true, true]);

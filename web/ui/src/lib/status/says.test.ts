@@ -6,7 +6,7 @@ const now = new Date(2030, 0, 10, 15, 0).getTime();
 const before = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
 const unreachable = { code: 'endpoint_unavailable', message: 'could not reach the embedding endpoint' };
 const embedding = (change: Partial<EmbeddingStatus> = {}): EmbeddingStatus => ({
-  endpoint: 'http://127.0.0.1:1/v1/embeddings', model: 'm', dims: 3, worker: 'idle', embedded: 9, pending: 0, failed: 0, reembedding: false,
+  endpoint: 'http://127.0.0.1:1/v1/embeddings', model: 'm', dims: 3, worker: 'idle', embedded: 9, pending: 0, failed: 0, excluded: 0, eligible: 9, reembedding: false,
   last_success: before(120), last_error: null, consecutive_failures: 0, circuit: 'closed', ...change,
 });
 const server = (change: Partial<ServerStatus> = {}) => ({ started_at: before(200), subsystems: { store: 'ok', embedding: 'ok', mcp: 'ok' }, embedding: embedding(), ...change }) as ServerStatus;
@@ -47,6 +47,10 @@ it('embeddings in words', () => {
   expect(says({ pending: 120, reembedding: true })).toEqual(['busy', 'Embeddings being redone', '120 waiting']);
   expect(says({ failed: 3, pending: 5, last_error: { code: 'input_too_large', message: 'input is too large' } })).toEqual(['warn', 'Embeddings: 3 failed', '5 waiting, input is too large']);
   expect(says({ failed: 3 })).toEqual(['warn', 'Embeddings: 3 failed', undefined]);
+  // Types can leave records out: that is neither waiting nor a failure.
+  expect(embeddingLine(embedding({ embedded: 0, eligible: 0, excluded: 3 }), now)).toEqual({ tone: 'ok', text: 'Nothing to embed', detail: '3 left out by their type' });
+  expect(embeddingLine(embedding({ excluded: 3 }), now)).toEqual(embeddingLine(embedding(), now));
+  expect(embeddingLine(embedding({ embedded: 0, eligible: 1, excluded: 3, pending: 1 }), now).text).toBe('Embeddings: 1 waiting');
   const failing = { consecutive_failures: 4, last_error: unreachable };
   expect(says(failing)).toEqual(['bad', 'Embeddings: no answer', 'Last success 2 h ago']);
   expect(says({ ...failing, pending: 5, last_success: null })).toEqual(['bad', 'Embeddings: no answer', '5 waiting, no success since memi started']);

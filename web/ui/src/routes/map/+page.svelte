@@ -13,7 +13,7 @@
   import Waiting from '../../lib/parts/Waiting.svelte';
   import { place } from '../../lib/place.svelte';
   import { searches } from '../../lib/search/searches.svelte';
-  import { embeddings, names, overview, scopes } from '../../lib/store.svelte';
+  import { embeddings, names, notEmbedded, overview, scopes } from '../../lib/store.svelte';
 
   map.use();
   overview.use();
@@ -58,8 +58,15 @@
   /** Enough to have shifted what the layout says. */
   const stale = $derived(layout && layout.added >= Math.max(20, 0.05 * layout.rows.length));
   const status = $derived(embeddings.value);
+  /** Not waiting and not failed: these records never get a point. */
+  const leftOut = $derived.by(() => {
+    const count = status?.excluded;
+    const used = new Set(overview.value?.record_types.items.map(({ type }) => type));
+    const which = notEmbedded().map(({ name }) => name).filter((name) => used.has(name)).join(', ');
+    return count ? `${count} ${count === 1 ? 'record has' : 'records have'} no point, because the type is not embedded${which && `: ${which}`}.` : '';
+  });
   const none = $derived(!status ? '' : !status.endpoint ? 'No embeddings are configured, so there is nothing to place.'
-    : status.pending ? `${status.pending} ${status.pending === 1 ? 'record is' : 'records are'} waiting to be embedded.` : status.failed ? `${status.failed} ${status.failed === 1 ? 'record' : 'records'} could not be embedded.` : 'No record has an embedding.');
+    : status.pending ? `${status.pending} ${status.pending === 1 ? 'record is' : 'records are'} waiting to be embedded.` : status.failed ? `${status.failed} ${status.failed === 1 ? 'record' : 'records'} could not be embedded.` : leftOut || 'No record has an embedding.');
   let tall = $state(0);
 </script>
 
@@ -113,6 +120,7 @@
       <Waiting {list} />
       {#if by === 'state' && gone && !settings.past}{@render hidden(gone === 1 ? '1 record is not current' : `${gone} records are not current`)}
       {:else if gone && settings.past}<p class="quiet small">Hollow points are not current.</p>{/if}
+      {#if leftOut && status?.endpoint}<p class="quiet small">{leftOut}</p>{/if}
     </aside>
   </div>
 {/if}

@@ -6,7 +6,7 @@ export default function setup() {
   // which a concurrent `cargo test` runs.
   const lua = process.env.MEMI_UI_LUA === '1';
   const output = execFileSync('cargo', [
-    'test', '--target-dir', lua ? 'target/e2e-lua' : 'target/e2e', ...(lua ? ['--features', 'lua'] : []),
+    'test', '--target-dir', lua ? 'target/e2e-lua' : 'target/e2e', '--features', lua ? 'test-hooks,lua' : 'test-hooks',
     '--test', 'ui_browser_fixture', '--no-run', '--message-format=json',
   ], { cwd: resolve(import.meta.dirname, '../../..'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 32 * 1024 * 1024 });
   const target = output.trim().split('\n').map((line) => JSON.parse(line)).find(

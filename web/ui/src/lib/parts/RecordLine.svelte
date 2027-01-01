@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import { stateSays, tooPrivate, waitSays } from '../lifetime';
   import { place } from '../place.svelte';
   import { excerptOf, piecesOf } from '../search/why';
   import { names, overview } from '../store.svelte';
@@ -35,7 +36,7 @@
   <a class={{ bare: leave.includes('type') }} href={place.recordHref(record.id)} data-sveltekit-reset="false">
     {#if !leave.includes('type')}<span class="badge"><Mark name={mark} /></span>{/if}
     <span class="title"><span class="trunc">{@render words(title.title)}</span><PrivacyLabel scope={record.scope} /></span>
-    {#if facts || rest || record.state !== 'live'}<span class="trunc quiet small sub">{#if record.state !== 'live'}<span class="state">{record.state}</span>{/if}{#if facts}<span>{facts}</span>{/if}{#if rest}<span>{@render words(rest)}</span>{/if}</span>{/if}
+    {#if facts || rest || record.state !== 'live'}<span class={['trunc quiet small sub', { whole: tooPrivate(record) }]}>{#if record.state !== 'live'}<span class="state">{stateSays(record)}</span>{/if}{#if waitSays(record)}<span class="state">{waitSays(record)}</span>{/if}{#if facts}<span>{facts}</span>{/if}{#if rest}<span>{@render words(rest)}</span>{/if}</span>{/if}
   </a>
   <span class="end">{#if time}<When at={record.updated_at} />{/if}{@render end?.()}</span>
   {#if below}<div class="below">{@render below()}</div>{/if}
@@ -53,10 +54,15 @@
   .title { display: flex; gap: 6px; align-items: baseline; font-weight: 500; }
   .title :global(.privacy-label) { flex: none; }
   .sub { grid-column: 2; }
-  .sub > span + span::before { content: '\00b7'; margin: 0 6px; }
+  .sub > span:not(:last-child)::after { content: '\00b7'; margin: 0 6px; color: var(--muted); }
+  .sub.whole { white-space: normal; }
   .state { color: var(--text); }
   .end { display: flex; flex-direction: column; align-items: flex-end; padding-right: 12px; color: var(--muted); font-size: 12.5px; }
   .below { grid-column: 1 / 3; padding: 0 12px 10px 42px; min-width: 0; }
-  @media (max-width: 760px) { .title .trunc { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; } }
+  @media (max-width: 760px) { .title .trunc { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; }
+    /* Why a record is not live takes the room of the rest, which then goes below it. */
+    .sub:has(.state) { white-space: normal; }
+    .sub:has(.state) > span { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+  }
   mark { background: var(--accent-soft); color: inherit; border-radius: 2px; }
 </style>

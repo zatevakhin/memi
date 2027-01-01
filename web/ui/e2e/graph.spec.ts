@@ -18,6 +18,75 @@ async function noOverlap(page: Page) {
   expect(hits).toEqual([]);
 }
 
+test('A record that lost its place to another stays expired when the clock is put right', async ({ page, memi }) => {
+  await memi.define(`
+name = "shop"
+description = "Invented"
+relations = [{ name = "posted_at", from = ["memory"], to = ["org"], description = "Where it hangs" }]
+[types.shift]
+kind = "note"
+behavior = "current"
+description = "Who has the shift"
+identity = ["day"]
+expire.after = "1h"
+[types.shift.fields]
+day = { type = "string", required = true }
+who = { type = "string", required = true }
+`);
+  for (const scope of ['home', 'drawer']) await memi.run('package', 'bind', 'shop', scope);
+  const shift = async (day: string, who: string, scope = 'home') => {
+    const id = await memi.write({ type: 'shift', fields: { day, who }, summary: `${who} on ${day}`, entities: ['org:depot'], scope });
+    await memi.run('--scope', scope, 'link', 'add', id, 'org:depot', '--relation', 'posted_at');
+    return id;
+  };
+  const replaced = await shift('monday', 'Ada');
+  const kept = await shift('tuesday', 'Cyd');
+  const hidden = await shift('monday', 'Eve', 'drawer');
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
+  await memi.clock('+2h');
+  await shift('monday', 'Ben');
+  const hiddenSuccessor = await shift('monday', 'Fay', 'drawer');
+  await memi.run('wait', '--pending');
+  // By the fast clock, Cyd's time is over as well.
+  await open(page, memi, 'search/type/shift');
+  await expect(page.getByRole('heading', { name: '1 record', exact: true })).toBeVisible();
+
+  await memi.clock(null);
+  const answers: string[] = [];
+  page.on('response', async (response) => { if (response.url().includes('/ui/api/') && !response.url().includes('activity')) answers.push(await response.text().catch(() => '')); });
+  const fresh = async (path: string) => { await page.goto('about:blank'); await open(page, memi, path); };
+  const line = (text: string) => page.locator('main .rows .line').filter({ hasText: text });
+  await fresh('');
+  await expect(page.getByRole('heading', { name: /^Records\s*2$/ })).toBeVisible();
+  await expect(page.getByText('1 expired')).toBeVisible();
+  await fresh('search/type/shift');
+  await expect(page.getByRole('heading', { name: '2 records', exact: true })).toBeVisible();
+  await expect(line('Ada')).toHaveCount(0);
+  await fresh('search/state/expired');
+  await expect(line('Ada')).toContainText('expired');
+  await expect(line('Cyd')).toHaveCount(0);
+  await fresh('map');
+  await expect(page.getByRole('application', { name: 'Map of 2 records' })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: '1 not current' })).toBeVisible();
+  await fresh('entity/org:depot');
+  await expect(page.getByRole('region', { name: /^Records/ }).getByRole('heading', { level: 2 })).toHaveText('Records 2');
+  await expect(page.getByRole('region', { name: /^Relations/ }).getByRole('listitem')).toHaveCount(3);
+  await fresh('graph/entity/org:depot');
+  const ties = page.getByRole('group', { name: 'What this is connected with' });
+  await expect(ties.getByRole('button')).toHaveText(['1 expired']);
+  await expect(ties.getByRole('link', { name: /^Cyd on tuesday/ })).toBeVisible();
+  await expect(ties.getByRole('link', { name: /^Ada/ })).toHaveCount(0);
+  await ties.getByRole('button', { name: '1 expired' }).click();
+  await expect(page.getByRole('complementary').getByRole('listitem').filter({ hasText: 'Ada on monday' })).toBeVisible();
+  for (const [id, state] of [[replaced, 'expired'], [kept, 'live']]) {
+    await fresh(`graph/record/${id}`);
+    await expect(page.getByRole('complementary').getByText('expired', { exact: true })).toHaveCount(state === 'expired' ? 1 : 0);
+  }
+  // Nothing of the private scope came to this page at all.
+  expect(answers.length).toBeGreaterThan(10);
+  for (const secret of ['Eve', 'Fay', hidden, hiddenSuccessor]) expect(answers.filter((answer) => answer.includes(secret))).toEqual([]);
+});
+
 test('A store with packages', async ({ page, memi }) => {
   await fill(memi);
   for (const [width, height] of [[1440, 900], [1024, 768], [390, 844]]) {

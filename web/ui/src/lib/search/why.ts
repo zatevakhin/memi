@@ -15,6 +15,13 @@ const place = (rank: number) => {
 const list = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 const short = (value: number) => String(Math.round(value * 1000) / 1000);
 
+/** Why the meaning of a record was not compared. */
+function withoutMeaning({ embedding }: Match, all: boolean) {
+  if (embedding?.reason === 'type') return 'Not compared: its type is not embedded';
+  if (all) return 'Not compared';
+  return embedding?.state === 'pending' ? 'Not compared yet: it waits for its embedding' : 'Not among the closest in meaning';
+}
+
 /**
  * Why a record ranks where it does, in words, largest part first. `without` names signals that took no part
  * in the whole search, which is something else than a signal that did not find this record.
@@ -28,7 +35,7 @@ export function reasonsOf(match: Match, without: string[] = []): Reason[] {
       ? { name: 'Words', says: without.includes('keyword') ? 'Not compared' : 'Your words are not in it', part: null }
       : { name: 'Words', says: `Your words are in it, ${place(keyword.rank)} best match`, part: parts.keyword, numbers: `rank ${keyword.rank}, score ${short(keyword.score ?? 0)}` },
     semantic.rank === null
-      ? { name: 'Meaning', says: without.includes('semantic') ? 'Not compared' : 'Not among the closest in meaning', part: null }
+      ? { name: 'Meaning', says: withoutMeaning(match, without.includes('semantic')), part: null }
       : { name: 'Meaning', says: `${Math.round((semantic.similarity ?? 0) * 100)} % alike, ${place(semantic.rank)} closest`, part: parts.semantic, numbers: `rank ${semantic.rank}, similarity ${short(semantic.similarity ?? 0)}` },
     found.length
       ? { name: 'Names', says: `Your words name ${list(found)}`, part: parts.structured }

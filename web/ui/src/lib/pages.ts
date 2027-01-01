@@ -1,6 +1,6 @@
 import { ApiError, ask } from './api';
 import type { ScopeRequest } from './scopes';
-import type { GraphResult, Memory, MemoryDetails, QueryResult } from './types';
+import type { GetResult, GraphResult, Memory, MemoryDetails, QueryResult } from './types';
 
 export type Page = { items: Memory[]; more: boolean; warnings?: QueryResult['warnings'] };
 
@@ -25,6 +25,23 @@ export async function byId(ids: Iterable<string>, selection: { scopes: string[];
   // `get` says which of several are missing, but fails when it is asked for a single one that is.
   const read = (ids: string[]) => ask<{ memories: MemoryDetails[] }>('get', { ids, ...selection }).then(({ memories }) => memories, (error) => { if (ids.length === 1 && error.code === 'not_found') return []; throw error; });
   return (await Promise.all(chunks.map(read))).flat();
+}
+
+/**
+ * The record somebody opened, which may be a forgotten one. A selection limits what it is connected with and what
+ * is told of that. Nothing when the selection leaves out the scope of the record itself.
+ */
+export async function openedRecord(id: string, selection?: ScopeRequest): Promise<MemoryDetails | undefined> {
+  const { memories } = await ask<GetResult>('get', { ids: [id], include_forgotten: true, ...selection });
+  if (memories.length || !selection) return memories[0];
+  // Get opens only what the selection covers by itself. As the root of a graph a known ID opens too, within the same limits.
+  try {
+    return (await ask<GraphResult>('graph', { node: id, include_forgotten: true, ...selection })).memories.find((one) => one.id === id);
+  } catch (error) {
+    // Get has found the record, so it is the selection that denies it and not the server.
+    if (error instanceof ApiError && error.code === 'permission_denied') return undefined;
+    throw error;
+  }
 }
 
 /** Only follow IDs already admitted by the selected walk or records page. */

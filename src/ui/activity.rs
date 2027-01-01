@@ -347,18 +347,18 @@ pub(super) fn describe(
     let now = model::timestamp(model::now());
     let mut records = HashMap::new();
     let mut statement = conn.prepare_cached(&format!(
-        "SELECT m.public_id,s.name,m.kind,m.type,m.status,m.expires_at,m.summary,{} FROM memories m
+        "SELECT m.public_id,s.name,m.kind,m.type,{},m.summary,{} FROM memories m
         JOIN scopes s ON s.id=m.scope_id WHERE m.public_id IN (SELECT value FROM json_each(?1))",
+        state_at_sql!("?2"),
         title::COLUMNS
     ))?;
-    let mut rows = statement.query([&ids])?;
+    let mut rows = statement.query([&ids, &now])?;
     while let Some(row) = rows.next()? {
         let scope: String = row.get(1)?;
         if !policy.allows(&scope) {
             continue;
         }
         let id: String = row.get(0)?;
-        let expires_at: Option<String> = row.get(5)?;
         records.insert(
             id.clone(),
             Record {
@@ -366,13 +366,9 @@ pub(super) fn describe(
                 scope,
                 kind: row.get(2)?,
                 type_name: row.get(3)?,
-                state: model::effective_state(
-                    &row.get::<_, String>(4)?,
-                    expires_at.as_deref(),
-                    &now,
-                ),
-                summary: model::default_summary(&row.get::<_, String>(6)?),
-                untitled: Untitled::read(row, 7)?,
+                state: row.get(4)?,
+                summary: model::default_summary(&row.get::<_, String>(5)?),
+                untitled: Untitled::read(row, 6)?,
             },
         );
     }

@@ -22,7 +22,7 @@ use crate::{
     },
     retrieval::{self, Privacy, RecallRequest, RecallResult, ScopeSelection, add_scopes},
     server::Server,
-    store::entities::filter_matches,
+    store::{entities::filter_matches, records::LIVE},
     views::Condition,
 };
 
@@ -175,10 +175,7 @@ async fn count(server: &Server, request: TallyRequest) -> Result<Tally> {
             let entities = filter_matches(&tx, &request.filters.entities)?;
             let mut conditions = Conditions::default();
             conditions.filters(request.filters, &entities)?;
-            conditions.add(
-                "m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?)",
-                [now.into()],
-            );
+            conditions.add(LIVE, [now.into()]);
             add_scopes(&mut conditions, scopes);
             narrow.apply(&tx, &policy, scopes, &mut conditions)?;
             let mut statement = tx.prepare(&format!(

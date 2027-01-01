@@ -31,6 +31,14 @@ describe('changes', () => {
     expect(lines[0]).toMatchObject({ key: 'new', what: 'replaced', replaced: { id: 'old' } });
   });
 
+  it('count a clean-up step once instead of listing the part of it that is described', () => {
+    const ids = Array.from({ length: 100 }, (_, n) => `r${n}`);
+    const gone = ids.slice(0, 20).map((id) => record(id, { state: 'forgotten' }));
+    const data = { state: 'forgotten', reason: 'type_cleanup', count: 100 };
+    const lines = linesOf([change('memory.created', [gone[0]]), change('memory.forgotten', gone, { ids, undescribed: 80, data }), change('memory.forgotten', [record('z', { state: 'forgotten' })], { data })]);
+    expect(lines.map((line) => [line.name ?? line.key, line.what])).toEqual([['z', 'forgotten'], ['100 records', 'forgotten by type'], ['r0', 'forgotten']]);
+  });
+
   it('say what happened to records that are gone and to definitions', () => {
     const lines = linesOf([
       change('memory.forgotten', [record('a', { state: 'forgotten' })]),

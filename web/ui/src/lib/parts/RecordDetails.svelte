@@ -2,12 +2,15 @@
   import { to } from '../address';
   import { ask } from '../api';
   import { namesOf } from '../entities';
-  import { byId } from '../pages';
+  import { embeddingSays, expirySays, restoreCommand, waitExplained } from '../lifetime';
+  import { byId, openedRecord, selectedDetails } from '../pages';
   import { Read } from '../read.svelte';
+  import type { ScopeRequest } from '../scopes';
   import { names } from '../store.svelte';
   import { keyName, named } from '../title';
   import { exact } from '../time.svelte';
-  import type { GetResult, HistoryResult, Link, Memory } from '../types';
+  import type { HistoryResult, Link, Memory } from '../types';
+  import Copy from './Copy.svelte';
   import Icon from './Icon.svelte';
   import Mark from './Mark.svelte';
   import Note from './Note.svelte';
@@ -17,25 +20,38 @@
   import Trouble from './Trouble.svelte';
   import When from './When.svelte';
 
-  let { id }: { id: string } = $props();
+  let { id, selection, state: current = $bindable() }: { id: string; /** What the page beside it is limited to. */ selection?: ScopeRequest; /** The state of the record once it is read. */ state?: string } = $props();
   /** The record and those its lists name. */
-  // svelte-ignore state_referenced_locally (the panel makes a new one for each record)
+  // svelte-ignore state_referenced_locally (the panel makes a new one for each record and selection)
   let shown = new Set([id]);
   // svelte-ignore state_referenced_locally
   const read = new Read(async () => {
-    const { memories } = await ask<GetResult>('get', { ids: [id] });
-    const record = memories[0];
+    // Only the record somebody opened may be a forgotten one. What it is connected with is read as on every page.
+    const record = await openedRecord(id, selection);
+    if (!record) return { record, known: [], named: [] };
     const near = record.near_duplicates ?? [];
     const others = new Set([
       ...record.links.outgoing.map((link) => link.to), ...record.links.incoming.map((link) => link.from),
       ...(record.derived_from ?? []).map((source) => source.id), ...near.map((other) => other.id),
     ]);
     shown = new Set([id, ...others]);
-    const [named, known] = await Promise.all([namesOf(record.entities), byId(others)]);
+    const [named, known] = await Promise.all([namesOf(record.entities), byId(others, selection)]);
+    // Those in a scope that only its name opens.
+    if (selection && known.length < others.size) known.push(...await selectedDetails([...others].filter((other) => !known.some((one) => one.id === other)), selection));
     return { record, known, named };
   }, { when: (change) => !change.ids.length || change.ids.some((other) => shown.has(other)) || !change.kind.startsWith('memory.') }).use();
 
   const record = $derived(read.value?.record);
+  $effect(() => { current = record?.state; });
+  // The stream does not say when an embedding is made.
+  $effect(() => {
+    if (record?.state !== 'live' || record.embedding.state !== 'pending') return;
+    const timer = setInterval(read.soon, 5000);
+    return () => clearInterval(timer);
+  });
+  const expiry = $derived(record && expirySays(record, exact));
+  const wait = $derived(record && waitExplained(record, record.type ? names.types.get(record.type) : undefined));
+  const embedding = $derived(record && embeddingSays(record));
   const known = $derived(new Map<string, Memory>((read.value?.known ?? []).map((other) => [other.id, other])));
   const called = $derived(new Map(read.value?.named));
   const relations = $derived.by(() => {
@@ -87,11 +103,13 @@
 
 {#if !record}
   <div class="body">
-    {#if read.error?.code === 'not_found'}<p>This record does not exist, or not any more.</p>{:else}<Trouble {read} />{/if}
+    {#if read.error?.code === 'not_found'}<p>This record does not exist, or not any more.</p>{:else if read.value}<p>This record is in a scope that the search leaves out.</p>{:else}<Trouble {read} />{/if}
   </div>
 {:else}
   <div class="body">
     <RecordSaid {record} {called} />
+
+    {#if record.state === 'forgotten'}<section><h3>Restore it with</h3><Copy text={restoreCommand(id)} label="the command" /></section>{/if}
 
     {#if others.length}
       <section>
@@ -109,7 +127,7 @@
       <section><h3>Near-duplicates</h3><RecordLinks items={record.near_duplicates.map((other) => ({ id: other.id, note: `${Math.round(other.similarity * 100)} % alike` }))} {known} /></section>
     {/if}
     {#if record.derived_from?.length}
-      <section><h3>Evidence</h3><RecordLinks items={record.derived_from.map((source) => ({ id: source.id, note: source.reason ? readable(source.reason) : undefined }))} {known} /></section>
+      <section><h3>Evidence</h3><RecordLinks items={record.derived_from.map((source) => ({ id: source.id, state: source.state, note: source.reason ? readable(source.reason) : undefined }))} {known} /></section>
     {/if}
     {#if record.references?.length}
       <section>
@@ -126,12 +144,14 @@
       {#if record.topics.length}<dt>Topics</dt><dd class="wrap">{#each record.topics as topic, at (topic)}{at ? ', ' : ''}<a href={to.list('topic', topic)}>{topic}</a>{/each}</dd>{/if}
       <dt>Created</dt><dd><When at={record.created_at} /></dd>
       {#if record.updated_at !== record.created_at}<dt>Changed</dt><dd><When at={record.updated_at} /></dd>{/if}
-      {#if record.expires_at}<dt>Expires</dt><dd>{exact(record.expires_at)}</dd>{/if}
+      {#if expiry}<dt>Expires</dt><dd>{expiry}</dd>{/if}
+      {#if wait}<dt>Forgetting</dt><dd>{wait}</dd>{/if}
+      {#if record.forgotten_at}<dt>Forgotten</dt><dd>{exact(record.forgotten_at)}{record.forgotten_by === 'type' ? ', by its type' : record.forgotten_by === 'manual' ? ', manually' : ''}</dd>{/if}
       {#if record.observed_at}<dt>Observed</dt><dd><When at={record.observed_at} /></dd>{/if}
       {#if record.recorded_by}<dt>Recorded by</dt><dd class="wrap">{record.recorded_by}{record.origin ? `, from ${readable(record.origin)}` : ''}</dd>{/if}
       <dt>Source</dt><dd class="wrap">{record.source}</dd>
       {#if record.change_reason}<dt>Reason</dt><dd>{readable(record.change_reason)}</dd>{/if}
-      {#if record.embedding.state === 'failed'}<dt>Embedding</dt><dd class="wrap"><Note tone="bad">Failed{record.embedding.error ? `: ${record.embedding.error.message}` : ''}</Note></dd>{/if}
+      {#if record.embedding.state === 'failed'}<dt>Embedding</dt><dd class="wrap"><Note tone="bad">Failed{record.embedding.error ? `: ${record.embedding.error.message}` : ''}</Note></dd>{:else if embedding}<dt>Embedding</dt><dd>{embedding}</dd>{/if}
       <dt>ID</dt><dd class="row"><code class="wrap">{id}</code><button class="btn plain icon small-icon" onclick={copy} aria-label={copied ? 'Copied' : 'Copy the ID'} title="Copy"><Icon name={copied ? 'check' : 'copy'} size={14} /></button></dd>
     </dl>
 

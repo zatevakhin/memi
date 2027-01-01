@@ -1,4 +1,4 @@
-import { definitionOf } from '../changes';
+import { CLEANED, definitionOf, isCleanup } from '../changes';
 import { keyName, type Title } from '../title';
 import type { ActivityEntity, ActivityRecord, Change, Named } from '../types';
 
@@ -15,6 +15,8 @@ export type Event = Subject & {
   detail?: string;
   /** The definition it is about. */
   definition?: { sort: 'package' | 'view'; name: string };
+  /** The state in which several records are now; a list has them. */
+  state?: string;
 };
 
 /** What the page can be limited to, and the engine's own kinds of event behind each. */
@@ -64,6 +66,10 @@ export function happened(events: Change[]): Event[] {
     const sources = Array.isArray(data.derived_from) ? data.derived_from.length : 0;
     if (error?.message) line.detail = error.message;
     if (sources) line.detail = `from ${sources} ${sources === 1 ? 'record' : 'records'}`;
+    if (isCleanup(event)) {
+      line.what = CLEANED;
+      if (ids.length > 1) line.state = 'forgotten';
+    }
     if (kind === 'embedding.reindexed') return { ...line, name: records(Number(data.queued ?? 0)) };
     if (ids.length === 1 && now.has(ids[0])) return { ...line, ...of(ids[0]) };
     return { ...line, name: subject === 'entity' ? 'An entity' : records(ids.length) };

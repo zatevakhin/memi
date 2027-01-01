@@ -495,22 +495,44 @@ pub(crate) fn decode_request(mut raw: Value) -> Result<QueryRequest> {
     Ok(request)
 }
 
+/// A page for the web UI. There the chosen scopes also limit what is told of a link, as in the details beside it.
 #[cfg(feature = "ui")]
 pub(crate) async fn query(server: &Server, request: QueryRequest) -> Result<QueryResult> {
     let scoped = server.scoped(false, None, None);
+    let selection = ScopeSelection::new(
+        &scoped,
+        &request.scopes,
+        request.default_scope.as_deref(),
+        false,
+    )?;
     server
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
-            match select_on(
-                &scoped,
-                &tx,
-                request,
-                Target::Page {
-                    explain_wait: false,
-                },
-            )? {
-                Selection::Page(page) => Ok(page),
+            match select_on(&scoped, &tx, request, Target::Page)? {
+                Selection::Page(mut page) => {
+                    let mut told = page
+                        .items
+                        .iter_mut()
+                        .filter(|item| item.memory.forget_wait_detail.is_some())
+                        .peekable();
+                    if told.peek().is_some() {
+                        let chosen = selection.eligible(&tx)?.names;
+                        let visible = scoped.policy.intersect_literals(&chosen);
+                        let now = model::timestamp(model::now());
+                        for item in told {
+                            item.memory.forget_wait_detail = None;
+                            super::retention::explain_link_wait(
+                                &tx,
+                                &mut item.memory,
+                                &now,
+                                &visible,
+                                scoped.default_privacy,
+                            )?;
+                        }
+                    }
+                    Ok(page)
+                }
                 Selection::Computed(_) => {
                     Err(Error::usage("select a declarative view for record results"))
                 }
@@ -534,7 +556,7 @@ pub(crate) async fn answer(
         .store
         .read(move |conn| {
             let tx = conn.unchecked_transaction()?;
-            match select_on(&scoped, &tx, request, Target::Page { explain_wait: true })? {
+            match select_on(&scoped, &tx, request, Target::Page)? {
                 Selection::Page(result) => Ok(QueryAnswer::Page(result)),
                 Selection::Computed(mut plan) => {
                     #[cfg(feature = "lua")]
@@ -553,9 +575,7 @@ pub(crate) async fn answer(
 }
 
 enum Target<'a> {
-    Page {
-        explain_wait: bool,
-    },
+    Page,
     #[cfg_attr(not(feature = "lua"), allow(dead_code))]
     Ids(&'a mut dyn FnMut() -> Result<()>),
 }
@@ -1075,15 +1095,13 @@ fn select_on(
             continue;
         }
         memory.forget_wait = super::retention::wait_reason(conn, &memory, &now)?;
-        if matches!(target, Target::Page { explain_wait: true }) {
-            super::retention::explain_link_wait(
-                conn,
-                &mut memory,
-                &now,
-                &server.policy,
-                server.default_privacy,
-            )?;
-        }
+        super::retention::explain_link_wait(
+            conn,
+            &mut memory,
+            &now,
+            &server.policy,
+            server.default_privacy,
+        )?;
         memories.push((memory, insight));
         if memories.len() > limit as usize {
             break;

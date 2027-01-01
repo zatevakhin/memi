@@ -27,7 +27,7 @@ use crate::{
     ops::read::Warning,
     retrieval::Privacy,
     server::{ScopePolicy, Server},
-    store,
+    store::{self, records::live_at_sql},
     vocab::Catalog,
 };
 
@@ -252,13 +252,14 @@ impl Nodes {
             groups: Vec::new(),
             fields: Vec::new(),
         };
-        let mut statement = conn.prepare_cached(
+        let mut statement = conn.prepare_cached(concat!(
             "SELECT m.id,m.public_id,m.scope_id,m.kind,m.type,
                 CASE WHEN m.type IS NOT NULL THEN m.fields_json END FROM memories m
-            WHERE m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?2)
-            AND m.scope_id IN (SELECT value FROM json_each(?1))
+            WHERE ",
+            live_at_sql!("m", "?2"),
+            " AND m.scope_id IN (SELECT value FROM json_each(?1))
             ORDER BY m.created_at DESC,m.public_id DESC",
-        )?;
+        ))?;
         let mut rows = statement.query(params![selected.ids, now])?;
         while let Some(row) = rows.next()? {
             let kind: String = row.get(3)?;
@@ -579,12 +580,13 @@ fn links(
         }
     }
 
-    let mut statement = conn.prepare_cached(
+    let mut statement = conn.prepare_cached(concat!(
         "SELECT DISTINCT p.from_entity,p.to_entity,p.relation FROM memory_projections p
         JOIN memories m ON m.id=p.memory_id
-        WHERE m.status='live' AND (m.expires_at IS NULL OR m.expires_at>?2)
-        AND m.scope_id IN (SELECT value FROM json_each(?1))",
-    )?;
+        WHERE ",
+        live_at_sql!("m", "?2"),
+        " AND m.scope_id IN (SELECT value FROM json_each(?1))",
+    ))?;
     let mut rows = statement.query(params![selected.ids, now])?;
     while let Some(row) = rows.next()? {
         let ends = (

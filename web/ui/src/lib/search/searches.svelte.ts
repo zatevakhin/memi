@@ -13,8 +13,8 @@ export const PAGE = 50;
 /** Records that say nearly the same: one, and each other with how alike it is. */
 export type Alike = { id: string; one: Memory; others: { record: Memory; similarity: number }[] };
 export type Found = {
-  /** The question this answers, and without how many rows and in which order. */
-  question: string; asked: string;
+  /** The question this answers, without how many rows and in which order, and only its scopes. */
+  question: string; asked: string; limits: string;
   records: Memory[]; more: boolean;
   /** Only with a query that ranks. */
   ranked?: { query: string; matches: Match[]; degraded: NonNullable<RecallResult['degraded']>; warnings: RecallResult['warnings'] };
@@ -40,19 +40,25 @@ export class Search {
   sort = $state.raw<{ field: string; direction: 'asc' | 'desc' }>();
   /** What the reader has opened: explanations, fields, the related records. */
   open = $state.raw<string[]>([]);
-  found = new Read(() => this.#find(), { settle: 8000 });
+  found = new Read(async () => { const { limits } = this; return { ...await this.#find(), limits }; }, { settle: 8000 });
   counts = new Read(() => this.#count());
   constructor(private table = false) {}
 
-  type = $derived(this.filters.type ? names.types.get(this.filters.type) : undefined);
-  selection = $derived(scopeRequest(this.scopes));
-  patterns = $derived(this.selection.scopes);
-  /** The query ranks, except in a list of a check, which it only narrows. */
-  ranks = $derived(Boolean(this.query) && !this.filters.check);
-  question = $derived(JSON.stringify([this.query, this.selection, this.filters, this.shown, this.sort, Boolean(this.type)]));
-  asked = $derived(JSON.stringify([this.query, this.selection, this.filters]));
+  // Not derived: a search outlives the page that first asks for it, which is made anew for another privacy level,
+  // and what belongs to a page that is gone keeps its last value.
+  get type() { return this.filters.type ? names.types.get(this.filters.type) : undefined; }
+  get selection() { return scopeRequest(this.scopes); }
+  get patterns() { return this.selection.scopes; }
+  get limits() { return JSON.stringify(this.selection); }
+  /** The query ranks, except in a list of a check or of forgotten records, which it only narrows. */
+  get ranks() { return Boolean(this.query) && !this.filters.check && this.filters.state !== 'forgotten'; }
+  get question() { return JSON.stringify([this.query, this.selection, this.filters, this.shown, this.sort, Boolean(this.type)]); }
+  get asked() { return JSON.stringify([this.query, this.selection, this.filters]); }
   /** What the counts depend on. */
-  counted = $derived(JSON.stringify([this.selection, this.filters, Boolean(this.type)]));
+  get counted() { return JSON.stringify([this.selection, this.filters, Boolean(this.type)]); }
+
+  /** A row of the last answer. Until other scopes have their own, it does not say what only the earlier ones told. */
+  row = (record: Memory): Memory => (record.forget_wait_detail && this.found.value?.limits !== this.limits ? { ...record, forget_wait_detail: undefined } : record);
 
   copy() {
     const copy = new Search(this.table);
@@ -62,7 +68,7 @@ export class Search {
     return copy;
   }
 
-  async #find(): Promise<Found> {
+  async #find(): Promise<Omit<Found, 'limits'>> {
     const { query, question, asked, filters, shown, selection } = this;
     const { check, state } = filters;
     const named = (records: Memory[]) => namesIn(records, names.types);
@@ -97,7 +103,7 @@ export class Search {
       ...(filters.kind ? { validation: 'untyped' } : {}),
       ...(this.sort ? { order_by: this.sort } : {}),
     }, check ? shown + PAGE : shown);
-    if (check === 'evidence') return { question, asked, records, more, called: await named(records), others: await selectedDetails(records.flatMap((record) => (record.derived_from ?? []).filter((source) => source.reason || source.state !== 'live').map((source) => source.id)), selection) };
+    if (check === 'evidence') return { question, asked, records, more, called: await named(records), others: await selectedDetails(records.flatMap((record) => (record.derived_from ?? []).filter((source) => source.reason).map((source) => source.id)), selection) };
     if (check !== 'near-duplicates') return { question, asked, records, more, others: [], called: await named(records) };
     // Read details for the other half of each pair and its similarity.
     const full = await selectedDetails(records.map((record) => record.id), selection);

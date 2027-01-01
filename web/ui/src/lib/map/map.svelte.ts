@@ -9,8 +9,8 @@ import { decodeMap, umapUnavailable, type MapResponse, type Point, type Projecti
 import { settings, type Mode } from './settings.svelte';
 import type { Job, News } from './umap.worker';
 
-/** Only these can change where a record stands or how it is marked. */
-const about = (change: Change) => /^(memory|insight)\./.test(change.kind) || change.kind === 'import.completed';
+/** Only these can change where a record stands or how it is marked. A package can switch the embedding of a type. */
+const about = (change: Change) => /^(memory|insight)\./.test(change.kind) || change.kind === 'import.completed' || change.kind === 'package.changed';
 /** After these a record has no place any more. */
 const leaves = (change: Change) => change.kind === 'memory.forgotten' || change.kind === 'memory.purged';
 /** A record without a new embedding after this long will not get one soon. */
@@ -63,7 +63,7 @@ class MapState {
       if (settings.live && !this.#shown) return;
       for (const id of change?.ids ?? []) if (leaves(change!)) this.#touched.delete(id); else this.#touched.set(id, Date.now());
       if (settings.live) return;
-      if (!change) this.unsure = true;
+      if (!change || change.kind === 'package.changed') this.unsure = true;
       else this.waiting = new Set([...this.waiting, ...change.ids]);
     });
     this.#listening = true;

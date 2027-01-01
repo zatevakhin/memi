@@ -1,4 +1,5 @@
 import { to, type DefinitionSort } from '../address';
+import { settingsOf } from './settings';
 import type { CatalogResult, EntityTypeDef, FieldDef, KindDef, Overview, RelationDef, TypeDef, ViewDef } from '../types';
 
 export type Definition =
@@ -22,9 +23,9 @@ export function definitionsOf(catalog: CatalogResult, pkg: string): Definition[]
 
 const fieldText = (fields: Record<string, FieldDef>) => Object.entries(fields).flatMap(([name, field]) => [name, field.type, field.description, ...(field.values ?? []), ...(field.accepts ?? [])]);
 
-/** Everything of a definition the filter looks at: names, descriptions and accepted values. */
+/** Everything of a definition the filter looks at: names, descriptions, accepted values and settings. */
 export function textOf({ name, def, sort }: Definition): string {
-  const more = sort === 'type' ? fieldText(def.fields) : sort === 'view' || sort === 'operation' ? fieldText(def.parameters) : sort === 'relation' ? [def.inverse, ...(def.roles ?? [])] : sort === 'entity' ? def.examples ?? [] : [];
+  const more = sort === 'type' ? [...fieldText(def.fields), ...settingsOf(def).flatMap(({ key, value }) => [key, value])] : sort === 'view' || sort === 'operation' ? fieldText(def.parameters) : sort === 'relation' ? [def.inverse, ...(def.roles ?? [])] : sort === 'entity' ? def.examples ?? [] : [];
   return [name, def.description, ...more].filter(Boolean).join('\n').toLowerCase();
 }
 

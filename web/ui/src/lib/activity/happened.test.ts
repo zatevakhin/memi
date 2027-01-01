@@ -36,6 +36,19 @@ describe('what happened', () => {
     expect(lines[1].definition).toEqual({ sort: 'package', name: 'glim' });
   });
 
+  it('tells an automatic clean-up from what somebody forgot, with its visible count', () => {
+    const ids = Array.from({ length: 37 }, (_, n) => `r${n}`);
+    const data = { state: 'forgotten', reason: 'type_cleanup' };
+    const [one, many, manual] = happened([
+      event('memory.forgotten', { records: [record('a')], data: { state: 'forgotten' } }),
+      event('memory.forgotten', { ids, records: ids.slice(0, 20).map((id) => record(id)), undescribed: 17, data }),
+      event('memory.forgotten', { records: [record('b')], data }),
+    ]);
+    expect([many.name, many.what, many.state, many.record]).toEqual(['37 records', 'forgotten by type', 'forgotten', undefined]);
+    expect([one.record?.id, one.what, one.state]).toEqual(['b', 'forgotten by type', undefined]);
+    expect([manual.record?.id, manual.what]).toEqual(['a', 'forgotten']);
+  });
+
   it('is grouped by day', () => {
     const at = (day: number, hour: number) => ({ time: new Date(2030, 0, day, hour).toISOString() });
     expect(days([at(2, 1), at(1, 23), at(1, 0)]).map((day) => day.lines.length)).toEqual([1, 2]);

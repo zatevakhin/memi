@@ -121,3 +121,42 @@ test('The status is read every 15 seconds, and never in a hidden tab', async ({ 
   await page.clock.runFor(5 * 60_000);
   await expect(section(page)).toContainText(/Running for [5-9] min/);
 });
+
+test('Records left out by their type are neither waiting nor failed', async ({ page, memi }) => {
+  const type = (embed: boolean) => `
+name = "wabe"
+description = "One type"
+[types.borogove]
+kind = "note"
+behavior = "record"
+description = "A borogove"
+embed = ${embed}
+`;
+  const notes = (...texts: string[]) => texts.map((text) => ({ type: 'borogove', text }));
+  await memi.define(type(false));
+  for (const scope of ['home', 'drawer']) await memi.run('package', 'bind', 'wabe', scope);
+  await memi.batch(notes('One', 'Two', 'Three'));
+  await memi.batch(notes('Four'), 'drawer');
+  await memi.run('maintenance', 'forget', await memi.write({ type: 'borogove', text: 'Five' }));
+  await memi.run('maintenance', 'describe-scope', 'drawer', '--privacy', 'private');
+  await open(page, memi);
+  await expect(section(page)).toContainText(/Nothing to embed.*3 left out by their type/s);
+  await section(page).getByRole('link').click();
+  await expect(details(page)).toContainText(/Embedded\s*0\s*Waiting\s*0\s*Failed\s*0\s*Left out\s*3\s*Not embedded, as the type says: borogove/);
+  await details(page).getByRole('link', { name: 'borogove' }).click();
+  await expect(page.locator('[id="wabe/type/borogove"]')).toContainText('Never embedded');
+  // Each level counts its own records.
+  await open(page, memi);
+  await page.getByRole('button', { name: /1 private scope not shown/ }).click();
+  await expect(section(page)).toContainText('4 left out by their type');
+  await page.getByRole('button', { name: 'Privacy', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Show private' }).uncheck();
+  await expect(section(page)).toContainText('3 left out by their type');
+  // Without the setting there is nothing to explain.
+  await memi.define(type(true));
+  await memi.run('wait', '--pending');
+  await page.goto('about:blank');
+  await open(page, memi, '?server');
+  await expect(details(page)).toContainText('Embeddings up to date');
+  await expect(details(page)).not.toContainText('Left out');
+});

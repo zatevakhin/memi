@@ -21,7 +21,7 @@
 
 ## 5. Web page only
 
-- [ ] 10. Consume the shipped JSON in the read-only UI. Verify See the settings of a type, Review an expired record on the web, Open a forgotten record and Understand missing embeddings in `tests/ui_reads.rs`, `tests/ui_map.rs`, `web/ui/e2e/views.spec.ts`, `web/ui/e2e/search.spec.ts`, `web/ui/e2e/detail.spec.ts`, `web/ui/e2e/activity.spec.ts`, `web/ui/e2e/map.spec.ts` and `web/ui/e2e/server.spec.ts`. Update `docs/reference/ui.md`.
+- [x] 10. Consume the shipped JSON in the read-only UI. Verify See the settings of a type, Review an expired record on the web, Open a forgotten record and Understand missing embeddings in `tests/ui_reads.rs`, `tests/ui_map.rs`, `web/ui/e2e/views.spec.ts`, `web/ui/e2e/search.spec.ts`, `web/ui/e2e/detail.spec.ts`, `web/ui/e2e/activity.spec.ts`, `web/ui/e2e/map.spec.ts` and `web/ui/e2e/server.spec.ts`. Update `docs/reference/ui.md`.
 
 ## Gates and overlap
 

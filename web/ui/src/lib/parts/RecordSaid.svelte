@@ -1,5 +1,6 @@
 <script lang="ts">
   import { to } from '../address';
+  import { stateSays } from '../lifetime';
   import { names } from '../store.svelte';
   import { cut, keyName, named, valueText } from '../title';
   import type { Memory } from '../types';
@@ -34,13 +35,12 @@
   const LONG = 700;
   let all = $state(false);
   const folded = $derived(brief && !all && (text.length > LONG || text.split('\n').length > 14));
-  const readable = (word: string) => word.replace(/_/g, ' ');
 </script>
 
 <section class="said">
   <PrivacyLabel scope={record.scope} />
   {#if !said}<svelte:element this={heading} class={['title wrap', { long: title.length > 120 }]}>{title}</svelte:element>{/if}
-  {#if record.state !== 'live'}<Note tone="warn">{readable(record.state)}{record.status_reason ? `: ${record.status_reason}` : ''}</Note>{/if}
+  {#if record.state !== 'live'}<Note tone="warn">{stateSays(record)}{record.status_reason && record.forgotten_by !== 'type' ? `: ${record.status_reason}` : ''}</Note>{/if}
   {#if record.support === 'needs_review' || record.support === 'unsupported'}<Note tone="warn">Its evidence has changed</Note>{/if}
   {#if text}<p class={['text wrap', { folded }]}>{text}</p>{/if}
   {#if folded}<button class="btn link" onclick={() => { all = true; }}>All of the text</button>{/if}

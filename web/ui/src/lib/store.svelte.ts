@@ -19,6 +19,9 @@ export const scopes = new Read(() => ask<CatalogResult>('catalog', { section: 's
 /** Nothing is there and nothing ever was. For pages that use `overview`. */
 export const isEmpty = () => overview.value?.records === 0 && !overview.value.warnings?.length && live.status !== 'waiting' && !live.events.length;
 
+/** The types whose records get no embedding. */
+export const notEmbedded = () => [...names.types.values()].filter((type) => type.embed === false);
+
 export type MarkOf = 'scope' | 'state';
 /** The store's own names, from its catalog. */
 class Names {

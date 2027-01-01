@@ -45,8 +45,10 @@
   $effect.pre(() => { void answered; untrack(() => { list.apply(); alike.apply(); }); });
   const called = $derived(new Map(found?.called));
   const matches = $derived(new Map(found?.ranked?.matches.map((match) => [match.id, match])));
+  /** Said once for the type, whatever the server says of it or of the service, which has no part in it. */
+  const byWords = $derived(Boolean(found?.ranked) && search.type?.embed === false);
   const without = $derived(found?.ranked?.degraded.map((one) => one.signal) ?? []);
-  const warned = $derived((found?.ranked?.warnings ?? []).filter((one) => one.code !== 'insight_support' && one.code !== 'privacy'));
+  const warned = $derived((found?.ranked?.warnings ?? []).filter((one) => one.code !== 'insight_support' && one.code !== 'privacy' && !(byWords && one.code === 'embedding_excluded')));
   const leftOut = $derived(warned.filter((one) => one.code === 'insight_excluded').length);
   const check = $derived(search.filters.check);
   const chosen = $derived(search.filters.type ?? search.filters.kind);
@@ -105,7 +107,8 @@
     </div>
     {#if read.error}<Trouble {read} />{:else if !found}<Trouble {read} />{/if}
     {#if found && !failed}
-      {#each found.ranked?.degraded ?? [] as one (one.signal)}
+      {#if byWords}<p class="note quiet">Searched by words only: records of this type are not embedded</p>{/if}
+      {#each (found.ranked?.degraded ?? []).filter((one) => !(byWords && one.signal === 'semantic')) as one (one.signal)}
         <p class="note"><Note tone="warn">{one.signal === 'semantic' ? 'Searched by words only, not by meaning' : `The search ran without ${one.signal}`}<span class="quiet">: {one.message ?? one.reason.replace(/_/g, ' ')}</span></Note></p>
       {/each}
       {#if leftOut}<p class="note"><Note tone="warn">{leftOut === 1 ? '1 record is left out' : `${leftOut} records are left out`}: <a href={to.list('check', 'evidence')}>changed evidence</a></Note></p>{/if}
@@ -122,8 +125,8 @@
                 {#snippet below()}{#if record.support && record.support !== 'supported'}<Note tone="warn"><span class="small">Its evidence has changed</span></Note>{/if}{#if opened}<Why {match} {without} />{/if}{/snippet}
               </RecordLine>
             {:else if check}
-              <RecordLine {record} {called}>{#snippet below()}<Finding {check} {record} others={found.others} />{/snippet}</RecordLine>
-            {:else}<RecordLine {record} {called} leave={chosen ? ['type'] : []} about={search.filters.entity?.key} />{/if}
+              <RecordLine record={search.row(record)} {called}>{#snippet below()}<Finding {check} {record} others={found.others} />{/snippet}</RecordLine>
+            {:else}<RecordLine record={search.row(record)} {called} leave={chosen ? ['type'] : []} about={search.filters.entity?.key} />{/if}
           {/each}
         {/if}
       </div>

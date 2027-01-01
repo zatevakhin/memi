@@ -23,6 +23,14 @@ describe('why a result ranks here', () => {
     expect([reasons.Use.part, reasons.Use.says]).toEqual([0, 'Used once']);
   });
 
+  it('tells a type without embeddings from an embedding that is still to come', () => {
+    const says = (embedding: object, without: string[] = []) => by(reasonsOf({ ...match({ semantic: { rank: null } }), embedding } as Match, without)).Meaning.says;
+    expect(says({ state: 'disabled', reason: 'type' })).toBe('Not compared: its type is not embedded');
+    expect(says({ state: 'disabled', reason: 'type' }, ['semantic'])).toBe('Not compared: its type is not embedded');
+    expect(says({ state: 'pending' })).toBe('Not compared yet: it waits for its embedding');
+    expect(says({ state: 'embedded' })).toBe('Not among the closest in meaning');
+  });
+
   it('names what the words name', () => {
     expect(by(reasonsOf(match({ topics: ['bread'], entities: ['person:ada', 'site:mill'] }, { structured: 0.2 }))).Names.says).toBe('Your words name the topic bread, ada and mill');
   });

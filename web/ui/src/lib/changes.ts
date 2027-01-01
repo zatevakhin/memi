@@ -31,6 +31,10 @@ function describe(draft: Draft): string {
   return draft.linked ? 'linked' : 'changed';
 }
 
+export const CLEANED = 'forgotten by type';
+/** A step in which memi forgot records because their type says so. It can have a hundred, of which some are described. */
+export const isCleanup = ({ kind, data }: Change) => kind === 'memory.forgotten' && data.reason === 'type_cleanup';
+
 /**
  * One line per record, newest first, with the record as its latest event describes it. A replaced record is
  * part of its replacement's line. `events` are oldest first.
@@ -57,6 +61,8 @@ export function linesOf(events: Change[]): Line[] {
       const [old, next] = event.ids;
       touch(next, event, { replaces: true, replaced: drafts.get(old)?.replaced ?? records.get(old) });
       drafts.delete(old);
+    } else if (isCleanup(event) && event.ids.length > 1) {
+      touch(`cleanup:${event.seq}`, event, { name: `${event.ids.length.toLocaleString('en-US')} records`, word: CLEANED });
     } else if (subject === 'memory' || subject === 'insight') {
       const gone = event.ids.filter((id) => !records.has(id));
       for (const id of event.ids) {

@@ -35,7 +35,7 @@ const lastSuccess = (status: EmbeddingStatus, now: number) => (status.last_succe
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
 export function embeddingLine(status: EmbeddingStatus, now: number): Line {
-  const { embedded, pending, failed, last_error } = status;
+  const { embedded, pending, failed, excluded, eligible, last_error } = status;
   const waiting = pending ? `${pending} waiting` : '';
   if (!status.endpoint) return { tone: 'off', text: 'Embeddings switched off' };
   if (status.consecutive_failures) {
@@ -46,6 +46,7 @@ export function embeddingLine(status: EmbeddingStatus, now: number): Line {
   if (failed) return { tone: 'warn', text: `Embeddings: ${failed} failed`, detail: capital([waiting, last_error?.message].filter(Boolean).join(', ')) || undefined };
   if (status.reembedding) return { tone: 'busy', text: 'Embeddings being redone', detail: capital(waiting) };
   if (pending) return { tone: 'busy', text: `Embeddings: ${waiting}` };
+  if (!eligible && excluded) return { tone: 'ok', text: 'Nothing to embed', detail: `${excluded} left out by ${excluded === 1 ? 'its type' : 'their type'}` };
   return embedded ? { tone: 'ok', text: 'Embeddings up to date' } : { tone: 'ok', text: 'Nothing to embed yet' };
 }
 

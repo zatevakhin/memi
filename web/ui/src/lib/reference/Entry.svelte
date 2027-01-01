@@ -7,6 +7,8 @@
   import type { CatalogResult } from '../types';
   import { hasDetails, type Definition, type Use } from './definitions';
   import Fields from './Fields.svelte';
+  import Settings from './Settings.svelte';
+  import { settingsOf } from './settings';
   // One definition: a line, and below it the technical details once it is opened.
   type Props = { id: string; definition: Definition; use?: Use; shown: boolean; /** The address led here. */ named: boolean; still: boolean; onturn: () => void };
   let { id, definition, use, shown, named, still, onturn }: Props = $props();
@@ -54,7 +56,9 @@
         <dl><dt>Types</dt><dd class="types">{#each use?.types ?? [] as type (type.name)}<a class="wrap" href={type.href}>{type.name} <span class="count">{type.count}</span></a>{/each}</dd></dl>
       {:else if definition.sort === 'type'}
         <dl><dt>Kind</dt><dd>{definition.def.kind}</dd><dt>Behavior</dt><dd>{definition.def.behavior}</dd></dl>
+        {const settings = $derived(settingsOf(definition.def))}
         {#if Object.keys(definition.def.fields).length}<h4>Fields</h4><Fields fields={definition.def.fields} identity={definition.def.identity} />{/if}
+        {#if settings.length}<h4>Settings</h4><Settings rows={settings} />{/if}
       {:else if definition.sort === 'entity'}
         <dl>
           {#if definition.def.case}<dt>Case</dt><dd>{definition.def.case}</dd>{/if}

@@ -34,13 +34,28 @@ export class Memi {
   }
 
   run = <T = Record<string, unknown>>(...args: string[]) => this.#ask<T>({ run: args });
-  embedder = (state: 'up' | 'down') => this.#ask({ embedder: state });
+  embedder = (state: 'up' | 'down' | 'hold') => this.#ask({ embedder: state });
   server = (state: 'stop' | 'start') => this.#ask({ server: state });
+  /** Starts the server again for these scopes only; without any, for all. */
+  allow = (...scopes: string[]) => this.#ask({ allow: scopes });
+  /** Gives a link a scope of its own, as an import can. */
+  linkScope = (from: string, to: string, scope: string) => this.#ask({ linkScope: { from, to, scope } });
+  /** Starts the server again with a clock that is wrong by so much, such as `+2h`, or with the right one. */
+  clock = (wrong: string | null) => this.#ask({ clock: wrong });
+  #file = async (name: string) => join(dirname((await this.run<{ store: { path: string } }>('server', 'status')).store.path), name);
+  /** Applies a package, also when that changes what happens to records that are there. */
+  define = async (toml: string) => {
+    const file = await this.#file('types.toml');
+    await writeFile(file, toml);
+    await this.run('package', 'apply', '--in', file, '--yes');
+  };
+  /** memi forgets what is due when it starts, and once a minute. */
+  cleanUp = async () => { await this.server('stop'); await this.server('start'); };
   /** Starts the server again with another configuration file. */
   configure = async (config: string) => {
-    const { store } = await this.run<{ store: { path: string } }>('server', 'status');
+    const file = await this.#file('config.toml');
     await this.server('stop');
-    await writeFile(join(dirname(store.path), 'config.toml'), config);
+    await writeFile(file, config);
     await this.server('start');
   };
   /** Writes one record and returns its ID. */
